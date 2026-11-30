@@ -2,7 +2,8 @@ import Foundation
 
 /// One thing a run did, from its stream (claude -p --output-format stream-json --verbose).
 struct StreamEntry: Identifiable, Equatable {
-    enum Kind { case info, text, tool, done }
+    /// `.prompt` isn't from the stream: it's the prompt the run started with, which WatchView adds.
+    enum Kind { case info, prompt, text, tool, done }
 
     var id = 0
     let kind: Kind

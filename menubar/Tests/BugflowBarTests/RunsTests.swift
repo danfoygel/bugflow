@@ -78,4 +78,26 @@ final class RunsTests: XCTestCase {
         XCTAssertTrue(Runs.settings("small") == ("small", nil, nil))
         XCTAssertTrue(Runs.settings(nil) == (nil, nil, nil))
     }
+
+    /// bin/bugflow's saved prompt, beside the stream.
+    func testSavedPrompt() throws {
+        let log = stateDir + "/20261130-110826-abc.jsonl"
+        try "Fix #83\nmore\n".write(toFile: stateDir + "/20261130-110826-abc.prompt.txt", atomically: true, encoding: .utf8)
+        XCTAssertEqual(Runs.prompt(logPath: log, session: "abc", projectsDir: stateDir + "/none"), "Fix #83\nmore")
+    }
+
+    /// A run from before the prompt was saved: the first user message in Claude's transcript of the session.
+    func testTranscriptPrompt() throws {
+        let projects = stateDir + "/projects"
+        try FileManager.default.createDirectory(atPath: projects + "/-Users-me-app", withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: projects + "/-Users-me-other", withIntermediateDirectories: true)
+        try [
+            #"{"type":"queue-operation","operation":"enqueue"}"#,
+            #"{"type":"user","message":{"role":"user","content":"This is an automated run\nYour job"}}"#,
+            #"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"x"}]}}"#,
+        ].joined(separator: "\n").write(toFile: projects + "/-Users-me-app/abc.jsonl", atomically: true, encoding: .utf8)
+        XCTAssertEqual(Runs.prompt(logPath: stateDir + "/runs/1-abc.jsonl", session: "abc", projectsDir: projects),
+                       "This is an automated run\nYour job")
+        XCTAssertNil(Runs.prompt(logPath: stateDir + "/runs/1-xyz.jsonl", session: "xyz", projectsDir: projects))
+    }
 }

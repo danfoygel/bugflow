@@ -22,8 +22,8 @@
 #   bugflow logs [<checkout>]              where the logs are, and the last runs
 #
 # State: $BUGFLOW_HOME (default ~/.claude/bugflow): `repos` (one checkout per line), and per repo <owner>--<name>/
-# with runs.log (a start and an end line per session), runs/<time>-<session>.jsonl (each run's stream), check.log
-# (warnings and stopped fixes, for the owner) and run.lock.
+# with runs.log (a start and an end line per session), runs/<time>-<session>.jsonl (each run's stream) and
+# .prompt.txt (what it was asked), check.log (warnings and stopped fixes, for the owner) and run.lock.
 # Claude's login: a long-lived token (`claude setup-token`) in the keychain item $BUGFLOW_KEYCHAIN_ITEM (default
 # bugflow-claude), or the CLI's own login if there's none.
 set -uo pipefail
@@ -74,6 +74,7 @@ Then, as the very last line, a title for this run in $owner_name's session list:
 characters, by issue number only (no names, no report text), e.g. \`Title: Closed #56 · PR #141 for #57\`.
 
 $instructions"
+    printf '%s\n' "$prompt" >"${log%.jsonl}.prompt.txt"
 
     # Named for why it started; renamed for what it did once it ends.
     issues=$(grep -oE '^#[0-9]+' <<<"$reasons" | sort -u | paste -sd ' ' -)

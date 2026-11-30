@@ -1,7 +1,8 @@
 import Foundation
 
 /// A fixer run, from a repo's state directory (bin/bugflow run_one): runs.log has a start and an end line per run,
-/// runs/<time>-<session>.jsonl its stream, and run.lock/pid the process holding the repo while it's going.
+/// runs/<time>-<session>.jsonl its stream (and .prompt.txt its prompt), and run.lock/pid the process holding the repo
+/// while it's going.
 struct FixerRun: Identifiable, Hashable, Codable {
     enum State: String, Codable { case running, finished, stopped }
 
@@ -103,6 +104,45 @@ enum Runs {
         let dir = stateDir + "/runs"
         let name = (try? FileManager.default.contentsOfDirectory(atPath: dir))?.first { $0.hasSuffix("-\(session).jsonl") }
         return name.map { dir + "/" + $0 }
+    }
+
+    /// The prompt a run started with: bin/bugflow saves it beside the stream as <time>-<session>.prompt.txt. Runs from
+    /// before it did have it only in Claude's own transcript of the session, so that's the fallback.
+    static func prompt(logPath: String, session: String, projectsDir: String = NSHomeDirectory() + "/.claude/projects")
+        -> String? {
+        let saved = String(logPath.dropLast(logPath.hasSuffix(".jsonl") ? 6 : 0)) + ".prompt.txt"
+        if let text = try? String(contentsOfFile: saved, encoding: .utf8) {
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return transcriptPrompt(session: session, projectsDir: projectsDir)
+    }
+
+    /// The first user message in ~/.claude/projects/<project>/<session>.jsonl.
+    static func transcriptPrompt(session: String, projectsDir: String) -> String? {
+        let fm = FileManager.default
+        guard let path = (try? fm.contentsOfDirectory(atPath: projectsDir))?
+            .lazy.map({ "\(projectsDir)/\($0)/\(session).jsonl" }).first(where: { fm.fileExists(atPath: $0) }),
+              let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        // It's near the top; the rest of a long session needn't be read.
+        guard let data = try? handle.read(upToCount: 4_194_304) else { return nil }
+        for line in data.split(separator: UInt8(ascii: "\n")) {
+            guard let event = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
+                  event["type"] as? String == "user",
+                  let message = event["message"] as? [String: Any] else { continue }
+            let text: String
+            if let s = message["content"] as? String {
+                text = s
+            } else if let parts = message["content"] as? [[String: Any]] {
+                text = parts.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }
+                    .joined(separator: "\n")
+            } else {
+                continue
+            }
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return nil
     }
 
     /// What the run is doing now: its latest tool call or message, from the end of its stream.
