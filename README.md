@@ -165,4 +165,6 @@ runner/test_run.sh                    # bin/bugflow end to end, with stand-ins f
 actionlint .github/workflows/*.yml templates/*.yml
 ```
 
-Python 3.9 and the bash 3.2 that macOS ships, no packages.
+Python 3.9 and the bash 3.2 that macOS ships, no packages. CI ([`test.yml`](.github/workflows/test.yml)) runs all
+three on Linux, and `runner/test_run.sh` on macOS as well when a change touches `bin/bugflow`, the test or the
+workflow, for bash 3.2.
