@@ -52,7 +52,7 @@ class Base(unittest.TestCase):
         apps.HOME = os.path.join(self.tmp, "home")
         apps.sleep = lambda seconds: None
         self.notes = []
-        apps.notify = lambda text: self.notes.append(text)
+        apps.notify = lambda text, target=None: self.notes.append(text)
         apps.pr_state = lambda repo, branch: self.prs.get(branch, (None, None))
         self.prs = {}
         os.makedirs(apps.HOME)
@@ -468,6 +468,50 @@ class UpdateTests(Base):
         self.run_update()
         self.run_update()
         self.assertEqual(self.builds, [self.b])
+
+
+
+class Notify(unittest.TestCase):
+    """notify: through the notifier when it's built (a click opens the target), osascript when it isn't or fails,
+    and nothing more when the owner turned the notifier's notifications off."""
+
+    def setUp(self):
+        self.saved = (apps.HOME, apps.run)
+        apps.HOME = tempfile.mkdtemp()
+        self.calls, self.code = [], 0
+        apps.run = lambda cmd, timeout=600: (self.calls.append(cmd) or (self.code if "notifier" in cmd[0] else 0), "")
+
+    def tearDown(self):
+        apps.HOME, apps.run = self.saved
+
+    def build(self):
+        notifier = os.path.join(apps.HOME, "Notifier.app", "Contents", "MacOS", "notifier")
+        os.makedirs(os.path.dirname(notifier))
+        with open(notifier, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(notifier, 0o755)
+        return notifier
+
+    def test_without_the_notifier(self):
+        apps.notify('Demo: "x"')
+        self.assertEqual([c[0] for c in self.calls], ["osascript"])
+        self.assertIn("Demo: 'x'", self.calls[0][2])
+
+    def test_through_the_notifier(self):
+        notifier = self.build()
+        apps.notify("Demo failed", "/tmp/build.log")
+        apps.notify("Demo on Sam's device")
+        self.assertEqual(self.calls, [[notifier, "Demo failed", "/tmp/build.log"],
+                                      [notifier, "Demo on Sam's device", os.path.join(apps.HOME, "apps.log")]])
+
+    def test_falls_back_or_stays_quiet(self):
+        notifier = self.build()
+        self.code = 1
+        apps.notify("one")
+        self.assertEqual([c[0] for c in self.calls], [notifier, "osascript"])
+        self.calls, self.code = [], 3
+        apps.notify("two")
+        self.assertEqual([c[0] for c in self.calls], [notifier])
 
 
 if __name__ == "__main__":

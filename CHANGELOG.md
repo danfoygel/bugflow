@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+bugflow's notifications open what they're about when clicked (the README's login steps, an app's build log, or
+`apps.log`), instead of Script Editor's Open dialog: `bin/bugflow install` builds a small notifier app,
+`~/.claude/bugflow/Notifier.app` ("Bugflow" in System Settings › Notifications), from [`notifier/`](notifier). Without
+Swift to build it, notifications go through `osascript` as before.
+
 The menubar app keeps every fixer run, not only the last: each repo's **Runs** opens a window listing them all, newest
 first (or every repo's, with their total cost), with each run's tier, duration, cost, issues and closing summary.
 Finished sessions no longer open in the Claude desktop app on their own; each run has an **Open** action instead (in
