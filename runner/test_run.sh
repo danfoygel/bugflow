@@ -63,6 +63,9 @@ session=$(grep -m1 -oE 'start [0-9a-f-]+' "$state/runs.log" | cut -d' ' -f2)
 "$ROOT/bin/bugflow" open "$T/repo" "$session" || fail open
 [ "$(cat "$T/desktop")" = "$(cd "$T/repo" && pwd -P) --desktop --resume $session" ] || fail "open's arguments"
 "$ROOT/bin/bugflow" open "$T/repo" 'not a session' 2>/dev/null && fail "opened a bad session id"
+: >"$T/desktop"
+"$ROOT/bin/bugflow" open "$T/gone" "$session" 2>/dev/null && fail "opened from a missing checkout"
+[ -s "$T/desktop" ] && fail "started claude from a missing checkout"
 # A held lock: the run leaves without starting Claude.
 : >"$T/claude-args"; mkdir "$state/run.lock"; echo $$ >"$state/run.lock/pid"
 "$ROOT/bin/bugflow" run "$T/repo"; [ -s "$T/claude-args" ] && fail "ran despite the lock"

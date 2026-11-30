@@ -330,7 +330,8 @@ cmd_logs() {
 cmd_open() {
     [ $# -eq 2 ] || die "usage: bugflow open <checkout> <session>"
     local checkout session=$2
-    checkout=$(abs "$1")
+    # abs's die only leaves its subshell: without the exit, a missing checkout would open from the caller's directory.
+    checkout=$(abs "$1") || exit 1
     [[ $session =~ ^[0-9a-f-]+$ ]] || die "not a session id: $session"
     # Sessions belong to the directory they ran in. `--desktop` refuses without a terminal, which launchd and the
     # menubar app don't give it: `script` lends it one (BSD's on the Mac, util-linux's elsewhere).
