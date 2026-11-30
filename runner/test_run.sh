@@ -44,8 +44,9 @@ grep -q 'start .* (small: haiku, medium): #5: approved' "$state/runs.log" || fai
 grep -q 'start .* (large: sonnet, high): #6: approved' "$state/runs.log" || fail "runs.log start #6"
 [ "$(grep -c 'start' "$state/runs.log")" = 2 ] || fail "two sessions"
 grep -qF "(exit 0): \$0.25 Opened a PR." "$state/runs.log" || fail "runs.log end"
-[ "$(ls "$state"/runs/*.prompt.txt | wc -l)" -eq 2 ] || fail "a prompt file per session"
-grep -qF 'Your job this run:' "$(ls "$state"/runs/*.prompt.txt | head -1)" || fail "prompt file has the prompt"
+prompts=("$state"/runs/*.prompt.txt)
+[ "${#prompts[@]}" -eq 2 ] || fail "a prompt file per session"
+grep -qF 'Your job this run:' "${prompts[0]}" || fail "prompt file has the prompt"
 args=$(cat "$T/claude-args")
 [[ $args == *$'haiku\n--effort\nmedium'*$'\n2\n'*$'sonnet\n--effort\nhigh'*$'\n3\n'* ]] || fail "models and budgets"
 grep -qx 'Demo · .* · #5' "$T/claude-args" || fail "session name"
@@ -77,5 +78,6 @@ printf '#!/bin/bash\necho "[]"\n' >"$T/bin/gh"
 "$ROOT/bin/bugflow" run --force "$T/repo" || fail "forced run"
 grep -q 'start .* (housekeeping: sonnet, low): forced test run' "$state/runs.log" || fail "forced housekeeping"
 grep -q 'Your job this run: close out' "$T/claude-args" || fail "forced job"
-"$ROOT/bin/bugflow" unregister "$T/repo" >/dev/null && [ -z "$("$ROOT/bin/bugflow" list)" ] || fail unregister
+"$ROOT/bin/bugflow" unregister "$T/repo" >/dev/null || fail unregister
+[ -z "$("$ROOT/bin/bugflow" list)" ] || fail "still listed after unregister"
 echo "test_run.sh: ok"

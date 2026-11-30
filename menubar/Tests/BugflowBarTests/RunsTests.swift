@@ -27,6 +27,8 @@ final class RunsTests: XCTestCase {
         let run = try XCTUnwrap(runs.latest)
         XCTAssertEqual(run.session, "fd27ccbb")
         XCTAssertNil(run.tier)
+        XCTAssertNil(run.model)
+        XCTAssertNil(run.effort)
         XCTAssertEqual(run.reasons, ["#76: PR #166 is merged", "#80: approved"])
         XCTAssertEqual(run.issues, [76, 80])
         XCTAssertEqual(run.state, .finished)
@@ -45,6 +47,8 @@ final class RunsTests: XCTestCase {
         let run = try XCTUnwrap(runs.latest)
         XCTAssertEqual(run.session, "57d1beb0")
         XCTAssertEqual(run.tier, "housekeeping")
+        XCTAssertEqual(run.model, "sonnet")
+        XCTAssertEqual(run.effort, "low")
         XCTAssertEqual(run.reasons, ["#72: PR #160 is merged"])
         XCTAssertEqual(run.issues, [72])
         XCTAssertEqual(run.state, .finished)
@@ -61,8 +65,18 @@ final class RunsTests: XCTestCase {
         ])
         XCTAssertEqual(runs.latest?.session, "57541f6c")
         XCTAssertEqual(runs.latest?.tier, "large")
+        XCTAssertEqual(runs.latest?.model, "opus")
+        XCTAssertEqual(runs.latest?.effort, "high")
         XCTAssertEqual(runs.latest?.state, .stopped)
         XCTAssertEqual(runs.lastFinished?.session, "57d1beb0")
+    }
+
+    /// Model names with brackets (`opus[1m]`) and a tier with no effort.
+    func testSettings() {
+        XCTAssertTrue(Runs.settings("large: opus[1m], xhigh") == ("large", "opus[1m]", "xhigh"))
+        XCTAssertTrue(Runs.settings("small: sonnet") == ("small", "sonnet", nil))
+        XCTAssertTrue(Runs.settings("small") == ("small", nil, nil))
+        XCTAssertTrue(Runs.settings(nil) == (nil, nil, nil))
     }
 
     /// bin/bugflow's saved prompt, beside the stream.

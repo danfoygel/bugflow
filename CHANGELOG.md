@@ -2,10 +2,19 @@
 
 ## Unreleased
 
+The fixer resolves merge conflicts on its own PRs. When a fix PR conflicts with main (usually because a sibling
+fix merged first and touched the same lines), the runner gives it a review session that merges main into the branch
+(never a rebase or force-push), combines both changes, runs the verify commands and pushes with `/review`, so the PR
+is reviewed and risk-rated again against the new main and merges by itself only if it's still low risk and looks
+good. If it can't see how the two changes combine, or verify fails, it pushes nothing and comments "⚠️ Conflicts not
+resolved" on the PR, which leaves it to the owner until a new commit; after three merges of main it stops too. The
+Review workflow's merge job now skips a conflicting PR with a note instead of failing.
+
 A macOS menubar app (`menubar/`): open bug reports and PRs across every registered repo, what waits on you with a
 link to each, each repo's last run, and while the fixer runs, the issues it's working on and a window that follows
 its stream live, starting with the prompt the session was given (saved beside the stream as
-`runs/<time>-<session>.prompt.txt`). `bin/bugflow status --json` gives it the report as data.
+`runs/<time>-<session>.prompt.txt`). `bin/bugflow status --json` gives it the report as data. With the menubar
+showing it, fixer sessions no longer end by printing `bugflow status`, only their line per issue.
 
 ## 0.3.0
 
