@@ -76,6 +76,9 @@ fine-grained token with read access to its contents as `CODE_REPO_TOKEN` in the 
   (`claude setup-token`, then `security add-generic-password -U -a "$USER" -s bugflow-claude -w`), and you run
   `BUGFLOW/bin/bugflow install`.
 - `BUGFLOW/bin/bugflow check <checkout>` should end "nothing to do" (or list real work).
+- For an iOS app, offer the app updates (README, "Apps on the family's devices"): `bugflow devices` for the devices
+  (the owner names each, with its groups; names and UDIDs stay in that local file, never in the repo), then
+  `bugflow apps add <checkout> --to <devices> --test "<the unit tests>"`. Skip it if the owner doesn't want it.
 
 ## 7. Commit and check
 Commit the config and the review workflow (and the triage workflow, for bugs in the code repo) on a branch and open a
