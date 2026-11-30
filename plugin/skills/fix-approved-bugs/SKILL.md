@@ -61,7 +61,12 @@ For each such issue N: find the PR URL in its latest "🛠 Fix ready (Claude, de
   Fixed by <PR url>, merged <date> as `<short sha>`. <One sentence: what the merged change does, and anything review changed.>
   **Checked:** merge commit on main; diff matches the plan<; the tests that ran pass on main>.
   **To get it:** the fix arrives with the next build from main (any build after <merge time>). If it happens again on such a build, a new report will be triaged.
+  <!-- bugfiler-fix {"commit":"<full merge commit sha>","mergedAt":"<its committer date>"} -->
   ```
+  The last line is for apps filing with BugFiler (0.4.0 and later): it says when the fix reached main, so the
+  reporter's phone shows "Fix coming" until it runs a build with it. Take the date from
+  `git -C {{checkout}} show -s --format=%cI <mergeCommit sha>`, exactly as git prints it (ISO 8601, with its
+  offset), and keep the line as written: one line, double quotes, no other fields.
   Then clean up: `git -C {{checkout}} worktree remove --force {{checkout}}/.claude/worktrees/bug-N` and
   `git -C {{checkout}} branch -D <the PR's head branch>` (the local copy only; never delete remote branches).
   If something doesn't hold (merge commit not on main, the merged diff no longer addresses the report, related tests
