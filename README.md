@@ -142,7 +142,7 @@ bin/bugflow devices                                     # the devices, and which
 bin/bugflow devices add sam 00008130-0001… kids         # name, UDID, groups (comma-separated)
 bin/bugflow apps add ~/Dev/MyApp --to all --test "cd Core && swift test"
 bin/bugflow apps release all --app ~/Dev/MyApp          # once: start updating devices that have no install from here
-bin/bugflow apps                                        # each app's devices: current, update or held, and why
+bin/bugflow apps                                        # each app's devices: current, update, held or - (not there), and why
 bin/bugflow apps install [<devices>…] [--launch]        # from an app's worktree: this branch's build, by hand
 bin/bugflow apps hold sam | release sam                 # keep the updates off a device, or give it back
 bin/bugflow install                                     # the launchd jobs, bugflow.apps among them
