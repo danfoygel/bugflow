@@ -18,9 +18,24 @@
 #   bugflow labels <checkout>              create bugflow's labels in the repo's bug and code repos (safe to repeat;
 #                                          the same repo when the code repo's issues are the bug reports)
 #   bugflow config <checkout>              check a repo's config and print what it says
-#   bugflow install | uninstall            the launchd job (BUGFLOW_KEYCHAIN_ITEM at install names Claude's token)
+#   bugflow install | uninstall            the launchd jobs: the fixer's, and the app updates' (BUGFLOW_KEYCHAIN_ITEM
+#                                          at install names Claude's token)
 #   bugflow logs [<checkout>]              where the logs are, and the last runs
 #   bugflow open <checkout> <session>      a run's session in the Claude desktop app, to read or continue
+#
+# Development builds of the owner's iOS apps on the family's devices (runner/apps.py; see the README):
+#   bugflow devices [add <name> <udid> [groups] | remove <name>]
+#                                          the devices (private, in $BUGFLOW_HOME/devices), and which are on the network
+#   bugflow apps [status]                  each app's devices: current, update or held, and why; the last events
+#   bugflow apps add <checkout> [--to <devices>] [--scheme <s>] [--test <command>]
+#                                          register an app; with --to, its main goes to those devices by itself, the
+#                                          way the App Store updates an app (launchd's bugflow.apps, every 10 minutes)
+#   bugflow apps remove <checkout>
+#   bugflow apps install [<devices>…] [--launch] [--wait <min>] [--no-build]
+#                                          from an app's checkout or worktree: this branch's build on its devices; a
+#                                          branch's install holds a device against the updates until it's in main
+#   bugflow apps hold | release <device>… [--app <checkout>]
+#   bugflow apps run [--dry-run]           one pass of the updates
 #
 # State: $BUGFLOW_HOME (default ~/.claude/bugflow): `repos` (one checkout per line), and per repo <owner>--<name>/
 # with runs.log (a start and an end line per session), runs/<time>-<session>.jsonl (each run's stream) and
@@ -37,6 +52,8 @@ KEYCHAIN_ITEM=${BUGFLOW_KEYCHAIN_ITEM:-bugflow-claude}
 CLAUDE=${BUGFLOW_CLAUDE:-claude}   # a stand-in for tests (runner/test_run.sh)
 LABEL=bugflow.runner
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+APPS_LABEL=bugflow.apps
+APPS_PLIST="$HOME/Library/LaunchAgents/$APPS_LABEL.plist"
 export PATH="${BUGFLOW_PATH:+$BUGFLOW_PATH:}$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export BUGFLOW_BIN="$ROOT/bin/bugflow"
 mkdir -p "$HOME_DIR"
@@ -310,12 +327,54 @@ cmd_install() {
 EOF
     launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
     launchctl bootstrap "gui/$(id -u)" "$PLIST" && echo "Installed $PLIST (token from keychain item $KEYCHAIN_ITEM)."
+
+    # The app updates: their own job, so a fix session that runs for an hour doesn't hold up an install. Not
+    # ProcessType Background, which slows the builds to a crawl; a lower priority instead.
+    cat >"$APPS_PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- bugflow's app updates: every 10 minutes, $ROOT/bin/bugflow apps run builds each app's new main once and installs
+     it on its devices that are behind and on the network. Written by \`bugflow install\`. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>$APPS_LABEL</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>$ROOT/bin/bugflow</string>
+        <string>apps</string>
+        <string>run</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>BUGFLOW_HOME</key>
+        <string>$HOME_DIR</string>
+    </dict>
+    <key>StartInterval</key>
+    <integer>600</integer>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>Nice</key>
+    <integer>10</integer>
+    <key>StandardOutPath</key>
+    <string>/dev/null</string>
+    <key>StandardErrorPath</key>
+    <string>$HOME_DIR/apps-launchd.log</string>
+</dict>
+</plist>
+EOF
+    launchctl bootout "gui/$(id -u)/$APPS_LABEL" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$APPS_PLIST" && echo "Installed $APPS_PLIST."
 }
 
 cmd_uninstall() {
-    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-    rm -f "$PLIST"
-    echo "Uninstalled $LABEL."
+    local label
+    for label in "$LABEL" "$APPS_LABEL"; do
+        launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+        rm -f "$HOME/Library/LaunchAgents/$label.plist"
+        echo "Uninstalled $label."
+    done
 }
 
 cmd_logs() {
@@ -360,5 +419,6 @@ case "$command" in
     uninstall) cmd_uninstall ;;
     logs) cmd_logs "$@" ;;
     open) cmd_open "$@" ;;
+    devices|apps) BUGFLOW_HOME="$HOME_DIR" python3 -I "$ROOT/runner/apps.py" "$command" "$@" ;;
     *) sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; [ -z "$command" ] || exit 64 ;;
 esac

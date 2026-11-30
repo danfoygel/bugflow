@@ -1,0 +1,389 @@
+"""Tests for runner/apps.py: python3 -m unittest discover runner (no devices, Xcode or GitHub: those are replaced;
+git is real, in a temporary directory)."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import apps  # noqa: E402
+
+
+def sh(cwd, *cmd):
+    return subprocess.run(cmd, cwd=cwd, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True).stdout.strip()
+
+
+def quiet(fn, *args):
+    with redirect_stdout(StringIO()):
+        return fn(*args)
+
+
+def quiet_out(fn, *args):
+    """What fn printed."""
+    out = StringIO()
+    with redirect_stdout(out):
+        fn(*args)
+    return out.getvalue()
+
+
+def commit(repo, name):
+    with open(os.path.join(repo, name), "w") as f:
+        f.write(name)
+    sh(repo, "git", "add", name)
+    sh(repo, "git", "commit", "-qm", name)
+    return sh(repo, "git", "rev-parse", "--short", "HEAD")
+
+
+class Base(unittest.TestCase):
+    """A temporary $BUGFLOW_HOME with three devices, and a repo whose origin has main (a, then b) and a branch
+    `feature` (a, then f) that isn't in main."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.saved = {name: getattr(apps, name) for name in
+                      ("HOME", "pr_state", "paired", "installed_version", "attempt", "build", "notify", "sleep",
+                       "run")}
+        apps.HOME = os.path.join(self.tmp, "home")
+        apps.sleep = lambda seconds: None
+        self.notes = []
+        apps.notify = lambda text: self.notes.append(text)
+        apps.pr_state = lambda repo, branch: self.prs.get(branch, (None, None))
+        self.prs = {}
+        os.makedirs(apps.HOME)
+        apps.write_lines(os.path.join(apps.HOME, "devices"), [
+            "dan 00008150-AAAA0000000000000 parents",
+            "sam 00008130-BBBB0000000000000 kids",
+            "lee 00008110-CCCC0000000000000 kids,family  # the old phone",
+        ])
+        origin = os.path.join(self.tmp, "me", "demo.git")
+        os.makedirs(origin)
+        sh(origin, "git", "init", "-q", "--bare", "-b", "main")
+        self.co = os.path.join(self.tmp, "demo")
+        sh(self.tmp, "git", "clone", "-q", origin, self.co)
+        for key, value in (("user.email", "t@example.com"), ("user.name", "T"), ("commit.gpgsign", "false")):
+            sh(self.co, "git", "config", key, value)
+        sh(self.co, "git", "checkout", "-qb", "main")
+        self.a = commit(self.co, "a")
+        sh(self.co, "git", "push", "-q", "origin", "main")
+        sh(self.co, "git", "checkout", "-qb", "feature")
+        self.f = commit(self.co, "f")
+        sh(self.co, "git", "push", "-q", "origin", "feature")
+        sh(self.co, "git", "checkout", "-q", "main")
+        self.b = commit(self.co, "b")
+        sh(self.co, "git", "push", "-q", "origin", "main")
+        sh(self.co, "git", "fetch", "-q")
+        self.target = sh(self.co, "git", "rev-parse", "origin/main")
+        self.app = {"repo": "me/demo", "checkout": self.co, "name": "Demo", "scheme": "Demo", "project": "Demo.xcodeproj",
+                    "xcodegen": False, "product": "Demo.app", "bundle_id": "me.demo", "to": ["kids"]}
+        apps.save_app(self.app)
+
+    def tearDown(self):
+        for name, value in self.saved.items():
+            setattr(apps, name, value)
+
+    def log(self, device, branch, commit_, version="", when="2026-11-20 10:00:00"):
+        with open(os.path.join(apps.HOME, "installs.log"), "a") as f:
+            f.write(f"{when} me--demo {device} {branch} {commit_} {version}".rstrip() + "\n")
+
+    def verdict(self, device="sam"):
+        return apps.verdict(self.app, device, self.target, "main")
+
+
+class DeviceTests(Base):
+    def test_names_groups_and_all(self):
+        self.assertEqual([n for n, _ in apps.expand(["kids"])], ["sam", "lee"])
+        self.assertEqual([n for n, _ in apps.expand(["family,dan"])], ["dan", "lee"])
+        self.assertEqual(len(apps.expand(["all", "sam"])), 3)
+        self.assertEqual(apps.expand(["lee"]), [("lee", "00008110-CCCC0000000000000")])
+
+    def test_unknown_device(self):
+        with self.assertRaisesRegex(apps.Failure, 'no device or group "pat"'):
+            apps.expand(["pat"])
+
+    def test_add_replaces_and_remove(self):
+        apps.paired = lambda: {}
+        args = dict(action="add", name="sam", udid="00008130-DDDD0000000000000", groups="kids,family")
+        quiet(apps.cmd_devices, apps.argparse.Namespace(**args))
+        self.assertIn(("sam", "00008130-DDDD0000000000000", ["kids", "family"]), apps.devices())
+        self.assertEqual(len(apps.devices()), 3)
+        quiet(apps.cmd_devices, apps.argparse.Namespace(action="remove", name="dan"))
+        self.assertEqual([d[0] for d in apps.devices()], ["lee", "sam"])
+        with self.assertRaises(apps.Failure):
+            quiet(apps.cmd_devices, apps.argparse.Namespace(action="add", name="Bad Name", udid="x", groups=None))
+
+    def test_paired_reads_devicectl(self):
+        listing = {"result": {"devices": [
+            {"hardwareProperties": {"udid": "U1", "reality": "physical"}, "deviceProperties": {"name": "Phone"},
+             "connectionProperties": {"tunnelState": "disconnected"}},
+            {"hardwareProperties": {"udid": "U2", "reality": "physical"}, "deviceProperties": {"name": "Away"},
+             "connectionProperties": {"tunnelState": "unavailable"}},
+            {"hardwareProperties": {"udid": "S1", "reality": "simulated"}, "connectionProperties": {}},
+        ]}}
+        saved = apps.devicectl_json
+        apps.devicectl_json = lambda args, timeout: (0, "", listing)
+        try:
+            self.assertEqual(apps.paired(), {"U1": ("Phone", True), "U2": ("Away", False)})
+        finally:
+            apps.devicectl_json = saved
+
+    def test_reasons(self):
+        self.assertEqual(apps.reason("ERROR: The device is locked (10003)"), "locked: unlock it")
+        self.assertEqual(apps.reason("error 4016"), "not answering: wake it, same Wi-Fi, or a cable")
+        self.assertEqual(apps.reason("Connection reset by peer"), "connection dropped")
+        self.assertEqual(apps.reason("something\nInstall failed: no space"), "Install failed: no space")
+
+
+class SchemeTests(unittest.TestCase):
+    def test_choose_scheme(self):
+        self.assertEqual(apps.choose_scheme("Rootine", ["Rootine", "RootineWatch", "RootineUITests"]), "Rootine")
+        self.assertEqual(apps.choose_scheme("Proj", ["App", "AppWatch", "AppTests"]), "App")
+        self.assertIsNone(apps.choose_scheme("Proj", ["One", "Two"]))
+
+
+class VerdictTests(Base):
+    def test_no_record_is_held_until_released(self):
+        # It may have a build being tested from Xcode or another tool.
+        self.assertEqual(self.verdict()[0], "held")
+        quiet(apps.cmd_hold, apps.argparse.Namespace(devices=["sam"], app=self.co), False)
+        self.assertEqual(self.verdict()[:2], ("update", "released (no install from here on record)"))
+
+    def test_main_behind_and_current(self):
+        self.log("sam", "main", self.a)
+        self.assertEqual(self.verdict()[:2], ("update", f"has main at {self.a}"))
+        self.log("sam", "main", self.b, "12")
+        self.assertEqual(self.verdict()[0], "current")
+
+    def test_branch_with_open_pr_is_held(self):
+        self.log("sam", "feature", self.f, "11")
+        self.prs["feature"] = ("OPEN", 7)
+        state, why, since = self.verdict()
+        self.assertEqual((state, why), ("held", "testing feature (PR #7) since 2026-11-20"))
+        self.assertGreater(since, 0)
+
+    def test_branch_pr_merged_or_closed(self):
+        self.log("sam", "feature", self.f)
+        for pr, word in ((("MERGED", 7), "merged"), (("CLOSED", 8), "closed")):
+            self.prs["feature"] = pr
+            self.assertEqual(self.verdict()[:2], ("update", f"feature's PR #{pr[1]} {word}"))
+
+    def test_branch_without_pr(self):
+        self.log("sam", "feature", self.f)
+        self.assertEqual(self.verdict()[0], "held")      # the branch is still there
+        self.log("sam", "gone-branch", self.f)
+        self.assertEqual(self.verdict()[:2], ("update", "gone-branch is gone"))
+
+    def test_github_unreadable_holds(self):
+        self.log("sam", "feature", self.f)
+        apps.pr_state = lambda repo, branch: None
+        self.assertEqual(self.verdict()[0], "held")
+
+    def test_branch_merged_into_main(self):
+        sh(self.co, "git", "merge", "-q", "--no-edit", "origin/feature")
+        sh(self.co, "git", "push", "-q", "origin", "main")
+        sh(self.co, "git", "fetch", "-q")
+        self.target = sh(self.co, "git", "rev-parse", "origin/main")
+        self.log("sam", "feature", self.f)
+        self.prs["feature"] = ("OPEN", 7)   # in main even before GitHub says merged
+        self.assertEqual(self.verdict()[:2], ("update", f"feature ({self.f}) is in main"))
+
+    def test_detached_build_is_held(self):
+        self.log("sam", "HEAD", self.f)
+        self.assertEqual(self.verdict()[0], "held")
+
+    def test_dirty_build_is_held_even_after_main_moves(self):
+        # A new branch with edits but no commits: logged at main's commit, -dirty.
+        self.log("sam", "fix-x", self.b + "-dirty")
+        self.assertEqual(self.verdict()[0], "held")
+        self.prs["fix-x"] = ("MERGED", 9)
+        sh(self.co, "git", "commit", "-q", "--allow-empty", "-m", "c")
+        sh(self.co, "git", "push", "-q", "origin", "main")
+        sh(self.co, "git", "fetch", "-q")
+        self.target = sh(self.co, "git", "rev-parse", "origin/main")
+        state, why, _ = self.verdict()
+        self.assertEqual(state, "held")   # not "fix-x is in main", nor its PR merged
+        self.assertIn("uncommitted changes", why)
+        self.log("lee", "main", self.b + "-dirty")       # from a checkout on main too
+        self.assertEqual(self.verdict("lee")[0], "held")
+        quiet(apps.cmd_hold, apps.argparse.Namespace(devices=["sam"], app=self.co), False)
+        self.assertEqual(self.verdict()[:2], ("update", "released from fix-x"))
+
+    def test_full_and_short_hashes(self):
+        full = sh(self.co, "git", "rev-parse", "origin/main")
+        self.log("sam", "main", full, "12")
+        self.assertEqual(self.verdict()[:2], ("current", f"has {full[:7]} (main)"))
+
+    def test_hold_and_release(self):
+        self.log("sam", "main", self.a)
+        hold = apps.argparse.Namespace(devices=["sam"], app=self.co)
+        quiet(apps.cmd_hold, hold, True)
+        self.assertEqual(self.verdict()[0], "held")
+        self.log("lee", "feature", self.f)
+        self.prs["feature"] = ("OPEN", 7)
+        quiet(apps.cmd_hold, apps.argparse.Namespace(devices=["kids"], app=self.co), False)
+        self.assertEqual(self.verdict("sam")[0], "update")
+        self.assertEqual(self.verdict("lee")[:2], ("update", "released from feature"))
+        # A new branch install after the release holds it again.
+        self.log("lee", "feature", self.f, when="2026-11-30 12:00:00")
+        self.assertEqual(self.verdict("lee")[0], "held")
+
+
+class UpdateTests(Base):
+    """apps.update with devices, builds and installs replaced."""
+
+    def setUp(self):
+        super().setUp()
+        self.builds, self.installs, self.versions = [], [], {}
+        self.here = {"00008130-BBBB0000000000000"}
+
+        def build(app, src, say=print):
+            head = sh(src, "git", "rev-parse", "HEAD")   # in full, as apps.build records it
+            self.builds.append(head[:7])
+            os.makedirs(apps.product_path(app, src), exist_ok=True)
+            found = {"commit": head, "version": "42"}
+            with open(os.path.join(src, "build", ".bugflow-built"), "w") as f:
+                json.dump(found, f)
+            return found
+
+        def attempt(args, deadline):
+            self.installs.append(args[args.index("--device") + 1])
+            return True, ""
+
+        apps.build = build
+        apps.attempt = attempt
+        apps.installed_version = lambda udid, bundle: self.versions.get(udid, "1")
+        self.known = lambda: {u: ("", u in self.here) for _, u, _ in apps.devices()}
+
+    def run_update(self, dry=False):
+        out = []
+        apps.update(self.app, self.known(), dry, say=out.append)
+        return out
+
+    def test_builds_once_and_installs_on_a_device_that_is_here(self):
+        self.log("sam", "main", self.a)
+        self.log("lee", "main", self.a)
+        out = self.run_update()
+        self.assertEqual(self.builds, [self.b])
+        self.assertEqual(self.installs, ["00008130-BBBB0000000000000"])   # lee isn't on the network
+        self.assertIn("Demo on Sam's device: main at " + self.b, self.notes)
+        self.assertEqual(apps.last_install("me/demo", "sam")[1:], ("main", self.target, "42"))
+        self.assertTrue(any("sam" in line and "update" in line for line in out))
+        self.run_update()
+        self.assertEqual(self.builds, [self.b])                          # built once
+        self.assertEqual(self.installs, ["00008130-BBBB0000000000000"])  # sam is current now
+
+    def test_dry_run_does_nothing(self):
+        self.log("sam", "main", self.a)
+        out = self.run_update(dry=True)
+        self.assertEqual((self.builds, self.installs, self.notes), ([], [], []))
+        self.assertIn(f"Demo: main at {self.b[:7]}", out)
+
+    def test_held_device_is_left_alone_and_reminded(self):
+        self.log("sam", "feature", self.f, "11")
+        self.prs["feature"] = ("OPEN", 7)
+        self.run_update()
+        self.assertEqual(self.installs, [])
+        self.assertTrue(any(note.startswith("Demo on Sam's device: testing feature") for note in self.notes))
+        self.run_update()
+        self.assertEqual(len([n for n in self.notes if "testing feature" in n]), 1)   # once a day
+
+    def test_unlogged_build_is_left_alone_until_released(self):
+        self.log("sam", "main", self.a, "30")
+        self.versions["00008130-BBBB0000000000000"] = "1"   # from Xcode
+        self.run_update()
+        self.assertEqual(self.installs, [])
+        self.assertTrue(any("doesn't know (build 1" in note for note in self.notes))
+        quiet(apps.cmd_hold, apps.argparse.Namespace(devices=["sam"], app=self.co), False)
+        self.run_update()
+        self.assertEqual(self.installs, ["00008130-BBBB0000000000000"])
+        self.assertFalse(os.path.exists(os.path.join(apps.state_dir("me/demo"), "release-sam")))
+
+    def test_app_not_installed_is_not_put_back(self):
+        self.log("sam", "main", self.a)
+        self.versions["00008130-BBBB0000000000000"] = "none"
+        self.run_update()
+        self.assertEqual(self.installs, [])
+        self.assertTrue(any("isn't on Sam's device" in note for note in self.notes))
+
+    def test_failed_test_command_stops_that_commit(self):
+        self.app["test"] = "exit 3"
+        self.log("sam", "main", self.a)
+        self.run_update()
+        self.run_update()
+        self.assertEqual((self.builds, self.installs), ([], []))
+        self.assertEqual(len([n for n in self.notes if "didn't build or pass its tests" in n]), 1)
+
+    def test_unseen_device_reminder(self):
+        self.log("lee", "main", self.a)
+        with open(os.path.join(apps.HOME, "devices.seen"), "w") as f:
+            json.dump({"lee": time.time() - 5 * 86400}, f)
+        self.run_update()
+        self.assertTrue(any("Lee's device hasn't been on the network for 5 days" in n for n in self.notes))
+
+    def test_install_lock_held_elsewhere(self):
+        self.log("sam", "main", self.a)
+        lock = apps.Lock(os.path.join(apps.HOME, "install.lock"), "another")
+        self.assertTrue(lock.acquire())
+        try:
+            out = self.run_update()
+        finally:
+            lock.release()
+        self.assertEqual(self.installs, [])
+        self.assertIn("  another install holds the devices: next time", out)
+
+    def test_no_record_hold_is_reminded_after_days(self):
+        out = self.run_update()     # sam: no install from here, on the network
+        self.assertEqual(self.installs, [])
+        self.assertTrue(any("sam" in line and "no install from here on record" in line for line in out))
+        first = os.path.join(apps.state_dir("me/demo"), "first-sam")
+        self.assertTrue(os.path.exists(first))
+        self.assertEqual(self.notes, [])
+        old = time.time() - 4 * 86400
+        os.utime(first, (old, old))
+        self.run_update()
+        self.run_update()
+        reminders = [n for n in self.notes if "Sam's device: no install from here on record" in n]
+        self.assertEqual(len(reminders), 1)    # once a day
+        self.assertIn("bugflow apps release sam", reminders[0])
+
+    def test_devices_add_says_how_to_release(self):
+        apps.paired = lambda: {}
+        add = dict(action="add", udid="00008130-EEEE0000000000000")
+        said = quiet_out(apps.cmd_devices, apps.argparse.Namespace(name="pat", groups="kids", **add))
+        self.assertIn(f"Demo goes to pat now; it's held until its first install from here: "
+                      f"bugflow apps release pat --app {self.co}", said)
+        said = quiet_out(apps.cmd_devices, apps.argparse.Namespace(name="kim", groups="grownups", **add))
+        self.assertNotIn("Demo goes to", said)
+
+    def test_second_look_is_under_the_install_lock(self):
+        # The device is asked which build it has, and the verdict decided again, only while the pass holds the
+        # install lock: a worktree install can't land in between and be overwritten.
+        self.log("sam", "main", self.a)
+        locked = []
+
+        def version(udid, bundle):
+            locked.append(os.path.isdir(os.path.join(apps.HOME, "install.lock")))
+            return "1"
+
+        apps.installed_version = version
+        self.run_update()
+        self.assertEqual(locked, [True])
+        self.assertEqual(self.installs, ["00008130-BBBB0000000000000"])
+        self.assertFalse(os.path.exists(os.path.join(apps.HOME, "install.lock")))
+
+    def test_a_build_already_there_is_not_rebuilt(self):
+        # The build's commit is compared in full: a repo big enough for longer short hashes doesn't rebuild every pass.
+        self.log("sam", "main", self.a)
+        self.here = set()
+        self.run_update()
+        self.run_update()
+        self.assertEqual(self.builds, [self.b])
+
+
+if __name__ == "__main__":
+    unittest.main()

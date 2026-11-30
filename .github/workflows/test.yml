@@ -33,10 +33,11 @@ jobs:
         run: |
           python3 -m unittest discover runner
           runner/test_run.sh
+          runner/test_apps.sh
       - name: Lint
         run: |
           bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7
-          shellcheck bin/bugflow runner/test_run.sh
+          shellcheck bin/bugflow runner/test_run.sh runner/test_apps.sh
           ./actionlint -shellcheck= .github/workflows/*.yml templates/*.yml
       - name: Shell changes
         # Did this change the shell scripts (or this workflow)? Then they run again on macOS, for its bash 3.2.
@@ -48,7 +49,7 @@ jobs:
           # A PR's checkout is its merge into the base, so the first parent is the base.
           if [ "$EVENT" = pull_request ]; then base=HEAD^1; else base=$BEFORE; fi
           if changed=$(git diff --name-only "$base" HEAD); then
-            grep -qxE 'bin/bugflow|runner/test_run\.sh|\.github/workflows/test\.yml' <<<"$changed" \
+            grep -qxE 'bin/bugflow|runner/test_(run|apps)\.sh|\.github/workflows/test\.yml' <<<"$changed" \
               && shell=true || shell=false
           else
             shell=true  # can't tell: run it
@@ -63,4 +64,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Runner end to end
-        run: runner/test_run.sh
+        run: |
+          runner/test_run.sh
+          runner/test_apps.sh

@@ -1,0 +1,945 @@
+"""bugflow's app installs: development builds of the owner's iOS apps on the family's devices, installed by hand from a
+worktree, and from main by themselves, the way the App Store updates an app. bin/bugflow calls it.
+
+  apps.py devices [list]                      the devices, and which are on the network now; paired ones not listed
+  apps.py devices add <name> <udid> [groups]  groups: comma-separated (kids,family)
+  apps.py devices remove <name>
+  apps.py apps [status]                       each app and where each of its devices stands (fetches; installs nothing)
+  apps.py apps add <checkout> [--to <devices>] [--scheme <s>] [--test <command>]
+                                              register an app; with --to its main goes to those devices by itself
+                                              (names, groups or `all`; `--to ""` turns that off). Again to change it
+  apps.py apps remove <checkout>
+  apps.py apps install [<devices>…] [--launch] [--wait <min>] [--no-build]
+                                              from an app's checkout or worktree: this branch's build, on the app's
+                                              devices if none are named
+  apps.py apps hold|release <device>… [--app <checkout>]
+                                              keep the updates off a device, or give it back (the app of the current
+                                              directory, or every app)
+  apps.py apps run [--dry-run]                one pass of the updates (bugflow's launchd job bugflow.apps, every 10 min)
+
+The updates: for each app with devices, its own checkout ($BUGFLOW_HOME/<owner>--<name>/checkout) follows origin's
+default branch; each new commit is built once, after the app's --test command passes, and installed on each of its
+devices that's behind whenever devicectl sees it on the network. The app isn't launched. A device whose last install
+came from a branch is held while that branch is being tested: until the branch is in main, its PR closes or the
+branch is gone, or `release`. So is a build with uncommitted changes (until `release` or the next install), a
+device with no install from here at all (until its first `release`: it may be testing a build from elsewhere), and
+one with a build the install log doesn't know: builds from here number CFBundleVersion by commit count, and Xcode's
+own stay at the project's (usually 1). Notifies at each install, and
+once a day about a device held, or behind and unseen, for 3 days.
+
+State in $BUGFLOW_HOME (default ~/.claude/bugflow): devices (private: never in a repo), installs.log (every install
+from here: time, app, device, branch, commit, build number), apps.log (the updates' events), and per app
+<owner>--<name>/ with app.json, checkout/, hold-<device>, release-<device>, built and build.log.
+Python 3.9, no packages; macOS's xcrun devicectl, xcodebuild and xcodegen, and `gh` for a branch's PR.
+"""
+import argparse
+import json
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from datetime import datetime
+
+HOME = os.environ.get("BUGFLOW_HOME") or os.path.expanduser("~/.claude/bugflow")
+DAYS = 3           # held, or behind and unseen, this long: a reminder a day
+WAIT_LOCK = 900    # an install waits this long for another to finish
+NAME = re.compile(r"^[a-z][a-z0-9-]*$")
+
+
+class Failure(Exception):
+    """Something the owner has to sort out: printed, exit 1."""
+
+
+# ------------------------------------------------------------------------------------------------------------ shell
+
+def run(cmd, cwd=None, timeout=600):
+    """(exit status, stdout and stderr)."""
+    try:
+        done = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              timeout=timeout, stdin=subprocess.DEVNULL)
+    except FileNotFoundError:
+        return 127, f"{cmd[0]}: not found"
+    except subprocess.TimeoutExpired:
+        return 124, f"{cmd[0]}: timed out"
+    return done.returncode, done.stdout
+
+
+def git(checkout, *args):
+    code, out = run(["git", "-C", checkout, *args], timeout=120)
+    return code, out.strip()
+
+
+def sleep(seconds):
+    time.sleep(seconds)
+
+
+def now():
+    return time.time()
+
+
+def stamp(at=None):
+    return datetime.fromtimestamp(now() if at is None else at).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def event(text):
+    os.makedirs(HOME, exist_ok=True)
+    with open(os.path.join(HOME, "apps.log"), "a") as f:
+        f.write(f"{stamp()} {text}\n")
+
+
+def notify(text):
+    event(text)
+    script = 'display notification "{}" with title "bugflow"'.format(text.replace("\\", "").replace('"', "'"))
+    run(["osascript", "-e", script], timeout=20)
+
+
+def notify_once(key, text):
+    """notify, once per key (a key with today's date in it: once a day)."""
+    path = os.path.join(HOME, "apps.notified")
+    keys = read_lines(path)
+    if key in keys:
+        return
+    write_lines(path, (keys + [key])[-300:])
+    notify(text)
+
+
+def read_lines(path):
+    try:
+        with open(path) as f:
+            return [line.rstrip("\n") for line in f]
+    except FileNotFoundError:
+        return []
+
+
+def write_lines(path, lines):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w") as f:
+        f.write("".join(line + "\n" for line in lines))
+    os.replace(path + ".tmp", path)
+
+
+def read_file(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except FileNotFoundError:
+        return None
+
+
+def title(name):
+    return name[:1].upper() + name[1:]
+
+
+class Lock:
+    """A directory lock with its holder's pid; a dead holder's lock is taken over."""
+
+    def __init__(self, path, what):
+        self.path, self.what, self.held = path, what, False
+
+    def acquire(self, wait=0, say=print):
+        waited = 0
+        while True:
+            try:
+                os.makedirs(os.path.dirname(self.path), exist_ok=True)
+                os.mkdir(self.path)
+                break
+            except FileExistsError:
+                holder = read_file(os.path.join(self.path, "pid"))
+                if holder and holder.isdigit() and not alive(int(holder)):
+                    shutil.rmtree(self.path, ignore_errors=True)
+                    continue
+                if waited >= wait:
+                    return False
+                if waited == 0:
+                    say(f"Waiting for another install ({read_file(os.path.join(self.path, 'what')) or 'starting'})…")
+                sleep(5)
+                waited += 5
+        with open(os.path.join(self.path, "pid"), "w") as f:
+            f.write(str(os.getpid()))
+        with open(os.path.join(self.path, "what"), "w") as f:
+            f.write(f"{self.what} at {datetime.now().strftime('%H:%M')}")
+        self.held = True
+        return True
+
+    def release(self):
+        if self.held:
+            shutil.rmtree(self.path, ignore_errors=True)
+            self.held = False
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+# ---------------------------------------------------------------------------------------------------------- devices
+
+def devices():
+    """[(name, udid, [groups])] from $BUGFLOW_HOME/devices: a line per device, `name udid groups`."""
+    found = []
+    for line in read_lines(os.path.join(HOME, "devices")):
+        parts = line.split("#")[0].split()
+        if len(parts) >= 2:
+            groups = [g for g in (parts[2].split(",") if len(parts) > 2 else []) if g]
+            found.append((parts[0], parts[1], groups))
+    return found
+
+
+def expand(specs):
+    """Device names, groups or `all` → [(name, udid)], each once, in the devices file's order."""
+    every = devices()
+    wanted = set()
+    for spec in specs:
+        for part in [p for p in spec.split(",") if p]:
+            hits = [d[0] for d in every if part in ("all", d[0]) or part in d[2]]
+            if not hits:
+                names = " ".join(d[0] for d in every) or "none: bugflow devices add <name> <udid>"
+                raise Failure(f'no device or group "{part}" (devices: {names})')
+            wanted.update(hits)
+    return [(d[0], d[1]) for d in every if d[0] in wanted]
+
+
+def devicectl_json(args, timeout):
+    """devicectl with --json-output: (exit status, output, the JSON or None)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "out.json")
+        code, out = run(["xcrun", "devicectl", *args, "--json-output", path], timeout=timeout)
+        try:
+            with open(path) as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            data = None
+    return code, out, data
+
+
+def paired():
+    """{udid: (name, on the network or a cable now)} for the physical devices devicectl knows; None if it can't say."""
+    code, _, data = devicectl_json(["list", "devices"], 60)
+    if code != 0 or not data:
+        return None
+    found = {}
+    for d in data.get("result", {}).get("devices", []):
+        hardware = d.get("hardwareProperties", {})
+        if hardware.get("reality") == "simulated" or not hardware.get("udid"):
+            continue
+        state = d.get("connectionProperties", {}).get("tunnelState")
+        found[hardware["udid"]] = (d.get("deviceProperties", {}).get("name", "?"), state in ("connected", "disconnected"))
+    return found
+
+
+def installed_version(udid, bundle_id):
+    """The app's CFBundleVersion on a device, "none" when it isn't installed, None when the device doesn't answer."""
+    code, _, data = devicectl_json(["device", "info", "apps", "--device", udid, "--bundle-id", bundle_id,
+                                    "--timeout", "60"], 120)
+    if code != 0 or not data:
+        return None
+    apps = data.get("result", {}).get("apps", [])
+    return apps[0].get("bundleVersion", "?") if apps else "none"
+
+
+def reason(out):
+    """Why a devicectl run failed, in a few words."""
+    if re.search(r"locked|10003", out, re.I):
+        return "locked: unlock it"
+    if re.search(r"4016|unavailable|not (be )?found|no device|timed out|timeout", out, re.I):
+        return "not answering: wake it, same Wi-Fi, or a cable"
+    if re.search(r"reset by peer|interrupted|NWError|disk image|tunnel", out, re.I):
+        return "connection dropped"
+    lines = [line for line in out.splitlines() if re.search(r"error|failed", line, re.I)]
+    return (lines[0] if lines else out.strip().splitlines()[-1] if out.strip() else "failed")[:120]
+
+
+def attempt(args, deadline):
+    """devicectl until it works or the deadline passes: (worked, output)."""
+    pause = 5
+    while True:
+        code, out = run(["xcrun", "devicectl", *args, "--timeout", "120"], timeout=240)
+        if code == 0:
+            return True, out
+        if now() >= deadline:
+            return False, out
+        sleep(pause)
+        pause = min(pause * 2, 30)
+
+
+def cmd_devices(args):
+    if args.action == "add":
+        if not NAME.match(args.name):
+            raise Failure("a device's name: lowercase letters, digits and dashes, starting with a letter")
+        if not re.match(r"^[0-9A-Fa-f-]{20,}$", args.udid):
+            raise Failure(f"{args.udid} doesn't look like a UDID (bugflow devices lists the paired ones)")
+        lines = [line for line in read_lines(os.path.join(HOME, "devices")) if line.split()[:1] != [args.name]]
+        write_lines(os.path.join(HOME, "devices"), lines + [f"{args.name} {args.udid} {args.groups or ''}".rstrip()])
+        print(f"{args.name}: {args.udid}" + (f", in {args.groups}" if args.groups else ""))
+        # The apps whose updates now reach it hold it until a first release, like any device with no install from here.
+        for app in all_apps():
+            try:
+                reaches = args.name in [n for n, _ in expand(app.get("to") or [])]
+            except Failure:   # names a device or group that's gone: `bugflow apps` says so
+                continue
+            if reaches and not last_install(app["repo"], args.name):
+                print(f"{app['name']} goes to {args.name} now; it's held until its first install from here: "
+                      f"bugflow apps release {args.name} --app {app['checkout']} to start updating it")
+        return 0
+    if args.action == "remove":
+        lines = read_lines(os.path.join(HOME, "devices"))
+        kept = [line for line in lines if line.split()[:1] != [args.name]]
+        if len(kept) == len(lines):
+            raise Failure(f"no device {args.name}")
+        write_lines(os.path.join(HOME, "devices"), kept)
+        print(f"removed {args.name}")
+        return 0
+    known = paired()
+    listed = devices()
+    if not listed:
+        print("No devices yet: bugflow devices add <name> <udid> [groups]")
+    for name, udid, groups in listed:
+        here = "?" if known is None else "on the network" if known.get(udid, ("", False))[1] else "not seen"
+        print(f"  {name:<10} {','.join(groups) or '-':<12} {here:<15} {udid}")
+    others = [(n, u) for u, (n, _) in (known or {}).items() if u not in {d[1] for d in listed}]
+    if others:
+        print("Paired with this Mac, not listed:")
+        for name, udid in others:
+            print(f"  {name}: bugflow devices add <name> {udid} [groups]")
+    return 0
+
+
+# ------------------------------------------------------------------------------------------------------------- apps
+
+def repo_of(checkout):
+    """owner/name from origin's URL, or the directory's name."""
+    code, url = git(checkout, "remote", "get-url", "origin")
+    found = re.search(r"[:/]([^/:]+/[^/]+?)(\.git)?/?$", url) if code == 0 else None
+    return found.group(1) if found else os.path.basename(checkout)
+
+
+def main_checkout(path):
+    """The main checkout of the repository a path is in (a worktree's too), or None."""
+    code, common = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if code != 0:
+        return None
+    return os.path.dirname(os.path.realpath(common)) if os.path.basename(common) == ".git" else os.path.realpath(common)
+
+
+def state_dir(repo):
+    return os.path.join(HOME, repo.replace("/", "--"))
+
+
+def all_apps():
+    found = []
+    for entry in sorted(os.listdir(HOME)) if os.path.isdir(HOME) else []:
+        path = os.path.join(HOME, entry, "app.json")
+        if os.path.isfile(path):
+            with open(path) as f:
+                found.append(json.load(f))
+    return found
+
+
+def app_for(path):
+    """The registered app a directory (its checkout or a worktree) belongs to."""
+    checkout = main_checkout(path)
+    for app in all_apps():
+        if checkout and os.path.realpath(app["checkout"]) == checkout:
+            return app
+    raise Failure(f"{path} isn't in a registered app: bugflow apps add <checkout>")
+
+
+def save_app(app):
+    path = os.path.join(state_dir(app["repo"]), "app.json")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(app, f, indent=1)
+        f.write("\n")
+
+
+def default_branch(checkout):
+    """origin's default branch, e.g. "main"."""
+    code, ref = git(checkout, "rev-parse", "--abbrev-ref", "origin/HEAD")
+    if code == 0 and ref.startswith("origin/") and ref != "origin/HEAD":
+        return ref[len("origin/"):]
+    for name in ("main", "master"):
+        if git(checkout, "rev-parse", "--verify", "-q", f"origin/{name}")[0] == 0:
+            return name
+    return "main"
+
+
+def choose_scheme(project, schemes):
+    """The project's own scheme, or its only one that isn't a watch, test or extension scheme."""
+    if project in schemes:
+        return project
+    plain = [s for s in schemes if not re.search(r"(Watch|Tests|Widgets?|Extension)$", s)]
+    return plain[0] if len(plain) == 1 else None
+
+
+def detect(src, scheme=None):
+    """Where an app's Xcode project is and what it builds: {xcodegen, project or workspace, scheme, product,
+    bundle_id}. In a checkout of it, generating the project first when there's a project.yml."""
+    found = {"xcodegen": os.path.isfile(os.path.join(src, "project.yml"))}
+    if found["xcodegen"]:
+        code, out = run(["xcodegen", "generate", "--quiet"], cwd=src, timeout=300)
+        if code != 0:
+            raise Failure(f"xcodegen failed in {src}: {out.strip()[-300:]}")
+    entries = sorted(os.listdir(src))
+    workspaces = [e for e in entries if e.endswith(".xcworkspace")]
+    projects = [e for e in entries if e.endswith(".xcodeproj")]
+    if workspaces:
+        found["workspace"] = workspaces[0]
+    elif projects:
+        found["project"] = projects[0]
+    else:
+        raise Failure(f"no Xcode project or workspace in {src}")
+    where = ["-workspace", found["workspace"]] if workspaces else ["-project", found["project"]]
+    code, out = run(["xcodebuild", "-list", "-json", *where], cwd=src, timeout=120)
+    try:
+        listing = json.loads(out[out.index("{"):])
+    except ValueError:
+        raise Failure(f"xcodebuild -list failed in {src}: {out.strip()[-300:]}")
+    info = listing.get("workspace") or listing.get("project") or {}
+    schemes = info.get("schemes", [])
+    chosen = scheme or choose_scheme(info.get("name", ""), schemes)
+    if chosen not in schemes:
+        raise Failure(f"which scheme? --scheme one of: {', '.join(schemes) or 'none found'}")
+    found["scheme"] = chosen
+    code, out = run(["xcodebuild", "-showBuildSettings", "-json", *where, "-scheme", chosen,
+                     "-destination", "generic/platform=iOS"], cwd=src, timeout=300)
+    try:
+        targets = json.loads(out[out.index("["):])
+    except ValueError:
+        raise Failure(f"xcodebuild -showBuildSettings failed in {src}: {out.strip()[-300:]}")
+    apps = [t["buildSettings"] for t in targets
+            if t.get("buildSettings", {}).get("PRODUCT_TYPE") == "com.apple.product-type.application"
+            and t["buildSettings"].get("PLATFORM_NAME") == "iphoneos"]
+    if not apps:
+        raise Failure(f"scheme {chosen} builds no iOS app")
+    found["product"] = apps[0]["FULL_PRODUCT_NAME"]
+    found["bundle_id"] = apps[0]["PRODUCT_BUNDLE_IDENTIFIER"]
+    return found
+
+
+def ensure_checkout(app):
+    """The updates' own checkout of the app, detached at origin's default branch."""
+    path = os.path.join(state_dir(app["repo"]), "checkout")
+    if not os.path.exists(os.path.join(path, ".git")):
+        git(app["checkout"], "worktree", "prune")
+        git(app["checkout"], "fetch", "-q", "origin")
+        code, out = git(app["checkout"], "worktree", "add", "-q", "--detach", path,
+                        f"origin/{default_branch(app['checkout'])}")
+        if code != 0:
+            raise Failure(f"couldn't make {path}: {out}")
+    return path
+
+
+def cmd_apps_add(args):
+    checkout = main_checkout(args.checkout)
+    if not checkout:
+        raise Failure(f"{args.checkout} isn't a git checkout")
+    repo = repo_of(checkout)
+    path = os.path.join(state_dir(repo), "app.json")
+    app = {}
+    if os.path.isfile(path):
+        with open(path) as f:
+            app = json.load(f)
+    app.update({"repo": repo, "checkout": checkout})
+    if args.to is not None:
+        app["to"] = [p for p in args.to.split(",") if p]
+        expand(app["to"])
+    app.setdefault("to", [])
+    if args.test is not None:
+        app["test"] = args.test
+    src = ensure_checkout(app)
+    app.update(detect(src, args.scheme or app.get("scheme")))
+    app["name"] = app["scheme"]
+    save_app(app)
+    to = ", ".join(app["to"]) or "nothing by itself (--to <devices> to turn on the updates)"
+    print(f"{app['name']} ({repo}): {app['bundle_id']} from scheme {app['scheme']}; main goes to {to}")
+    print(f"before each build: {app.get('test') or 'nothing (--test <command> runs one, e.g. the unit tests)'}")
+    if app["to"]:
+        print("A device with no install from here is held (it may be testing a build from elsewhere): "
+              f"bugflow apps release {','.join(app['to'])} --app {checkout} to start updating it")
+    return 0
+
+
+def cmd_apps_remove(args):
+    app = app_for(args.checkout)
+    path = os.path.join(state_dir(app["repo"]), "checkout")
+    if os.path.exists(path):
+        git(app["checkout"], "worktree", "remove", "--force", path)
+    os.remove(os.path.join(state_dir(app["repo"]), "app.json"))
+    print(f"removed {app['name']} (its install history and holds are kept)")
+    return 0
+
+
+# ------------------------------------------------------------------------------------------------- building, installing
+
+def product_path(app, src):
+    return os.path.join(src, "build", "Build", "Products", "Debug-iphoneos", app["product"])
+
+
+def built(app, src):
+    """What src/build holds, as the last build here wrote it: {commit, version} or None."""
+    try:
+        with open(os.path.join(src, "build", ".bugflow-built")) as f:
+            found = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return found if os.path.isdir(product_path(app, src)) else None
+
+
+def build(app, src, say=print):
+    """Builds src for devices. CFBundleVersion is HEAD's commit count (Xcode's own builds keep the project's): the
+    install log records it, so the updates can tell from a device when it has a build from somewhere else. The commit
+    is recorded in full (a short hash's length grows with the repo), with "-dirty" for uncommitted changes."""
+    head = git(src, "rev-parse", "HEAD")[1]
+    dirty = git(src, "status", "--porcelain", "--untracked-files=no")[1] != ""
+    count = git(src, "rev-list", "--count", "HEAD")[1]
+    say(f"Building {app['name']} at {head[:7]}{' (with uncommitted changes)' if dirty else ''}…")
+    if app.get("xcodegen") and os.path.isfile(os.path.join(src, "project.yml")):
+        code, out = run(["xcodegen", "generate", "--quiet"], cwd=src, timeout=300)
+        if code != 0:
+            raise Failure(f"xcodegen failed: {out.strip()[-500:]}")
+    where = ["-workspace", app["workspace"]] if app.get("workspace") else ["-project", app["project"]]
+    code, out = run(["xcodebuild", *where, "-scheme", app["scheme"], "-destination", "generic/platform=iOS",
+                     "-derivedDataPath", "build", "-allowProvisioningUpdates", f"CURRENT_PROJECT_VERSION={count}",
+                     "build"], cwd=src, timeout=3600)
+    if code != 0:
+        errors = sorted({line.strip() for line in out.splitlines() if "error:" in line})[:20]
+        raise Failure("build failed:\n" + ("\n".join(errors) or out.strip()[-1500:]))
+    product = product_path(app, src)
+    try:
+        with open(os.path.join(product, "Info.plist"), "rb") as f:
+            version = str(plistlib.load(f).get("CFBundleVersion", "?"))
+    except (OSError, plistlib.InvalidFileException, ValueError):
+        raise Failure(f"no app at {product} after the build")
+    found = {"commit": head + ("-dirty" if dirty else ""), "version": version}
+    with open(os.path.join(src, "build", ".bugflow-built"), "w") as f:
+        json.dump(found, f)
+    return found
+
+
+def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK, say=print, held=None):
+    """Installs src's build on each target (name, udid) at once, retrying for `wait` minutes, and logs each install.
+    {name: result}, or None when another install held the lock past lock_wait. `held`: the install lock, taken
+    already by the caller (and released by it)."""
+    found = built(app, src)
+    if not found:
+        raise Failure(f"no build of {app['name']} in {src}")
+    lock = held or Lock(os.path.join(HOME, "install.lock"), f"{app['name']} from {os.path.basename(src)}")
+    if not held and not lock.acquire(lock_wait, say):
+        return None
+    try:
+        say(f"Installing {app['name']} on {' '.join(n for n, _ in targets)}…")
+        deadline = now() + wait * 60
+        results = {}
+        log = threading.Lock()
+
+        def one(name, udid):
+            worked, out = attempt(["device", "install", "app", "--device", udid, product_path(app, src)], deadline)
+            if not worked:
+                results[name] = f"NOT installed: {reason(out)}"
+                return
+            with log, open(os.path.join(HOME, "installs.log"), "a") as f:
+                f.write(f"{stamp()} {app['repo'].replace('/', '--')} {name} {branch} {found['commit']} "
+                        f"{found['version']}\n")
+            results[name] = "installed"
+            if launch:
+                worked, out = attempt(["device", "process", "launch", "--device", udid, "--terminate-existing",
+                                       app["bundle_id"]], deadline)
+                results[name] = "installed, launched" if worked else f"installed, not launched: {reason(out)}"
+
+        threads = [threading.Thread(target=one, args=target) for target in targets]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        for name, _ in targets:
+            say(f"  {name:<10} {results.get(name, 'NOT installed: no result')}")
+        return results
+    finally:
+        if not held:
+            lock.release()
+
+
+def cmd_apps_install(args):
+    src = git(os.getcwd(), "rev-parse", "--show-toplevel")[1] or os.getcwd()
+    app = app_for(src)
+    targets = expand(args.devices or app["to"]) if (args.devices or app["to"]) else None
+    if not targets:
+        raise Failure(f"which devices? {app['name']} has none: name them, or bugflow apps add <checkout> --to <devices>")
+    main = default_branch(src)
+    if git(src, "fetch", "-q", "origin", main)[0] != 0:
+        print(f"couldn't fetch origin/{main}; checking against the last fetch")
+    if git(src, "merge-base", "--is-ancestor", f"origin/{main}", "HEAD")[0] != 0:
+        behind = git(src, "rev-list", "--count", f"HEAD..origin/{main}")[1]
+        raise Failure(f"this branch is {behind} commits behind origin/{main}: merge {main} first (a stale build "
+                      f"undoes {main}'s work on a device)")
+    if args.no_build:
+        found = built(app, src)
+        head = git(src, "rev-parse", "HEAD")[1]
+        if not found or found["commit"].split("-")[0] != head:
+            raise Failure(f"build/ holds {found['commit'][:7] if found else 'no build from here'}, not HEAD "
+                          f"({head[:7]}): run without --no-build")
+    else:
+        build(app, src)
+    branch = git(src, "rev-parse", "--abbrev-ref", "HEAD")[1]
+    results = install(app, src, targets, branch, args.launch, args.wait)
+    if results is None:
+        raise Failure("another install has held the devices for 15 minutes")
+    return 0 if all(r.startswith("installed") for r in results.values()) else 1
+
+
+# ---------------------------------------------------------------------------------------------------------- the updates
+
+def last_install(repo, device):
+    """A device's last line for an app in installs.log: (time, branch, commit, version or None), or None."""
+    slug = repo.replace("/", "--")
+    found = None
+    for line in read_lines(os.path.join(HOME, "installs.log")):
+        parts = line.split()
+        if len(parts) >= 6 and parts[2] == slug and parts[3] == device:
+            found = (f"{parts[0]} {parts[1]}", parts[4], parts[5], parts[6] if len(parts) > 6 else None)
+    return found
+
+
+def pr_state(repo, branch):
+    """A branch's PR: ("OPEN" | "MERGED" | "CLOSED", number), (None, None) if it has none, None if GitHub can't say."""
+    code, out = run(["gh", "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json",
+                     "state,number"], timeout=60)
+    if code != 0:
+        return None
+    try:
+        prs = json.loads(out)
+    except ValueError:
+        return None
+    return (prs[0]["state"], prs[0]["number"]) if prs else (None, None)
+
+
+def branch_exists(checkout, branch):
+    if git(checkout, "show-ref", "-q", "--verify", f"refs/heads/{branch}")[0] == 0:
+        return True
+    return git(checkout, "ls-remote", "--exit-code", "-q", "origin", f"refs/heads/{branch}")[0] == 0
+
+
+def epoch(when):
+    try:
+        return datetime.strptime(when, "%Y-%m-%d %H:%M:%S").timestamp()
+    except ValueError:
+        return 0
+
+
+def verdict(app, device, target, main):
+    """Where a device stands for an app, given main's commit: (state, why, since). state: current, update or held;
+    since: when a hold began (seconds since epoch), else 0.
+
+    Whatever it can't account for, it holds: a device with no install from here (it may have a build being tested,
+    from Xcode or another tool) until `release`; and a build with uncommitted changes, which no merge or PR can say
+    is finished, until `release` or the next install."""
+    state = state_dir(app["repo"])
+    hold = os.path.join(state, f"hold-{device}")
+    if os.path.exists(hold):
+        return "held", f"on hold since {read_file(hold)} (release {device})", os.path.getmtime(hold)
+    released = read_file(os.path.join(state, f"release-{device}"))
+    last = last_install(app["repo"], device)
+    if not last:
+        if released is not None:
+            return "update", "released (no install from here on record)", 0
+        # Held since the updates first met it (update() leaves first-<device>), for the daily reminder.
+        first = os.path.join(state, f"first-{device}")
+        return ("held", f"no install from here on record, so it may be testing something (release {device})",
+                os.path.getmtime(first) if os.path.exists(first) else 0)
+    when, branch, logged, _ = last
+    commit, dirty = logged.split("-")[0], logged.endswith("-dirty")
+    short = commit[:7]
+    checkout = app["checkout"]
+    if not dirty and git(checkout, "merge-base", "--is-ancestor", target, commit)[0] == 0:
+        return "current", f"has {short} ({branch})", 0
+    if released == " ".join(last[:3]):
+        return "update", f"released from {branch}", 0
+    if dirty:
+        return "held", f"a build of {branch} with uncommitted changes since {when[:10]} (release {device})", epoch(when)
+    if branch == main:
+        return "update", f"has {main} at {short}", 0
+    if branch == "HEAD":
+        return "held", f"a detached build ({short}) since {when[:10]} (release {device})", epoch(when)
+    if git(checkout, "merge-base", "--is-ancestor", commit, target)[0] == 0:
+        return "update", f"{branch} ({short}) is in {main}", 0
+    pr = pr_state(app["repo"], branch)
+    if pr is None:
+        return "held", f"testing {branch} since {when[:10]} (couldn't ask GitHub about its PR)", epoch(when)
+    if pr[0] in ("MERGED", "CLOSED"):
+        return "update", f"{branch}'s PR #{pr[1]} {pr[0].lower()}", 0
+    if pr[0] == "OPEN":
+        return "held", f"testing {branch} (PR #{pr[1]}) since {when[:10]}", epoch(when)
+    if branch_exists(checkout, branch):
+        return "held", f"testing {branch} since {when[:10]}", epoch(when)
+    return "update", f"{branch} is gone", 0
+
+
+def cmd_hold(args, hold):
+    names = [n for n, _ in expand(args.devices)]
+    if args.app:
+        apps = [app_for(args.app)]
+    else:
+        try:
+            apps = [app_for(os.getcwd())]
+        except Failure:
+            apps = all_apps()
+    for app in apps:
+        state = state_dir(app["repo"])
+        for name in names:
+            if hold:
+                write_lines(os.path.join(state, f"hold-{name}"), [stamp()])
+                if os.path.exists(os.path.join(state, f"release-{name}")):
+                    os.remove(os.path.join(state, f"release-{name}"))
+                print(f"{app['name']} on {name}: held until bugflow apps release {name}")
+            else:
+                if os.path.exists(os.path.join(state, f"hold-{name}")):
+                    os.remove(os.path.join(state, f"hold-{name}"))
+                last = last_install(app["repo"], name)
+                write_lines(os.path.join(state, f"release-{name}"), [" ".join(last[:3]) if last else ""])
+                print(f"{app['name']} on {name}: released; the updates bring it to main when they next see it"
+                      if app.get("to") else f"{app['name']} on {name}: released (the app has no updates turned on)")
+    return 0
+
+
+def seen(names, here, dry):
+    """When each device was last on the network: {name: seconds}. Updated (unless dry) for those here; a device first
+    met now counts from now."""
+    path = os.path.join(HOME, "devices.seen")
+    try:
+        with open(path) as f:
+            found = json.load(f)
+    except (OSError, ValueError):
+        found = {}
+    for name in names:
+        if name in here or name not in found:
+            found[name] = now()
+    if not dry:
+        with open(path + ".tmp", "w") as f:
+            json.dump(found, f)
+        os.replace(path + ".tmp", path)
+    return found
+
+
+def update(app, known, dry, say=print):
+    """One pass for one app: where each of its devices stands; unless dry, build main and install it where due."""
+    checkout = app["checkout"]
+    main = default_branch(checkout)
+    if git(checkout, "fetch", "-q", "origin", main)[0] != 0:
+        say(f"{app['name']}: couldn't fetch origin/{main}: next time")
+        return
+    target = git(checkout, "rev-parse", f"origin/{main}")[1]
+    short = target[:7]
+    targets = expand(app["to"])
+    here = {name for name, udid in targets if known and known.get(udid, ("", False))[1]}
+    last_seen = seen([n for n, _ in targets], here, dry)
+    say(f"{app['name']}: {main} at {short}")
+    due, behind, today = [], False, datetime.fromtimestamp(now()).strftime("%Y-%m-%d")
+    for name, udid in targets:
+        state, why, since = verdict(app, name, target, main)
+        say(f"  {name:<10} {state:<8} {why}{' · on the network' if name in here else ''}")
+        if dry:
+            continue
+        if state == "held" and not since and why.startswith("no install from here"):
+            # First met now: the hold counts from here, so its reminder comes in DAYS like any other's.
+            write_lines(os.path.join(state_dir(app["repo"]), f"first-{name}"), [stamp()])
+        if state == "update":
+            behind = True
+            if name in here:
+                due.append((name, udid))
+            elif now() - last_seen[name] >= DAYS * 86400:
+                notify_once(f"unseen {app['repo']} {name} {today}",
+                            f"{title(name)}'s device hasn't been on the network for "
+                            f"{int((now() - last_seen[name]) // 86400)} days, and its {app['name']} is behind {main}")
+        elif state == "held" and since and now() - since >= DAYS * 86400:
+            notify_once(f"held {app['repo']} {name} {today}",
+                        f"{app['name']} on {title(name)}'s device: {why}. {main} has moved on: "
+                        f"bugflow apps release {name} gives it back")
+    if dry or not behind:
+        return
+
+    # Build each commit of main once, ahead of the devices turning up, and only pass on one whose tests pass.
+    state = state_dir(app["repo"])
+    src = ensure_checkout(app)
+    if os.path.exists(os.path.join(state, f"failed-{short}")):
+        say(f"  {main} at {short} didn't build or pass its tests: waiting for the next commit")
+        return
+    have = built(app, src)
+    if not have or have["commit"] != target:
+        git(src, "reset", "-q", "--hard", target)
+        git(src, "clean", "-qfd")
+        event(f"{app['name']}: building {main} at {short}")
+        lines = []
+        try:
+            if app.get("test"):
+                code, out = run(["/bin/bash", "-c", app["test"]], cwd=src, timeout=3600)
+                lines.append(out)
+                if code != 0:
+                    raise Failure(f"{app['test']} failed")
+            have = build(app, src, say=lines.append)
+        except Failure as failure:
+            write_lines(os.path.join(state, "build.log"), lines + [str(failure)])
+            write_lines(os.path.join(state, f"failed-{short}"), [stamp()])
+            notify_once(f"failed {app['repo']} {short}", f"{app['name']}: {main} at {short} didn't build or pass "
+                        f"its tests, so no device gets it ({os.path.join(state, 'build.log')})")
+            return
+        write_lines(os.path.join(state, "build.log"), lines)
+        event(f"{app['name']}: built {main} at {short} (build {have['version']})")
+    if not due:
+        return
+
+    # Under the install lock from here to the install, so an install from a worktree can't land in between: decide
+    # again (one may have landed since the first look), and leave a device that has a build the install log doesn't
+    # know (Xcode's) alone too.
+    lock = Lock(os.path.join(HOME, "install.lock"), f"the updates for {app['name']}")
+    if not lock.acquire(0, say):
+        say("  another install holds the devices: next time")
+        return
+    try:
+        install_due(app, src, due, target, main, lock, say)
+    finally:
+        lock.release()
+
+
+def install_due(app, src, due, target, main, lock, say):
+    """The end of an update pass, under the install lock: the due devices that still need main and have a build the
+    log knows get it."""
+    state, short = state_dir(app["repo"]), target[:7]
+    go = []
+    for name, udid in due:
+        state_now, why, _ = verdict(app, name, target, main)
+        if state_now != "update":
+            continue
+        version = installed_version(udid, app["bundle_id"])
+        if version is None:
+            say(f"  {name}: didn't say which build it has: next time")
+            continue
+        if version == "none":
+            notify_once(f"missing {app['repo']} {name}", f"{app['name']} isn't on {title(name)}'s device; "
+                        "the updates don't put it back")
+            continue
+        last = last_install(app["repo"], name)
+        logged = last[3] if last else None
+        if logged and version != logged and not why.startswith("released"):
+            notify_once(f"unlogged {app['repo']} {name} {version}",
+                        f"{app['name']} on {title(name)}'s device is a build the install log doesn't know "
+                        f"(build {version}, from Xcode?), so the updates leave it: bugflow apps release {name}")
+            continue
+        go.append((name, udid))
+    if not go:
+        return
+    results = install(app, src, go, main, say=say, held=lock)
+    for name, _ in go:
+        result = results.get(name, "")
+        if result.startswith("installed"):
+            release = os.path.join(state, f"release-{name}")
+            if os.path.exists(release):
+                os.remove(release)
+            notify(f"{app['name']} on {title(name)}'s device: {main} at {short}")
+        else:
+            event(f"{app['name']} on {name}: {result or 'no result'}")
+
+
+def cmd_apps_run(args, say=print):
+    apps = [a for a in all_apps() if a.get("to")]
+    if not apps:
+        say("No app has devices to update: bugflow apps add <checkout> --to <devices>")
+        return 0
+    lock = Lock(os.path.join(HOME, "apps-run.lock"), "the updates")
+    if not args.dry_run and not lock.acquire(0, say):
+        return 0
+    try:
+        known = paired()
+        if known is None:
+            say("devicectl couldn't list the devices: none counts as on the network")
+        for app in apps:
+            try:
+                update(app, known, args.dry_run, say)
+            except Failure as failure:
+                say(f"{app['name']}: {failure}")
+                if not args.dry_run:
+                    event(f"{app['name']}: {failure}")
+        return 0
+    finally:
+        lock.release()
+
+
+def cmd_apps_status(args):
+    apps = all_apps()
+    if not apps:
+        print("No apps yet: bugflow apps add <checkout> [--to <devices>]")
+        return 0
+    manual = [a for a in apps if not a.get("to")]
+    for app in manual:
+        print(f"{app['name']}: installed by hand only (bugflow apps add {app['checkout']} --to <devices>)")
+    cmd_apps_run(argparse.Namespace(dry_run=True))
+    events = read_lines(os.path.join(HOME, "apps.log"))[-8:]
+    if events:
+        print("Last events:")
+        for line in events:
+            print(f"  {line}")
+    return 0
+
+
+# -------------------------------------------------------------------------------------------------------------- main
+
+def parser():
+    top = argparse.ArgumentParser(prog="bugflow", description="Development builds on the family's devices.")
+    sub = top.add_subparsers(dest="area")
+    dev = sub.add_parser("devices").add_subparsers(dest="action")
+    dev.add_parser("list")
+    add = dev.add_parser("add")
+    add.add_argument("name")
+    add.add_argument("udid")
+    add.add_argument("groups", nargs="?")
+    dev.add_parser("remove").add_argument("name")
+    apps = sub.add_parser("apps").add_subparsers(dest="action")
+    apps.add_parser("status")
+    add = apps.add_parser("add")
+    add.add_argument("checkout")
+    add.add_argument("--to")
+    add.add_argument("--scheme")
+    add.add_argument("--test")
+    apps.add_parser("remove").add_argument("checkout")
+    inst = apps.add_parser("install")
+    inst.add_argument("devices", nargs="*")
+    inst.add_argument("--launch", action="store_true")
+    inst.add_argument("--wait", type=int, default=3)
+    inst.add_argument("--no-build", action="store_true")
+    for action in ("hold", "release"):
+        hold = apps.add_parser(action)
+        hold.add_argument("devices", nargs="+")
+        hold.add_argument("--app")
+    apps.add_parser("run").add_argument("--dry-run", action="store_true")
+    return top
+
+
+def main(argv):
+    args = parser().parse_args(argv[1:])
+    try:
+        if args.area == "devices":
+            return cmd_devices(argparse.Namespace(**dict(vars(args), action=args.action or "list")))
+        if args.area == "apps":
+            action = args.action or "status"
+            if action in ("hold", "release"):
+                return cmd_hold(args, action == "hold")
+            return {"status": cmd_apps_status, "add": cmd_apps_add, "remove": cmd_apps_remove,
+                    "install": cmd_apps_install, "run": cmd_apps_run}[action](args)
+    except Failure as failure:
+        print(f"bugflow: {failure}", file=sys.stderr)
+        return 1
+    print(__doc__, file=sys.stderr)
+    return 64
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
