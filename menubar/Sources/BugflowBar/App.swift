@@ -26,6 +26,7 @@ extension WatchTarget {
 @MainActor
 func watch(_ run: FixerRun, checkout: String, with openWindow: OpenWindowAction) {
     guard let target = WatchTarget(run: run, checkout: checkout) else { return }
+    closeMenu()
     openWindow(id: "watch", value: target)
     NSApp.activate(ignoringOtherApps: true)
 }
@@ -34,8 +35,34 @@ func watch(_ run: FixerRun, checkout: String, with openWindow: OpenWindowAction)
 @MainActor
 func showHistory(of checkout: String, with openWindow: OpenWindowAction) {
     UserDefaults.standard.set(checkout, forKey: "historyRepo")
+    closeMenu()
     openWindow(id: "history")
     NSApp.activate(ignoringOtherApps: true)
+}
+
+/// Closes the menubar window if it's open. It floats above ordinary windows, so a window opened from it would show
+/// up behind it. It's closed the way a click on the status item closes it, so SwiftUI knows it's shut and the next
+/// click opens it again.
+@MainActor
+func closeMenu() {
+    guard let menu = WindowAnchor.menu, menu.isVisible else { return }
+    if let button = statusItemButton() {
+        button.performClick(nil)
+    } else {
+        menu.orderOut(nil)
+    }
+}
+
+/// The button in the menubar that opens and closes the menubar window.
+@MainActor
+func statusItemButton() -> NSButton? {
+    func button(in view: NSView?) -> NSButton? {
+        guard let view else { return nil }
+        if let found = view as? NSButton { return found }
+        return view.subviews.lazy.compactMap { button(in: $0) }.first
+    }
+    let item = NSApp.windows.first { String(describing: type(of: $0)).contains("StatusBar") }
+    return button(in: item?.contentView)
 }
 
 @main
