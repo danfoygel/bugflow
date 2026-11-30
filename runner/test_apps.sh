@@ -106,7 +106,8 @@ bugflow apps run >/dev/null || fail "apps run"
 [ "$(cat "$T/installed-$SAM")" = 1 ] || fail "build number isn't the commit count"
 grep -q "me--demo sam main $(git rev-parse --short HEAD) 1" "$T/home/installs.log" || fail "installs.log"
 grep -q "Demo on Sam's device: main at" "$T/notes" || fail "install notification"
-bugflow apps run >/dev/null && [ "$(installs)" = 1 ] || fail "installed again with nothing new"
+bugflow apps run >/dev/null || fail "second apps run"
+[ "$(installs)" = 1 ] || fail "installed again with nothing new"
 
 # A branch from a worktree: refused while behind main, then installed, and it holds sam.
 git worktree add -q -b feature "$T/wt" 2>/dev/null
