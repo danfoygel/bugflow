@@ -21,8 +21,10 @@ The updates: for each app with devices, its own checkout ($BUGFLOW_HOME/<owner>-
 default branch; each new commit is built once, after the app's --test command passes, and installed on each of its
 devices that's behind whenever devicectl sees it on the network. The app isn't launched. A device whose last install
 came from a branch is held while that branch is being tested: until the branch is in main, its PR closes or the
-branch is gone, or `release`. So is one with a build the install log doesn't know: builds from here number
-CFBundleVersion by commit count, and Xcode's own stay at the project's (usually 1). Notifies at each install, and
+branch is gone, or `release`. So is a build with uncommitted changes (until `release` or the next install), a
+device with no install from here at all (until its first `release`: it may be testing a build from elsewhere), and
+one with a build the install log doesn't know: builds from here number CFBundleVersion by commit count, and Xcode's
+own stay at the project's (usually 1). Notifies at each install, and
 once a day about a device held, or behind and unseen, for 3 days.
 
 State in $BUGFLOW_HOME (default ~/.claude/bugflow): devices (private: never in a repo), installs.log (every install
@@ -452,6 +454,9 @@ def cmd_apps_add(args):
     to = ", ".join(app["to"]) or "nothing by itself (--to <devices> to turn on the updates)"
     print(f"{app['name']} ({repo}): {app['bundle_id']} from scheme {app['scheme']}; main goes to {to}")
     print(f"before each build: {app.get('test') or 'nothing (--test <command> runs one, e.g. the unit tests)'}")
+    if app["to"]:
+        print("A device with no install from here is held (it may be testing a build from elsewhere): "
+              f"bugflow apps release {','.join(app['to'])} --app {checkout} to start updating it")
     return 0
 
 
@@ -483,11 +488,12 @@ def built(app, src):
 
 def build(app, src, say=print):
     """Builds src for devices. CFBundleVersion is HEAD's commit count (Xcode's own builds keep the project's): the
-    install log records it, so the updates can tell from a device when it has a build from somewhere else."""
-    head = git(src, "rev-parse", "--short", "HEAD")[1]
+    install log records it, so the updates can tell from a device when it has a build from somewhere else. The commit
+    is recorded in full (a short hash's length grows with the repo), with "-dirty" for uncommitted changes."""
+    head = git(src, "rev-parse", "HEAD")[1]
     dirty = git(src, "status", "--porcelain", "--untracked-files=no")[1] != ""
     count = git(src, "rev-list", "--count", "HEAD")[1]
-    say(f"Building {app['name']} at {head}{' (with uncommitted changes)' if dirty else ''}…")
+    say(f"Building {app['name']} at {head[:7]}{' (with uncommitted changes)' if dirty else ''}…")
     if app.get("xcodegen") and os.path.isfile(os.path.join(src, "project.yml")):
         code, out = run(["xcodegen", "generate", "--quiet"], cwd=src, timeout=300)
         if code != 0:
@@ -511,14 +517,15 @@ def build(app, src, say=print):
     return found
 
 
-def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK, say=print):
+def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK, say=print, held=None):
     """Installs src's build on each target (name, udid) at once, retrying for `wait` minutes, and logs each install.
-    {name: result}, or None when another install held the lock past lock_wait."""
+    {name: result}, or None when another install held the lock past lock_wait. `held`: the install lock, taken
+    already by the caller (and released by it)."""
     found = built(app, src)
     if not found:
         raise Failure(f"no build of {app['name']} in {src}")
-    lock = Lock(os.path.join(HOME, "install.lock"), f"{app['name']} from {os.path.basename(src)}")
-    if not lock.acquire(lock_wait, say):
+    lock = held or Lock(os.path.join(HOME, "install.lock"), f"{app['name']} from {os.path.basename(src)}")
+    if not held and not lock.acquire(lock_wait, say):
         return None
     try:
         say(f"Installing {app['name']} on {' '.join(n for n, _ in targets)}…")
@@ -549,7 +556,8 @@ def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK
             say(f"  {name:<10} {results.get(name, 'NOT installed: no result')}")
         return results
     finally:
-        lock.release()
+        if not held:
+            lock.release()
 
 
 def cmd_apps_install(args):
@@ -567,10 +575,10 @@ def cmd_apps_install(args):
                       f"undoes {main}'s work on a device)")
     if args.no_build:
         found = built(app, src)
-        head = git(src, "rev-parse", "--short", "HEAD")[1]
+        head = git(src, "rev-parse", "HEAD")[1]
         if not found or found["commit"].split("-")[0] != head:
-            raise Failure(f"build/ holds {found['commit'] if found else 'no build from here'}, not HEAD ({head}): "
-                          "run without --no-build")
+            raise Failure(f"build/ holds {found['commit'][:7] if found else 'no build from here'}, not HEAD "
+                          f"({head[:7]}): run without --no-build")
     else:
         build(app, src)
     branch = git(src, "rev-parse", "--abbrev-ref", "HEAD")[1]
@@ -621,27 +629,37 @@ def epoch(when):
 
 def verdict(app, device, target, main):
     """Where a device stands for an app, given main's commit: (state, why, since). state: current, update or held;
-    since: when a hold began (seconds since epoch), else 0."""
+    since: when a hold began (seconds since epoch), else 0.
+
+    Whatever it can't account for, it holds: a device with no install from here (it may have a build being tested,
+    from Xcode or another tool) until `release`; and a build with uncommitted changes, which no merge or PR can say
+    is finished, until `release` or the next install."""
     state = state_dir(app["repo"])
     hold = os.path.join(state, f"hold-{device}")
     if os.path.exists(hold):
         return "held", f"on hold since {read_file(hold)} (release {device})", os.path.getmtime(hold)
+    released = read_file(os.path.join(state, f"release-{device}"))
     last = last_install(app["repo"], device)
     if not last:
-        return "update", "no install from here on record", 0
-    when, branch, commit, _ = last
-    commit = commit.split("-")[0]
+        if released is not None:
+            return "update", "released (no install from here on record)", 0
+        return "held", f"no install from here on record, so it may be testing something (release {device})", 0
+    when, branch, logged, _ = last
+    commit, dirty = logged.split("-")[0], logged.endswith("-dirty")
+    short = commit[:7]
     checkout = app["checkout"]
-    if git(checkout, "merge-base", "--is-ancestor", target, commit)[0] == 0:
-        return "current", f"has {commit} ({branch})", 0
-    if read_file(os.path.join(state, f"release-{device}")) == " ".join(last[:3]):
+    if not dirty and git(checkout, "merge-base", "--is-ancestor", target, commit)[0] == 0:
+        return "current", f"has {short} ({branch})", 0
+    if released == " ".join(last[:3]):
         return "update", f"released from {branch}", 0
+    if dirty:
+        return "held", f"a build of {branch} with uncommitted changes since {when[:10]} (release {device})", epoch(when)
     if branch == main:
-        return "update", f"has {main} at {commit}", 0
+        return "update", f"has {main} at {short}", 0
     if branch == "HEAD":
-        return "held", f"a detached build ({commit}) since {when[:10]} (release {device})", epoch(when)
+        return "held", f"a detached build ({short}) since {when[:10]} (release {device})", epoch(when)
     if git(checkout, "merge-base", "--is-ancestor", commit, target)[0] == 0:
-        return "update", f"{branch} ({commit}) is in {main}", 0
+        return "update", f"{branch} ({short}) is in {main}", 0
     pr = pr_state(app["repo"], branch)
     if pr is None:
         return "held", f"testing {branch} since {when[:10]} (couldn't ask GitHub about its PR)", epoch(when)
@@ -741,7 +759,7 @@ def update(app, known, dry, say=print):
         say(f"  {main} at {short} didn't build or pass its tests: waiting for the next commit")
         return
     have = built(app, src)
-    if not have or have["commit"] != short:
+    if not have or have["commit"] != target:
         git(src, "reset", "-q", "--hard", target)
         git(src, "clean", "-qfd")
         event(f"{app['name']}: building {main} at {short}")
@@ -764,8 +782,23 @@ def update(app, known, dry, say=print):
     if not due:
         return
 
-    # Again, now: an install from a worktree may have just landed. Then a device that has a build the install log
-    # doesn't know (Xcode's) is left alone too.
+    # Under the install lock from here to the install, so an install from a worktree can't land in between: decide
+    # again (one may have landed since the first look), and leave a device that has a build the install log doesn't
+    # know (Xcode's) alone too.
+    lock = Lock(os.path.join(HOME, "install.lock"), f"the updates for {app['name']}")
+    if not lock.acquire(0, say):
+        say("  another install holds the devices: next time")
+        return
+    try:
+        install_due(app, src, due, target, main, lock, say)
+    finally:
+        lock.release()
+
+
+def install_due(app, src, due, target, main, lock, say):
+    """The end of an update pass, under the install lock: the due devices that still need main and have a build the
+    log knows get it."""
+    state, short = state_dir(app["repo"]), target[:7]
     go = []
     for name, udid in due:
         state_now, why, _ = verdict(app, name, target, main)
@@ -789,10 +822,7 @@ def update(app, known, dry, say=print):
         go.append((name, udid))
     if not go:
         return
-    results = install(app, src, go, main, lock_wait=0, say=say)
-    if results is None:
-        say("  another install holds the devices: next time")
-        return
+    results = install(app, src, go, main, say=say, held=lock)
     for name, _ in go:
         result = results.get(name, "")
         if result.startswith("installed"):

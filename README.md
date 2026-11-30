@@ -141,6 +141,7 @@ phone fixed, with no one at the Mac.
 bin/bugflow devices                                     # the devices, and which are on the network; paired ones not listed
 bin/bugflow devices add sam 00008130-0001… kids         # name, UDID, groups (comma-separated)
 bin/bugflow apps add ~/Dev/MyApp --to kids --test "cd Core && swift test"
+bin/bugflow apps release kids --app ~/Dev/MyApp         # once: start updating devices that have no install from here
 bin/bugflow apps                                        # each app's devices: current, update or held, and why
 bin/bugflow apps install [<devices>…] [--launch]        # from an app's worktree: this branch's build, by hand
 bin/bugflow apps hold sam | release sam                 # keep the updates off a device, or give it back
@@ -158,9 +159,11 @@ bin/bugflow install                                     # the launchd jobs, bugf
 - **What it won't overwrite:** a device whose last install came from a branch is **held** while that branch is being
   tested: until the branch is in main, its PR merges or closes, the branch is deleted, or `bugflow apps release`. So
   install branch builds with `bugflow apps install` (it refuses a branch behind main, which would undo main's work on
-  the device). A device with a build the install log doesn't know, from Xcode's Run button say, is held too: builds
-  from here number `CFBundleVersion` by commit count, and the log records it, while Xcode's keep the project's
-  (usually 1). `hold` holds a device by hand.
+  the device). Also held, whatever it can't account for: a build with uncommitted changes (until `release` or the
+  next install: no merge or PR says it's finished); a device with no install from here at all (until its first
+  `release`: it may be testing a build from Xcode or another tool); and, once a device has an install from here, a
+  build on it the install log doesn't know, from Xcode's Run button say. Builds from here number `CFBundleVersion` by
+  commit count, and the log records it, while Xcode's keep the project's (usually 1). `hold` holds a device by hand.
 - **Notifications:** at each install; once a day for a device held, or behind and unseen, for 3 days; and once when
   the app isn't on a device at all (the updates don't put it back).
 - **Privacy:** device names and UDIDs live only in `~/.claude/bugflow/devices`, never in a repo.

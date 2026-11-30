@@ -139,8 +139,11 @@ class SchemeTests(unittest.TestCase):
 
 
 class VerdictTests(Base):
-    def test_no_record(self):
-        self.assertEqual(self.verdict()[0], "update")
+    def test_no_record_is_held_until_released(self):
+        # It may have a build being tested from Xcode or another tool.
+        self.assertEqual(self.verdict()[0], "held")
+        quiet(apps.cmd_hold, apps.argparse.Namespace(devices=["sam"], app=self.co), False)
+        self.assertEqual(self.verdict()[:2], ("update", "released (no install from here on record)"))
 
     def test_main_behind_and_current(self):
         self.log("sam", "main", self.a)
@@ -181,11 +184,31 @@ class VerdictTests(Base):
         self.prs["feature"] = ("OPEN", 7)   # in main even before GitHub says merged
         self.assertEqual(self.verdict()[:2], ("update", f"feature ({self.f}) is in main"))
 
-    def test_detached_and_dirty(self):
-        self.log("sam", "HEAD", self.f + "-dirty")
+    def test_detached_build_is_held(self):
+        self.log("sam", "HEAD", self.f)
         self.assertEqual(self.verdict()[0], "held")
-        self.log("sam", "main", self.b + "-dirty")
-        self.assertEqual(self.verdict()[0], "current")
+
+    def test_dirty_build_is_held_even_after_main_moves(self):
+        # A new branch with edits but no commits: logged at main's commit, -dirty.
+        self.log("sam", "fix-x", self.b + "-dirty")
+        self.assertEqual(self.verdict()[0], "held")
+        self.prs["fix-x"] = ("MERGED", 9)
+        sh(self.co, "git", "commit", "-q", "--allow-empty", "-m", "c")
+        sh(self.co, "git", "push", "-q", "origin", "main")
+        sh(self.co, "git", "fetch", "-q")
+        self.target = sh(self.co, "git", "rev-parse", "origin/main")
+        state, why, _ = self.verdict()
+        self.assertEqual(state, "held")   # not "fix-x is in main", nor its PR merged
+        self.assertIn("uncommitted changes", why)
+        self.log("lee", "main", self.b + "-dirty")       # from a checkout on main too
+        self.assertEqual(self.verdict("lee")[0], "held")
+        quiet(apps.cmd_hold, apps.argparse.Namespace(devices=["sam"], app=self.co), False)
+        self.assertEqual(self.verdict()[:2], ("update", "released from fix-x"))
+
+    def test_full_and_short_hashes(self):
+        full = sh(self.co, "git", "rev-parse", "origin/main")
+        self.log("sam", "main", full, "12")
+        self.assertEqual(self.verdict()[:2], ("current", f"has {full[:7]} (main)"))
 
     def test_hold_and_release(self):
         self.log("sam", "main", self.a)
@@ -211,8 +234,8 @@ class UpdateTests(Base):
         self.here = {"00008130-BBBB0000000000000"}
 
         def build(app, src, say=print):
-            head = sh(src, "git", "rev-parse", "--short", "HEAD")
-            self.builds.append(head)
+            head = sh(src, "git", "rev-parse", "HEAD")   # in full, as apps.build records it
+            self.builds.append(head[:7])
             os.makedirs(apps.product_path(app, src), exist_ok=True)
             found = {"commit": head, "version": "42"}
             with open(os.path.join(src, "build", ".bugflow-built"), "w") as f:
@@ -240,7 +263,7 @@ class UpdateTests(Base):
         self.assertEqual(self.builds, [self.b])
         self.assertEqual(self.installs, ["00008130-BBBB0000000000000"])   # lee isn't on the network
         self.assertIn("Demo on Sam's device: main at " + self.b, self.notes)
-        self.assertEqual(apps.last_install("me/demo", "sam")[1:], ("main", self.b, "42"))
+        self.assertEqual(apps.last_install("me/demo", "sam")[1:], ("main", self.target, "42"))
         self.assertTrue(any("sam" in line and "update" in line for line in out))
         self.run_update()
         self.assertEqual(self.builds, [self.b])                          # built once
@@ -304,6 +327,30 @@ class UpdateTests(Base):
             lock.release()
         self.assertEqual(self.installs, [])
         self.assertIn("  another install holds the devices: next time", out)
+
+    def test_second_look_is_under_the_install_lock(self):
+        # The device is asked which build it has, and the verdict decided again, only while the pass holds the
+        # install lock: a worktree install can't land in between and be overwritten.
+        self.log("sam", "main", self.a)
+        locked = []
+
+        def version(udid, bundle):
+            locked.append(os.path.isdir(os.path.join(apps.HOME, "install.lock")))
+            return "1"
+
+        apps.installed_version = version
+        self.run_update()
+        self.assertEqual(locked, [True])
+        self.assertEqual(self.installs, ["00008130-BBBB0000000000000"])
+        self.assertFalse(os.path.exists(os.path.join(apps.HOME, "install.lock")))
+
+    def test_a_build_already_there_is_not_rebuilt(self):
+        # The build's commit is compared in full: a repo big enough for longer short hashes doesn't rebuild every pass.
+        self.log("sam", "main", self.a)
+        self.here = set()
+        self.run_update()
+        self.run_update()
+        self.assertEqual(self.builds, [self.b])
 
 
 if __name__ == "__main__":

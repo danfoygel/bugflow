@@ -99,12 +99,16 @@ out=$(bugflow apps add "$T/demo" --to kids --test true) || fail "apps add: $out"
 [ -d "$T/home/me--demo/checkout" ] || fail "no checkout for the updates"
 bugflow apps add "$T/demo" --to nobody 2>/dev/null && fail "accepted an unknown device"
 
-# The first pass: sam has Xcode's build and no install on record, so it gets main.
+# sam has Xcode's build and no install on record: it may be testing something, so it's held until released.
 echo 1 >"$T/installed-$SAM"
 bugflow apps run >/dev/null || fail "apps run"
-[ "$(installs)" = 1 ] || fail "first pass didn't install"
+[ "$(installs)" = 0 ] || fail "installed over a build with no record"
+[[ $(bugflow apps) == *"sam        held     no install from here on record"* ]] || fail "no-record status"
+bugflow apps release sam --app "$T/demo" >/dev/null || fail "first release"
+bugflow apps run >/dev/null || fail "apps run after release"
+[ "$(installs)" = 1 ] || fail "released device didn't get main"
 [ "$(cat "$T/installed-$SAM")" = 1 ] || fail "build number isn't the commit count"
-grep -q "me--demo sam main $(git rev-parse --short HEAD) 1" "$T/home/installs.log" || fail "installs.log"
+grep -q "me--demo sam main $(git rev-parse HEAD) 1" "$T/home/installs.log" || fail "installs.log"
 grep -q "Demo on Sam's device: main at" "$T/notes" || fail "install notification"
 bugflow apps run >/dev/null || fail "second apps run"
 [ "$(installs)" = 1 ] || fail "installed again with nothing new"
@@ -129,7 +133,7 @@ bugflow apps run >/dev/null; [ "$(installs)" = 3 ] && fail "replaced the branch 
 bugflow apps release sam --app "$T/demo" >/dev/null || fail release
 bugflow apps run >/dev/null
 [ "$(installs)" = 3 ] || fail "released device didn't get main"
-grep -q "me--demo sam main $(git -C "$T/demo" rev-parse --short HEAD)" "$T/home/installs.log" || fail "main after release"
+grep -q "me--demo sam main $(git -C "$T/demo" rev-parse HEAD)" "$T/home/installs.log" || fail "main after release"
 [[ $(bugflow apps) == *"sam        current"* ]] || fail "current after release"
 
 # Held by hand.
