@@ -58,6 +58,8 @@ If the app files reports with BugFiler, its README covers the in-app side and it
 ## 4. Review in the code repo
 Copy `BUGFLOW/templates/review.yml` to `.github/workflows/claude-review.yml`. If the repo should only merge reviewed
 work, suggest a ruleset on main requiring the "Claude review" status (Settings › Rules); don't change rules yourself.
+Mention `review.local` in `bugflow.json` (the fixer's PRs reviewed on this Mac, faster: see the README's "Local
+review of the fixer's PRs"); leave it `false` unless the owner wants it.
 
 ## 5. The secrets (the owner's step)
 Tell the owner to run, in a terminal:

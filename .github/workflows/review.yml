@@ -13,6 +13,11 @@
 # What Claude is told about the app, and the risk patterns, come from .github/bugflow.json and the "About", "Review",
 # "Risk" and "Privacy" sections of .github/bugflow.md, read from main: a PR can't change its own review or rating.
 #
+# With `"review": {"local": true}` in bugflow.json on main, the fixer's PRs are reviewed, rated and merged on the owner's
+# Mac instead, right after the fixer pushes (bugflow's runner/review.py, which posts the same comments, marked
+# `<!-- bugflow-review -->`, as the owner): a push to one isn't reviewed here (the `where` job), but a `/review` on it
+# still is.
+#
 # Only the owner's PRs from branches in the repo are reviewed (forks get no secrets anyway). In a public repo review
 # comments are public, so they must hold nothing from the private bug reports.
 #
@@ -32,11 +37,51 @@ on:
         required: true
 
 jobs:
+  # Whether this PR is reviewed on the owner's Mac (see above). A call that fails counts as no: reviewed twice beats
+  # never.
+  where:
+    if: >-
+      github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+      github.event.pull_request.user.login == github.repository_owner &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      local: ${{ steps.where.outputs.local }}
+    steps:
+      - name: Reviewed on the Mac?
+        id: where
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          on=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/bugflow.json?ref=main" \
+            -H "Accept: application/vnd.github.raw" | jq -r '.review.local == true') || on=false
+          # The fixer's branches are claude/bug-<n>-…: its label comes a moment after the PR opens.
+          fixer=false
+          if [[ $BRANCH =~ ^claude/bug-[0-9]+- ]]; then
+            fixer=true
+          elif labels=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name'); then
+            grep -qx fixer <<<"$labels" && fixer=true
+          fi
+          if [ "$on" = true ] && [ "$fixer" = true ]; then
+            echo "The fixer's PR, with review.local on: reviewed on the owner's Mac, not here."
+            echo "local=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "local=false" >> "$GITHUB_OUTPUT"
+          fi
+
   # Sessions often push a few commits in a row, and the fixer follows its push with `/review`. If either comes while
   # this waits, the newer run reviews and this one's review is skipped. Outside the review's concurrency group, so a
   # run that steps aside never queues there, where a third run would cancel it into a failing check.
   wait:
+    needs: where
     if: >-
+      needs.where.outputs.local != 'true' &&
       github.event_name == 'pull_request' && github.event.action == 'synchronize' &&
       !github.event.pull_request.draft &&
       github.event.pull_request.user.login == github.repository_owner &&
@@ -71,10 +116,11 @@ jobs:
           done
 
   review:
-    needs: wait
-    # The wait job is skipped for anything but a push; a superseded run skips this too (skipped isn't failing).
+    needs: [where, wait]
+    # The wait job is skipped for anything but a push; a superseded run skips this too (skipped isn't failing). So
+    # does a fixer's PR that's reviewed on the Mac; `where` is skipped for a `/review`, which is always reviewed here.
     if: >-
-      !cancelled() &&
+      !cancelled() && needs.where.outputs.local != 'true' &&
       (needs.wait.result == 'skipped' || (needs.wait.result == 'success' && needs.wait.outputs.superseded != 'true')) &&
       ((github.event_name == 'pull_request' &&
        !github.event.pull_request.draft &&
@@ -228,11 +274,11 @@ jobs:
           OUT: ${{ runner.temp }}/earlier-review.md
         run: |
           last=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json comments \
-            --jq '[.comments[] | select(.author.login == "github-actions" and (.body | contains("### 🤖 Review (Claude)")))] | last | .body // ""' \
+            --jq '[.comments[] | select((.author.login == "github-actions" or (.body | contains("<!-- bugflow-review -->"))) and (.body | contains("### 🤖 Review (Claude)")))] | last | .body // ""' \
             | grep -oE '\*\*Reviewed:\*\* `?[0-9a-f]{7,40}' | grep -oE '[0-9a-f]{7,40}$' | tail -1 || true)
           # Summaries from before the Reviewed line: the commit of the reviewer's latest inline comment.
           [ -n "$last" ] || last=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/comments" \
-            --jq '.[] | select(.user.login == "github-actions[bot]") | .original_commit_id' | tail -1)
+            --jq '.[] | select(.user.login == "github-actions[bot]" or (.body | contains("<!-- bugflow-review -->"))) | .original_commit_id' | tail -1)
           if [ -n "$last" ] && git cat-file -e "$last^{commit}" 2>/dev/null; then
             echo "Last reviewed commit: $last" > "$OUT"
           else
@@ -462,13 +508,14 @@ jobs:
           gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json state,mergeable,labels,commits,comments,reviews > "$RUNNER_TEMP/pr.json"
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR/comments" > "$RUNNER_TEMP/inline.json"
           # One answer, "merge" or why not. A failure here (a call above, jq) ends the step before the merge.
-          # The owner's own words since the last commit, in a comment, a review or on a line (not the fixer's, which
-          # carry its marker, or a bare /review), are for the fixer to act on first.
+          # The owner's own words since the last commit, in a comment, a review or on a line (not the fixer's or the
+          # local review's, which carry their markers, or a bare /review), are for the fixer to act on first.
           why=$(jq -r -n --arg owner "$GITHUB_REPOSITORY_OWNER" \
             --slurpfile pr "$RUNNER_TEMP/pr.json" --slurpfile inline "$RUNNER_TEMP/inline.json" '
               $pr[0] as $p | ([$p.commits[].committedDate] | max) as $last |
               def his($at): .body != null and (.body | gsub("\\s"; "")) != "" and $at != null and $at > $last and
-                (.body | contains("<!-- claude-desktop -->") | not) and (.body | gsub("\\s"; "") != "/review");
+                (.body | contains("<!-- claude-desktop -->") | not) and (.body | contains("<!-- bugflow-review -->") | not) and
+                (.body | gsub("\\s"; "") != "/review");
               if $p.state != "OPEN" then "Not open."
               elif ([$p.labels[].name] | index("hold")) != null then "Labeled hold."
               elif $p.mergeable == "CONFLICTING"

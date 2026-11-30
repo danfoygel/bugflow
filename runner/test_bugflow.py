@@ -63,6 +63,22 @@ class ConfigTests(unittest.TestCase):
                 bugflow.load(checkout(broken))
             self.assertIn(problem, str(caught.exception))
 
+    def test_review_settings(self):
+        self.assertEqual(bugflow.load(checkout()).fixer("review"), bugflow.REVIEW)
+        self.assertFalse(bugflow.load(checkout()).local_review)
+        cfg = bugflow.load(checkout(dict(VALUES, review={"local": True, "model": "sonnet"})))
+        self.assertTrue(cfg.local_review)
+        self.assertEqual(cfg.fixer("review"), dict(bugflow.REVIEW, model="sonnet"))
+        for review, problem in [
+            ([], "`review` should be an object"),
+            ({"local": "yes"}, "`review.local` should be true or false"),
+            ({"budget_usd": 0}, "`review.budget_usd` should be a number"),
+            ({"effort": "huge"}, "`review.effort` should be one of"),
+        ]:
+            with self.assertRaises(bugflow.ConfigError) as caught:
+                bugflow.load(checkout(dict(VALUES, review=review)))
+            self.assertIn(problem, str(caught.exception))
+
     def test_fixer_tiers(self):
         cfg = bugflow.load(checkout())
         self.assertEqual(cfg.fixer("large"), bugflow.TIERS["large"])
@@ -208,7 +224,7 @@ class WorkTests(unittest.TestCase):
                 return answer
         raise AssertionError(f"unexpected gh {args}")
 
-    def pr(self, comments=(), inline=(), state="OPEN", mergeable="MERGEABLE"):
+    def pr(self, comments=(), inline=(), state="OPEN", mergeable="MERGEABLE", head="abc1234def"):
         fix = comment("me", f"{bugflow.MARK}\n### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/7",
                       "2026-01-01T00:00:00Z")
         self.answers = {
@@ -217,7 +233,7 @@ class WorkTests(unittest.TestCase):
             ("fixing",): [],
             ("pr", "view", "7", "state"): {"state": state},
             ("pr", "view", "7"): {"mergeable": mergeable, "commits": [{"committedDate": "2026-01-02T00:00:00Z"}],
-                                  "comments": list(comments), "reviews": []},
+                                  "comments": list(comments), "reviews": [], "headRefOid": head},
             ("api",): [list(inline)],
             ("issue", "view", "3"): {"comments": []},
         }
@@ -278,6 +294,59 @@ class WorkTests(unittest.TestCase):
         # A note from before the PR's last commit doesn't count.
         self.pr(mergeable="CONFLICTING", comments=[comment("me", left, "2026-01-01T12:00:00Z")])
         self.assertIn("#3: PR #7 conflicts with main", self.reasons())
+
+    def local(self):
+        """review.local on, with a state directory of its own."""
+        home = tempfile.mkdtemp()
+        old = os.environ.get("BUGFLOW_HOME")
+        os.environ["BUGFLOW_HOME"] = home
+        self.addCleanup(lambda: os.environ.pop("BUGFLOW_HOME") if old is None else os.environ.update(BUGFLOW_HOME=old))
+        self.cfg = bugflow.load(checkout(dict(VALUES, review={"local": True})))
+        reviews = os.path.join(home, "me--demo", "reviews")
+        os.makedirs(reviews)
+        return reviews
+
+    def test_local_review_of_a_push_nothing_reviewed(self):
+        self.local()
+        self.pr()
+        job = bugflow.find_work(self.cfg)[0][0]
+        self.assertEqual((job["kind"], job["issue"], job["tier"], job["reason"]),
+                         ("localreview", 3, "review", "#3: PR #7 has a push to review (abc1234)"))
+        # Off, the Review workflow reviews it.
+        self.cfg = bugflow.load(checkout())
+        self.assertEqual(self.reasons(), ["#5: approved", "#6: approved"])
+        # Reviewed: by the local review (its summary, posted as the owner but marked, isn't the owner's words) or the
+        # Action, at that commit.
+        reviews = self.local()
+        good = f"{bugflow.REVIEW_MARK}\n{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Reviewed:** `abc1234def`"
+        self.pr(comments=[comment("me", good, "2026-01-03T00:00:00Z")])
+        self.assertEqual(self.reasons(), ["#5: approved", "#6: approved"])
+        action = f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Reviewed:** abc1234"
+        self.pr(comments=[comment("github-actions", action, "2026-01-03T00:00:00Z")])
+        self.assertEqual(self.reasons(), ["#5: approved", "#6: approved"])
+        # A newer push is reviewed again; the owner's own words naming a commit aren't a review.
+        self.pr(comments=[comment("me", good, "2026-01-03T00:00:00Z")], head="fff0000")
+        self.assertEqual(bugflow.find_work(self.cfg)[0][0]["kind"], "localreview")
+        self.pr(comments=[comment("me", f"{bugflow.SUMMARY}\n**Reviewed:** `fff0000`", "2026-01-03T00:00:00Z")],
+                head="fff0000")
+        self.assertEqual(bugflow.find_work(self.cfg)[0][0]["kind"], "review")
+        # Findings in a local review start a round, as the Action's do.
+        findings = good.replace("looks good to merge", "merge after fixes")
+        self.pr(comments=[comment("me", findings, "2026-01-03T00:00:00Z")])
+        self.assertIn("#3: review of PR #7 has findings (round 1)", self.reasons())
+        # Posted, by review.py's mark, though GitHub doesn't list the summary yet.
+        open(os.path.join(reviews, "done-fff0000"), "w").close()
+        self.pr(head="fff0000")
+        self.assertEqual(self.reasons(), ["#5: approved", "#6: approved"])
+
+    def test_local_review_failed_twice_is_the_owners(self):
+        reviews = self.local()
+        with open(os.path.join(reviews, "failed-abc1234def"), "w") as f:
+            f.write("no summary\nno summary\n")
+        self.pr()
+        jobs, warnings = bugflow.find_work(self.cfg)
+        self.assertEqual([j["kind"] for j in jobs], ["fix", "fix"])
+        self.assertIn("failed twice at abc1234", warnings[0])
 
     def test_pr_open_without_a_link_warns(self):
         self.pr()

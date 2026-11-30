@@ -16,7 +16,7 @@ issue filed ──▶ triage (Action):             fixer (launchd, every 5 min):
 | Part | Where | What |
 |---|---|---|
 | [`triage.yml`](.github/workflows/triage.yml) | reusable workflow, called from the bug repository (or the code repo) | Claude reads the report and the code, posts a plan, labels `recommend-fix` / `-investigate` / `-close` and sizes it `size-small` / `size-large`; a 👍 or `/approve` from the owner labels it `approved` |
-| [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs; for the fixer's PRs a separate risk check, then an automatic merge when low risk and the review looks good |
+| [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs; for the fixer's PRs a separate risk check, then an automatic merge when low risk and the review looks good (or, with `review.local`, the fixer's PRs are [reviewed on the Mac](#local-review-of-the-fixers-prs)) |
 | [`bin/bugflow`](bin/bugflow) | this Mac, from launchd | checks GitHub for work (no tokens spent) and starts Claude headless with the fixer's instructions, a session per job on its tier's model, one at a time per repo |
 | [`fix-approved-bugs`](plugin/skills/fix-approved-bugs/SKILL.md) | the plugin's skill, and the fixer's instructions | close out merged fixes, address reviews, implement approved plans in worktrees |
 | [`bugflow-setup`](plugin/skills/bugflow-setup/SKILL.md) | the plugin's skill | onboards a repo: config, bug repository, labels, workflows, secrets, the fixer |
@@ -30,8 +30,10 @@ Each code repo has two files, read from `main` by every part (a PR can't change 
   bug reports are the code repo's own issues: see below), `bug_label` (optional: only issues with this label are bug
   reports), `owner` (the GitHub login whose comments count) and `owner_name`, `public`, `verify` (the commands a fix
   must pass), `checks_after_merge`, `risk.paths` / `risk.names` / `risk.names_skip` (a fix touching these is high risk
-  whatever Claude says), and `fixer.large` / `fixer.small` / `fixer.housekeeping`, each a `model`, `effort` and
-  `budget_usd` (see [the fixer](#the-fixer-on-the-mac)). Start from
+  whatever Claude says), `fixer.large` / `fixer.small` / `fixer.housekeeping`, each a `model`, `effort` and
+  `budget_usd` (see [the fixer](#the-fixer-on-the-mac)), and `review`: `local` (the fixer's PRs reviewed on the Mac:
+  [see below](#local-review-of-the-fixers-prs)) and each of its sessions' `model`, `effort` and `budget_usd`
+  (`claude-opus-5-5`, `high`, $10). Start from
   [`templates/bugflow.json`](templates/bugflow.json).
 - **`.github/bugflow.md`**: short notes per prompt, under `## About`, `## Triage`, `## Review`, `## Risk`, `## Fix`
   and `## Privacy`. The repo's CLAUDE.md stays the source for how the app works. Start from
@@ -112,6 +114,36 @@ Sessions start with `--permission-mode auto` in the repo's main checkout; each f
 `.claude/worktrees/bug-<n>`. `gh` must be logged in as the owner: the fixer's comments
 post as them, marked `<!-- claude-desktop -->` so triage ignores them and the checks can tell them apart.
 
+### Local review of the fixer's PRs
+
+With `"review": {"local": true}` in `bugflow.json` (on main), the fixer's PRs are reviewed and risk-checked on the Mac
+instead of in GitHub Actions, as soon as the fixer session that pushed ends, and their findings go straight back to
+that session. Before, each round went through GitHub: the Action's review, then up to five minutes until the next
+check, then a new session reading the issue, PR and code all over again. Now a round takes the review's own minute
+or two, and the fixer resumes with everything still in mind.
+
+- **What runs:** the review and the risk check, side by side, each its own `claude -p` session with the Review
+  workflow's prompts ([`runner/prompts/`](runner/prompts)), in a detached checkout of the PR's head under
+  `~/.claude/bugflow/<owner>--<name>/reviews/`. Each is `--restricted`: Read, Glob and Grep confined to that checkout
+  and its inputs (the PR's text, its diff and the earlier review, prepared as files), Write only to its own answer,
+  no Bash, MCP servers, user or project settings or hooks, and symlinks checked out as plain files. Claude posts
+  nothing: [`runner/review.py`](runner/review.py) posts the inline comments, the summary, the 🛡 risk comment and its
+  label and the "Claude review" status, refusing an answer that looks like it holds a token or key.
+- **Through your account:** it posts and merges with `gh`, as you; each of its comments carries
+  `<!-- bugflow-review -->`, so the checks and the fixer tell them from your own words. The merge follows the same
+  rules as the Review workflow's: a low-risk rating (high whatever Claude says when the change touches `risk.paths` or
+  `risk.names`), "looks good to merge", no `hold` label, no conflicts, no comment from you since the last commit, and
+  only the commit that was reviewed.
+- **Rounds:** findings go back to the fixer session up to its two rounds; after that the PR is yours, as before. A
+  push the review hasn't seen (yours, or a run that stopped before its review) gets a review at the next check. A
+  review that fails twice on the same commit is left to you (`check.log` says so): comment `/review` for the
+  Action's.
+- **The Action** skips the fixer's PRs (its `where` job reads `review.local` from main) but still reviews your own PRs,
+  and any PR you comment `/review` on. Nothing reviews the fixer's PRs while the Mac is off, but nothing fixes them
+  then either.
+- Each review's outcome is in `reviews.log`; its two sessions are runs of their own (tiers `review` and `risk`) in
+  `runs.log` and the menubar app, though they can't be opened in the desktop app.
+
 **Watching a run:** each run's stream is written to `runs/<time>-<session>.jsonl` as it happens, so
 `tail -f` follows it, and the prompt it started with to `runs/<time>-<session>.prompt.txt`; the menubar app below
 shows both readably.
@@ -127,7 +159,8 @@ security add-generic-password -U -a "$USER" -s bugflow-claude -w
 The second command asks for the token twice. A run that can't log in posts a macOS notification.
 
 **State** lives in `~/.claude/bugflow` (`BUGFLOW_HOME`): `repos`, and per repo `<owner>--<name>/` with `runs.log`,
-`runs/<time>-<session>.jsonl` and `.prompt.txt` (one each per session), `check.log` and `run.lock`.
+`runs/<time>-<session>.jsonl` and `.prompt.txt` (one each per session), `check.log` and `run.lock`; with
+`review.local`, `reviews.log` and `reviews/` (each review's inputs and answers, kept 30 days).
 
 ## Apps on the family's devices
 

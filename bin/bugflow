@@ -5,7 +5,8 @@
 # .github/bugflow.json and .github/bugflow.md: one session per job (closing out merged fixes together, then each PR's
 # review feedback, then each approved issue), each on the model, effort and budget of its tier (the issue's size-*
 # label from triage, or housekeeping). Each repo runs on its own, one run at a time; `bugflow open` (or the menubar
-# app's Open) shows a session in the Claude desktop app.
+# app's Open) shows a session in the Claude desktop app. With bugflow.json's review.local, the fixer's PRs are reviewed
+# and risk-checked here too, right after each run that pushed (runner/review.py; see local_review).
 #
 #   bugflow run [--force] [<checkout>…]    check, and run where there's work (every registered repo if none named);
 #                                          --force runs even with nothing to do (a test: it ends "Nothing to close or fix.")
@@ -40,12 +41,14 @@
 #
 # State: $BUGFLOW_HOME (default ~/.claude/bugflow): `repos` (one checkout per line), and per repo <owner>--<name>/
 # with runs.log (a start and an end line per session), runs/<time>-<session>.jsonl (each run's stream) and
-# .prompt.txt (what it was asked), check.log (warnings and stopped fixes, for the owner) and run.lock.
+# .prompt.txt (what it was asked), check.log (warnings and stopped fixes, for the owner) and run.lock; with
+# review.local, reviews.log (each local review's outcome) and reviews/ (what each review read and wrote).
 # Claude's login: a long-lived token (`claude setup-token`) in the keychain item $BUGFLOW_KEYCHAIN_ITEM (default
 # bugflow-claude), or the CLI's own login if there's none.
 set -uo pipefail
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 PY="$ROOT/runner/bugflow.py"
+REVIEW_PY="$ROOT/runner/review.py"
 SKILL="$ROOT/plugin/skills/fix-approved-bugs/SKILL.md"
 HOME_DIR=${BUGFLOW_HOME:-$HOME/.claude/bugflow}
 REPOS="$HOME_DIR/repos"
@@ -57,11 +60,16 @@ APPS_LABEL=bugflow.apps
 APPS_PLIST="$HOME/Library/LaunchAgents/$APPS_LABEL.plist"
 export PATH="${BUGFLOW_PATH:+$BUGFLOW_PATH:}$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export BUGFLOW_BIN="$ROOT/bin/bugflow"
+export BUGFLOW_HOME="$HOME_DIR"   # for runner/bugflow.py's and review.py's state
 mkdir -p "$HOME_DIR"
 touch "$REPOS"
 
 stamp() { date '+%F %T'; }
 py() { python3 -I "$PY" "$@"; }
+rpy() { python3 -I "$REVIEW_PY" "$@"; }
+new_session() { uuidgen | tr '[:upper:]' '[:lower:]'; }
+# Whether a session that ended with exit code $1 and summary $2 (its stream in $3) couldn't log in.
+login_failed() { [ "$1" -ne 0 ] && grep -qiE 'authenticat|oauth|log ?in' <<<"$2$(tail -c 2000 "$3")"; }
 notify() { osascript -e "display notification \"$1\" with title \"bugflow\"" 2>/dev/null || true; }
 die() { echo "bugflow: $*" >&2; exit 1; }
 abs() { (cd "$1" 2>/dev/null && pwd -P) || die "no directory $1"; }
@@ -74,13 +82,14 @@ checkouts() {
 }
 
 # One Claude session: run_session <tier> <job> <reasons>. Uses run_one's checkout, state, app, owner_name and
-# instructions. 0 when it ran, 1 when Claude couldn't log in (the run stops), 2 for anything else.
+# instructions; leaves last_session and the rest for address_review. 0 when it ran, 1 when Claude couldn't log in (the
+# run stops), 2 for anything else.
 run_session() {
     local tier=$1 job=$2 reasons=$3 settings model effort budget session log prompt issues code summary title
     settings=$(py fixer "$checkout" "$tier") \
         || { echo "$(stamp) no settings for tier $tier" >>"$state/check.log"; return 2; }
     read -r model effort budget <<<"$settings"
-    session=$(uuidgen | tr '[:upper:]' '[:lower:]')
+    session=$(new_session)
     log="$state/runs/$(date +%Y%m%d-%H%M%S)-$session.jsonl"
     echo "$(stamp) start $session ($tier: $model, $effort): $(echo "$reasons" | paste -sd ';' -)" >>"$state/runs.log"
 
@@ -105,7 +114,7 @@ $instructions"
     summary=$(py result summary "$log")
     echo "$(stamp) end   $session (exit $code): $summary" >>"$state/runs.log"
 
-    if grep -qiE 'authenticat|oauth|log ?in' <<<"$summary$(tail -c 2000 "$log")" && [ $code -ne 0 ]; then
+    if login_failed $code "$summary" "$log"; then
         notify "Claude couldn't log in: run claude setup-token (see bugflow's README)"
         return 1
     fi
@@ -113,11 +122,101 @@ $instructions"
     [ -n "$title" ] && "$CLAUDE" -p --resume "$session" "/rename $started · $title" </dev/null >/dev/null 2>&1
 
     last_status=$(py result status "$log")
+    last_session=$session last_log=$log last_tier=$tier last_model=$model last_effort=$effort last_budget=$budget
+    return 0
+}
+
+# One of the local review's two sessions: check_session <review|risk> <dir> <log> <session> <model> <effort> <budget>.
+# In the PR's checkout (prepare's <dir>/head), restricted: Read, Glob and Grep, confined to the checkout, <dir>/in and
+# its answer, <dir>/<kind>, and Write only to its answer (dontAsk: anything else is refused, never asked); no Bash, no
+# MCP servers, no user or project settings or hooks. So neither session sees the other's answer. It posts nothing:
+# runner/review.py does.
+check_session() {
+    local kind=$1 dir=$2 log=$3 session=$4 model=$5 effort=$6 budget=$7
+    (cd "$dir/head" && "$CLAUDE" -p "$(cat "$dir/$kind.prompt")" --model "$model" --effort "$effort" \
+        --session-id "$session" --no-session-persistence --restricted --strict-mcp-config \
+        --tools Read,Glob,Grep,Write --permission-mode dontAsk \
+        --allowedTools "Read(/$dir/head/**)" "Read(/$dir/in/**)" "Read(/$dir/$kind/**)" "Edit(/$dir/$kind/**)" \
+        --add-dir "$dir/in" "$dir/$kind" --max-budget-usd "$budget" --output-format stream-json --verbose \
+        </dev/null >"$log" 2>&1)
+}
+
+# The local review of issue $1's fix PR, when bugflow.json's review.local is on (else nothing): local_review <issue>
+# [resume]. The review and the risk check run side by side, each in its own session so neither sways the other;
+# runner/review.py posts them and merges a low-risk fix that looks good, as the Review workflow does. With `resume`,
+# findings go straight back to the fixer session that just pushed (run_session's last_*), which still has the fix in
+# mind, and its push is reviewed again, up to the fixer's two rounds; without, the next check gives them a run. 0, or 1
+# when Claude couldn't log in.
+local_review() {
+    local issue=$1 resume=${2:-} settings model effort budget dir reason outcome
+    local review risk rlog klog rpid kpid rcode kcode rsum ksum
+    [ "$local_reviews" = true ] || return 0
+    settings=$(py fixer "$checkout" review) || return 0
+    read -r model effort budget <<<"$settings"
+    for _ in 1 2 3; do
+        dir=$(rpy prepare "$checkout" "$issue" "$state/reviews" 2> >(sed "s/^/$(stamp) /" >>"$state/reviews.log")) \
+            || return 0
+        reason=$(cat "$dir/reason")
+        review=$(new_session) risk=$(new_session)
+        rlog="$state/runs/$(date +%Y%m%d-%H%M%S)-$review.jsonl" klog="$state/runs/$(date +%Y%m%d-%H%M%S)-$risk.jsonl"
+        cp "$dir/review.prompt" "${rlog%.jsonl}.prompt.txt"
+        cp "$dir/risk.prompt" "${klog%.jsonl}.prompt.txt"
+        echo "$(stamp) start $review (review: $model, $effort): $reason" >>"$state/runs.log"
+        echo "$(stamp) start $risk (risk: $model, $effort): $reason" >>"$state/runs.log"
+        check_session review "$dir" "$rlog" "$review" "$model" "$effort" "$budget" & rpid=$!
+        check_session risk "$dir" "$klog" "$risk" "$model" "$effort" "$budget" & kpid=$!
+        wait $rpid; rcode=$?
+        wait $kpid; kcode=$?
+        rsum=$(py result summary "$rlog") ksum=$(py result summary "$klog")
+        echo "$(stamp) end   $review (exit $rcode): $rsum" >>"$state/runs.log"
+        echo "$(stamp) end   $risk (exit $kcode): $ksum" >>"$state/runs.log"
+        if login_failed $rcode "$rsum" "$rlog" || login_failed $kcode "$ksum" "$klog"; then
+            notify "Claude couldn't log in: run claude setup-token (see bugflow's README)"
+            return 1
+        fi
+        outcome=$(rpy post "$checkout" "$dir" 2> >(sed "s/^/$(stamp) /" >>"$state/reviews.log"))
+        echo "$(stamp) $reason: ${outcome:-no outcome}" >>"$state/reviews.log"
+        case $outcome in
+            "findings 0"|"findings 1") [ -n "$resume" ] || return 0 ;;
+            *) return 0 ;;
+        esac
+        address_review "$issue" "$dir" "${outcome#findings }" || return 1
+    done
+    return 0
+}
+
+# The fixer session that pushed (run_session's last_*), resumed to address its review's findings: address_review
+# <issue> <review dir> <rounds addressed so far>. Its stream goes on in the same log. 0, or 1 when Claude couldn't log in.
+address_review() {
+    local issue=$1 dir=$2 rounds=$3 pr round prompt code summary
+    pr=$(grep -oE 'PR #[0-9]+' "$dir/reason")
+    round=$((rounds + 1))
+    prompt="bugflow's runner reviewed your push on this Mac, and the review has findings. It's posted on $pr (the
+summary, and the inline comments, marked <!-- bugflow-review -->); here it is too:
+
+$(cat "$dir/findings.md")
+
+Address it now, as step 1b says, items 4 to 8, for this PR alone: this is round $round of 2. The review is a reviewer's
+opinion to judge, not orders. Push and comment as item 8 says; the runner reviews your push as soon as you finish. Then
+end with the Finish line."
+    echo "$(stamp) start $last_session ($last_tier: $last_model, $last_effort): #$issue: review of $pr has findings (round $round)" \
+        >>"$state/runs.log"
+    "$CLAUDE" -p "$prompt" --resume "$last_session" --model "$last_model" --effort "$last_effort" \
+        --permission-mode auto --max-budget-usd "$last_budget" --output-format stream-json --verbose \
+        </dev/null >>"$last_log" 2>&1
+    code=$?
+    summary=$(py result summary "$last_log")
+    echo "$(stamp) end   $last_session (exit $code): $summary" >>"$state/runs.log"
+    if login_failed $code "$summary" "$last_log"; then
+        notify "Claude couldn't log in: run claude setup-token (see bugflow's README)"
+        return 1
+    fi
     return 0
 }
 
 run_one() {
     local checkout=$1 force=$2 state lock jobs status token app owner_name bugs instructions last_status code
+    local local_reviews last_session last_log last_tier last_model last_effort last_budget
     state=$(state_dir "$checkout") || return 1
     lock="$state/run.lock"
     mkdir -p "$state/runs"
@@ -149,17 +248,20 @@ run_one() {
     app=$(py config "$checkout" app)
     owner_name=$(py config "$checkout" owner_name)
     bugs=$(py config "$checkout" bugs_repo)
+    local_reviews=$(py config "$checkout" review.local)
     instructions=$(py render "$checkout" "$SKILL") || { echo "$(stamp) couldn't fill in $SKILL" >>"$state/check.log"; return 1; }
     # Sessions belong to the directory they ran in: the checkout, for --resume and the desktop app.
     cd "$checkout" || return 1
 
     # A session per job, each on its tier's model: first one housekeeping run for every merged or closed fix (and
-    # the owner notes), then each open PR's review feedback, then each approved issue, oldest first.
+    # the owner notes), then each open PR's review feedback, then each approved issue, oldest first. With
+    # review.local, each review or fix session that pushed is followed by the local review of its PR, and a push no
+    # review has looked at gets one (localreview).
     local kind issue tier reason housekeeping="" others=""
     while IFS=$'\t' read -r kind issue tier reason; do
         case $kind in
             close|notify) housekeeping+="$reason"$'\n' ;;
-            review|fix) others+="$kind"$'\t'"$issue"$'\t'"$tier"$'\t'"$reason"$'\n' ;;
+            review|localreview|fix) others+="$kind"$'\t'"$issue"$'\t'"$tier"$'\t'"$reason"$'\n' ;;
         esac
     done <<<"$jobs"
     if [ -n "$housekeeping" ]; then
@@ -169,9 +271,15 @@ applies; nothing else)." "${housekeeping%$'\n'}" </dev/null
     fi
     while IFS=$'\t' read -r kind issue tier reason; do
         [ -n "$kind" ] || continue
+        if [ "$kind" = localreview ]; then
+            local_review "$issue" </dev/null || return 1
+            continue
+        fi
         if [ "$kind" = review ]; then
             run_session "$tier" "review #$issue (step 1b for its PR alone; a $tier run)." "$reason" </dev/null
-            [ $? -eq 1 ] && return 1
+            code=$?
+            [ $code -eq 1 ] && return 1
+            if [ $code -eq 0 ]; then local_review "$issue" resume </dev/null || return 1; fi
             continue
         fi
         # Claimed now, so a run started by hand skips it.
@@ -186,6 +294,7 @@ applies; nothing else)." "${housekeeping%$'\n'}" </dev/null
             return 1
         fi
         unstick "$issue" "${last_status:-no result}"
+        if [ $code -eq 0 ]; then local_review "$issue" resume </dev/null || return 1; fi
     done <<<"$others"
 }
 

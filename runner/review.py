@@ -1,0 +1,482 @@
+"""bugflow's local review: Claude's review and risk check of the bug fixer's PRs on this Mac, right after the fixer run
+that pushed, when the repo's bugflow.json (on main) has `"review": {"local": true}`. The Review workflow skips the
+fixer's PRs then (it still reviews the owner's own, and any PR on `/review`). bin/bugflow's local_review runs the two
+Claude sessions; this is everything around them, with no Claude:
+
+  review.py prepare <checkout> <issue> <reviews dir>
+        whether the issue's fix PR has a push to review. If so, a directory for it (printed): head/, a detached checkout
+        of the PR's head (symlinks checked out as plain files); in/, what the sessions read (pr.md, diff.patch,
+        earlier.md, since.patch on a re-review); review.prompt and risk.prompt; review/ and risk/, where each session
+        writes its answer; reason, for runs.log. Sets the "Claude review" status pending. Exit 1 when there's nothing
+        to review (said on stderr), 2 when GitHub can't be read
+  review.py post <checkout> <dir>
+        posts what the sessions wrote (the inline comments, the summary, the risk rating, its label and the status),
+        merges a low-risk fix whose review looks good, removes head/, and prints the outcome: `merged`, `findings
+        <rounds addressed so far>`, `left <why>` or `failed <why>`. findings.md in <dir> holds the review, for the
+        fixer session that addresses it
+
+The sessions get only Read, Glob, Grep and Write, confined to head/, in/ and their own answer directory, and Claude
+posts nothing itself: this posts, as the owner through `gh`, with bugflow.REVIEW_MARK on each comment so the checks
+and the fixer don't take it for the owner's own words. Like the Review workflow, it reads the config from main, so a
+PR can't change its own review or rating, and the rating is high, whatever Claude says, when the change touches the
+repo's risk patterns. Python 3.9, no packages.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bugflow  # noqa: E402
+from bugflow import ADDRESSED, MARK, REVIEW_MARK, SUMMARY, author, body, gh, when  # noqa: E402
+
+PROMPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompts")
+STATUS = "Claude review"
+KEEP_DAYS = 30
+# What a token or key looks like: an answer holding one is never posted (the sessions can read only the PR's checkout
+# and their inputs, but the checkout is the fixer's work, and the fixer reads bug reports).
+SECRET = re.compile(r"gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{30,}|sk-ant-[\w-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY")
+
+
+class Skip(Exception):
+    """Nothing to review, and why."""
+
+
+def git(checkout, *args, check=True):
+    out = subprocess.run(["git", "-C", checkout, *args], capture_output=True, text=True)
+    if check and out.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args[:2])}: {out.stderr.strip()[:200]}")
+    return out.stdout
+
+
+def has_commit(checkout, sha):
+    return subprocess.run(["git", "-C", checkout, "cat-file", "-e", f"{sha}^{{commit}}"],
+                          capture_output=True).returncode == 0
+
+
+def gh_text(*args, input=None):
+    out = subprocess.run(["gh", *args], capture_output=True, text=True, input=input, timeout=120)
+    if out.returncode != 0:
+        raise RuntimeError(f"gh {' '.join(args[:3])}: {out.stderr.strip()[:200]}")
+    return out.stdout
+
+
+def read(path):
+    try:
+        with open(path, errors="replace") as f:
+            return f.read()
+    except FileNotFoundError:
+        return ""
+
+
+def write(path, text):
+    with open(path, "w") as f:
+        f.write(text)
+
+
+# ----------------------------------------------------------------------------------------------------------- prompts
+
+def context(cfg):
+    """What the prompts say about the app and its privacy rules: the Review workflow's config step, from main."""
+    notes, bugs = cfg.notes, cfg.bugs_repo
+    extra = (": " + notes["Privacy"]) if notes.get("Privacy") else "."
+    privacy = ""
+    if cfg.public and cfg.same_repo:
+        privacy = ("- Privacy: this repo's bug reports are public too, but flag what a reporter shared (beyond what the "
+                   "fix needs) in code, comments, tests, fixtures or the PR text" + extra)
+    elif cfg.public:
+        privacy = ("- Privacy: this repo is public. Flag anything from a private bug report in code, comments, tests, "
+                   f"fixtures or the PR text{extra} Referring to a report as `{bugs}#<n>` is fine.")
+    if cfg.same_repo:
+        bugs_rule = "Don't read the issues a PR mentions: review the change itself."
+    else:
+        bugs_rule = f"You can't read {bugs}, and don't try."
+        if cfg.public:
+            bugs_rule += " Never write anything from a bug report in a comment: they're public."
+    return {
+        "app": cfg.app, "owner_name": cfg.owner_name, "repo": cfg.code_repo, "about": notes.get("About", ""),
+        "review": notes.get("Review", "") or "(none)", "risk": notes.get("Risk", ""), "privacy": privacy,
+        "bugs_rule": bugs_rule, "public_note": ", which is public, so no personal data" if cfg.public else "",
+    }
+
+
+def fill(name, values):
+    """runner/prompts/<name>.md with each {{key}} filled in; an unknown key is an error."""
+    def value(match):
+        if match.group(1) not in values:
+            raise bugflow.ConfigError(f"prompts/{name}.md names {{{{{match.group(1)}}}}}, which isn't filled in")
+        return str(values[match.group(1)])
+    return re.sub(r"\{\{(\w+)\}\}", value, read(os.path.join(PROMPTS, name + ".md")))
+
+
+# ----------------------------------------------------------------------------------------------------------- prepare
+
+def tidy(checkout, root):
+    """Review directories older than KEEP_DAYS go, with any checkout left in them."""
+    cutoff = time.time() - KEEP_DAYS * 86400
+    for name in os.listdir(root):
+        path = os.path.join(root, name)
+        if os.path.getmtime(path) < cutoff:
+            if os.path.isdir(path):
+                git(checkout, "worktree", "remove", "--force", os.path.join(path, "head"), check=False)
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                os.remove(path)
+    git(checkout, "worktree", "prune", check=False)
+
+
+def earlier(pr, inline, checkout):
+    """(the commit the last review looked at or None, earlier.md's text)."""
+    last = None
+    summaries = [c for c in pr["comments"] if bugflow.is_summary(c)]
+    found = bugflow.REVIEWED.findall(body(summaries[-1])) if summaries else []
+    if found and has_commit(checkout, found[-1]):
+        last = found[-1]
+    lines = [f"Last reviewed commit: {last}" if last else
+             "Last reviewed commit: " + ("unknown (review the whole diff)" if summaries else "none, a first review"),
+             "", "Earlier inline comments (path:line, the commit each was made on, then the text):"]
+    for c in inline:
+        reply = " (reply)" if c.get("in_reply_to_id") else ""
+        where = f"{c.get('path')}:{c.get('original_line') or c.get('line') or '?'}"
+        text = body(c).replace(REVIEW_MARK, "").strip().replace("\n", " ")
+        lines.append(f"- {author(c)}{reply} on `{where}` at {(c.get('original_commit_id') or '')[:7]}: {text}")
+    if not inline:
+        lines.append("(none)")
+    return last, "\n".join(lines) + "\n"
+
+
+def pr_text(pr):
+    lines = [f"# {pr.get('title', '')}", "", body(pr).strip() or "(no description)", "", "## Comments"]
+    for c in pr["comments"]:
+        lines += ["", f"### {author(c)}, {c.get('createdAt', '')}", body(c).strip()]
+    if not pr["comments"]:
+        lines.append("(none)")
+    return "\n".join(lines) + "\n"
+
+
+def prepare(cfg, issue, root):
+    """The directory for a review of `issue`'s fix PR (see the module's docstring), or Skip."""
+    number = bugflow.fix_pr(cfg, gh("issue", "view", str(issue), "--repo", cfg.bugs_repo, "--json", "comments"))
+    if not number:
+        raise Skip("no Fix ready comment with a PR link")
+    pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json",
+            "number,state,isDraft,isCrossRepository,author,headRefOid,labels,title,body,comments")
+    if pr["state"] != "OPEN" or pr["isDraft"]:
+        raise Skip(f"PR #{number} is {'a draft' if pr['isDraft'] else pr['state'].lower()}")
+    # Only the owner's, from a branch here: the fixer's always are.
+    if pr["isCrossRepository"] or author(pr) != cfg.owner:
+        raise Skip(f"PR #{number} isn't the owner's from a branch in {cfg.code_repo}")
+    sha = pr["headRefOid"]
+    if bugflow.reviewed(pr["comments"], sha) or bugflow.locally_reviewed(cfg, sha):
+        raise Skip(f"PR #{number} is reviewed at {sha[:7]} already")
+    if bugflow.review_failures(cfg, sha) >= 2:
+        raise Skip(f"the review of PR #{number} failed twice at {sha[:7]}")
+
+    checkout = cfg.checkout
+    os.makedirs(root, exist_ok=True)
+    tidy(checkout, root)
+    git(checkout, "fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main",
+        f"+refs/pull/{number}/head:refs/bugflow/pr-{number}")
+    if not has_commit(checkout, sha):
+        git(checkout, "fetch", "--quiet", "origin", sha)
+    base = git(checkout, "merge-base", "origin/main", sha).strip()
+
+    d = os.path.join(root, f"{number}-{sha[:12]}")
+    if os.path.exists(d):
+        git(checkout, "worktree", "remove", "--force", os.path.join(d, "head"), check=False)
+        shutil.rmtree(d)
+    for sub in ("in", "review", "risk"):
+        os.makedirs(os.path.join(d, sub))
+    # Symlinks as plain files holding their target: the sessions' file tools stay inside the checkout.
+    git(checkout, "-c", "core.symlinks=false", "worktree", "add", "--quiet", "--detach", os.path.join(d, "head"), sha)
+
+    diff = ("diff", "--no-color", "--no-ext-diff", "--no-textconv")
+    inline = [c for page in gh("api", f"repos/{cfg.code_repo}/pulls/{number}/comments", "--paginate", "--slurp")
+              for c in page]
+    last, earlier_text = earlier(pr, inline, checkout)
+    write(os.path.join(d, "in", "pr.md"), pr_text(pr))
+    write(os.path.join(d, "in", "diff.patch"), git(checkout, *diff, base, sha))
+    write(os.path.join(d, "in", "earlier.md"), earlier_text)
+    if last:
+        write(os.path.join(d, "in", "since.patch"), git(checkout, *diff, last, sha))
+
+    which = f"a re-review: the last review looked at {last[:7]}" if last else (
+        "a re-review (the commit the last review looked at is unknown)"
+        if any(bugflow.is_summary(c) for c in pr["comments"]) else "the first review of this PR")
+    values = dict(context(cfg), pr=number, sha=sha, which=which, **{"in": os.path.join(d, "in")})
+    write(os.path.join(d, "review.prompt"), fill("review", dict(values, out=os.path.join(d, "review"))))
+    write(os.path.join(d, "risk.prompt"), fill("risk", dict(values, out=os.path.join(d, "risk"))))
+    write(os.path.join(d, "reason"), f"#{issue}: review of PR #{number} at {sha[:7]}")
+    labels = {label["name"] for label in pr["labels"]}
+    meta = {"issue": issue, "pr": number, "sha": sha, "base": base, "fixer": "fixer" in labels,
+            "rounds": sum(ADDRESSED in body(c) for c in pr["comments"])}
+    write(os.path.join(d, "meta.json"), json.dumps(meta))
+    set_status(cfg, sha, "pending", "Reviewing on the Mac…")
+    return d
+
+
+# -------------------------------------------------------------------------------------------------------------- post
+
+def set_status(cfg, sha, state, description):
+    gh_text("api", f"repos/{cfg.code_repo}/statuses/{sha}", "-f", f"state={state}", "-f", f"context={STATUS}",
+            "-f", f"description={description[:100]}")
+
+
+def verdict(summary):
+    found = re.search(r"(?im)verdict:\**\s*(.+)", summary)
+    return found.group(1).strip(" *").strip()[:100] if found else ""
+
+
+def diff_lines(patch):
+    """{path: the line numbers in the new version that a review comment can take}: the lines each hunk adds or shows
+    as context."""
+    found, path, new, old_left, new_left = {}, None, 0, 0, 0
+    for line in patch.splitlines():
+        if old_left > 0 or new_left > 0:
+            if line.startswith("\\"):
+                continue
+            if line.startswith("-"):
+                old_left -= 1
+                continue
+            if path is not None:
+                found.setdefault(path, set()).add(new)
+            if line.startswith("+"):
+                new_left -= 1
+            else:
+                old_left -= 1
+                new_left -= 1
+            new += 1
+        elif line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else None
+        elif line.startswith("@@"):
+            hunk = re.match(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line)
+            if hunk:
+                old_left = int(hunk.group(1)) if hunk.group(1) is not None else 1
+                new = int(hunk.group(2))
+                new_left = int(hunk.group(3)) if hunk.group(3) is not None else 1
+    return found
+
+
+def findings(path):
+    """The review's inline comments: a list of {path, line, body}, the ones it couldn't parse left out."""
+    try:
+        raw = json.loads(read(path) or "[]")
+    except ValueError:
+        return []
+    out = []
+    for item in raw if isinstance(raw, list) else []:
+        if isinstance(item, dict) and isinstance(item.get("path"), str) and isinstance(item.get("body"), str):
+            try:
+                out.append({"path": item["path"], "line": int(item.get("line")), "body": item["body"].strip()})
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def leaks(text):
+    if SECRET.search(text):
+        return True
+    return any(len(v) >= 20 and v in text for v in (os.environ.get(k, "") for k in ("CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN")))
+
+
+def rate(cfg, answer, files, changed):
+    """(low or high, the reasons): the risk check's answer, made high, whatever it says, by a changed file matching
+    risk.paths or a changed line naming one of risk.names; as the Review workflow's "Decide the risk" step."""
+    lines = answer.splitlines()
+    word = re.sub(r"[\s*`]", "", lines[0] if lines else "").lower()
+    reasons = [line for line in lines[1:] if re.match(r"^\s*[-*] ", line)][:3]
+    risk = cfg.get("risk") or {}
+    touched = [f"`{f}`" for f in files if risk.get("paths") and re.search(risk["paths"], f)][:5]
+    named = sorted({m.group(0) for line in changed for m in re.finditer(risk["names"], line)})[:5] \
+        if risk.get("names") else []
+    where = ", ".join(touched)
+    if named:
+        where = (where + "; " if where else "") + "changes lines naming " + ", ".join(f"`{n}`" for n in named)
+    rating = "low"
+    if word != "low":
+        rating = "high"
+        reasons = reasons or ["- The risk check didn't give a clear answer."]
+    if where:
+        rating = "high"
+        reasons.append(f"- Touches code where a mistake could affect security, data or privacy: {where}")
+    return rating, reasons
+
+
+def changes(cfg, base, sha):
+    """(the files changed, the lines added or removed outside risk.names_skip), as `rate` wants them."""
+    checkout = cfg.checkout
+    files = git(checkout, "diff", "--no-renames", "--name-only", base, sha).splitlines()
+    skip = [f":!{p}" for p in (cfg.get("risk.names_skip") or [])]
+    patch = git(checkout, "diff", "--no-color", "--no-ext-diff", "--no-renames", "-U0", base, sha, "--", ".", *skip)
+    changed = [line for line in patch.splitlines()
+               if line[:1] in "+-" and not re.match(r"^(\+\+\+|---) ", line)]
+    return files, changed
+
+
+def merge_blocker(owner, pr, inline):
+    """Why a low-risk fix that looks good shouldn't merge now, or None: as the Review workflow's merge job. `pr` is
+    gh pr view's state,mergeable,labels,commits,comments,reviews; `inline` its inline comments."""
+    last = max(when(c["committedDate"]) for c in pr["commits"])
+
+    def his(item, at):
+        text = body(item)
+        bare = re.sub(r"\s", "", text)
+        return (author(item) == owner and bare != "" and at is not None and when(at) > last
+                and MARK not in text and REVIEW_MARK not in text and bare != "/review")
+
+    if pr["state"] != "OPEN":
+        return "Not open."
+    if "hold" in {label["name"] for label in pr["labels"]}:
+        return "Labeled hold."
+    if pr.get("mergeable") == "CONFLICTING":
+        return "Conflicts with main: the bug fixer merges main in, and that push is reviewed and rated again."
+    if (any(his(c, c.get("createdAt")) for c in pr["comments"])
+            or any(his(r, r.get("submittedAt")) for r in pr["reviews"])
+            or any(his(c, c.get("created_at")) for c in inline)):
+        return "The owner commented since the last commit."
+    return None
+
+
+def fail(cfg, meta, why):
+    with open(os.path.join(bugflow.state_dir(cfg), "reviews", f"failed-{meta['sha']}"), "a") as f:
+        f.write(why + "\n")
+    try:
+        set_status(cfg, meta["sha"], "error", "The local review didn't finish: comment /review")
+    except RuntimeError:
+        pass
+    return f"failed {why}"
+
+
+def post_inline(cfg, meta, comments):
+    """Posts the comments that fall on the diff's lines as one review; returns the ones it couldn't place."""
+    if not comments:
+        return []
+    marked = [{"path": c["path"], "line": c["line"], "side": "RIGHT", "body": f"{c['body']}\n\n{REVIEW_MARK}"}
+              for c in comments]
+    review = {"commit_id": meta["sha"], "event": "COMMENT", "comments": marked,
+              "body": f"{REVIEW_MARK}\nClaude's review, line by line; the summary follows."}
+    try:
+        gh_text("api", f"repos/{cfg.code_repo}/pulls/{meta['pr']}/reviews", "--method", "POST", "--input", "-",
+                input=json.dumps(review))
+        return []
+    except RuntimeError:
+        pass
+    # One at a time, so one GitHub won't take doesn't lose the rest.
+    left = []
+    for c, m in zip(comments, marked):
+        try:
+            gh_text("api", f"repos/{cfg.code_repo}/pulls/{meta['pr']}/comments", "--method", "POST", "--input", "-",
+                    input=json.dumps(dict(m, commit_id=meta["sha"])))
+        except RuntimeError:
+            left.append(c)
+    return left
+
+
+def summary_text(cfg, summary, off, sha):
+    text = re.sub(r"(?m)^\s*\*\*Reviewed:\*\*.*\n?", "", summary).strip()
+    if SUMMARY not in text:
+        text = f"{SUMMARY}\n{text}"
+    if off:
+        text += "\n**On lines outside the diff:**\n" + "\n".join(
+            f"- `{c['path']}:{c['line']}`: {c['body'].replace(chr(10), ' ')}" for c in off)
+    return (f"{REVIEW_MARK}\n{text}\n**Reviewed:** `{sha}`\n\n"
+            f"_Reviewed on {cfg.owner_name}'s Mac by bugflow after each push from the bug fixer; comment `/review` "
+            "for the Review workflow's._\n")
+
+
+def post(cfg, d):
+    meta = json.loads(read(os.path.join(d, "meta.json")))
+    try:
+        return post_review(cfg, d, meta)
+    except (RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError) as error:
+        # Counted, so a GitHub that keeps refusing doesn't start a review every five minutes.
+        return fail(cfg, meta, f"couldn't post: {error}")
+    finally:
+        git(cfg.checkout, "worktree", "remove", "--force", os.path.join(d, "head"), check=False)
+        git(cfg.checkout, "update-ref", "-d", f"refs/bugflow/pr-{meta['pr']}", check=False)
+
+
+def post_review(cfg, d, meta):
+    repo, number, sha = cfg.code_repo, meta["pr"], meta["sha"]
+    summary = read(os.path.join(d, "review", "summary.md")).strip()
+    said = verdict(summary)
+    if not said:
+        return fail(cfg, meta, "the review wrote no summary with a verdict")
+    comments = findings(os.path.join(d, "review", "comments.json"))
+    answer = read(os.path.join(d, "risk", "risk.md")).strip()
+    if leaks("\n".join([summary, json.dumps(comments), answer])):
+        return fail(cfg, meta, "the answer looked like it held a token or key, so nothing was posted")
+
+    lines = diff_lines(read(os.path.join(d, "in", "diff.patch")))
+    on = [c for c in comments if c["line"] in lines.get(c["path"], ())]
+    off = [c for c in comments if c not in on] + post_inline(cfg, meta, on)
+    gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-", input=summary_text(cfg, summary, off, sha))
+    write(os.path.join(bugflow.state_dir(cfg), "reviews", f"done-{sha}"), said + "\n")
+    looks_good = said.lower().startswith("looks good")
+    write(os.path.join(d, "findings.md"), summary + "\n\nInline comments:\n" + "\n".join(
+        f"- `{c['path']}:{c['line']}`: {c['body']}" for c in comments) + ("\n" if comments else "(none)\n"))
+
+    rating = None
+    if meta["fixer"]:
+        rating, reasons = rate(cfg, answer, *changes(cfg, meta["base"], sha))
+        other = "high" if rating == "low" else "low"
+        gh_text("pr", "edit", number, "--repo", repo, "--add-label", f"risk-{rating}", "--remove-label", f"risk-{other}")
+        after = ("If Claude's review says it looks good to merge, it's merged automatically (add the `hold` label to "
+                 "stop that)." if rating == "low" else f"It waits for {cfg.owner_name} to merge.")
+        gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-",
+                input=f"{REVIEW_MARK}\n### 🛡 Risk (Claude): {rating}\n" + "\n".join(reasons)
+                + f"\n\n{after}\n**Checked:** `{sha}`\n")
+    set_status(cfg, sha, "success" if looks_good else "failure", said)
+
+    if not looks_good:
+        return f"findings {meta['rounds']}"
+    if rating != "low":
+        return "left " + ("high risk" if rating else "not the fixer's")
+    pr = gh("pr", "view", number, "--repo", repo, "--json", "headRefOid,state,mergeable,labels,commits,comments,reviews")
+    inline = [c for page in gh("api", f"repos/{repo}/pulls/{number}/comments", "--paginate", "--slurp") for c in page]
+    if pr["headRefOid"] != sha:
+        return "left pushed again since the review"
+    why = merge_blocker(cfg.owner, pr, inline)
+    if why:
+        return f"left {why}"
+    # Only the commit that was reviewed and rated: a newer push gets its own review.
+    gh_text("pr", "merge", number, "--repo", repo, "--merge", "--match-head-commit", sha)
+    gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-",
+            input=f"{REVIEW_MARK}\nMerged automatically: a low-risk fix from the bug fixer whose review looks good to "
+                  f"merge (`{sha[:7]}`).\n")
+    return "merged"
+
+
+# -------------------------------------------------------------------------------------------------------------- main
+
+def main(argv):
+    if len(argv) < 4 or argv[1] not in ("prepare", "post") or (argv[1] == "prepare" and len(argv) < 5):
+        print(__doc__, file=sys.stderr)
+        return 64
+    try:
+        cfg = bugflow.load(argv[2])
+        if not cfg.local_review:
+            print("review.local is off in bugflow.json on main", file=sys.stderr)
+            return 1
+        if argv[1] == "prepare":
+            try:
+                print(prepare(cfg, int(argv[3]), argv[4]))
+            except Skip as why:
+                print(f"#{argv[3]}: nothing to review: {why}", file=sys.stderr)
+                return 1
+        else:
+            print(post(cfg, argv[3]))
+        return 0
+    except bugflow.ConfigError as error:
+        print(f"bugflow: {error}", file=sys.stderr)
+        return 3
+    except (RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError) as error:
+        print(f"review.py: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

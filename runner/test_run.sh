@@ -89,4 +89,129 @@ grep -q 'start .* (housekeeping: sonnet, low): forced test run' "$state/runs.log
 grep -q 'Your job this run: close out' "$T/claude-args" || fail "forced job"
 "$ROOT/bin/bugflow" unregister "$T/repo" >/dev/null || fail unregister
 [ -z "$("$ROOT/bin/bugflow" list)" ] || fail "still listed after unregister"
+
+# The local review (review.local): a real origin, with main and the fix as PR #9's head (a symlink in it, too); the
+# fixer's session "opens" it, the review finds something, the fixer is resumed and pushes, the second review looks
+# good and the risk is low, so it merges.
+L="$T/local"
+mkdir -p "$L/bin" "$L/home"
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+git init -q --bare "$L/origin.git"
+git clone -q "$L/origin.git" "$L/repo" 2>/dev/null
+mkdir -p "$L/repo/.github"
+cat >"$L/repo/.github/bugflow.json" <<'JSON'
+{"app": "Demo", "code_repo": "me/demo", "bugs_repo": "me/demo-bugs", "owner": "me", "owner_name": "Sam",
+ "verify": ["make test"], "risk": {"paths": "^secret/", "names": "Keychain"}, "review": {"local": true}}
+JSON
+printf 'one\n' >"$L/repo/app.txt"
+git -C "$L/repo" add -A && git -C "$L/repo" commit -qm main && git -C "$L/repo" push -q origin HEAD:refs/heads/main
+git -C "$L/repo" checkout -qb claude/bug-5-x
+printf 'two\n' >"$L/repo/app.txt"
+ln -s /etc/hosts "$L/repo/link"
+git -C "$L/repo" add -A && git -C "$L/repo" commit -qm fix && git -C "$L/repo" push -q origin HEAD:refs/pull/9/head
+git -C "$L/repo" rev-parse HEAD >"$L/head"
+first=$(cat "$L/head")
+git -C "$L/repo" checkout -q --detach origin/main 2>/dev/null || git -C "$L/repo" checkout -q main
+cat >"$L/bin/gh" <<SH
+#!/bin/bash
+echo "\$*" >>"$L/gh-calls"
+fix='{"author": {"login": "me"}, "body": "<!-- claude-desktop -->\\n### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/9", "createdAt": "2026-01-01T00:00:00Z"}'
+case "\$*" in
+  *"--label approved"*) echo '[{"number": 5, "labels": [{"name": "size-small"}]}]' ;;
+  "issue view 5 --repo me/demo-bugs --json labels"*) echo pr-open ;;
+  "issue view 5 "*) echo "{\"comments\": [\$fix]}" ;;
+  "pr view 9 "*) echo "{\"number\": 9, \"state\": \"OPEN\", \"isDraft\": false, \"isCrossRepository\": false,
+    \"author\": {\"login\": \"me\"}, \"headRefOid\": \"\$(cat "$L/head")\", \"labels\": [{\"name\": \"fixer\"}],
+    \"title\": \"Fix\", \"body\": \"Bug #5\", \"comments\": [], \"reviews\": [], \"mergeable\": \"MERGEABLE\",
+    \"commits\": [{\"committedDate\": \"2026-01-02T00:00:00Z\"}]}" ;;
+  "api repos/me/demo/pulls/9/comments --paginate --slurp") echo '[[]]' ;;
+  "api repos/me/demo/pulls/9/reviews "*|"pr comment 9 "*) { echo "== \$*"; cat; echo; } >>"$L/posted" ;;
+  "issue list "*) echo '[]' ;;
+esac
+SH
+cat >"$L/bin/claude" <<SH
+#!/bin/bash
+{ printf '%s\n' "\$@"; echo "-- in \$PWD"; } >>"$L/claude-args"
+case " \$* " in
+  *" --restricted "*)
+    dirs=() adding=0
+    for a in "\$@"; do
+      if [ "\$a" = --add-dir ]; then adding=1; continue; fi
+      if [ \$adding = 1 ]; then case \$a in --*) adding=0 ;; *) dirs+=("\$a"); continue ;; esac; fi
+    done
+    out=\${dirs[1]}
+    { [ -f link ] && [ ! -L link ]; } || echo "link isn't a plain file in \$PWD" >>"$L/bad"
+    case \$out in
+      */review)
+        n=\$(( \$(cat "$L/reviews" 2>/dev/null || echo 0) + 1 )); echo \$n >"$L/reviews"
+        if [ \$n = 1 ]; then
+          printf '### 🤖 Review (Claude)\\n**Verdict:** merge after fixes\\n**Findings:**\\n1. app.txt:1 wrong\\n' >"\$out/summary.md"
+          echo '[{"path": "app.txt", "line": 1, "body": "wrong value"}, {"path": "app.txt", "line": 99, "body": "far"}]' >"\$out/comments.json"
+        else
+          printf '### 🤖 Review (Claude)\\n**Verdict:** looks good to merge\\n**Findings:** None.\\n' >"\$out/summary.md"
+          echo '[]' >"\$out/comments.json"
+        fi ;;
+      */risk) printf 'low\\n- wording only\\n' >"\$out/risk.md" ;;
+    esac
+    echo '{"type": "result", "total_cost_usd": 0.5, "result": "Answered."}' ;;
+  *"/rename "*) ;;
+  *" --resume "*)
+    w="$L/push"; rm -rf "\$w"
+    git clone -q "$L/origin.git" "\$w" 2>/dev/null && git -C "\$w" fetch -q origin refs/pull/9/head \\
+      && git -C "\$w" checkout -q FETCH_HEAD && echo three >"\$w/app.txt" && git -C "\$w" commit -qam review \\
+      && git -C "\$w" push -q origin HEAD:refs/pull/9/head && git -C "\$w" rev-parse HEAD >"$L/head"
+    echo '{"type": "result", "total_cost_usd": 0.1, "result": "Addressed the review."}' ;;
+  *) echo '{"type": "result", "total_cost_usd": 0.25, "result": "Opened PR #9.\\nTitle: PR #9 for #5"}' ;;
+esac
+SH
+chmod +x "$L/bin/gh" "$L/bin/claude"
+export BUGFLOW_HOME="$L/home" BUGFLOW_PATH="$L/bin" BUGFLOW_CLAUDE="$L/bin/claude"
+"$ROOT/bin/bugflow" register "$L/repo" >/dev/null || fail "register (local)"
+"$ROOT/bin/bugflow" run "$L/repo" || fail "run (local)"
+state="$L/home/me--demo"
+second=$(cat "$L/head")
+[ "$first" != "$second" ] || fail "the resumed fixer didn't push"
+[ -e "$L/bad" ] && fail "$(cat "$L/bad")"
+# Two reviews and two risk checks, side by side, restricted, each in its own checkout of the PR's head.
+[ "$(grep -c " start .* (review: claude-opus-5-5, high): #5: review of PR #9 at ${first:0:7}" "$state/runs.log")" = 1 ] \
+    || fail "first review in runs.log"
+grep -q " start .* (risk: claude-opus-5-5, high): #5: review of PR #9 at ${second:0:7}" "$state/runs.log" \
+    || fail "second risk check in runs.log"
+[ "$(grep -c ' end ' "$state/runs.log")" = 6 ] || fail "six sessions ended (fix, 2 reviews, 2 risk checks, the resume)"
+args=$(cat "$L/claude-args")
+for flag in --restricted --strict-mcp-config --no-session-persistence Read,Glob,Grep,Write dontAsk; do
+    grep -qx -- "$flag" <<<"$args" || fail "review sessions lack $flag"
+done
+grep -qE '^Edit\(/.*/reviews/9-[0-9a-f]{12}/review/\*\*\)$' <<<"$args" || fail "review's write rule"
+grep -qE "^-- in .*/reviews/9-${first:0:12}/head$" <<<"$args" || fail "review ran in the PR's checkout"
+# The findings went back to the fixer's own session, which pushed; the second review merged that commit.
+fixer=$(grep -m1 -oE 'start [0-9a-f-]+ \(small' "$state/runs.log" | cut -d' ' -f2)
+grep -q "start $fixer (small: sonnet, medium): #5: review of PR #9 has findings (round 1)" "$state/runs.log" \
+    || fail "resume in runs.log"
+{ grep -qx -- "--resume" <<<"$args" && grep -qx "$fixer" <<<"$args"; } || fail "resumed the fixer's session"
+grep -q 'this is round 1 of 2' <<<"$args" || fail "resume prompt"
+grep -q 'app.txt:1`: wrong value' <<<"$args" || fail "resume prompt has the findings"
+calls=$(cat "$L/gh-calls")
+grep -q "^api repos/me/demo/statuses/$first -f state=pending" <<<"$calls" || fail "pending status"
+grep -q "^api repos/me/demo/statuses/$first -f state=failure .*merge after fixes" <<<"$calls" || fail "failure status"
+grep -q "^api repos/me/demo/statuses/$second -f state=success .*looks good to merge" <<<"$calls" || fail "success status"
+grep -qx "pr edit 9 --repo me/demo --add-label risk-low --remove-label risk-high" <<<"$calls" || fail "risk label"
+grep -qx "pr merge 9 --repo me/demo --merge --match-head-commit $second" <<<"$calls" || fail merge
+[ "$(grep -c '^pr merge' <<<"$calls")" = 1 ] || fail "merged once"
+posted=$(cat "$L/posted")
+[ "$(grep -c '^== api repos/me/demo/pulls/9/reviews' <<<"$posted")" = 1 ] || fail "one inline review"
+grep -q '"path": "app.txt", "line": 1, "side": "RIGHT", "body": "wrong value\\n\\n<!-- bugflow-review -->"' <<<"$posted" \
+    || fail "inline comment"
+# shellcheck disable=SC2016 # the backticks are the summary's
+grep -qF -- '- `app.txt:99`: far' <<<"$posted" || fail "a comment off the diff goes in the summary"
+grep -qx "\*\*Reviewed:\*\* \`$first\`" <<<"$posted" || fail "first summary names its commit"
+grep -qx '### 🛡 Risk (Claude): low' <<<"$posted" || fail "risk comment"
+grep -q '^Merged automatically' <<<"$posted" || fail "merge comment"
+# Two summaries, two risk comments and the merge note (the inline review's marks are in its JSON).
+[ "$(grep -c '^<!-- bugflow-review -->$' <<<"$posted")" = 5 ] || fail "every comment marked"
+grep -q "#5: review of PR #9 at ${first:0:7}: findings 0" "$state/reviews.log" || fail "reviews.log findings"
+grep -q "#5: review of PR #9 at ${second:0:7}: merged" "$state/reviews.log" || fail "reviews.log merged"
+[ -e "$state/reviews/done-$second" ] || fail "done mark"
+[ "$(git -C "$L/repo" worktree list | wc -l | tr -d ' ')" = 1 ] || fail "review checkouts left behind"
+[ -n "${BUGFLOW_TEST_KEEP:-}" ] && cp -R "$L" "$BUGFLOW_TEST_KEEP"
 echo "test_run.sh: ok"

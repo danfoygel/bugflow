@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+The fixer's PRs can be reviewed on the Mac: with `"review": {"local": true}` in `bugflow.json`, the runner reviews and
+risk-checks each push to a fixer PR as soon as the session that pushed ends (two restricted Claude sessions side by
+side, with the Review workflow's prompts), posts the same comments, label and "Claude review" status, merges a
+low-risk fix that looks good, and gives findings straight back to the fixer session, which still has the fix in mind.
+A review round no longer waits for the Action and the next five-minute check, or starts a new session from scratch.
+The Review workflow skips the fixer's PRs then, but still reviews the owner's own and any PR on `/review`. Off by
+default; see the README's "Local review of the fixer's PRs". Update the Mac's bugflow checkout before turning it on.
+
 The menubar app keeps every fixer run, not only the last: each repo's **Runs** opens a window listing them all, newest
 first (or every repo's, with their total cost), with each run's tier, duration, cost, issues and closing summary.
 Finished sessions no longer open in the Claude desktop app on their own; each run has an **Open** action instead (in
