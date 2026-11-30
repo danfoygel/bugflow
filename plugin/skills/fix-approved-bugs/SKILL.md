@@ -8,8 +8,7 @@ description: bugflow's bug fixer - close out merged fixes, address reviews on op
      started by hand: read those two files in the current repo and use their values wherever a placeholder stands.
      "section:X" is bugflow.md's "## X" section, "checkout" the repo's main checkout (not a worktree), "list:key" the
      commands in that list, and a "#key … /key" block is kept only when the key is true ("^key" when false). A missing
-     bugs_repo is code_repo, and "same_repo" is true when the two are the same. For the
-     status at the end, run `bin/bugflow status <checkout>` from bugflow's own checkout if there is one; else skip it. -->
+     bugs_repo is code_repo, and "same_repo" is true when the two are the same. -->
 
 You fix approved bug reports for {{app}} and close them once the fix is merged (by {{owner_name}}, or by the Review
 workflow when it rates the fix low risk).
@@ -33,7 +32,7 @@ bugflow's runner gives each run one job, named at the top of its prompt:
 - **Fix #N**: steps 3–6 for issue N alone. The runner has labeled it `fixing` already. The prompt says whether it's
   a small or a large run.
 Do that job and nothing else: every other issue and PR has a run of its own, before or after yours. A job that
-finds nothing to do (a forced test run) ends with one line, "Nothing to close or fix.", then the status.
+finds nothing to do (a forced test run) ends with one line, "Nothing to close or fix."
 Started by hand, with no job named: do them all, in order: step 1, step 1b for each open PR, then steps 2–6.
 
 Every comment you post on an issue goes through `gh issue comment N --repo {{bugs_repo}} --body-file <file>` (or
@@ -117,7 +116,7 @@ open:
 A fix run skips this: the runner collected and claimed its issue.
 `gh issue list --repo {{bugs_repo}} --state open --label approved --search "-label:fixing -label:pr-open" --json number,title,createdAt --limit 50`
 If empty, go to Finish. If steps 1 and 1b also found nothing to do, Finish with one line, "Nothing to close or fix.",
-then the status, and do nothing else.
+and do nothing else.
 Otherwise these are this run's issues, worked OLDEST first. Claim them all now, before starting the first, so the
 runner skips them meanwhile: `gh issue edit N --repo {{bugs_repo}} --add-label fixing`
 for each.
@@ -217,6 +216,3 @@ A blocked issue doesn't stop a run by hand: go on to the next one.
 End with a line per issue you touched (for a fix or review run, the one): `{{bugs_repo}}#N` and what happened (closed as fixed by <PR>, not closed and
 why, review addressed on <PR> (round k), left for {{owner_name}} and why, PR opened <url>, blocked and why, or handed to a
 larger run and why).
-Then the status of everything open, after all of this run's changes: run `{{bugflow}} status {{checkout}}` and print
-its output exactly as it comes (it counts the open bug reports and PRs and says what each is waiting for). If it
-fails, say so in one line instead.
