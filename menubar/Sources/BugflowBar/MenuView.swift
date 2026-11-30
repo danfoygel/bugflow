@@ -206,7 +206,7 @@ struct RepoSection: View {
     private var others: [(label: String, items: [Item])] {
         let issues = (repo.issueGroups ?? []).filter { !$0.owner }.map { group in
             (group.label, repo.allIssues.filter { $0.group == group.key }.map {
-                Item(number: $0.number, title: $0.title, note: $0.pr.map { "PR #\($0)" }, url: $0.url, isPR: false)
+                Item(number: $0.number, title: $0.title, note: $0.size ?? $0.pr.map { "PR #\($0)" }, url: $0.url, isPR: false)
             })
         }
         let prs = (repo.prGroups ?? []).filter { !$0.owner }.map { group in
