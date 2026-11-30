@@ -51,6 +51,7 @@ struct MenuView: View {
             footer
         }
         .frame(width: 400)
+        .background(WindowAnchor())
     }
 
     private var header: some View {
