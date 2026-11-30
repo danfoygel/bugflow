@@ -102,7 +102,7 @@ struct RunningCard: View {
             HStack {
                 Image(systemName: "ladybug.fill").foregroundStyle(.orange)
                 TimelineView(.periodic(from: .now, by: 30)) { context in
-                    Text("\(run.app) fixer · running \(Format.elapsed(since: run.started, now: context.date))")
+                    Text("\(run.app) fixer · running since \(Format.when(run.started)) (\(Format.elapsed(since: run.started, now: context.date)))")
                         .font(.subheadline.weight(.semibold))
                 }
                 Spacer()
@@ -190,7 +190,7 @@ struct RepoSection: View {
                         }
                         .padding(.top, 4)
                     } label: {
-                        Text(othersSummary).font(.caption).foregroundStyle(.secondary)
+                        Text("Waiting: \(repo.othersSummary)").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -216,11 +216,6 @@ struct RepoSection: View {
             })
         }
         return (issues + prs).filter { !$0.1.isEmpty }.map { (label: $0.0, items: $0.1) }
-    }
-
-    private var othersSummary: String {
-        let count = others.reduce(0) { $0 + $1.items.count }
-        return "\(count) waiting on the fixer, triage or review"
     }
 }
 
@@ -304,7 +299,7 @@ private struct LastRun: View {
     }
 
     private func line(_ run: FixerRun) -> String {
-        var parts = ["Last run \(Format.when(run.started))"]
+        var parts = ["Last run \(Format.span(run.started, run.ended))"]
         if let tier = run.tier { parts.append(tier) }
         if run.state == .stopped { parts.append("stopped without a result") }
         if let cost = run.cost { parts.append(cost) }
