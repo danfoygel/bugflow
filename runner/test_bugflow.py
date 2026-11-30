@@ -1,0 +1,254 @@
+"""Tests for runner/bugflow.py: python3 -m unittest discover runner (no network: `gh` is replaced)."""
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bugflow  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VALUES = {
+    "app": "Demo",
+    "code_repo": "me/demo",
+    "bugs_repo": "me/demo-bugs",
+    "owner": "me",
+    "owner_name": "Sam",
+    "public": True,
+    "verify": ["make build", "make test   # always"],
+    "risk": {"paths": "^src/db/", "names": "Keychain"},
+}
+NOTES = "# notes\n\n## About\n\nDemo is a test app.\n\n## Fix\n\n- Never deploy.\n\n## Privacy\n\nNo names.\n"
+
+
+def checkout(values=VALUES, notes=NOTES):
+    path = tempfile.mkdtemp()
+    os.makedirs(os.path.join(path, ".github"))
+    with open(os.path.join(path, bugflow.CONFIG), "w") as f:
+        json.dump(values, f)
+    if notes is not None:
+        with open(os.path.join(path, bugflow.NOTES), "w") as f:
+            f.write(notes)
+    return path
+
+
+def comment(login, text, at):
+    return {"author": {"login": login}, "body": text, "createdAt": at}
+
+
+class ConfigTests(unittest.TestCase):
+    def test_loads_values_and_sections(self):
+        cfg = bugflow.load(checkout())
+        self.assertEqual(cfg.bugs_repo, "me/demo-bugs")
+        self.assertEqual(cfg.notes["About"], "Demo is a test app.")
+        self.assertEqual(cfg.notes["Fix"], "- Never deploy.")
+        self.assertEqual(cfg.get("risk.names"), "Keychain")
+        self.assertIsNone(cfg.get("fixer.model"))
+
+    def test_owner_name_defaults_to_login(self):
+        cfg = bugflow.load(checkout(dict(VALUES, owner_name="")))
+        self.assertEqual(cfg.owner_name, "me")
+
+    def test_rejects_bad_configs(self):
+        for broken, problem in [
+            ({k: v for k, v in VALUES.items() if k != "bugs_repo"}, "bugs_repo"),
+            (dict(VALUES, bugs_repo="me/demo"), "repository of its own"),
+            (dict(VALUES, code_repo="demo"), "owner/name"),
+            (dict(VALUES, verify="make"), "list of commands"),
+            (dict(VALUES, risk={"paths": "("}), "regular expression"),
+        ]:
+            with self.assertRaises(bugflow.ConfigError) as caught:
+                bugflow.load(checkout(broken))
+            self.assertIn(problem, str(caught.exception))
+
+    def test_missing_config(self):
+        with self.assertRaises(bugflow.ConfigError):
+            bugflow.load(tempfile.mkdtemp())
+
+    def test_reads_main_before_the_working_tree(self):
+        import subprocess
+        path = checkout()
+        git = lambda *a: subprocess.run(["git", "-C", path, *a], check=True, capture_output=True)
+        git("init", "-q", "-b", "main")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "config")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        with open(os.path.join(path, bugflow.CONFIG), "w") as f:
+            json.dump(dict(VALUES, app="Edited"), f)
+        self.assertEqual(bugflow.load(path).app, "Demo")
+        self.assertEqual(bugflow.load(path, from_main=False).app, "Edited")
+
+    def test_notes_are_optional(self):
+        self.assertEqual(bugflow.load(checkout(notes=None)).notes, {})
+
+    def test_the_templates_config_is_valid(self):
+        with open(os.path.join(ROOT, "templates", "bugflow.json")) as f:
+            self.assertEqual(bugflow.check_values(json.load(f)), [])
+        with open(os.path.join(ROOT, "templates", "bugflow.md")) as f:
+            self.assertEqual(set(bugflow.sections(f.read())), set(bugflow.SECTIONS))
+
+
+class RenderTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = bugflow.load(checkout())
+
+    def test_values_sections_lists_and_blocks(self):
+        text = bugflow.render(self.cfg, "\n".join([
+            "<!-- template: a note\n   over two lines -->",
+            "Fix {{app}} in {{bugs_repo}} for {{owner_name}} at {{checkout}}.",
+            "{{section:About}}",
+            "  {{list:verify}}",
+            "{{#public}}PUBLIC{{/public}}{{^public}}PRIVATE{{/public}}",
+            "{{section:Missing}}|{{list:checks_after_merge}}",
+        ]))
+        lines = text.split("\n")
+        self.assertEqual(lines[0], f"Fix Demo in me/demo-bugs for Sam at {self.cfg.checkout}.")
+        self.assertEqual(lines[1], "Demo is a test app.")
+        self.assertEqual(lines[2:4], ["  - `make build`", "  - `make test   # always`"])
+        self.assertEqual(lines[4], "PUBLIC")
+        self.assertEqual(lines[5], "|{{list:checks_after_merge}}")  # a list only stands alone on its line
+        self.assertNotIn("template", text)
+        self.assertEqual(bugflow.render(self.cfg, "{{list:checks_after_merge}}"), "- (none)")
+
+    def test_unknown_key_is_an_error(self):
+        with self.assertRaises(bugflow.ConfigError):
+            bugflow.render(self.cfg, "{{bug_repo}}")
+
+    def test_the_fixer_skill_renders_completely(self):
+        with open(os.path.join(ROOT, "plugin", "skills", "fix-approved-bugs", "SKILL.md")) as f:
+            template = bugflow.strip_front_matter(f.read())
+        for public in (True, False):
+            cfg = bugflow.load(checkout(dict(VALUES, public=public, checks_after_merge=["make test"])))
+            text = bugflow.render(cfg, template)
+            self.assertNotIn("{{", text)
+            self.assertNotIn("<!-- template", text)
+            self.assertIn("gh issue list --repo me/demo-bugs", text)
+            self.assertIn("- Never deploy.", text)
+            self.assertIn("     - `make test`", text)
+            self.assertEqual("No names." in text, public)
+            self.assertEqual("PUBLIC code repo" in text, public)
+
+    def test_front_matter(self):
+        self.assertEqual(bugflow.strip_front_matter("---\nname: x\n---\nbody\n"), "body\n")
+        self.assertEqual(bugflow.strip_front_matter("body\n"), "body\n")
+
+
+class WorkTests(unittest.TestCase):
+    """find_work and open_pr_work against canned `gh` answers."""
+
+    def setUp(self):
+        self.cfg = bugflow.load(checkout())
+        self.answers = {}
+        self.real_gh = bugflow.gh
+        bugflow.gh = self.fake_gh
+
+    def tearDown(self):
+        bugflow.gh = self.real_gh
+
+    def fake_gh(self, *args):
+        for key, answer in self.answers.items():
+            if all(part in args for part in key):
+                return answer
+        raise AssertionError(f"unexpected gh {args}")
+
+    def pr(self, comments=(), inline=(), state="OPEN"):
+        fix = comment("me", f"{bugflow.MARK}\n### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/7",
+                      "2026-01-01T00:00:00Z")
+        self.answers = {
+            ("pr-open",): [{"number": 3, "comments": [fix]}],
+            ("approved",): [{"number": 5}],
+            ("fixing",): [],
+            ("pr", "view", "7", "state"): {"state": state},
+            ("pr", "view", "7"): {"commits": [{"committedDate": "2026-01-02T00:00:00Z"}],
+                                  "comments": list(comments), "reviews": []},
+            ("api",): [list(inline)],
+            ("issue", "view", "3"): {"comments": []},
+        }
+
+    def test_merged_and_approved(self):
+        self.pr(state="MERGED")
+        reasons, warnings = bugflow.find_work(self.cfg)
+        self.assertEqual(reasons, ["#3: PR #7 is merged", "#5: approved"])
+        self.assertEqual(warnings, [])
+
+    def test_open_pr_with_nothing_new(self):
+        self.pr()
+        self.assertEqual(bugflow.find_work(self.cfg)[0], ["#5: approved"])
+
+    def test_owner_comment_after_the_last_commit(self):
+        self.pr(comments=[comment("me", "please rename it", "2026-01-03T00:00:00Z")])
+        self.assertIn("#3: Sam commented on PR #7", bugflow.find_work(self.cfg)[0])
+
+    def test_fixer_reply_and_bare_review_are_not_the_owner(self):
+        self.pr(comments=[comment("me", "/review", "2026-01-03T00:00:00Z"),
+                          comment("me", f"{bugflow.MARK}\nanswered", "2026-01-03T00:00:00Z")])
+        self.assertEqual(bugflow.find_work(self.cfg)[0], ["#5: approved"])
+
+    def test_review_findings_count_rounds(self):
+        summary = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes",
+                          "2026-01-03T00:00:00Z")
+        self.pr(comments=[summary])
+        self.assertIn("#3: review of PR #7 has findings (round 1)", bugflow.find_work(self.cfg)[0])
+        good = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge", "2026-01-03T00:00:00Z")
+        self.pr(comments=[good])
+        self.assertEqual(bugflow.find_work(self.cfg)[0], ["#5: approved"])
+        rounds = [comment("me", f"/review\n{bugflow.MARK}\n### {bugflow.ADDRESSED}", "2026-01-01T12:00:00Z")] * 2
+        self.pr(comments=rounds + [summary])
+        self.assertIn("still has findings after two rounds", bugflow.find_work(self.cfg)[0][0])
+
+    def test_pr_open_without_a_link_warns(self):
+        self.pr()
+        self.answers[("pr-open",)] = [{"number": 3, "comments": []}]
+        reasons, warnings = bugflow.find_work(self.cfg)
+        self.assertEqual(reasons, ["#5: approved"])
+        self.assertIn("#3 is pr-open", warnings[0])
+
+    def test_another_repos_pr_link_doesnt_count(self):
+        other = comment("me", f"### {bugflow.FIX_READY}\n**PR:** https://github.com/me/other/pull/7", "2026-01-01T00:00:00Z")
+        self.assertIsNone(bugflow.fix_pr(self.cfg, {"comments": [other]}))
+
+
+class StatusTests(unittest.TestCase):
+    def test_groups_and_lines(self):
+        cfg = bugflow.load(checkout())
+        fix = comment("me", f"### {bugflow.FIX_READY}\nhttps://github.com/me/demo/pull/7", "2026-01-01T00:00:00Z")
+        issues = [
+            {"number": 1, "labels": [{"name": "recommend-fix"}], "comments": []},
+            {"number": 2, "labels": [], "comments": []},
+            {"number": 3, "labels": [{"name": "pr-open"}], "comments": [fix]},
+        ]
+        summary = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge", "2026-01-03T00:00:00Z")
+        prs = [
+            {"number": 7, "isDraft": False, "mergeable": "MERGEABLE", "labels": [{"name": "fixer"}, {"name": "risk-low"}],
+             "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": [summary]},
+            {"number": 8, "isDraft": False, "mergeable": "MERGEABLE", "labels": [],
+             "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": []},
+        ]
+        text = "\n".join(bugflow.status_lines(cfg, issues, prs))
+        self.assertIn("**Bug reports: 3 open** (me/demo-bugs)", text)
+        self.assertIn("- Waiting on Sam to approve (recommend-fix): 1 (#1)", text)
+        self.assertIn("- Waiting on triage: 1 (#2)", text)
+        self.assertIn("- Waiting on their PR (pr-open): 1 (#3 (PR #7))", text)
+        self.assertIn("- Merging automatically (the fixer's, low risk, review looks good): 1 (#7)", text)
+        self.assertIn("- Waiting on Claude's review (pushed since the last one): 1 (#8)", text)
+
+
+class ResultTests(unittest.TestCase):
+    def test_summary_and_title(self):
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with open(path, "w") as f:
+            f.write('not json\n{"type": "assistant"}\n')
+            f.write(json.dumps({"type": "result", "total_cost_usd": 1.5,
+                                "result": "Did things.\nTitle: `Closed #1 · PR #2 for #3`"}) + "\n")
+        self.assertEqual(bugflow.result("summary", path), "$1.50 Did things. Title: `Closed #1 · PR #2 for #3`")
+        self.assertEqual(bugflow.result("title", path), "Closed #1 · PR #2 for #3")
+        empty = os.path.join(tempfile.mkdtemp(), "none.jsonl")
+        open(empty, "w").close()
+        self.assertEqual(bugflow.result("summary", empty), "no result")
+        self.assertEqual(bugflow.result("title", empty), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

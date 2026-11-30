@@ -1,0 +1,24 @@
+{
+  "app": "AppName",
+  "code_repo": "OWNER/CODE-REPO",
+  "bugs_repo": "OWNER/CODE-REPO-bugs",
+  "owner": "OWNER",
+  "owner_name": "OwnerFirstName",
+  "public": false,
+  "verify": [
+    "the build command",
+    "the unit tests   # a note after # says when to run it"
+  ],
+  "checks_after_merge": [
+    "the unit tests"
+  ],
+  "risk": {
+    "paths": "^(\\.github/|\\.claude/|path/to/storage/|path/to/auth/)",
+    "names": "Keychain|password|token|migrate|DELETE",
+    "names_skip": ["Tests"]
+  },
+  "fixer": {
+    "model": "opus",
+    "budget_usd": 80
+  }
+}

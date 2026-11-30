@@ -1,0 +1,14 @@
+{
+  "name": "bugflow",
+  "owner": {
+    "name": "Dan Foygel"
+  },
+  "description": "bugflow: Claude triage, fixing and review for bug reports.",
+  "plugins": [
+    {
+      "name": "bugflow",
+      "source": "./plugin",
+      "description": "Claude triages bug reports, fixes the approved ones as PRs, and reviews PRs with risk-rated auto-merge."
+    }
+  ]
+}

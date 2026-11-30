@@ -1,0 +1,25 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # macOS: the runner targets its bash 3.2 and Python 3.9.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Runner
+        run: |
+          python3 -m unittest discover runner
+          runner/test_run.sh
+      - name: Lint
+        run: |
+          brew install actionlint shellcheck >/dev/null
+          shellcheck bin/bugflow runner/test_run.sh
+          actionlint -shellcheck= .github/workflows/*.yml templates/*.yml

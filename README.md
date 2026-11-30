@@ -1,0 +1,106 @@
+# bugflow
+
+Bug reports triaged by Claude, approved ones fixed as pull requests, every pull request reviewed, and the low-risk
+fixes merged by themselves. Extracted from ScreenThyme, where it runs.
+
+```
+bug repository (private)                     this Mac                               code repository
+────────────────────────                     ────────                               ───────────────
+issue filed ──▶ triage (Action):             fixer (launchd, every 5 min):          review (Action):
+                plan + recommend-*  ──👍──▶  approved → fixing → PR (label fixer) ──▶ inline comments + summary,
+                answers the owner            addresses review findings (2 rounds)   "Claude review" status;
+                                             closes the issue once merged ◀──────── fixer PRs: risk check →
+                                                                                     low risk + looks good = merge
+```
+
+| Part | Where | What |
+|---|---|---|
+| [`triage.yml`](.github/workflows/triage.yml) | reusable workflow, called from the bug repository | Claude reads the report and the code, posts a plan, labels `recommend-fix` / `-investigate` / `-close`; a 👍 or `/approve` from the owner labels it `approved` |
+| [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs; for the fixer's PRs a separate risk check, then an automatic merge when low risk and the review looks good |
+| [`bin/bugflow`](bin/bugflow) | this Mac, from launchd | checks GitHub for work (no tokens spent) and starts Claude headless with the fixer's instructions, one run at a time per repo |
+| [`fix-approved-bugs`](plugin/skills/fix-approved-bugs/SKILL.md) | the plugin's skill, and the fixer's instructions | close out merged fixes, address reviews, implement approved plans in worktrees |
+| [`bugflow-setup`](plugin/skills/bugflow-setup/SKILL.md) | the plugin's skill | onboards a repo: config, bug repository, labels, workflows, secrets, the fixer |
+
+## A repo's config
+
+Each code repo has two files, read from `main` by every part (a PR can't change its own review or risk rating):
+
+- **`.github/bugflow.json`**: the app's name, `code_repo`, `bugs_repo` (always a repository of its own), `owner` (the
+  GitHub login whose comments count) and `owner_name`, `public`, `verify` (the commands a fix must pass),
+  `checks_after_merge`, `risk.paths` / `risk.names` / `risk.names_skip` (a fix touching these is high risk whatever
+  Claude says), and `fixer.model` / `fixer.budget_usd`. Start from [`templates/bugflow.json`](templates/bugflow.json).
+- **`.github/bugflow.md`**: short notes per prompt, under `## About`, `## Triage`, `## Review`, `## Risk`, `## Fix`
+  and `## Privacy`. The repo's CLAUDE.md stays the source for how the app works. Start from
+  [`templates/bugflow.md`](templates/bugflow.md).
+
+## Setting up a repo
+
+In Claude Code: add this repo as a plugin marketplace, install the plugin and ask for the setup:
+
+```bash
+claude plugin marketplace add danfoygel/bugflow
+claude plugin install bugflow@bugflow
+```
+
+Then, in the app's checkout, "set up bugflow for this repo" (the `bugflow-setup` skill walks through it). By hand:
+
+1. `.github/bugflow.json` and `.github/bugflow.md` in the code repo, from `templates/`; `bin/bugflow config <checkout>`
+   checks them.
+2. A private bug repository, and the labels: `bin/bugflow labels <checkout>`.
+3. [`templates/triage.yml`](templates/triage.yml) in the bug repository, [`templates/review.yml`](templates/review.yml)
+   in the code repo as `.github/workflows/claude-review.yml`.
+4. Secrets: `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) in both; `CODE_REPO_TOKEN` (read access to the code) in
+   the bug repository if the code repo is private.
+5. The fixer: `bin/bugflow register <checkout>`, and once per Mac `bin/bugflow install`.
+
+## The fixer on the Mac
+
+```bash
+bin/bugflow check                 # what a check finds now, per registered repo
+bin/bugflow status                # the open bug reports and PRs, and what each is waiting for
+bin/bugflow run --force <checkout>  # a run even with nothing to do (it should end "Nothing to close or fix.")
+bin/bugflow logs                  # the last runs and warnings
+bin/bugflow install | uninstall   # the launchd job, bugflow.runner
+claude --desktop --resume <session>   # a run again, in the desktop app
+```
+
+Runs start Claude with `--permission-mode auto` and the repo's budget cap, in the repo's main checkout; each fix
+gets its own worktree under `.claude/worktrees/bug-<n>`. `gh` must be logged in as the owner: the fixer's comments
+post as them, marked `<!-- claude-desktop -->` so triage ignores them and the checks can tell them apart.
+
+**Claude's login:** a long-lived token in the keychain, item `bugflow-claude` (or `BUGFLOW_KEYCHAIN_ITEM` when you ran
+`bin/bugflow install`). To make or renew it, in Terminal (not inside a Claude session):
+
+```bash
+claude setup-token
+security add-generic-password -U -a "$USER" -s bugflow-claude -w
+```
+
+The second command asks for the token twice. A run that can't log in posts a macOS notification.
+
+**State** lives in `~/.claude/bugflow` (`BUGFLOW_HOME`): `repos`, and per repo `<owner>--<name>/` with `runs.log`,
+`runs/<time>-<session>.jsonl`, `check.log` and `run.lock`.
+
+## Labels
+
+| Bug repository | | Code repo | |
+|---|---|---|---|
+| `recommend-fix` / `-investigate` / `-close` | triage's recommendation; removing it re-runs triage | `fixer` | opened by the fixer |
+| `approved` | the owner approved the plan | `risk-low` / `risk-high` | the risk check's rating |
+| `fixing` | a fixer run has claimed it | `hold` | never merge automatically |
+| `pr-open` | its fix PR is open | | |
+
+## Versions
+
+Callers use `@v1`, a tag moved to each compatible release; the plugin's version is in
+[`plugin/.claude-plugin/plugin.json`](plugin/.claude-plugin/plugin.json). See [CHANGELOG.md](CHANGELOG.md).
+
+## Tests
+
+```bash
+python3 -m unittest discover runner   # config, rendering, check, status
+runner/test_run.sh                    # bin/bugflow end to end, with stand-ins for gh and claude
+actionlint .github/workflows/*.yml templates/*.yml
+```
+
+Python 3.9 and the bash 3.2 that macOS ships, no packages.

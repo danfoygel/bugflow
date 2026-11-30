@@ -1,0 +1,269 @@
+#!/bin/bash
+# bugflow's fixer on this Mac. launchd runs `bugflow run` every 5 minutes (`bugflow install`): for each registered
+# code repo it asks GitHub whether the fixer has work (runner/bugflow.py check: no tokens spent) and only then starts
+# Claude headless in that repo's checkout, with plugin/skills/fix-approved-bugs/SKILL.md filled in from the repo's
+# .github/bugflow.json and .github/bugflow.md. Each repo runs on its own, one run at a time; a finished run opens in
+# the Claude desktop app.
+#
+#   bugflow run [--force] [<checkout>…]    check, and run where there's work (every registered repo if none named);
+#                                          --force runs even with nothing to do (a test: it ends "Nothing to close or fix.")
+#   bugflow check [<checkout>…]            only say what a check finds
+#   bugflow status [<checkout>…]           the open bug reports and PRs, and what each is waiting for
+#   bugflow register <checkout>            add a checkout to the runs (checks its config first)
+#   bugflow unregister <checkout>
+#   bugflow list                           the registered checkouts
+#   bugflow labels <checkout>              create bugflow's labels in the repo's bug and code repos (safe to repeat)
+#   bugflow config <checkout>              check a repo's config and print what it says
+#   bugflow install | uninstall            the launchd job (BUGFLOW_KEYCHAIN_ITEM at install names Claude's token)
+#   bugflow logs [<checkout>]              where the logs are, and the last runs
+#
+# State: $BUGFLOW_HOME (default ~/.claude/bugflow): `repos` (one checkout per line), and per repo <owner>--<name>/
+# with runs.log (a start and an end line per run), runs/<time>-<session>.jsonl (each run's stream), check.log
+# (warnings that need the owner) and run.lock.
+# Claude's login: a long-lived token (`claude setup-token`) in the keychain item $BUGFLOW_KEYCHAIN_ITEM (default
+# bugflow-claude), or the CLI's own login if there's none.
+set -uo pipefail
+ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+PY="$ROOT/runner/bugflow.py"
+SKILL="$ROOT/plugin/skills/fix-approved-bugs/SKILL.md"
+HOME_DIR=${BUGFLOW_HOME:-$HOME/.claude/bugflow}
+REPOS="$HOME_DIR/repos"
+KEYCHAIN_ITEM=${BUGFLOW_KEYCHAIN_ITEM:-bugflow-claude}
+CLAUDE=${BUGFLOW_CLAUDE:-claude}   # a stand-in for tests (runner/test_run.sh)
+LABEL=bugflow.runner
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+export PATH="${BUGFLOW_PATH:+$BUGFLOW_PATH:}$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+export BUGFLOW_BIN="$ROOT/bin/bugflow"
+mkdir -p "$HOME_DIR"
+touch "$REPOS"
+
+stamp() { date '+%F %T'; }
+py() { python3 -I "$PY" "$@"; }
+notify() { osascript -e "display notification \"$1\" with title \"bugflow\"" 2>/dev/null || true; }
+die() { echo "bugflow: $*" >&2; exit 1; }
+abs() { (cd "$1" 2>/dev/null && pwd -P) || die "no directory $1"; }
+state_dir() { echo "$HOME_DIR/$(py config "$1" code_repo | sed 's|/|--|')"; }
+# The checkouts named, or every registered one.
+checkouts() {
+    if [ $# -gt 0 ]; then for c in "$@"; do abs "$c"; done
+    else grep -v '^\s*$' "$REPOS" || true
+    fi
+}
+
+run_one() {
+    local checkout=$1 force=$2 state lock reasons status token session log prompt issues started app model budget
+    state=$(state_dir "$checkout") || return 1
+    lock="$state/run.lock"
+    mkdir -p "$state/runs"
+    # One run per repo: a fix can take an hour or two, so later checks find the lock and leave.
+    if ! mkdir "$lock" 2>/dev/null; then
+        local holder; holder=$(cat "$lock/pid" 2>/dev/null)
+        if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then return 0; fi
+        rm -rf "$lock"; mkdir "$lock" || return 0
+    fi
+    # This repo's process, not `bugflow run`'s, which may have exited (macOS's bash 3.2 has no $BASHPID).
+    sh -c 'echo $PPID' >"$lock/pid"
+    # shellcheck disable=SC2064 # expanded now: $lock is gone by the time the subshell exits
+    trap "rm -rf $(printf %q "$lock")" EXIT
+
+    # The config, the checks and the fixer's worktrees all work from origin/main.
+    git -C "$checkout" fetch origin --quiet 2>/dev/null || true
+    reasons=$(py check "$checkout" 2>"$state/check.err"); status=$?
+    # Warnings once each, not every five minutes.
+    if [ -s "$state/check.err" ] && ! cmp -s "$state/check.err" "$state/check.last"; then
+        sed "s/^/$(stamp) /" "$state/check.err" >>"$state/check.log"
+        cp "$state/check.err" "$state/check.last"
+    fi
+    if [ "$force" = 1 ]; then reasons=${reasons:-"forced test run"}
+    elif [ $status -ne 0 ]; then return 0
+    fi
+
+    token=$(security find-generic-password -a "$USER" -s "$KEYCHAIN_ITEM" -w 2>/dev/null) \
+        && export CLAUDE_CODE_OAUTH_TOKEN="$token"
+    app=$(py config "$checkout" app)
+    model=$(py config "$checkout" fixer.model) || model=opus
+    budget=$(py config "$checkout" fixer.budget_usd) || budget=80
+    owner_name=$(py config "$checkout" owner_name)
+    session=$(uuidgen | tr '[:upper:]' '[:lower:]')
+    log="$state/runs/$(date +%Y%m%d-%H%M)-$session.jsonl"
+    echo "$(stamp) start $session: $(echo "$reasons" | paste -sd ';' -)" >>"$state/runs.log"
+
+    local instructions
+    instructions=$(py render "$checkout" "$SKILL") || { echo "$(stamp) couldn't fill in $SKILL" >>"$state/check.log"; return 1; }
+    prompt="This is an automated run of the bug fixer, started by bugflow's launchd job because GitHub showed work:
+$reasons
+$owner_name is not present to answer questions: make reasonable choices, note them in your issue and PR comments, and
+end with the summary the instructions ask for. Take only the write actions the instructions call for.
+Then, as the very last line, a title for this run in $owner_name's session list: \`Title: <what this run did>\`, under 60
+characters, by issue number only (no names, no report text), e.g. \`Title: Closed #56 · PR #141 for #57\`.
+
+$instructions"
+
+    # Named for why it started; renamed for what it did once it ends.
+    issues=$(grep -oE '^#[0-9]+' <<<"$reasons" | sort -u | paste -sd ' ' -)
+    started="$app · $(date '+%b %-d · %H:%M')"
+    cd "$checkout" || return 1
+    "$CLAUDE" -p "$prompt" --model "$model" --session-id "$session" --name "$started · ${issues:-test}" \
+        --permission-mode auto --max-budget-usd "$budget" --output-format stream-json --verbose >"$log" 2>&1
+    local code=$?
+    local summary; summary=$(py result summary "$log")
+    echo "$(stamp) end   $session (exit $code): $summary" >>"$state/runs.log"
+
+    if grep -qiE 'authenticat|oauth|log ?in' <<<"$summary$(tail -c 2000 "$log")" && [ $code -ne 0 ]; then
+        notify "Claude couldn't log in: run claude setup-token (see bugflow's README)"
+        return 1
+    fi
+    local title; title=$(py result title "$log")
+    [ -n "$title" ] && "$CLAUDE" -p --resume "$session" "/rename $started · $title" </dev/null >/dev/null 2>&1
+
+    # The run, in the desktop app's sidebar, to read or continue. `--desktop` refuses without a terminal, which launchd
+    # doesn't give it: `script` lends it one.
+    TERM=xterm-256color script -q /dev/null "$CLAUDE" --desktop --resume "$session" </dev/null >/dev/null 2>&1 \
+        || echo "$(stamp) couldn't open $session in the desktop app" >>"$state/check.log"
+}
+
+cmd_run() {
+    local force=0
+    [ "${1:-}" = "--force" ] && { force=1; shift; }
+    local checkout
+    # Each repo in its own process, left running when this one exits (the plist's AbandonProcessGroup), so a long fix
+    # in one repo doesn't hold up the others' checks.
+    while IFS= read -r checkout; do
+        [ -n "$checkout" ] || continue
+        if [ $# -gt 0 ] || [ $force = 1 ]; then
+            (run_one "$checkout" "$force")
+        else
+            (run_one "$checkout" "$force") </dev/null >/dev/null 2>&1 &
+        fi
+    done < <(checkouts "$@")
+}
+
+cmd_check() {
+    local checkout
+    while IFS= read -r checkout; do
+        echo "== $(py config "$checkout" app) ($checkout)"
+        py check "$checkout"
+        [ $? -eq 1 ] && echo "nothing to do"
+    done < <(checkouts "$@")
+    return 0
+}
+
+cmd_status() {
+    local checkout first=1
+    while IFS= read -r checkout; do
+        [ $first = 1 ] || echo
+        first=0
+        py status "$checkout"
+    done < <(checkouts "$@")
+}
+
+cmd_register() {
+    [ $# -eq 1 ] || die "usage: bugflow register <checkout>"
+    local checkout; checkout=$(abs "$1")
+    py config "$checkout" || exit 1
+    grep -qxF "$checkout" "$REPOS" || echo "$checkout" >>"$REPOS"
+    echo "Registered $checkout."
+}
+
+cmd_unregister() {
+    [ $# -eq 1 ] || die "usage: bugflow unregister <checkout>"
+    local checkout; checkout=$(abs "$1")
+    grep -vxF "$checkout" "$REPOS" >"$REPOS.new"; mv "$REPOS.new" "$REPOS"
+    echo "Unregistered $checkout."
+}
+
+cmd_labels() {
+    [ $# -eq 1 ] || die "usage: bugflow labels <checkout>"
+    local checkout bugs code who
+    checkout=$(abs "$1")
+    bugs=$(py config "$checkout" bugs_repo) || exit 1
+    code=$(py config "$checkout" code_repo)
+    who=$(py config "$checkout" owner_name)
+    label() { gh label create "$2" --repo "$1" --force --color "$3" --description "$4" >/dev/null && echo "$1: $2"; }
+    label "$bugs" recommend-fix 0e8a16 "Triage: the plan is clear enough to approve and implement"
+    label "$bugs" recommend-investigate fbca04 "Triage: needs more info, device data or digging before a fix"
+    label "$bugs" recommend-close cfd3d7 "Triage: already fixed, a duplicate, or a request rather than a bug"
+    label "$bugs" approved 1d76db "$who approved the plan; the fixer will implement it"
+    label "$bugs" fixing fbca04 "The fixer is working on it"
+    label "$bugs" pr-open 5319e7 "A fix PR is open in the code repo"
+    label "$code" fixer 1d76db "Opened by the bug fixer: risk-checked, merged automatically when low risk"
+    label "$code" risk-high d93f0b "Risk check: high (security, data or privacy); waits for $who"
+    label "$code" risk-low 0e8a16 "Risk check: low; merges automatically once the review looks good"
+    label "$code" hold fbca04 "Don't merge this automatically"
+}
+
+cmd_install() {
+    mkdir -p "$(dirname "$PLIST")"
+    cat >"$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- bugflow's fixer: every 5 minutes, $ROOT/bin/bugflow run checks each registered repo and starts Claude only where
+     there's work. Written by \`bugflow install\`. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>$LABEL</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>$ROOT/bin/bugflow</string>
+        <string>run</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>BUGFLOW_HOME</key>
+        <string>$HOME_DIR</string>
+        <key>BUGFLOW_KEYCHAIN_ITEM</key>
+        <string>$KEYCHAIN_ITEM</string>
+    </dict>
+    <key>StartInterval</key>
+    <integer>300</integer>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>AbandonProcessGroup</key>
+    <true/>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>StandardOutPath</key>
+    <string>$HOME_DIR/launchd.log</string>
+    <key>StandardErrorPath</key>
+    <string>$HOME_DIR/launchd.log</string>
+</dict>
+</plist>
+EOF
+    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$PLIST" && echo "Installed $PLIST (token from keychain item $KEYCHAIN_ITEM)."
+}
+
+cmd_uninstall() {
+    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+    rm -f "$PLIST"
+    echo "Uninstalled $LABEL."
+}
+
+cmd_logs() {
+    local checkout state
+    while IFS= read -r checkout; do
+        state=$(state_dir "$checkout")
+        echo "== $checkout: $state"
+        tail -6 "$state/runs.log" 2>/dev/null
+        [ -s "$state/check.log" ] && { echo "-- check.log"; tail -4 "$state/check.log"; }
+    done < <(checkouts "$@")
+}
+
+command=${1:-}
+shift || true
+case "$command" in
+    run) cmd_run "$@" ;;
+    check) cmd_check "$@" ;;
+    status) cmd_status "$@" ;;
+    register) cmd_register "$@" ;;
+    unregister) cmd_unregister "$@" ;;
+    list) cat "$REPOS" ;;
+    labels) cmd_labels "$@" ;;
+    config) [ $# -eq 1 ] || die "usage: bugflow config <checkout>"; py config "$(abs "$1")" ;;
+    install) cmd_install ;;
+    uninstall) cmd_uninstall ;;
+    logs) cmd_logs "$@" ;;
+    *) sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; [ -z "$command" ] || exit 64 ;;
+esac

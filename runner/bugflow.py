@@ -1,0 +1,463 @@
+"""bugflow's runner, the parts that need no Claude. bin/bugflow calls it; every command takes a code repo's checkout.
+
+  bugflow.py config <checkout> [key]     the working tree's .github/bugflow.json, checked; with a key, one value of
+                                         main's (fixer.model)
+  bugflow.py check <checkout>            is there work for the fixer? One reason per line; exit 0 work, 1 none, 2
+                                         GitHub unreadable. Warnings (things only the owner can sort out) go to stderr
+  bugflow.py status <checkout>           every open bug report and PR, and what each is waiting for
+  bugflow.py render <checkout> <file>    a template (the fixer's SKILL.md) with the repo's values filled in
+  bugflow.py result summary|title <log>  a run's stream (claude -p --output-format stream-json): "$cost last words",
+                                         or its "Title: …" line
+
+Every command but `config` alone reads the config from the checkout's origin/main (the working tree's when main has
+none). Read-only: it only asks GitHub (through `gh`, logged in as the owner) and reads files. Python 3.9, no packages.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime
+
+CONFIG = ".github/bugflow.json"
+NOTES = ".github/bugflow.md"
+HERE = os.path.dirname(os.path.abspath(__file__))
+SECTIONS = ("About", "Triage", "Review", "Risk", "Fix", "Privacy")
+
+# What the fixer's comments carry, so the triage Action ignores them and these checks can tell them from the owner's
+# own (the fixer posts as the owner, through `gh`). The same strings are in the workflows and the fixer's SKILL.md.
+MARK = "<!-- claude-desktop -->"
+FIX_READY = "🛠 Fix ready (Claude, desktop)"
+ADDRESSED = "🛠 Review addressed (Claude, desktop)"
+STILL_FINDINGS = "Review still has findings (Claude, desktop)"
+SUMMARY = "### 🤖 Review (Claude)"
+
+
+class ConfigError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------------------------------------------------- config
+
+class Config:
+    def __init__(self, checkout, values, notes):
+        self.checkout = os.path.abspath(checkout)
+        self.values = values
+        self.notes = notes
+        self.app = values["app"]
+        self.code_repo = values["code_repo"]
+        self.bugs_repo = values["bugs_repo"]
+        self.owner = values["owner"]
+        self.owner_name = values.get("owner_name") or values["owner"]
+        self.public = bool(values.get("public", False))
+        self.pr_url = re.compile(r"https://github\.com/" + re.escape(self.code_repo) + r"/pull/(\d+)")
+
+    def get(self, dotted):
+        value = self.values
+        for part in dotted.split("."):
+            if not isinstance(value, dict) or part not in value:
+                return None
+            value = value[part]
+        return value
+
+
+def sections(text):
+    """The `## Name` sections of bugflow.md, by name, without their headings."""
+    found, name, lines = {}, None, []
+    for line in text.splitlines():
+        heading = re.match(r"^##\s+(.+?)\s*$", line)
+        if heading:
+            if name:
+                found[name] = "\n".join(lines).strip()
+            name, lines = heading.group(1), []
+        elif name:
+            lines.append(line)
+    if name:
+        found[name] = "\n".join(lines).strip()
+    return found
+
+
+def check_values(values):
+    """Problems with a bugflow.json, as sentences; empty when it's fine."""
+    problems = []
+    for key in ("app", "code_repo", "bugs_repo", "owner"):
+        if not isinstance(values.get(key), str) or not values[key].strip():
+            problems.append(f"`{key}` is missing")
+    for key in ("code_repo", "bugs_repo"):
+        if isinstance(values.get(key), str) and not re.fullmatch(r"[\w.-]+/[\w.-]+", values[key]):
+            problems.append(f"`{key}` should be owner/name")
+    if values.get("code_repo") and values.get("code_repo") == values.get("bugs_repo"):
+        problems.append("`bugs_repo` must be a repository of its own, not the code repo")
+    for key in ("verify", "checks_after_merge"):
+        if key in values and not (isinstance(values[key], list) and all(isinstance(c, str) for c in values[key])):
+            problems.append(f"`{key}` should be a list of commands")
+    risk = values.get("risk", {})
+    for key in ("paths", "names"):
+        if risk.get(key):
+            try:
+                re.compile(risk[key])
+            except re.error as error:
+                problems.append(f"`risk.{key}` isn't a regular expression: {error}")
+    return problems
+
+
+def read(checkout, path, from_main):
+    """A file's text, or None if there's none: from the checkout's origin/main when `from_main` and it's there
+    (what the fixer works from, whichever branch the checkout has out), else from the working tree."""
+    if from_main:
+        out = subprocess.run(["git", "-C", checkout, "show", f"origin/main:{path}"], capture_output=True, text=True)
+        if out.returncode == 0:
+            return out.stdout
+    try:
+        with open(os.path.join(checkout, path)) as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def load(checkout, from_main=True):
+    """The repo's config: from origin/main by default (bugflow's runs), from the working tree for `config`, which
+    checks a config being written."""
+    raw = read(checkout, CONFIG, from_main)
+    where = f"{CONFIG} in {checkout}"
+    if raw is None:
+        raise ConfigError(f"no {where}")
+    try:
+        values = json.loads(raw)
+    except ValueError as error:
+        raise ConfigError(f"{where}: {error}")
+    problems = check_values(values)
+    if problems:
+        raise ConfigError(f"{where}: " + "; ".join(problems))
+    return Config(checkout, values, sections(read(checkout, NOTES, from_main) or ""))
+
+
+# ------------------------------------------------------------------------------------------------------------ GitHub
+
+def gh(*args):
+    out = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=60)
+    if out.returncode != 0:
+        raise RuntimeError(f"gh {' '.join(args[:3])}: {out.stderr.strip()[:200]}")
+    return json.loads(out.stdout or "null")
+
+
+def when(text):
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def author(item):
+    return (item.get("author") or item.get("user") or {}).get("login", "")
+
+
+def body(item):
+    return item.get("body") or ""
+
+
+def from_owner(cfg, item):
+    """The owner's own words: not a fixer run's (they post as the owner, with the marker) or a bare /review."""
+    return author(item) == cfg.owner and MARK not in body(item) and body(item).strip() != "/review"
+
+
+def fix_pr(cfg, issue):
+    """The PR number in an issue's latest "Fix ready" comment, or None."""
+    ready = [c for c in issue["comments"] if FIX_READY in body(c)]
+    link = cfg.pr_url.search(body(ready[-1])) if ready else None
+    return link.group(1) if link else None
+
+
+def verdict_looks_good(summary):
+    verdict = re.search(r"\*\*Verdict:\*\*\s*(.+)", body(summary))
+    return bool(verdict and verdict.group(1).strip().lower().startswith("looks good"))
+
+
+# ------------------------------------------------------------------------------------------------------------- check
+
+def open_pr_work(cfg, issue, number):
+    """Why the fix PR for `issue`, still open, needs a run (the skill's step 1b), or None."""
+    pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "commits,comments,reviews")
+    inline = gh("api", f"repos/{cfg.code_repo}/pulls/{number}/comments", "--paginate", "--slurp")
+    inline = [c for page in inline for c in page]
+    comments, reviews = pr["comments"], pr["reviews"]
+    # Handled up to the PR's last commit or the last fixer reply, whichever is later: feedback a run answered without
+    # a commit (a question, a finding it declined) mustn't start a run every five minutes.
+    marks = [when(c["createdAt"]) for c in comments if MARK in body(c)]
+    marks += [when(c["created_at"]) for c in inline if MARK in body(c)]
+    cutoff = max([when(c["committedDate"]) for c in pr["commits"]] + marks)
+
+    newer = [c for c in comments if when(c["createdAt"]) > cutoff and from_owner(cfg, c)]
+    newer += [r for r in reviews
+              if r.get("submittedAt") and when(r["submittedAt"]) > cutoff and from_owner(cfg, r) and body(r).strip()]
+    newer += [c for c in inline if when(c["created_at"]) > cutoff and from_owner(cfg, c)]
+    if newer:
+        return f"#{issue}: {cfg.owner_name} commented on PR #{number}"
+
+    summaries = [c for c in comments if SUMMARY in body(c)]
+    if not summaries or when(summaries[-1]["createdAt"]) <= cutoff or verdict_looks_good(summaries[-1]):
+        return None
+    rounds = sum(ADDRESSED in body(c) for c in comments)
+    if rounds < 2:
+        return f"#{issue}: review of PR #{number} has findings (round {rounds + 1})"
+    # After two rounds the run leaves it to the owner, saying so once on the issue.
+    notes = gh("issue", "view", str(issue), "--repo", cfg.bugs_repo, "--json", "comments")["comments"]
+    if not any(STILL_FINDINGS in body(c) for c in notes):
+        return f"#{issue}: PR #{number} still has findings after two rounds; {cfg.owner_name} needs telling"
+    return None
+
+
+def find_work(cfg):
+    """(reasons, warnings). Raises RuntimeError when GitHub can't be read."""
+    reasons, warnings = [], []
+    for issue in gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "pr-open",
+                    "--json", "number,comments", "--limit", "50"):
+        n = issue["number"]
+        number = fix_pr(cfg, issue)
+        if not number:
+            warnings.append(f"#{n} is pr-open but has no Fix ready comment with a PR link")
+            continue
+        state = gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "state")["state"]
+        if state != "OPEN":
+            reasons.append(f"#{n}: PR #{number} is {state.lower()}")
+        else:
+            why = open_pr_work(cfg, n, number)
+            if why:
+                reasons.append(why)
+    for issue in gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "approved",
+                    "--search", "-label:fixing -label:pr-open", "--json", "number", "--limit", "50"):
+        reasons.append(f"#{issue['number']}: approved")
+    for issue in gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "fixing",
+                    "--json", "number", "--limit", "50"):
+        warnings.append(f"#{issue['number']} is labeled fixing (fine while a run is going; stuck otherwise)")
+    return reasons, warnings
+
+
+# ------------------------------------------------------------------------------------------------------------ status
+
+def issue_groups(cfg, issues):
+    """Each open issue in one group, by its labels, and the fix PRs (PR number → issue number)."""
+    groups = {key: [] for key in ("approve", "answer", "close", "triage", "fixer", "fixing", "pr")}
+    fix_prs = {}
+    for issue in sorted(issues, key=lambda i: i["number"]):
+        n, labels = issue["number"], {label["name"] for label in issue["labels"]}
+        if "pr-open" in labels:
+            number = fix_pr(cfg, issue)
+            if number:
+                fix_prs[int(number)] = n
+            groups["pr"].append(n)
+        elif "fixing" in labels:
+            groups["fixing"].append(n)
+        elif "approved" in labels:
+            groups["fixer"].append(n)
+        elif "recommend-fix" in labels:
+            groups["approve"].append(n)
+        elif "recommend-investigate" in labels:
+            groups["answer"].append(n)
+        elif "recommend-close" in labels:
+            groups["close"].append(n)
+        else:
+            groups["triage"].append(n)
+    return groups, fix_prs
+
+
+def pr_state(cfg, pr, fix_prs):
+    """What an open PR (gh pr view's number,isDraft,mergeable,commits,comments,labels) waits for: a key and a note."""
+    labels = {label["name"] for label in pr["labels"]}
+    if pr["isDraft"]:
+        return "draft", ""
+    if pr["mergeable"] == "CONFLICTING":
+        return "conflicts", ""
+    comments = pr["comments"]
+    summaries = [c for c in comments if author(c) == "github-actions" and SUMMARY in body(c)]
+    last_commit = max(when(c["committedDate"]) for c in pr["commits"])
+    if not summaries or when(summaries[-1]["createdAt"]) < last_commit:
+        return "review", ""
+    issue = fix_prs.get(pr["number"])
+    if issue and any(from_owner(cfg, c) and when(c["createdAt"]) > last_commit for c in comments):
+        return "fixer", f"{cfg.owner_name}'s comment, for bugs #{issue}"
+    if verdict_looks_good(summaries[-1]):
+        # The Review workflow merges the fixer's low-risk PRs itself (unless labeled hold).
+        if "fixer" in labels and "risk-low" in labels and "hold" not in labels:
+            return "automerge", ""
+        return "merge", ("high risk" if "risk-high" in labels else "on hold" if "hold" in labels else "")
+    if issue:
+        rounds = sum(ADDRESSED in body(c) for c in comments)
+        if rounds < 2:
+            return "fixer", f"round {rounds + 1}, for bugs #{issue}"
+        return "findings", f"after 2 rounds, for bugs #{issue}"
+    return "findings", ""
+
+
+def status_lines(cfg, issues, prs):
+    """The status report: `issues` from gh issue list (number,labels,comments), `prs` from pr_state's gh pr view."""
+    groups, fix_prs = issue_groups(cfg, issues)
+    who = cfg.owner_name
+
+    def line(label, items):
+        return f"- {label}: {len(items)} ({', '.join(items)})" if items else None
+
+    def numbers(items):
+        return [f"#{n}" for n in items]
+
+    on_pr = [f"#{n}" + next((f" (PR #{p})" for p, i in fix_prs.items() if i == n), "") for n in groups["pr"]]
+    out = [f"**Bug reports: {len(issues)} open** ({cfg.bugs_repo})"]
+    out += filter(None, [
+        line(f"Waiting on {who} to approve (recommend-fix)", numbers(groups["approve"])),
+        line(f"Waiting on {who}'s answers (recommend-investigate)", numbers(groups["answer"])),
+        line(f"Waiting on {who} to close (recommend-close)", numbers(groups["close"])),
+        line("Waiting on triage", numbers(groups["triage"])),
+        line("Waiting on the fixer (approved)", numbers(groups["fixer"])),
+        line("Being fixed (fixing)", numbers(groups["fixing"])),
+        line("Waiting on their PR (pr-open)", on_pr),
+    ])
+    pr_groups = {key: [] for key in ("merge", "automerge", "findings", "fixer", "review", "conflicts", "draft")}
+    for pr in sorted(prs, key=lambda p: p["number"]):
+        key, note = pr_state(cfg, pr, fix_prs)
+        pr_groups[key].append(f"#{pr['number']}" + (f" {note}" if note else ""))
+    out += ["", f"**Pull requests: {len(prs)} open** ({cfg.code_repo})"]
+    out += filter(None, [
+        line(f"Waiting on {who} to merge (review looks good)", pr_groups["merge"]),
+        line("Merging automatically (the fixer's, low risk, review looks good)", pr_groups["automerge"]),
+        line(f"Waiting on {who}: review findings to fix", pr_groups["findings"]),
+        line(f"Waiting on the fixer: review findings or {who}'s comments", pr_groups["fixer"]),
+        line("Waiting on Claude's review (pushed since the last one)", pr_groups["review"]),
+        line(f"Waiting on {who}: merge conflicts with main", pr_groups["conflicts"]),
+        line("Drafts", pr_groups["draft"]),
+    ])
+    return out
+
+
+def status(cfg):
+    issues = gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--limit", "200",
+                "--json", "number,labels,comments")
+    numbers = sorted(p["number"] for p in gh("pr", "list", "--repo", cfg.code_repo, "--state", "open",
+                                             "--limit", "200", "--json", "number"))
+    prs = [gh("pr", "view", str(n), "--repo", cfg.code_repo,
+              "--json", "number,isDraft,mergeable,commits,comments,labels") for n in numbers]
+    return status_lines(cfg, issues, prs)
+
+
+# ------------------------------------------------------------------------------------------------------------ render
+
+def render(cfg, template):
+    """Fills in a template:
+      {{key}} / {{a.b}}         a value from bugflow.json, `checkout` (the checkout's absolute path) or `bugflow`
+                                (this runner's bin/bugflow)
+      {{list:key}}              a list of commands, one "- `command`" line each, indented as the placeholder is
+                                (alone on its line)
+      {{section:Name}}          bugflow.md's `## Name` section (empty if it has none)
+      {{#key}}…{{/key}}         kept when the value is true, {{^key}}…{{/key}} when it's false
+      <!-- template: … -->      dropped: a note for whoever reads the template itself
+    An unknown key is an error, so a typo in a template can't reach Claude as a blank."""
+    def value(key):
+        if key == "checkout":
+            return cfg.checkout
+        if key == "bugflow":
+            return os.environ.get("BUGFLOW_BIN") or os.path.join(os.path.dirname(HERE), "bin", "bugflow")
+        found = cfg.get(key)
+        if found is None and key == "owner_name":
+            return cfg.owner_name
+        if found is None:
+            raise ConfigError(f"the template names {{{{{key}}}}}, which {CONFIG} doesn't have")
+        return found
+
+    def block(match):
+        kind, key, inner = match.group(1), match.group(2), match.group(3)
+        on = bool(cfg.get(key))
+        return inner if on == (kind == "#") else ""
+
+    text = re.sub(r"<!-- template:.*?-->\n*", "", template, flags=re.S)
+    text = re.sub(r"\{\{([#^])([\w.]+)\}\}(.*?)\{\{/\2\}\}", block, text, flags=re.S)
+    text = re.sub(r"\{\{section:(\w+)\}\}", lambda m: cfg.notes.get(m.group(1), ""), text)
+    def commands(match):
+        indent, items = match.group(1), cfg.get(match.group(2)) or []
+        return "\n".join(f"{indent}- `{c}`" for c in items) or f"{indent}- (none)"
+
+    text = re.sub(r"^([ \t]*)\{\{list:([\w.]+)\}\}", commands, text, flags=re.M)
+    return re.sub(r"\{\{([\w.]+)\}\}", lambda m: str(value(m.group(1))), text)
+
+
+def strip_front_matter(text):
+    if text.startswith("---\n"):
+        end = text.find("\n---\n", 4)
+        if end != -1:
+            return text[end + 5:]
+    return text
+
+
+# ------------------------------------------------------------------------------------------------------------ result
+
+def result_event(path):
+    found = {}
+    with open(path, errors="replace") as f:
+        for line in f:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and event.get("type") == "result":
+                found = event
+    return found
+
+
+def result(what, path):
+    event = result_event(path)
+    text = (event.get("result") or "").strip()
+    if what == "summary":
+        if not event:
+            return "no result"
+        words = (text or event.get("subtype") or "").replace("\n", " ")
+        return f"${event.get('total_cost_usd') or 0:.2f} {words[:300]}"
+    titles = re.findall(r"^\W*Title:\s*(.+)$", text, re.M)
+    return titles[-1].strip(" `*")[:80] if titles else ""
+
+
+# -------------------------------------------------------------------------------------------------------------- main
+
+def main(argv):
+    if len(argv) < 3:
+        print(__doc__, file=sys.stderr)
+        return 64
+    command = argv[1]
+    try:
+        if command == "result":
+            print(result(argv[2], argv[3]))
+            return 0
+        # `config` alone checks the working tree's config (one being written); everything else reads main's.
+        cfg = load(argv[2], from_main=not (command == "config" and len(argv) == 3))
+        if command == "config":
+            if len(argv) > 3:
+                found = cfg.owner_name if argv[3] == "owner_name" else cfg.get(argv[3])
+                if found is None:
+                    return 1
+                print(json.dumps(found) if isinstance(found, (dict, list)) else found)
+            else:
+                missing = [s for s in SECTIONS if s not in cfg.notes]
+                print(f"{cfg.app}: {cfg.code_repo}, bugs in {cfg.bugs_repo}, owner {cfg.owner}")
+                if missing:
+                    print(f"{NOTES} has no section for: {', '.join(missing)}")
+            return 0
+        if command == "check":
+            reasons, warnings = find_work(cfg)
+            for warning in warnings:
+                print(f"warning: {warning}", file=sys.stderr)
+            for reason in reasons:
+                print(reason)
+            return 0 if reasons else 1
+        if command == "status":
+            print("\n".join(status(cfg)))
+            return 0
+        if command == "render":
+            with open(argv[3]) as f:
+                print(render(cfg, strip_front_matter(f.read())), end="")
+            return 0
+    except ConfigError as error:
+        print(f"bugflow: {error}", file=sys.stderr)
+        return 3
+    except (RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError) as error:
+        print(f"can't read GitHub: {error}", file=sys.stderr)
+        return 2
+    print(f"bugflow.py: unknown command {command}", file=sys.stderr)
+    return 64
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

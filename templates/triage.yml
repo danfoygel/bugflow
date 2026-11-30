@@ -1,0 +1,35 @@
+# bugflow's triage (github.com/danfoygel/bugflow, .github/workflows/triage.yml): Claude triages each bug report,
+# answers the owner's comments, and labels an approved one for the fixer. Goes in the bug repository as
+# .github/workflows/triage.yml; set code-repo below.
+#
+# Secrets in this repository: CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`); CODE_REPO_TOKEN only if the code repo is
+# private (a fine-grained token with read access to its contents).
+
+name: Triage
+
+on:
+  issues:
+    types: [opened, unlabeled]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Issue number to triage
+        required: true
+        type: number
+
+concurrency:
+  group: triage-${{ github.event.issue.number || inputs.issue }}
+  cancel-in-progress: false
+
+jobs:
+  bugflow:
+    uses: danfoygel/bugflow/.github/workflows/triage.yml@v1
+    with:
+      code-repo: OWNER/CODE-REPO
+      issue: ${{ inputs.issue && format('{0}', inputs.issue) || '' }}
+    secrets: inherit
+    permissions:
+      contents: read
+      issues: write
