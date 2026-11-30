@@ -85,6 +85,9 @@ bin/bugflow check                 # what a check finds now, per registered repo
 bin/bugflow status [--json]       # the open bug reports and PRs, and what each is waiting for
 bin/bugflow run --force <checkout>  # a run even with nothing to do (it should end "Nothing to close or fix.")
 bin/bugflow logs                  # the last runs and warnings
+bin/bugflow list                  # the registered checkouts
+bin/bugflow unregister <checkout> # take a checkout out of the runs
+bin/bugflow config <checkout>     # check a repo's config and print what it says
 bin/bugflow install | uninstall   # the launchd job, bugflow.runner
 claude --desktop --resume <session>   # a run again, in the desktop app
 ```
