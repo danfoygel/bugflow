@@ -170,7 +170,8 @@ bin/bugflow install                                     # the launchd jobs, bugf
 
 **State**, in `~/.claude/bugflow`: `devices`, `installs.log` (every install from here: time, app, device, branch,
 commit, build number), `apps.log` (the updates' events), `devices.seen`, and per app `<owner>--<name>/` with
-`app.json`, `checkout/`, `hold-<device>` / `release-<device>`, `failed-<commit>` and `build.log`. Errors from the
+`app.json`, `checkout/`, `hold-<device>` / `release-<device>`, `first-<device>` (when a device with no install from
+here was first met, for its reminder), `failed-<commit>` and `build.log`. Errors from the
 launchd job go to `apps-launchd.log`.
 
 ## The menubar app

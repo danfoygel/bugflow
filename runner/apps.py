@@ -281,6 +281,15 @@ def cmd_devices(args):
         lines = [line for line in read_lines(os.path.join(HOME, "devices")) if line.split()[:1] != [args.name]]
         write_lines(os.path.join(HOME, "devices"), lines + [f"{args.name} {args.udid} {args.groups or ''}".rstrip()])
         print(f"{args.name}: {args.udid}" + (f", in {args.groups}" if args.groups else ""))
+        # The apps whose updates now reach it hold it until a first release, like any device with no install from here.
+        for app in all_apps():
+            try:
+                reaches = args.name in [n for n, _ in expand(app.get("to") or [])]
+            except Failure:   # names a device or group that's gone: `bugflow apps` says so
+                continue
+            if reaches and not last_install(app["repo"], args.name):
+                print(f"{app['name']} goes to {args.name} now; it's held until its first install from here: "
+                      f"bugflow apps release {args.name} --app {app['checkout']} to start updating it")
         return 0
     if args.action == "remove":
         lines = read_lines(os.path.join(HOME, "devices"))
@@ -643,7 +652,10 @@ def verdict(app, device, target, main):
     if not last:
         if released is not None:
             return "update", "released (no install from here on record)", 0
-        return "held", f"no install from here on record, so it may be testing something (release {device})", 0
+        # Held since the updates first met it (update() leaves first-<device>), for the daily reminder.
+        first = os.path.join(state, f"first-{device}")
+        return ("held", f"no install from here on record, so it may be testing something (release {device})",
+                os.path.getmtime(first) if os.path.exists(first) else 0)
     when, branch, logged, _ = last
     commit, dirty = logged.split("-")[0], logged.endswith("-dirty")
     short = commit[:7]
@@ -737,6 +749,9 @@ def update(app, known, dry, say=print):
         say(f"  {name:<10} {state:<8} {why}{' · on the network' if name in here else ''}")
         if dry:
             continue
+        if state == "held" and not since and why.startswith("no install from here"):
+            # First met now: the hold counts from here, so its reminder comes in DAYS like any other's.
+            write_lines(os.path.join(state_dir(app["repo"]), f"first-{name}"), [stamp()])
         if state == "update":
             behind = True
             if name in here:

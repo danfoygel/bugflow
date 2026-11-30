@@ -24,6 +24,14 @@ def quiet(fn, *args):
         return fn(*args)
 
 
+def quiet_out(fn, *args):
+    """What fn printed."""
+    out = StringIO()
+    with redirect_stdout(out):
+        fn(*args)
+    return out.getvalue()
+
+
 def commit(repo, name):
     with open(os.path.join(repo, name), "w") as f:
         f.write(name)
@@ -327,6 +335,30 @@ class UpdateTests(Base):
             lock.release()
         self.assertEqual(self.installs, [])
         self.assertIn("  another install holds the devices: next time", out)
+
+    def test_no_record_hold_is_reminded_after_days(self):
+        out = self.run_update()     # sam: no install from here, on the network
+        self.assertEqual(self.installs, [])
+        self.assertTrue(any("sam" in line and "no install from here on record" in line for line in out))
+        first = os.path.join(apps.state_dir("me/demo"), "first-sam")
+        self.assertTrue(os.path.exists(first))
+        self.assertEqual(self.notes, [])
+        old = time.time() - 4 * 86400
+        os.utime(first, (old, old))
+        self.run_update()
+        self.run_update()
+        reminders = [n for n in self.notes if "Sam's device: no install from here on record" in n]
+        self.assertEqual(len(reminders), 1)    # once a day
+        self.assertIn("bugflow apps release sam", reminders[0])
+
+    def test_devices_add_says_how_to_release(self):
+        apps.paired = lambda: {}
+        add = dict(action="add", udid="00008130-EEEE0000000000000")
+        said = quiet_out(apps.cmd_devices, apps.argparse.Namespace(name="pat", groups="kids", **add))
+        self.assertIn(f"Demo goes to pat now; it's held until its first install from here: "
+                      f"bugflow apps release pat --app {self.co}", said)
+        said = quiet_out(apps.cmd_devices, apps.argparse.Namespace(name="kim", groups="grownups", **add))
+        self.assertNotIn("Demo goes to", said)
 
     def test_second_look_is_under_the_install_lock(self):
         # The device is asked which build it has, and the verdict decided again, only while the pass holds the
