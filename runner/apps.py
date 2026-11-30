@@ -983,8 +983,9 @@ def installs(app):
 def report(app, apps_on, last_seen):
     """An app's status as data (`apps status --json`): where each of its devices stands against the last fetch of
     main (no fetching, no devicectl: the updates do both every 10 minutes), and its installs. A device's state is
-    verdict()'s, or "absent" when the last look found no developer build of the app on it; `installed` is None when
-    no pass has looked yet."""
+    verdict()'s, or "absent" when the last look found no developer build of the app on it. `installed` is the last
+    look's answer, or True when an install from here came after it (or with no look yet), or None when there's
+    neither a look nor an install."""
     checkout = app["checkout"]
     main = default_branch(checkout)
     entry = {"name": app["name"], "repo": app["repo"], "checkout": checkout, "bundle_id": app["bundle_id"],

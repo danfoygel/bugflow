@@ -8,7 +8,8 @@ struct AppDevice: Codable, Hashable, Identifiable {
     /// current, update, held (runner/apps.py verdict), or absent: no developer build of the app on it.
     let state: String
     let why: String
-    /// Whether a developer build of the app is on it as last looked; nil when no pass has looked yet.
+    /// Whether a developer build of the app is on it: as last looked, or true after an install since (or with no look
+    /// yet); nil when there's neither a look nor an install.
     let installed: Bool?
     /// Its build number (CFBundleVersion), when it has one.
     let version: String?
