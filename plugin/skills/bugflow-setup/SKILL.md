@@ -9,7 +9,7 @@ bugflow has three parts, and a repo can take any of them:
 
 | Part | Runs | Needs |
 |---|---|---|
-| Triage | GitHub Actions in the bug repository (`OWNER/<app>-bugs`, private) | `.github/workflows/triage.yml` there, secret `CLAUDE_CODE_OAUTH_TOKEN` (+ `CODE_REPO_TOKEN` if the code repo is private) |
+| Triage | GitHub Actions in the bug repository (`OWNER/<app>-bugs`, private), or in the code repo when its own issues are the bug reports | `.github/workflows/triage.yml` there (`claude-triage.yml` in the code repo), secret `CLAUDE_CODE_OAUTH_TOKEN` (+ `CODE_REPO_TOKEN` if the code repo is private and separate) |
 | Fixer | this Mac, `bin/bugflow run` from launchd every 5 minutes | the repo registered with `bugflow register`, `gh` logged in as the owner, Claude's token in the keychain |
 | Review | GitHub Actions in the code repo | `.github/workflows/claude-review.yml`, secret `CLAUDE_CODE_OAUTH_TOKEN` |
 
@@ -22,13 +22,17 @@ creating repositories, and leave every token to them.
 
 ## 1. Learn the repo
 Read its CLAUDE.md (or README), the build and test setup, and `gh repo view --json nameWithOwner,visibility,owner`.
+Ask the owner where bug reports should live: a private repository of their own (the default, and the only way to keep
+reports private when the code is public), or the code repo's own issues. For the code repo, look at its open issues
+(`gh issue list --limit 30`): if they hold more than bugs, suggest a `bug_label` (its existing `bug` label, say).
 Note: the build command, the unit tests, anything slow, devices or services the fixer must never touch, and the
 paths where a mistake would be a security, data or privacy problem (auth, storage formats, sync, migrations,
 deletion, workflows, entitlements or permissions).
 
 ## 2. Write the config
 Copy `BUGFLOW/templates/bugflow.json` and `BUGFLOW/templates/bugflow.md` to the repo's `.github/` and fill them in:
-- `bugflow.json`: `app`, `code_repo`, `bugs_repo` (its own repository, never the code repo), `owner` (GitHub login),
+- `bugflow.json`: `app`, `code_repo`, `bugs_repo` (its own repository; leave it out when the bugs are the code repo's
+  issues), `bug_label` (only if some issues aren't bug reports), `owner` (GitHub login),
   `owner_name` (what the prompts call them), `public` (the code repo's visibility), `verify` (every command a fix
   must pass, with a `# note` when it applies only sometimes), `checks_after_merge` (the tests to rerun on main),
   `risk.paths` (a regex of sensitive paths; always include `^\.github/`), `risk.names` (a regex of identifiers whose
@@ -43,6 +47,9 @@ If `bugs_repo` doesn't exist, ask, then `gh repo create <bugs_repo> --private --
 Labels in both repos: `BUGFLOW/bin/bugflow labels <checkout>`.
 Copy `BUGFLOW/templates/triage.yml` to the bug repository's `.github/workflows/triage.yml` with `code-repo` set
 (through a temporary clone in the scratchpad, or `gh api -X PUT repos/<bugs_repo>/contents/.github/workflows/triage.yml`).
+Bugs in the code repo: no new repository; copy it to the code repo's `.github/workflows/claude-triage.yml` instead,
+without the `code-repo` line, and commit it with step 7's PR. Tell the owner that a 👍 on any bug report (any issue,
+without `bug_label`) approves it for the fixer.
 If the app files reports with BugFiler, its README covers the in-app side and its close-notification workflow.
 
 ## 4. Review in the code repo
@@ -56,8 +63,9 @@ claude setup-token
 gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo <bugs_repo>
 gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo <code_repo>
 ```
-and, for a private code repo, a fine-grained token with read access to its contents as `CODE_REPO_TOKEN` in the
-bug repository. Check with `gh secret list --repo …` (names only).
+(once when the bugs are in the code repo) and, for a private code repo with a separate bug repository, a
+fine-grained token with read access to its contents as `CODE_REPO_TOKEN` in the bug repository. Check with
+`gh secret list --repo …` (names only).
 
 ## 6. The fixer on this Mac
 - `BUGFLOW/bin/bugflow register <checkout>` (the main checkout, not a worktree).
@@ -67,13 +75,14 @@ bug repository. Check with `gh secret list --repo …` (names only).
 - `BUGFLOW/bin/bugflow check <checkout>` should end "nothing to do" (or list real work).
 
 ## 7. Commit and check
-Commit the config and the review workflow on a branch and open a PR (its own review is the first test: it runs
-without app notes until the config reaches main). Once merged, file a test issue in the bug repository: triage should
-comment within a few minutes, and a 👍 reply should label it `approved`, after which the fixer picks it up. Close the
-test issue (and its PR) when done.
+Commit the config and the review workflow (and the triage workflow, for bugs in the code repo) on a branch and open a
+PR (its own review is the first test: it runs without app notes until the config reaches main). Once merged, file a
+test issue in the bug repository: triage should comment within a few minutes, and a 👍 reply should label it
+`approved`, after which the fixer picks it up. Close the test issue (and its PR) when done. For bugs in the code repo,
+the test issue goes there (with `bug_label`, if set), once the PR is merged: triage reads the config from main.
 
 ## Checking an existing setup
 `bugflow config`, `bugflow check` and `bugflow status` for the checkout; `gh workflow list --repo` for both repos;
 `gh secret list` for both; `gh label list` for the six labels in the bug repository (recommend-fix,
-recommend-investigate, recommend-close, approved, fixing, pr-open) and four in the code repo (fixer, risk-high,
-risk-low, hold); `bugflow logs`.
+recommend-investigate, recommend-close, approved, fixing, pr-open; and `bug_label`, if set) and four in the code repo
+(fixer, risk-high, risk-low, hold), all of them in the code repo when it holds the bugs; `bugflow logs`.

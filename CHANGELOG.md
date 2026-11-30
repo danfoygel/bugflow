@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0
+
+Bug reports can be the code repo's own issues: leave `bugs_repo` out of `bugflow.json` (or set it to `code_repo`) and
+call the triage workflow from the code repo, whose `code-repo` input is now optional. `bug_label` (optional, either
+layout) makes only the issues with that label bug reports, for triage, approval and `bugflow status`; an issue is
+triaged when it's given the label (add `labeled` to the caller's `issues` types, as `templates/triage.yml` now does).
+Triage reads the config in a first `gate` job, which also keeps it off comments on PRs. When the issue is in the same
+repo, the fixer's PRs say `Bug #N` rather than a closing keyword, and the review doesn't read issues.
+
 ## 0.1.1
 
 `bugflow config` and `register` check origin/main's config when the checkout's working tree has none (a main

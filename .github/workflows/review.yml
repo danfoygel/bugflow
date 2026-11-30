@@ -159,16 +159,29 @@ jobs:
           notes = {k: "\n".join(v).strip() for k, v in found.items()}
           risk = values.get("risk") or {}
           public = bool(values.get("public"))
-          bugs = values.get("bugs_repo") or "the bug repository"
+          repo = os.environ["GITHUB_REPOSITORY"]
+          # No bugs_repo: the bug reports are this repo's own issues (runner/bugflow.py's Config).
+          bugs = values.get("bugs_repo") or (repo if raw is not None else "the bug repository")
           privacy = ""
-          if public:
+          if public and bugs == repo:
+              privacy = ("- Privacy: this repo's bug reports are public too, but flag what a reporter shared (beyond "
+                         "what the fix needs) in code, comments, tests, fixtures or the PR text"
+                         + (": " + notes["Privacy"] if notes.get("Privacy") else "."))
+          elif public:
               privacy = ("- Privacy: this repo is public. Flag anything from a private bug report in code, comments, "
                          "tests, fixtures or the PR text" + (": " + notes["Privacy"] if notes.get("Privacy") else ".")
                          + f" Referring to a report as `{bugs}#<n>` is fine.")
+          if bugs == repo:
+              # Issues here are written by whoever filed them: the review, which can lead to a merge, reads only the PR.
+              bugs_rule = "Don't read the issues a PR mentions: review the change itself."
+          else:
+              bugs_rule = f"You can't read {bugs}, and don't try."
+              if public:
+                  bugs_rule += " Never write anything from a bug report in a comment: they're public."
           out = {
               "app": values.get("app") or os.environ["GITHUB_REPOSITORY"],
               "owner_name": values.get("owner_name") or os.environ["GITHUB_REPOSITORY_OWNER"],
-              "bugs_repo": bugs,
+              "bugs_rule": bugs_rule,
               "public": "true" if public else "false",
               "about": notes.get("About", ""),
               "review": notes.get("Review", "") or "(none)",
@@ -300,7 +313,7 @@ jobs:
               rules), don't; mention it in the summary.
             - Your only changes are the inline comments and the summary comment. Never push, approve, request
               changes, merge, label or edit the PR or its branch.
-            - You can't read ${{ steps.config.outputs.bugs_repo }}, and don't try.${{ steps.config.outputs.public == 'true' && ' Never write anything from a bug report in a comment: they''re public.' || '' }}
+            - ${{ steps.config.outputs.bugs_rule }}
 
       # Separate from the review, so the reviewer's findings don't sway it and it answers one question.
       - name: Assess the risk with Claude
