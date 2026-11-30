@@ -509,6 +509,17 @@ class ReportTests(Base):
         self.assertEqual((sam["state"], sam["installed"], sam["version"]), ("absent", False, None))
         self.assertEqual((lee["state"], lee["installed"]), ("held", None))   # no install from here, never looked at
 
+    def test_install_since_the_look_counts_as_there(self):
+        # The look found no developer build; a by-hand install since put one on. Until the next look, it's there.
+        with open(os.path.join(apps.HOME, "devices.apps"), "w") as f:
+            json.dump({"sam": {"at": apps.epoch("2026-11-20 09:00:00"), "apps": {}}}, f)
+        self.log("sam", "feature", self.f, "31", when="2026-11-20 10:00:00")
+        self.log("lee", "main", self.a, "30", when="2026-11-20 10:00:00")   # never looked at
+        self.prs["feature"] = ("OPEN", 7)
+        sam, lee = apps.status_json()[0]["devices"]
+        self.assertEqual((sam["state"], sam["installed"], sam["version"]), ("held", True, "31"))
+        self.assertEqual((lee["state"], lee["installed"], lee["version"]), ("update", True, "30"))
+
     def test_json_from_the_command_line(self):
         out = quiet_out(apps.main, ["apps.py", "apps", "status", "--json"])
         self.assertEqual([a["name"] for a in json.loads(out)], ["Demo"])

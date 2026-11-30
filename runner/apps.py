@@ -1004,8 +1004,11 @@ def report(app, apps_on, last_seen):
         has = has_app(app, on)
         version = on["apps"][app["bundle_id"]] if has else None
         last = [i for i in entry["installs"] if i["device"] == name][-1:]
-        if has and last and last[0]["version"] and last[0]["at"] >= on.get("at", 0):
-            version = last[0]["version"]   # installed since the last look
+        if last and last[0]["at"] >= (on or {}).get("at", 0):
+            # Installed since the last look (or with no look yet): it's there, with the install's build. The updates
+            # themselves still wait for a look (update()); this is only what the report says.
+            has = True
+            version = last[0]["version"] or version
         device = {"name": name, "installed": has, "version": version, "checked": on.get("at") if on else None,
                   "seen": last_seen.get(name)}
         if has is False:
