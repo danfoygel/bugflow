@@ -4,7 +4,8 @@ worktree, and from main by themselves, the way the App Store updates an app. bin
   apps.py devices [list]                      the devices, and which are on the network now; paired ones not listed
   apps.py devices add <name> <udid> [groups]  groups: comma-separated (kids,family)
   apps.py devices remove <name>
-  apps.py apps [status]                       each app and where each of its devices stands (fetches; installs nothing)
+  apps.py apps [status] [--json]              each app and where each of its devices stands (fetches; installs nothing);
+                                              --json: as data, with each app's installs, from the last fetch
   apps.py apps add <checkout> [--to <devices>] [--scheme <s>] [--test <command>]
                                               register an app; with --to its main goes to those devices by itself
                                               (names, groups or `all`; `--to ""` turns that off). Again to change it
@@ -29,7 +30,7 @@ own stay at the project's (usually 1). Notifies at each install, and
 once a day about a device held, or behind and unseen, for 3 days.
 
 State in $BUGFLOW_HOME (default ~/.claude/bugflow): devices (private: never in a repo), installs.log (every install
-from here: time, app, device, branch, commit, build number), apps.log (the updates' events), and per app
+from here: time, app, device, branch, commit, build number, and `update` or `hand`), apps.log (the updates' events), and per app
 <owner>--<name>/ with app.json, checkout/, hold-<device>, release-<device>, built and build.log.
 Python 3.9, no packages; macOS's xcrun devicectl, xcodebuild and xcodegen, and `gh` for a branch's PR.
 """
@@ -93,20 +94,29 @@ def event(text):
         f.write(f"{stamp()} {text}\n")
 
 
-def notify(text):
+def notify(text, target=None):
+    """A macOS notification, and the event log. Through bugflow's notifier ($BUGFLOW_HOME/Notifier.app, which
+    `bugflow install` builds) when it's there, so a click opens target (a file or URL; apps.log when none);
+    osascript's otherwise, or when the notifier fails (a click on that opens Script Editor). Quiet when the owner
+    turned the notifier's notifications off (its exit 3)."""
     event(text)
+    notifier = os.path.join(HOME, "Notifier.app", "Contents", "MacOS", "notifier")
+    if os.access(notifier, os.X_OK):
+        code, _ = run([notifier, text, target or os.path.join(HOME, "apps.log")], timeout=90)
+        if code in (0, 3):
+            return
     script = 'display notification "{}" with title "bugflow"'.format(text.replace("\\", "").replace('"', "'"))
     run(["osascript", "-e", script], timeout=20)
 
 
-def notify_once(key, text):
+def notify_once(key, text, target=None):
     """notify, once per key (a key with today's date in it: once a day)."""
     path = os.path.join(HOME, "apps.notified")
     keys = read_lines(path)
     if key in keys:
         return
     write_lines(path, (keys + [key])[-300:])
-    notify(text)
+    notify(text, target)
 
 
 def read_lines(path):
@@ -582,10 +592,10 @@ def build(app, src, say=print):
     return found
 
 
-def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK, say=print, held=None):
-    """Installs src's build on each target (name, udid) at once, retrying for `wait` minutes, and logs each install.
-    {name: result}, or None when another install held the lock past lock_wait. `held`: the install lock, taken
-    already by the caller (and released by it)."""
+def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK, say=print, held=None, how="hand"):
+    """Installs src's build on each target (name, udid) at once, retrying for `wait` minutes, and logs each install
+    (`how`: "update" from the updates, "hand" from `apps install`). {name: result}, or None when another install held
+    the lock past lock_wait. `held`: the install lock, taken already by the caller (and released by it)."""
     found = built(app, src)
     if not found:
         raise Failure(f"no build of {app['name']} in {src}")
@@ -605,7 +615,7 @@ def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK
                 return
             with log, open(os.path.join(HOME, "installs.log"), "a") as f:
                 f.write(f"{stamp()} {app['repo'].replace('/', '--')} {name} {branch} {found['commit']} "
-                        f"{found['version']}\n")
+                        f"{found['version']} {how}\n")
             results[name] = "installed"
             if launch:
                 worked, out = attempt(["device", "process", "launch", "--device", udid, "--terminate-existing",
@@ -786,6 +796,12 @@ def seen(names, here, dry):
     return found
 
 
+def has_app(app, on):
+    """Whether a device has a developer build of the app, from its inventory() entry: None when it hasn't been
+    looked at."""
+    return None if on is None else app["bundle_id"] in on.get("apps", {})
+
+
 def update(app, known, dry, say=print, apps_on=None):
     """One pass for one app: where each of its devices stands; unless dry, build main and install it where due.
     apps_on: inventory(); only a device with a developer build of the app on it is updated (an App Store copy, or none,
@@ -804,7 +820,7 @@ def update(app, known, dry, say=print, apps_on=None):
     due, behind, today = [], False, datetime.fromtimestamp(now()).strftime("%Y-%m-%d")
     for name, udid in targets:
         on = (apps_on or {}).get(name)
-        has = None if on is None else app["bundle_id"] in on.get("apps", {})
+        has = has_app(app, on)
         if has is False:
             say(f"  {name:<10} {'-':<8} no developer build of it (as of {stamp(on.get('at', 0))[:10]}): left alone")
             continue
@@ -859,7 +875,8 @@ def update(app, known, dry, say=print, apps_on=None):
             write_lines(os.path.join(state, "build.log"), lines + [str(failure)])
             write_lines(os.path.join(state, f"failed-{short}"), [stamp()])
             notify_once(f"failed {app['repo']} {short}", f"{app['name']}: {main} at {short} didn't build or pass "
-                        f"its tests, so no device gets it ({os.path.join(state, 'build.log')})")
+                        f"its tests, so no device gets it ({os.path.join(state, 'build.log')})",
+                        os.path.join(state, "build.log"))
             return
         write_lines(os.path.join(state, "build.log"), lines)
         event(f"{app['name']}: built {main} at {short} (build {have['version']})")
@@ -906,7 +923,7 @@ def install_due(app, src, due, target, main, lock, say):
         go.append((name, udid))
     if not go:
         return
-    results = install(app, src, go, main, say=say, held=lock)
+    results = install(app, src, go, main, say=say, held=lock, how="update")
     for name, _ in go:
         result = results.get(name, "")
         if result.startswith("installed"):
@@ -951,7 +968,92 @@ def cmd_apps_run(args, say=print):
         lock.release()
 
 
+def installs(app):
+    """Every install of an app from installs.log, oldest first: [{at (seconds), device, branch, commit, version, how}].
+    how: "update" or "hand"; on a line from before the log said, "update" if apps.log has the updates' notification of
+    it (install_due's), else "hand". version is None on a line from before the log had it."""
+    slug = app["repo"].replace("/", "--")
+    notified = None
+    found = []
+    for line in read_lines(os.path.join(HOME, "installs.log")):
+        parts = line.split()
+        if len(parts) < 6 or parts[2] != slug:
+            continue
+        how = parts[7] if len(parts) > 7 else None
+        if how is None:
+            if notified is None:
+                notified = {entry[20:] for entry in read_lines(os.path.join(HOME, "apps.log"))}
+            text = f"{app.get('name')} on {title(parts[3])}'s device: {parts[4]} at {parts[5][:7]}"
+            how = "update" if text in notified else "hand"
+        found.append({"at": epoch(f"{parts[0]} {parts[1]}"), "device": parts[3], "branch": parts[4],
+                      "commit": parts[5], "version": parts[6] if len(parts) > 6 else None, "how": how})
+    return found
+
+
+def report(app, apps_on, last_seen):
+    """An app's status as data (`apps status --json`): where each of its devices stands against the last fetch of
+    main (no fetching, no devicectl: the updates do both every 10 minutes), and its installs. A device's state is
+    verdict()'s, or "absent" when the last look found no developer build of the app on it. `installed` is the last
+    look's answer, or True when an install from here came after it (or with no look yet), or None when there's
+    neither a look nor an install."""
+    checkout = app["checkout"]
+    main = default_branch(checkout)
+    entry = {"name": app["name"], "repo": app["repo"], "checkout": checkout, "bundle_id": app["bundle_id"],
+             "main": main, "updates": bool(app.get("to")), "devices": [], "installs": installs(app)}
+    code, target = git(checkout, "rev-parse", "--verify", "-q", f"origin/{main}")
+    if code != 0:
+        entry["error"] = f"no origin/{main} in {checkout}"
+        return entry
+    entry["commit"] = target
+    try:
+        targets = expand(app.get("to") or [])
+    except Failure as failure:
+        entry["error"] = str(failure)
+        return entry
+    for name, _ in targets:
+        on = apps_on.get(name)
+        has = has_app(app, on)
+        version = on["apps"][app["bundle_id"]] if has else None
+        last = [i for i in entry["installs"] if i["device"] == name][-1:]
+        if last and last[0]["at"] >= (on or {}).get("at", 0):
+            # Installed since the last look (or with no look yet): it's there, with the install's build. The updates
+            # themselves still wait for a look (update()); this is only what the report says.
+            has = True
+            version = last[0]["version"] or version
+        device = {"name": name, "installed": has, "version": version, "checked": on.get("at") if on else None,
+                  "seen": last_seen.get(name)}
+        if has is False:
+            device.update(state="absent", why="no developer build of it", since=None)
+        else:
+            state, why, since = verdict(app, name, target, main)
+            device.update(state=state, why=why, since=since or None)
+        entry["devices"].append(device)
+    return entry
+
+
+def status_json():
+    """Every app's report(), each with an `error` instead if it can't be read."""
+    apps_on = inventory([], set(), True)
+    try:
+        with open(os.path.join(HOME, "devices.seen")) as f:
+            last_seen = json.load(f)
+    except (OSError, ValueError):
+        last_seen = {}
+    out = []
+    for app in all_apps():
+        try:
+            out.append(report(app, apps_on, last_seen))
+        except Failure as failure:
+            out.append({"name": app.get("name", "?"), "repo": app.get("repo", "?"),
+                        "checkout": app.get("checkout", ""), "updates": bool(app.get("to")), "devices": [],
+                        "installs": installs(app), "error": str(failure)})
+    return out
+
+
 def cmd_apps_status(args):
+    if getattr(args, "json", False):
+        print(json.dumps(status_json(), indent=1))
+        return 0
     apps = all_apps()
     if not apps:
         print("No apps yet: bugflow apps add <checkout> [--to <devices>]")
@@ -981,7 +1083,7 @@ def parser():
     add.add_argument("groups", nargs="?")
     dev.add_parser("remove").add_argument("name")
     apps = sub.add_parser("apps").add_subparsers(dest="action")
-    apps.add_parser("status")
+    apps.add_parser("status").add_argument("--json", action="store_true")
     add = apps.add_parser("add")
     add.add_argument("checkout")
     add.add_argument("--to")

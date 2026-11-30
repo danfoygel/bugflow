@@ -158,6 +158,14 @@ security add-generic-password -U -a "$USER" -s bugflow-claude -w
 
 The second command asks for the token twice. A run that can't log in posts a macOS notification.
 
+**Notifications** (a run that can't log in; the app updates below) come from bugflow's notifier, a small app that
+`bin/bugflow install` builds from [`notifier/`](notifier) as `~/.claude/bugflow/Notifier.app` (it needs Swift: Xcode
+or `xcode-select --install`). It shows up as **Bugflow** in System Settings › Notifications. Install posts a first
+notification so macOS asks, while you're there, whether it may post; a question left unanswered counts as no, and
+then it's off until you turn it on there. A click on one of its notifications opens what it's about: the README's login steps, an app's build log, or
+`apps.log`. Without it they go through `osascript`, whose notifications come from Script Editor, so clicking one
+opens Script Editor's Open dialog.
+
 **State** lives in `~/.claude/bugflow` (`BUGFLOW_HOME`): `repos`, and per repo `<owner>--<name>/` with `runs.log`,
 `runs/<time>-<session>.jsonl` and `.prompt.txt` (one each per session), `check.log` and `run.lock`; with
 `review.local`, `reviews.log` and `reviews/` (each review's inputs and answers, kept 30 days).
@@ -207,7 +215,7 @@ bin/bugflow install                                     # the launchd jobs, bugf
 - **Privacy:** device names and UDIDs live only in `~/.claude/bugflow/devices`, never in a repo.
 
 **State**, in `~/.claude/bugflow`: `devices`, `installs.log` (every install from here: time, app, device, branch,
-commit, build number), `apps.log` (the updates' events), `devices.seen`, `devices.apps` (the developer builds on
+commit, build number, and `update` or `hand`), `apps.log` (the updates' events), `devices.seen`, `devices.apps` (the developer builds on
 each device when a pass last looked), and per app `<owner>--<name>/` with
 `app.json`, `checkout/`, `hold-<device>` / `release-<device>`, `first-<device>` (when a device with no install from
 here was first met, for its reminder), `failed-<commit>` and `build.log`. Errors from the
@@ -222,13 +230,18 @@ issues it's working on and its latest step; **Watch** opens a window that follow
 tool calls with their commands and output, and the result). Each repo's **Runs** opens every fixer run it has had,
 newest first (or every repo's, with their total cost): when, which tier, how long, what it cost, and what it said at
 the end. **View** opens a run's stream; **Open** opens its session in the Claude desktop app, to read or continue
-(finished sessions no longer open there on their own).
+(finished sessions no longer open there on their own). For a repo whose app is registered for [app
+updates](#apps-on-the-familys-devices), a line says how many of its devices have the app and how many need an update
+(its tooltip says where each device stands), and **Installs** opens every install of it from this Mac, newest first:
+when, which device, by the updates or by hand, the build number, commit and branch, with each device's state above.
 
 ```bash
 menubar/build.sh --install   # builds Bugflow.app into ~/Applications and opens it ("Open at login" is in its menu)
 ```
 
-It asks GitHub through `bin/bugflow status --json` every 3 minutes (and when a run ends), and reads the runs from
+It asks GitHub through `bin/bugflow status --json` every 3 minutes (and when a run ends), and the app updates
+through `bin/bugflow apps status --json` (local: the last fetch of main, and what the updates last saw on each
+device), and reads the runs from
 `~/.claude/bugflow` every few seconds. It runs the `bin/bugflow` of the checkout it was built from, so build it from
 the one you keep (it falls back to the launchd job's). `Bugflow.app/Contents/MacOS/BugflowBar --snapshot <dir>` draws
 the menu and the latest run's window to PNGs, then opens the real menu for a moment and draws that too

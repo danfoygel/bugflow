@@ -20,15 +20,17 @@
 #                                          the same repo when the code repo's issues are the bug reports)
 #   bugflow config <checkout>              check a repo's config and print what it says
 #   bugflow install | uninstall            the launchd jobs: the fixer's, and the app updates' (BUGFLOW_KEYCHAIN_ITEM
-#                                          at install names Claude's token)
+#                                          at install names Claude's token); and the notifier (notifier/), whose
+#                                          notifications open what they're about when clicked
 #   bugflow logs [<checkout>]              where the logs are, and the last runs
 #   bugflow open <checkout> <session>      a run's session in the Claude desktop app, to read or continue
 #
 # Development builds of the owner's iOS apps on the family's devices (runner/apps.py; see the README):
 #   bugflow devices [add <name> <udid> [groups] | remove <name>]
 #                                          the devices (private, in $BUGFLOW_HOME/devices), and which are on the network
-#   bugflow apps [status]                  each app's devices: current, update, held, or - (no developer build of
-#                                          it there, so left alone), and why; the last events
+#   bugflow apps [status] [--json]         each app's devices: current, update, held, or - (no developer build of
+#                                          it there, so left alone), and why; the last events (--json: as data,
+#                                          with every install of each app, for the menubar app)
 #   bugflow apps add <checkout> [--to <devices>] [--scheme <s>] [--test <command>]
 #                                          register an app; with --to, its main goes to those devices by itself, the
 #                                          way the App Store updates an app (launchd's bugflow.apps, every 10 minutes)
@@ -70,7 +72,18 @@ rpy() { python3 -I "$REVIEW_PY" "$@"; }
 new_session() { uuidgen | tr '[:upper:]' '[:lower:]'; }
 # Whether a session that ended with exit code $1 and summary $2 (its stream in $3) couldn't log in.
 login_failed() { [ "$1" -ne 0 ] && grep -qiE 'authenticat|oauth|log ?in' <<<"$2$(tail -c 2000 "$3")"; }
-notify() { osascript -e "display notification \"$1\" with title \"bugflow\"" 2>/dev/null || true; }
+# notify <message> [<target>]: a macOS notification. Through bugflow's notifier ($HOME_DIR/Notifier.app, built by
+# `bugflow install`) when it's there, so a click opens <target> (a file or URL); osascript's otherwise, or when the
+# notifier fails (a click on that opens Script Editor). Quiet when the owner turned the notifier's notifications off.
+notify() {
+    local notifier="$HOME_DIR/Notifier.app/Contents/MacOS/notifier" code
+    if [ -x "$notifier" ]; then
+        "$notifier" "$@" 2>/dev/null
+        code=$?
+        case $code in 0|3) return 0 ;; esac
+    fi
+    osascript -e "display notification \"$1\" with title \"bugflow\"" 2>/dev/null || true
+}
 die() { echo "bugflow: $*" >&2; exit 1; }
 abs() { (cd "$1" 2>/dev/null && pwd -P) || die "no directory $1"; }
 state_dir() { echo "$HOME_DIR/$(py config "$1" code_repo | sed 's|/|--|')"; }
@@ -115,7 +128,8 @@ $instructions"
     echo "$(stamp) end   $session (exit $code): $summary" >>"$state/runs.log"
 
     if login_failed $code "$summary" "$log"; then
-        notify "Claude couldn't log in: run claude setup-token (see bugflow's README)"
+        notify "Claude couldn't log in: run claude setup-token (see bugflow's README)" \
+            "https://github.com/danfoygel/bugflow#the-fixer-on-the-mac"
         return 1
     fi
     title=$(py result title "$log")
@@ -171,7 +185,8 @@ local_review() {
         echo "$(stamp) end   $review (exit $rcode): $rsum" >>"$state/runs.log"
         echo "$(stamp) end   $risk (exit $kcode): $ksum" >>"$state/runs.log"
         if login_failed $rcode "$rsum" "$rlog" || login_failed $kcode "$ksum" "$klog"; then
-            notify "Claude couldn't log in: run claude setup-token (see bugflow's README)"
+            notify "Claude couldn't log in: run claude setup-token (see bugflow's README)" \
+                "https://github.com/danfoygel/bugflow#the-fixer-on-the-mac"
             return 1
         fi
         outcome=$(rpy post "$checkout" "$dir" 2> >(sed "s/^/$(stamp) /" >>"$state/reviews.log"))
@@ -208,7 +223,8 @@ end with the Finish line."
     summary=$(py result summary "$last_log")
     echo "$(stamp) end   $last_session (exit $code): $summary" >>"$state/runs.log"
     if login_failed $code "$summary" "$last_log"; then
-        notify "Claude couldn't log in: run claude setup-token (see bugflow's README)"
+        notify "Claude couldn't log in: run claude setup-token (see bugflow's README)" \
+            "https://github.com/danfoygel/bugflow#the-fixer-on-the-mac"
         return 1
     fi
     return 0
@@ -476,6 +492,24 @@ EOF
 EOF
     launchctl bootout "gui/$(id -u)/$APPS_LABEL" 2>/dev/null || true
     launchctl bootstrap "gui/$(id -u)" "$APPS_PLIST" && echo "Installed $APPS_PLIST."
+
+    # The notifier, so a click on a notification opens what it's about (osascript's open Script Editor).
+    # It posts one now, while the owner is here: the first asks whether Bugflow may post at all.
+    if ! command -v swiftc >/dev/null; then
+        echo "No Swift compiler (xcode-select --install): notifications go through osascript." >&2
+    elif ! "$ROOT/notifier/build.sh" "$HOME_DIR/Notifier.app"; then
+        echo "bugflow: couldn't build the notifier: notifications go through osascript" >&2
+    else
+        "$HOME_DIR/Notifier.app/Contents/MacOS/notifier" "bugflow's notifications open what they're about when clicked" \
+            "https://github.com/danfoygel/bugflow#the-fixer-on-the-mac" 2>/dev/null
+        case $? in
+            0) echo "Posted a notification from Bugflow: its notifications open what they're about when clicked." ;;
+            3) echo "Bugflow's notifications are off, so bugflow won't notify you: turn them on in System Settings >" \
+                   "Notifications > Bugflow." >&2 ;;
+            *) echo "Bugflow couldn't post (allow it when macOS asks, or in System Settings > Notifications >" \
+                   "Bugflow): until then notifications go through osascript." >&2 ;;
+        esac
+    fi
 }
 
 cmd_uninstall() {
@@ -485,6 +519,10 @@ cmd_uninstall() {
         rm -f "$HOME/Library/LaunchAgents/$label.plist"
         echo "Uninstalled $label."
     done
+    if [ -d "$HOME_DIR/Notifier.app" ]; then
+        rm -rf "$HOME_DIR/Notifier.app"
+        echo "Removed $HOME_DIR/Notifier.app."
+    fi
 }
 
 cmd_logs() {

@@ -10,6 +10,23 @@ A review round no longer waits for the Action and the next five-minute check, or
 The Review workflow skips the fixer's PRs then, but still reviews the owner's own and any PR on `/review`. Off by
 default; see the README's "Local review of the fixer's PRs". Update the Mac's bugflow checkout before turning it on.
 
+bugflow's notifications open what they're about when clicked (the README's login steps, an app's build log, or
+`apps.log`), instead of Script Editor's Open dialog: `bin/bugflow install` builds a small notifier app,
+`~/.claude/bugflow/Notifier.app` ("Bugflow" in System Settings › Notifications), from [`notifier/`](notifier). Without
+Swift to build it, notifications go through `osascript` as before.
+
+The fixer's "✅ Fixed" comment ends with a hidden `<!-- bugfiler-fix {"commit":…,"mergedAt":…} -->` line: the
+merge commit and when it reached main (the commit's date when GitHub made it, else the PR's merge time). The fixer
+closes with `--body-file`, so the line's quotes survive. BugFiler 0.4.0 reads it to tell when a reporter's phone has a build with the fix, so the
+report says "Fix coming" until then and "Fixed" after. Without it, BugFiler goes by when the issue was closed, a few
+minutes after the merge.
+
+The menubar app shows the app updates: for a repo whose app is registered, how many of its devices have the app and
+how many need an update, and an **Installs** link to every install of it, newest first (when, which device, by the
+updates or by hand, build, commit, branch), with where each device stands. `bin/bugflow apps status --json` gives it
+the data, and `installs.log` now records whether each install came from the updates or by hand (older lines are told
+apart by the updates' notifications in `apps.log`).
+
 The menubar app keeps every fixer run, not only the last: each repo's **Runs** opens a window listing them all, newest
 first (or every repo's, with their total cost), with each run's tier, duration, cost, issues and closing summary.
 Finished sessions no longer open in the Claude desktop app on their own; each run has an **Open** action instead (in

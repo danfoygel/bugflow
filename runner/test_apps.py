@@ -52,7 +52,7 @@ class Base(unittest.TestCase):
         apps.HOME = os.path.join(self.tmp, "home")
         apps.sleep = lambda seconds: None
         self.notes = []
-        apps.notify = lambda text: self.notes.append(text)
+        apps.notify = lambda text, target=None: self.notes.append(text)
         apps.pr_state = lambda repo, branch: self.prs.get(branch, (None, None))
         self.prs = {}
         os.makedirs(apps.HOME)
@@ -468,6 +468,105 @@ class UpdateTests(Base):
         self.run_update()
         self.run_update()
         self.assertEqual(self.builds, [self.b])
+
+    def test_installs_log_says_how(self):
+        self.log("sam", "main", self.a)
+        self.run_update()
+        quiet(apps.install, self.app, apps.ensure_checkout(self.app), [("lee", "00008110-CCCC0000000000000")], "main")
+        # The first line is from before the log said, with no notification of it in apps.log: by hand.
+        self.assertEqual([i["how"] for i in apps.installs(self.app)], ["hand", "update", "hand"])
+        self.assertTrue(apps.read_lines(os.path.join(apps.HOME, "installs.log"))[1].endswith(" 42 update"))
+
+
+class ReportTests(Base):
+    """apps status --json."""
+
+    def test_devices_and_installs(self):
+        self.log("sam", "main", self.a, "30", when="2026-11-20 10:00:00")
+        self.log("lee", "feature", self.f, "31", when="2026-11-21 10:00:00")
+        self.prs["feature"] = ("OPEN", 7)
+        apps.event(f"Demo on Sam's device: main at {self.a}")   # the updates' notification of sam's install
+        on = {"sam": {"at": apps.epoch("2026-11-25 10:00:00"), "apps": {"me.demo": "29"}},
+              "lee": {"at": apps.epoch("2026-11-20 09:00:00"), "apps": {"me.demo": "1"}}}
+        with open(os.path.join(apps.HOME, "devices.apps"), "w") as f:
+            json.dump(on, f)
+        [entry] = apps.status_json()
+        self.assertEqual((entry["name"], entry["repo"], entry["main"], entry["commit"], entry["updates"]),
+                         ("Demo", "me/demo", "main", self.target, True))
+        sam, lee = entry["devices"]   # kids: sam and lee, in the devices file's order
+        self.assertEqual((sam["name"], sam["state"], sam["installed"], sam["version"]), ("sam", "update", True, "29"))
+        # lee's build is from an install since the last look: the install log's number, not the look's.
+        self.assertEqual((lee["name"], lee["state"], lee["installed"], lee["version"]), ("lee", "held", True, "31"))
+        self.assertIn("PR #7", lee["why"])
+        self.assertEqual([(i["device"], i["branch"], i["version"], i["how"]) for i in entry["installs"]],
+                         [("sam", "main", "30", "update"), ("lee", "feature", "31", "hand")])
+
+    def test_absent_and_not_looked_at(self):
+        self.log("sam", "main", self.a)
+        with open(os.path.join(apps.HOME, "devices.apps"), "w") as f:
+            json.dump({"sam": {"at": time.time(), "apps": {"other.app": "1"}}}, f)
+        sam, lee = apps.status_json()[0]["devices"]
+        self.assertEqual((sam["state"], sam["installed"], sam["version"]), ("absent", False, None))
+        self.assertEqual((lee["state"], lee["installed"]), ("held", None))   # no install from here, never looked at
+
+    def test_install_since_the_look_counts_as_there(self):
+        # The look found no developer build; a by-hand install since put one on. Until the next look, it's there.
+        with open(os.path.join(apps.HOME, "devices.apps"), "w") as f:
+            json.dump({"sam": {"at": apps.epoch("2026-11-20 09:00:00"), "apps": {}}}, f)
+        self.log("sam", "feature", self.f, "31", when="2026-11-20 10:00:00")
+        self.log("lee", "main", self.a, "30", when="2026-11-20 10:00:00")   # never looked at
+        self.prs["feature"] = ("OPEN", 7)
+        sam, lee = apps.status_json()[0]["devices"]
+        self.assertEqual((sam["state"], sam["installed"], sam["version"]), ("held", True, "31"))
+        self.assertEqual((lee["state"], lee["installed"], lee["version"]), ("update", True, "30"))
+
+    def test_json_from_the_command_line(self):
+        out = quiet_out(apps.main, ["apps.py", "apps", "status", "--json"])
+        self.assertEqual([a["name"] for a in json.loads(out)], ["Demo"])
+
+
+
+class Notify(unittest.TestCase):
+    """notify: through the notifier when it's built (a click opens the target), osascript when it isn't or fails,
+    and nothing more when the owner turned the notifier's notifications off."""
+
+    def setUp(self):
+        self.saved = (apps.HOME, apps.run)
+        apps.HOME = tempfile.mkdtemp()
+        self.calls, self.code = [], 0
+        apps.run = lambda cmd, timeout=600: (self.calls.append(cmd) or (self.code if "notifier" in cmd[0] else 0), "")
+
+    def tearDown(self):
+        apps.HOME, apps.run = self.saved
+
+    def build(self):
+        notifier = os.path.join(apps.HOME, "Notifier.app", "Contents", "MacOS", "notifier")
+        os.makedirs(os.path.dirname(notifier))
+        with open(notifier, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(notifier, 0o755)
+        return notifier
+
+    def test_without_the_notifier(self):
+        apps.notify('Demo: "x"')
+        self.assertEqual([c[0] for c in self.calls], ["osascript"])
+        self.assertIn("Demo: 'x'", self.calls[0][2])
+
+    def test_through_the_notifier(self):
+        notifier = self.build()
+        apps.notify("Demo failed", "/tmp/build.log")
+        apps.notify("Demo on Sam's device")
+        self.assertEqual(self.calls, [[notifier, "Demo failed", "/tmp/build.log"],
+                                      [notifier, "Demo on Sam's device", os.path.join(apps.HOME, "apps.log")]])
+
+    def test_falls_back_or_stays_quiet(self):
+        notifier = self.build()
+        self.code = 1
+        apps.notify("one")
+        self.assertEqual([c[0] for c in self.calls], [notifier, "osascript"])
+        self.calls, self.code = [], 3
+        apps.notify("two")
+        self.assertEqual([c[0] for c in self.calls], [notifier])
 
 
 if __name__ == "__main__":

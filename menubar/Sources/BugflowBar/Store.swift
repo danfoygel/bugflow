@@ -10,6 +10,11 @@ final class Store: ObservableObject {
     @Published private(set) var refreshed: Date?
     @Published private(set) var refreshing = false
     @Published private(set) var problem: String?
+    /// The apps registered for development builds, from `bugflow apps status --json` (local: the last fetch of main
+    /// and what the updates last saw on each device), on GitHub's schedule.
+    @Published private(set) var apps: [AppStatus] = []
+    @Published private(set) var appsProblem: String?
+    private var refreshingApps = false
     /// Sessions `bugflow open` is opening in the desktop app now.
     @Published private(set) var opening: Set<String> = []
 
@@ -44,6 +49,7 @@ final class Store: ObservableObject {
         }
         refreshing = true
         defer { refreshing = false }
+        Task { await refreshApps() }
         let (status, out, err) = await Shell.run("/bin/bash", [bin, "status", "--json"], env: ["BUGFLOW_HOME": Setup.home])
         guard status == 0 else {
             problem = "bugflow status failed: " + (err.split(separator: "\n").last.map(String.init) ?? "exit \(status)")
@@ -58,6 +64,26 @@ final class Store: ObservableObject {
             pollRuns()
         } catch {
             problem = "Couldn't read bugflow's status: \(error.localizedDescription)"
+        }
+    }
+
+    func refreshApps() async {
+        guard !refreshingApps, let bin = Setup.bugflowBin else { return }
+        refreshingApps = true
+        defer { refreshingApps = false }
+        let (status, out, err) = await Shell.run("/bin/bash", [bin, "apps", "status", "--json"],
+                                                 env: ["BUGFLOW_HOME": Setup.home])
+        guard status == 0 else {
+            appsProblem = "bugflow apps status failed: " + (err.split(separator: "\n").last.map(String.init) ?? "exit \(status)")
+            return
+        }
+        do {
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            apps = try decoder.decode([AppStatus].self, from: out)
+            appsProblem = nil
+        } catch {
+            appsProblem = "Couldn't read bugflow's app status: \(error.localizedDescription)"
         }
     }
 
