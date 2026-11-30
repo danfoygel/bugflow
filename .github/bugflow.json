@@ -1,0 +1,30 @@
+{
+  "app": "bugflow",
+  "code_repo": "danfoygel/bugflow",
+  "bug_label": "bug",
+  "owner": "danfoygel",
+  "owner_name": "Dan",
+  "public": true,
+  "verify": [
+    "python3 -m unittest discover runner",
+    "runner/test_run.sh",
+    "swift test --package-path menubar   # when menubar/ changes",
+    "shellcheck bin/bugflow runner/test_run.sh",
+    "actionlint -shellcheck= .github/workflows/*.yml templates/*.yml"
+  ],
+  "checks_after_merge": [
+    "python3 -m unittest discover runner",
+    "runner/test_run.sh",
+    "swift test --package-path menubar"
+  ],
+  "risk": {
+    "paths": "^(\\.github/|\\.claude|bin/|runner/|plugin/|templates/)",
+    "names": "launchctl|LaunchAgents|Keychain|keychain|security |token|secret|permission-mode|allowedTools|gh pr merge|BUGFLOW_HOME|rm -rf",
+    "names_skip": ["Tests", "test_"]
+  },
+  "fixer": {
+    "large": { "model": "opus", "effort": "high", "budget_usd": 80 },
+    "small": { "model": "sonnet", "effort": "medium", "budget_usd": 20 },
+    "housekeeping": { "model": "sonnet", "effort": "low", "budget_usd": 10 }
+  }
+}
