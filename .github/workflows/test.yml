@@ -11,7 +11,8 @@ permissions:
 jobs:
   test:
     # Everything on Linux: Linux runners start at once, macOS ones can queue for minutes.
-    runs-on: ubuntu-latest
+    # 24.04, not latest: actions/setup-python has no Python 3.9 for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     outputs:
       shell: ${{ steps.changes.outputs.shell }}
     steps:
