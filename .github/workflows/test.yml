@@ -18,6 +18,8 @@ jobs:
         run: |
           python3 -m unittest discover runner
           runner/test_run.sh
+      - name: Menubar
+        run: swift test --package-path menubar
       - name: Lint
         run: |
           brew install actionlint shellcheck >/dev/null

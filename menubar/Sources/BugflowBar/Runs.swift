@@ -8,6 +8,8 @@ struct FixerRun: Identifiable, Hashable, Codable {
     let app: String
     let session: String
     let started: Date?
+    /// The session's tier (housekeeping, small or large); nil in logs from before bin/bugflow wrote it.
+    var tier: String? = nil
     let reasons: [String]
     let issues: [Int]
     let logPath: String?
@@ -38,7 +40,9 @@ enum Runs {
         f.dateFormat = "yyyy-MM-dd HH:mm:ss"
         return f
     }()
-    private static let startLine = try! NSRegularExpression(pattern: #"^(\S+ \S+) start (\S+): (.*)$"#)
+    // `<stamp> start <session> (<tier>: <model>, <effort>): <reasons>`; logs from before per-job sessions have no
+    // `(...)` part, so it's optional.
+    private static let startLine = try! NSRegularExpression(pattern: #"^(\S+ \S+) start (\S+)(?: \(([^)]*)\))?: (.*)$"#)
     private static let endLine = try! NSRegularExpression(pattern: #"^(\S+ \S+) end\s+(\S+) \(exit (-?\d+)\): (.*)$"#)
 
     static func read(app: String, stateDir: String) -> RepoRuns {
@@ -49,15 +53,16 @@ enum Runs {
             if let m = startLine.firstMatch(in: line, range: whole) {
                 let group = { (i: Int) in String(line[Range(m.range(at: i), in: line)!]) }
                 let session = group(2)
-                let reasons = group(3).split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
+                let tier = Range(m.range(at: 3), in: line).map { line[$0].prefix { $0 != ":" } }.map(String.init)
+                let reasons = group(4).split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
                 // As bin/bugflow names the run: the issue numbers its reasons start with.
                 let issues = Array(Set(reasons.compactMap { reason -> Int? in
                     guard reason.hasPrefix("#") else { return nil }
                     return Int(reason.dropFirst().prefix { $0.isNumber })
                 })).sorted()
-                runs.append(FixerRun(app: app, session: session, started: stamp.date(from: group(1)), reasons: reasons,
-                                     issues: issues, logPath: logPath(stateDir: stateDir, session: session),
-                                     state: .stopped))
+                runs.append(FixerRun(app: app, session: session, started: stamp.date(from: group(1)), tier: tier,
+                                     reasons: reasons, issues: issues,
+                                     logPath: logPath(stateDir: stateDir, session: session), state: .stopped))
             } else if let m = endLine.firstMatch(in: line, range: whole) {
                 let group = { (i: Int) in String(line[Range(m.range(at: i), in: line)!]) }
                 if let i = runs.lastIndex(where: { $0.session == group(2) }) {

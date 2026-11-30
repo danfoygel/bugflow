@@ -304,6 +304,7 @@ private struct LastRun: View {
 
     private func line(_ run: FixerRun) -> String {
         var parts = ["Last run \(Format.when(run.started))"]
+        if let tier = run.tier { parts.append(tier) }
         if run.state == .stopped { parts.append("stopped without a result") }
         if let cost = run.cost { parts.append(cost) }
         if let text = run.summaryText { parts.append(text) }
