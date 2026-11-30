@@ -33,6 +33,8 @@ jobs:
       SHA: ${{ github.event.workflow_run.head_sha }}
     steps:
       - name: Move v1 to the tested commit
+        # -eo pipefail: any failed lookup stops the step before the move, never reads as "nothing found".
+        shell: bash
         run: |
           main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
           if [ "$main" != "$SHA" ]; then
@@ -40,7 +42,8 @@ jobs:
             exit 0
           fi
           # The commit v1 points at, peeling an annotated tag (one made by hand) to its commit.
-          read -r type current < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v1" --jq '"\(.object.type) \(.object.sha)"')
+          ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v1" --jq '"\(.object.type) \(.object.sha)"')
+          read -r type current <<<"$ref"
           if [ "$type" = tag ]; then
             current=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$current" --jq .object.sha)
           fi
@@ -56,15 +59,16 @@ jobs:
             exit 1
           fi
           # A breaking change anywhere between v1 and here keeps v1 where it is, however many merges follow it, until
-          # someone moves it by hand. The compare lists at most 250 commits: past that, don't guess.
+          # someone moves it by hand. The compare lists only so many commits: if it didn't list them all, don't guess.
           total=$(jq -r .total_commits "$RUNNER_TEMP/compare.json")
-          if [ "$total" -gt 250 ]; then
-            echo "::error::$total commits since v1, more than this checks: move v1 by hand."
+          listed=$(jq -r '.commits | length' "$RUNNER_TEMP/compare.json")
+          if [ "$listed" != "$total" ]; then
+            echo "::error::$total commits since v1, but the compare listed $listed: move v1 by hand."
             exit 1
           fi
           breaking=$(jq -r '.commits[].sha' "$RUNNER_TEMP/compare.json" | while read -r commit; do
             gh api "repos/$GITHUB_REPOSITORY/commits/$commit/pulls" \
-              --jq '.[] | select(any(.labels[]; .name == "breaking")) | "#\(.number)"'
+              --jq '.[] | select(any(.labels[]; .name == "breaking")) | "#\(.number)"' || exit 1
           done | sort -u | paste -sd ',' - | sed 's/,/, /g')
           if [ -n "$breaking" ]; then
             echo "::warning::$breaking, since v1 (${current:0:7}), is labeled breaking: v1 stays put. Tag v2 and move callers to it by hand."
