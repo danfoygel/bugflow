@@ -143,6 +143,69 @@ class PostTests(unittest.TestCase):
                 os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = old
 
 
+class PostFailureTests(unittest.TestCase):
+    """What a GitHub error does, before and after the review is posted."""
+
+    def setUp(self):
+        import json
+        import tempfile
+        home = tempfile.mkdtemp()
+        old = os.environ.get("BUGFLOW_HOME")
+        os.environ["BUGFLOW_HOME"] = home
+        self.addCleanup(lambda: os.environ.pop("BUGFLOW_HOME") if old is None else os.environ.update(BUGFLOW_HOME=old))
+        self.cfg = bugflow.load(checkout(dict(VALUES, review={"local": True})))
+        self.marks = os.path.join(home, "me--demo", "reviews")
+        self.dir = tempfile.mkdtemp()
+        for sub in ("in", "review", "risk"):
+            os.makedirs(os.path.join(self.dir, sub))
+        review.write(os.path.join(self.dir, "meta.json"), json.dumps(
+            {"issue": 5, "pr": "9", "sha": "abc1234", "base": "000", "fixer": True, "rounds": 0}))
+        review.write(os.path.join(self.dir, "review", "summary.md"), f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n")
+        review.write(os.path.join(self.dir, "risk", "risk.md"), "low\n- wording\n")
+        self.calls, self.refuse = [], None
+        saved = (review.gh_text, review.gh, review.changes)
+        self.addCleanup(lambda: setattr(review, "gh_text", saved[0]) or setattr(review, "gh", saved[1])
+                        or setattr(review, "changes", saved[2]))
+        review.gh_text = self.gh_text
+        review.gh = lambda *args: [[]] if args[0] == "api" else {
+            "headRefOid": "abc1234", "state": "OPEN", "mergeable": "MERGEABLE", "labels": [],
+            "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": [], "reviews": []}
+        review.changes = lambda cfg, base, sha: ([], [])
+
+    def gh_text(self, *args, input=None):
+        self.calls.append(" ".join(args))
+        if self.refuse and self.refuse in " ".join(args) + (input or ""):
+            raise RuntimeError("GitHub said no")
+        return ""
+
+    def failures(self):
+        return bugflow.review_failures(self.cfg, "abc1234")
+
+    def test_merges(self):
+        self.assertEqual(review.post(self.cfg, self.dir), "merged")
+        self.assertTrue(bugflow.locally_reviewed(self.cfg, "abc1234"))
+
+    def test_a_failed_merge_leaves_the_review_standing(self):
+        self.refuse = "pr merge"
+        self.assertTrue(review.post(self.cfg, self.dir).startswith("left couldn't merge: "))
+        self.assertEqual(self.failures(), 0)
+        self.assertIn("state=success", " ".join(self.calls))
+        self.assertNotIn("state=error", " ".join(self.calls))
+
+    def test_an_error_after_posting_isnt_a_failed_review(self):
+        self.refuse = "Risk (Claude)"
+        self.assertTrue(review.post(self.cfg, self.dir).startswith("left couldn't finish after posting the review"))
+        self.assertEqual(self.failures(), 0)
+        self.assertNotIn("state=error", " ".join(self.calls))
+
+    def test_a_summary_github_refuses_is_counted(self):
+        self.refuse = "Review (Claude)"
+        self.assertTrue(review.post(self.cfg, self.dir).startswith("failed couldn't post"))
+        self.assertEqual(self.failures(), 1)
+        self.assertFalse(bugflow.locally_reviewed(self.cfg, "abc1234"))
+        self.assertIn("state=error", " ".join(self.calls))
+
+
 class PromptTests(unittest.TestCase):
     def test_prompts_fill_completely(self):
         for values, same, public in [(VALUES, False, True), (dict(VALUES, bugs_repo="me/demo"), True, True),

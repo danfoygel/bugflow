@@ -61,13 +61,19 @@ jobs:
         run: |
           on=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/bugflow.json?ref=main" \
             -H "Accept: application/vnd.github.raw" | jq -r '.review.local == true') || on=false
-          # The fixer's branches are claude/bug-<n>-…: its label comes a moment after the PR opens.
+          # The fixer's PR has the `fixer` label (the Mac reviews only those). It comes a moment after the PR opens,
+          # so on one of the fixer's claude/bug-<n>-… branches, wait for it a little; without it, it's reviewed here.
           fixer=false
-          if [[ $BRANCH =~ ^claude/bug-[0-9]+- ]]; then
-            fixer=true
-          elif labels=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name'); then
-            grep -qx fixer <<<"$labels" && fixer=true
-          fi
+          tries=1
+          [[ $BRANCH =~ ^claude/bug-[0-9]+- ]] && tries=6
+          for i in $(seq "$tries"); do
+            if labels=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name') \
+                && grep -qx fixer <<<"$labels"; then
+              fixer=true
+              break
+            fi
+            [ "$i" -lt "$tries" ] && sleep 5
+          done
           if [ "$on" = true ] && [ "$fixer" = true ]; then
             echo "The fixer's PR, with review.local on: reviewed on the owner's Mac, not here."
             echo "local=true" >> "$GITHUB_OUTPUT"

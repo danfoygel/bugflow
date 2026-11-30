@@ -95,6 +95,7 @@ grep -q 'Your job this run: close out' "$T/claude-args" || fail "forced job"
 # good and the risk is low, so it merges.
 L="$T/local"
 mkdir -p "$L/bin" "$L/home"
+export BUGFLOW_REVIEW_DIR="$L/work"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 git init -q --bare "$L/origin.git"
 git clone -q "$L/origin.git" "$L/repo" 2>/dev/null
@@ -182,8 +183,9 @@ args=$(cat "$L/claude-args")
 for flag in --restricted --strict-mcp-config --no-session-persistence Read,Glob,Grep,Write dontAsk; do
     grep -qx -- "$flag" <<<"$args" || fail "review sessions lack $flag"
 done
-grep -qE '^Edit\(/.*/reviews/9-[0-9a-f]{12}/review/\*\*\)$' <<<"$args" || fail "review's write rule"
-grep -qE "^-- in .*/reviews/9-${first:0:12}/head$" <<<"$args" || fail "review ran in the PR's checkout"
+grep -qE "^Edit\(/$L/work/me--demo/9-[0-9a-f]{12}/review/\*\*\)$" <<<"$args" || fail "review's write rule"
+grep -qE "^-- in .*/work/me--demo/9-${first:0:12}/head$" <<<"$args" || fail "review ran in the PR's checkout"
+[ "$(stat -c %a "$L/work/me--demo" 2>/dev/null || stat -f %Lp "$L/work/me--demo")" = 700 ] || fail "review dir is private"
 # The findings went back to the fixer's own session, which pushed; the second review merged that commit.
 fixer=$(grep -m1 -oE 'start [0-9a-f-]+ \(small' "$state/runs.log" | cut -d' ' -f2)
 grep -q "start $fixer (small: sonnet, medium): #5: review of PR #9 has findings (round 1)" "$state/runs.log" \

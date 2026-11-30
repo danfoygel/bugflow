@@ -44,7 +44,8 @@
 # State: $BUGFLOW_HOME (default ~/.claude/bugflow): `repos` (one checkout per line), and per repo <owner>--<name>/
 # with runs.log (a start and an end line per session), runs/<time>-<session>.jsonl (each run's stream) and
 # .prompt.txt (what it was asked), check.log (warnings and stopped fixes, for the owner) and run.lock; with
-# review.local, reviews.log (each local review's outcome) and reviews/ (what each review read and wrote).
+# review.local, reviews.log (each local review's outcome) and reviews/ (its marks); what each review read and wrote is
+# in ~/Library/Caches/bugflow/reviews (BUGFLOW_REVIEW_DIR).
 # Claude's login: a long-lived token (`claude setup-token`) in the keychain item $BUGFLOW_KEYCHAIN_ITEM (default
 # bugflow-claude), or the CLI's own login if there's none.
 set -uo pipefail
@@ -54,6 +55,11 @@ REVIEW_PY="$ROOT/runner/review.py"
 SKILL="$ROOT/plugin/skills/fix-approved-bugs/SKILL.md"
 HOME_DIR=${BUGFLOW_HOME:-$HOME/.claude/bugflow}
 REPOS="$HOME_DIR/repos"
+# The local review's working directories (runner/review.py): outside ~/.claude, where Claude Code guards writes, so the
+# restricted sessions can write their answers.
+if [ "$(uname)" = Darwin ]; then REVIEW_DIR=${BUGFLOW_REVIEW_DIR:-$HOME/Library/Caches/bugflow/reviews}
+else REVIEW_DIR=${BUGFLOW_REVIEW_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/bugflow/reviews}
+fi
 KEYCHAIN_ITEM=${BUGFLOW_KEYCHAIN_ITEM:-bugflow-claude}
 CLAUDE=${BUGFLOW_CLAUDE:-claude}   # a stand-in for tests (runner/test_run.sh)
 LABEL=bugflow.runner
@@ -168,7 +174,8 @@ local_review() {
     settings=$(py fixer "$checkout" review) || return 0
     read -r model effort budget <<<"$settings"
     for _ in 1 2 3; do
-        dir=$(rpy prepare "$checkout" "$issue" "$state/reviews" 2> >(sed "s/^/$(stamp) /" >>"$state/reviews.log")) \
+        dir=$(rpy prepare "$checkout" "$issue" "$REVIEW_DIR/${state##*/}" \
+            2> >(sed "s/^/$(stamp) /" >>"$state/reviews.log")) \
             || return 0
         reason=$(cat "$dir/reason")
         review=$(new_session) risk=$(new_session)

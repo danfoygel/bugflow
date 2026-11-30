@@ -124,7 +124,7 @@ or two, and the fixer resumes with everything still in mind.
 
 - **What runs:** the review and the risk check, side by side, each its own `claude -p` session with the Review
   workflow's prompts ([`runner/prompts/`](runner/prompts)), in a detached checkout of the PR's head under
-  `~/.claude/bugflow/<owner>--<name>/reviews/`. Each is `--restricted`: Read, Glob and Grep confined to that checkout
+  `~/Library/Caches/bugflow/reviews/` (outside `~/.claude`, where Claude Code guards writes). Each is `--restricted`: Read, Glob and Grep confined to that checkout
   and its inputs (the PR's text, its diff and the earlier review, prepared as files), Write only to its own answer,
   no Bash, MCP servers, user or project settings or hooks, and symlinks checked out as plain files. Claude posts
   nothing: [`runner/review.py`](runner/review.py) posts the inline comments, the summary, the 🛡 risk comment and its
@@ -137,8 +137,9 @@ or two, and the fixer resumes with everything still in mind.
 - **Rounds:** findings go back to the fixer session up to its two rounds; after that the PR is yours, as before. A
   push the review hasn't seen (yours, or a run that stopped before its review) gets a review at the next check. A
   review that fails twice on the same commit is left to you (`check.log` says so): comment `/review` for the
-  Action's.
-- **The Action** skips the fixer's PRs (its `where` job reads `review.local` from main) but still reviews your own PRs,
+  Action's. Once a review is posted it stands: a merge that fails afterwards leaves the PR to you, with its status.
+- **The Action** skips the fixer's PRs (its `where` job reads `review.local` from main and looks for the `fixer`
+  label) but still reviews your own PRs,
   and any PR you comment `/review` on. Nothing reviews the fixer's PRs while the Mac is off, but nothing fixes them
   then either.
 - Each review's outcome is in `reviews.log`; its two sessions are runs of their own (tiers `review` and `risk`) in
@@ -168,7 +169,8 @@ opens Script Editor's Open dialog.
 
 **State** lives in `~/.claude/bugflow` (`BUGFLOW_HOME`): `repos`, and per repo `<owner>--<name>/` with `runs.log`,
 `runs/<time>-<session>.jsonl` and `.prompt.txt` (one each per session), `check.log` and `run.lock`; with
-`review.local`, `reviews.log` and `reviews/` (each review's inputs and answers, kept 30 days).
+`review.local`, `reviews.log` and `reviews/` (each commit's done or failed mark); each review's inputs and answers are
+in `~/Library/Caches/bugflow/reviews/` (`BUGFLOW_REVIEW_DIR`), kept 30 days.
 
 ## Apps on the family's devices
 

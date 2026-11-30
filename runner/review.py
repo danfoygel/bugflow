@@ -7,12 +7,14 @@ Claude sessions; this is everything around them, with no Claude:
         whether the issue's fix PR has a push to review. If so, a directory for it (printed): head/, a detached checkout
         of the PR's head (symlinks checked out as plain files); in/, what the sessions read (pr.md, diff.patch,
         earlier.md, since.patch on a re-review); review.prompt and risk.prompt; review/ and risk/, where each session
-        writes its answer; reason, for runs.log. Sets the "Claude review" status pending. Exit 1 when there's nothing
-        to review (said on stderr), 2 when GitHub can't be read
+        writes its answer; reason, for runs.log. <reviews dir> is outside ~/.claude, where Claude Code guards writes
+        (bin/bugflow's REVIEW_DIR); the done-<sha> and failed-<sha> marks go in the repo's state directory. Sets the
+        "Claude review" status pending. Exit 1 when there's nothing to review (said on stderr), 2 when GitHub can't
+        be read
   review.py post <checkout> <dir>
         posts what the sessions wrote (the inline comments, the summary, the risk rating, its label and the status),
         merges a low-risk fix whose review looks good, removes head/, and prints the outcome: `merged`, `findings
-        <rounds addressed so far>`, `left <why>` or `failed <why>`. findings.md in <dir> holds the review, for the
+        <rounds addressed so far>`, `left <why>` or `failed <why>` (counted: only a review that wasn't posted). findings.md in <dir> holds the review, for the
         fixer session that addresses it
 
 The sessions get only Read, Glob, Grep and Write, confined to head/, in/ and their own answer directory, and Claude
@@ -177,7 +179,9 @@ def prepare(cfg, issue, root):
 
     checkout = cfg.checkout
     os.makedirs(root, exist_ok=True)
+    os.chmod(root, 0o700)  # the PR's code and text, the owner's alone
     tidy(checkout, root)
+    tidy(checkout, marks(cfg))
     git(checkout, "fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main",
         f"+refs/pull/{number}/head:refs/bugflow/pr-{number}")
     if not has_commit(checkout, sha):
@@ -340,8 +344,16 @@ def merge_blocker(owner, pr, inline):
     return None
 
 
+def marks(cfg):
+    """Where the done-<sha> and failed-<sha> marks go: the repo's state directory, which bugflow.py reads."""
+    path = os.path.join(bugflow.state_dir(cfg), "reviews")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
 def fail(cfg, meta, why):
-    with open(os.path.join(bugflow.state_dir(cfg), "reviews", f"failed-{meta['sha']}"), "a") as f:
+    """A review that didn't get posted: counted (twice, and it's the owner's), with an error status."""
+    with open(os.path.join(marks(cfg), f"failed-{meta['sha']}"), "a") as f:
         f.write(why + "\n")
     try:
         set_status(cfg, meta["sha"], "error", "The local review didn't finish: comment /review")
@@ -392,6 +404,10 @@ def post(cfg, d):
     try:
         return post_review(cfg, d, meta)
     except (RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError) as error:
+        # Once the summary and its status are up, the review stands: what's left (the risk rating, the merge) is the
+        # owner's, and the status keeps the verdict.
+        if meta.get("posted"):
+            return f"left couldn't finish after posting the review: {error}"
         # Counted, so a GitHub that keeps refusing doesn't start a review every five minutes.
         return fail(cfg, meta, f"couldn't post: {error}")
     finally:
@@ -414,8 +430,10 @@ def post_review(cfg, d, meta):
     on = [c for c in comments if c["line"] in lines.get(c["path"], ())]
     off = [c for c in comments if c not in on] + post_inline(cfg, meta, on)
     gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-", input=summary_text(cfg, summary, off, sha))
-    write(os.path.join(bugflow.state_dir(cfg), "reviews", f"done-{sha}"), said + "\n")
+    write(os.path.join(marks(cfg), f"done-{sha}"), said + "\n")
     looks_good = said.lower().startswith("looks good")
+    set_status(cfg, sha, "success" if looks_good else "failure", said)
+    meta["posted"] = True
     write(os.path.join(d, "findings.md"), summary + "\n\nInline comments:\n" + "\n".join(
         f"- `{c['path']}:{c['line']}`: {c['body']}" for c in comments) + ("\n" if comments else "(none)\n"))
 
@@ -429,7 +447,6 @@ def post_review(cfg, d, meta):
         gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-",
                 input=f"{REVIEW_MARK}\n### 🛡 Risk (Claude): {rating}\n" + "\n".join(reasons)
                 + f"\n\n{after}\n**Checked:** `{sha}`\n")
-    set_status(cfg, sha, "success" if looks_good else "failure", said)
 
     if not looks_good:
         return f"findings {meta['rounds']}"
@@ -443,7 +460,10 @@ def post_review(cfg, d, meta):
     if why:
         return f"left {why}"
     # Only the commit that was reviewed and rated: a newer push gets its own review.
-    gh_text("pr", "merge", number, "--repo", repo, "--merge", "--match-head-commit", sha)
+    try:
+        gh_text("pr", "merge", number, "--repo", repo, "--merge", "--match-head-commit", sha)
+    except RuntimeError as error:
+        return f"left couldn't merge: {error}"
     gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-",
             input=f"{REVIEW_MARK}\nMerged automatically: a low-risk fix from the bug fixer whose review looks good to "
                   f"merge (`{sha[:7]}`).\n")
