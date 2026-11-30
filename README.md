@@ -126,6 +126,14 @@ security add-generic-password -U -a "$USER" -s bugflow-claude -w
 
 The second command asks for the token twice. A run that can't log in posts a macOS notification.
 
+**Notifications** (a run that can't log in; the app updates below) come from bugflow's notifier, a small app that
+`bin/bugflow install` builds from [`notifier/`](notifier) as `~/.claude/bugflow/Notifier.app` (it needs Swift: Xcode
+or `xcode-select --install`). It shows up as **Bugflow** in System Settings › Notifications. Install posts a first
+notification so macOS asks, while you're there, whether it may post; a question left unanswered counts as no, and
+then it's off until you turn it on there. A click on one of its notifications opens what it's about: the README's login steps, an app's build log, or
+`apps.log`. Without it they go through `osascript`, whose notifications come from Script Editor, so clicking one
+opens Script Editor's Open dialog.
+
 **State** lives in `~/.claude/bugflow` (`BUGFLOW_HOME`): `repos`, and per repo `<owner>--<name>/` with `runs.log`,
 `runs/<time>-<session>.jsonl` and `.prompt.txt` (one each per session), `check.log` and `run.lock`.
 

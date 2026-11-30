@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+bugflow's notifications open what they're about when clicked (the README's login steps, an app's build log, or
+`apps.log`), instead of Script Editor's Open dialog: `bin/bugflow install` builds a small notifier app,
+`~/.claude/bugflow/Notifier.app` ("Bugflow" in System Settings › Notifications), from [`notifier/`](notifier). Without
+Swift to build it, notifications go through `osascript` as before.
+
 The fixer's "✅ Fixed" comment ends with a hidden `<!-- bugfiler-fix {"commit":…,"mergedAt":…} -->` line: the
 merge commit and when it reached main (the commit's date when GitHub made it, else the PR's merge time). The fixer
 closes with `--body-file`, so the line's quotes survive. BugFiler 0.4.0 reads it to tell when a reporter's phone has a build with the fix, so the

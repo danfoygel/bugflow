@@ -94,20 +94,29 @@ def event(text):
         f.write(f"{stamp()} {text}\n")
 
 
-def notify(text):
+def notify(text, target=None):
+    """A macOS notification, and the event log. Through bugflow's notifier ($BUGFLOW_HOME/Notifier.app, which
+    `bugflow install` builds) when it's there, so a click opens target (a file or URL; apps.log when none);
+    osascript's otherwise, or when the notifier fails (a click on that opens Script Editor). Quiet when the owner
+    turned the notifier's notifications off (its exit 3)."""
     event(text)
+    notifier = os.path.join(HOME, "Notifier.app", "Contents", "MacOS", "notifier")
+    if os.access(notifier, os.X_OK):
+        code, _ = run([notifier, text, target or os.path.join(HOME, "apps.log")], timeout=90)
+        if code in (0, 3):
+            return
     script = 'display notification "{}" with title "bugflow"'.format(text.replace("\\", "").replace('"', "'"))
     run(["osascript", "-e", script], timeout=20)
 
 
-def notify_once(key, text):
+def notify_once(key, text, target=None):
     """notify, once per key (a key with today's date in it: once a day)."""
     path = os.path.join(HOME, "apps.notified")
     keys = read_lines(path)
     if key in keys:
         return
     write_lines(path, (keys + [key])[-300:])
-    notify(text)
+    notify(text, target)
 
 
 def read_lines(path):
@@ -866,7 +875,8 @@ def update(app, known, dry, say=print, apps_on=None):
             write_lines(os.path.join(state, "build.log"), lines + [str(failure)])
             write_lines(os.path.join(state, f"failed-{short}"), [stamp()])
             notify_once(f"failed {app['repo']} {short}", f"{app['name']}: {main} at {short} didn't build or pass "
-                        f"its tests, so no device gets it ({os.path.join(state, 'build.log')})")
+                        f"its tests, so no device gets it ({os.path.join(state, 'build.log')})",
+                        os.path.join(state, "build.log"))
             return
         write_lines(os.path.join(state, "build.log"), lines)
         event(f"{app['name']}: built {main} at {short} (build {have['version']})")
