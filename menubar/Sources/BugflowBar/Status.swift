@@ -14,6 +14,8 @@ struct StatusIssue: Codable, Hashable, Identifiable {
     let url: String
     let group: String
     let pr: Int?
+    /// Triage's size of an approved issue, small or large (the fixer's model and budget follow it).
+    let size: String?
     var id: Int { number }
 }
 
