@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# One run per PR: a new push cancels the last one's (a queued macOS job included). Pushes to main queue instead, so
+# every merge is tested in full.
+concurrency:
+  group: test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     # Everything on Linux: Linux runners start at once, macOS ones can queue for minutes.
