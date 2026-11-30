@@ -1,0 +1,58 @@
+# Moves the `v1` tag, which code repos call bugflow's reusable workflows by, to main once main's tests pass, so a
+# merged change reaches every repo without a manual release. Only forward, and only to main's current tip: a run
+# for an older push steps aside for the newer one. A PR labeled `breaking` (a change callers must adapt to) doesn't
+# move it: that one needs a `v2` and callers moved to it by hand.
+
+name: Release v1
+
+on:
+  workflow_run:
+    workflows: [Test]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: release-v1
+  cancel-in-progress: false
+
+jobs:
+  move:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Move v1 to the tested commit
+        run: |
+          main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [ "$main" != "$SHA" ]; then
+            echo "main has moved on to ${main:0:7}: its own test run moves v1."
+            exit 0
+          fi
+          breaking=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" \
+            --jq '[.[] | select(any(.labels[]; .name == "breaking")) | "#\(.number)"] | join(", ")')
+          if [ -n "$breaking" ]; then
+            echo "::warning::$breaking is labeled breaking: v1 stays put. Tag v2 and move callers to it by hand."
+            exit 0
+          fi
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v1" --jq .object.sha)
+          if [ "$current" = "$SHA" ]; then
+            echo "v1 is already at ${SHA:0:7}."
+            exit 0
+          fi
+          # Only forward: never onto a commit that doesn't contain what v1 has now.
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$current...$SHA" --jq .status)
+          if [ "$status" != ahead ]; then
+            echo "::error::${SHA:0:7} isn't ahead of v1 (${current:0:7}, $status): not moving it."
+            exit 1
+          fi
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/v1" -f sha="$SHA" -F force=true >/dev/null
+          echo "v1: ${current:0:7} → ${SHA:0:7}" | tee -a "$GITHUB_STEP_SUMMARY"
