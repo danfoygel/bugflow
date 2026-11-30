@@ -34,10 +34,14 @@ json.dump({"result": {"devices": devices}}, open(sys.argv[1], "w"))
 PY
     ;;
   "device info apps"*)
+    # A developer build of me.demo when installed-<udid> holds its number, and always the App Store's copy of
+    # another app (which no listing may count as a developer build).
     grep -qx "\$device" "$T/here" 2>/dev/null || exit 1
     v=\$(cat "$T/installed-\$device" 2>/dev/null)
-    if [ -n "\$v" ]; then echo "{\"result\": {\"apps\": [{\"bundleVersion\": \"\$v\"}]}}" >"\$out"
-    else echo '{"result": {"apps": []}}' >"\$out"; fi ;;
+    store='{"bundleIdentifier": "me.store", "bundleVersion": "9", "builtByDeveloper": false}'
+    demo=""
+    [ -n "\$v" ] && demo="{\"bundleIdentifier\": \"me.demo\", \"bundleVersion\": \"\$v\", \"builtByDeveloper\": true}, "
+    echo "{\"result\": {\"apps\": [\$demo\$store]}}" >"\$out" ;;
   "device install app"*)
     grep -qx "\$device" "$T/here" 2>/dev/null || { echo "error 4016: unavailable"; exit 1; }
     app=\$(echo "\$args" | grep -oE '[^ ]+\.app')
@@ -93,20 +97,25 @@ echo "$SAM" >"$T/here"
 [[ $(bugflow devices) == *"sam        kids         on the network"* ]] || fail "devices list"
 bugflow devices add "Not OK" "$SAM" 2>/dev/null && fail "accepted a bad name"
 
-# The app, its main going to the kids.
-out=$(bugflow apps add "$T/demo" --to kids --test true) || fail "apps add: $out"
-[[ $out == *"Demo (me/demo): me.demo from scheme Demo; main goes to kids"* ]] || fail "apps add said: $out"
+# The app, its main going to every device: dan has no developer build of it (only another app's App Store copy).
+out=$(bugflow apps add "$T/demo" --to all --test true) || fail "apps add: $out"
+[[ $out == *"Demo (me/demo): me.demo from scheme Demo; main goes to all"* ]] || fail "apps add said: $out"
 [ -d "$T/home/me--demo/checkout" ] || fail "no checkout for the updates"
 bugflow apps add "$T/demo" --to nobody 2>/dev/null && fail "accepted an unknown device"
+printf '%s\n' "$SAM" "$DAN" >"$T/here"
 
 # sam has Xcode's build and no install on record: it may be testing something, so it's held until released.
 echo 1 >"$T/installed-$SAM"
 bugflow apps run >/dev/null || fail "apps run"
 [ "$(installs)" = 0 ] || fail "installed over a build with no record"
 [[ $(bugflow apps) == *"sam        held     no install from here on record"* ]] || fail "no-record status"
-bugflow apps release sam --app "$T/demo" >/dev/null || fail "first release"
+bugflow apps release all --app "$T/demo" >/dev/null || fail "first release"
 bugflow apps run >/dev/null || fail "apps run after release"
 [ "$(installs)" = 1 ] || fail "released device didn't get main"
+[ -e "$T/installed-$DAN" ] && fail "put the app on a device that didn't have it"
+[[ $(bugflow apps) == *"dan        -        no developer build of it"* ]] || fail "dan's status: $(bugflow apps)"
+[ -e "$T/notes" ] && grep -qi "dan" "$T/notes" && fail "a notification about dan, who doesn't have the app"
+echo "$SAM" >"$T/here"
 [ "$(cat "$T/installed-$SAM")" = 1 ] || fail "build number isn't the commit count"
 grep -q "me--demo sam main $(git rev-parse HEAD) 1" "$T/home/installs.log" || fail "installs.log"
 grep -q "Demo on Sam's device: main at" "$T/notes" || fail "install notification"
@@ -120,7 +129,7 @@ cd "$T/wt" || fail "no worktree"
 bugflow apps install 2>"$T/err" && fail "installed a branch behind main"
 grep -q "1 commits behind origin/main" "$T/err" || fail "behind message: $(cat "$T/err")"
 git merge -q --no-edit origin/main && echo f >f && git add f && git commit -qm f && git push -q origin feature 2>/dev/null
-bugflow apps install >/dev/null || fail "apps install from the worktree"
+bugflow apps install sam >/dev/null || fail "apps install from the worktree"
 [ "$(installs)" = 2 ] || fail "worktree install"
 grep -q "me--demo sam feature" "$T/home/installs.log" || fail "branch install logged"
 bugflow apps install --no-build --wait 0 dan >"$T/out" 2>&1 && fail "installed on dan, who isn't on the network"

@@ -140,8 +140,8 @@ phone fixed, with no one at the Mac.
 ```bash
 bin/bugflow devices                                     # the devices, and which are on the network; paired ones not listed
 bin/bugflow devices add sam 00008130-0001… kids         # name, UDID, groups (comma-separated)
-bin/bugflow apps add ~/Dev/MyApp --to kids --test "cd Core && swift test"
-bin/bugflow apps release kids --app ~/Dev/MyApp         # once: start updating devices that have no install from here
+bin/bugflow apps add ~/Dev/MyApp --to all --test "cd Core && swift test"
+bin/bugflow apps release all --app ~/Dev/MyApp          # once: start updating devices that have no install from here
 bin/bugflow apps                                        # each app's devices: current, update or held, and why
 bin/bugflow apps install [<devices>…] [--launch]        # from an app's worktree: this branch's build, by hand
 bin/bugflow apps hold sam | release sam                 # keep the updates off a device, or give it back
@@ -154,8 +154,12 @@ bin/bugflow install                                     # the launchd jobs, bugf
   only after `--test` passes (any shell command; a project's `verify` usually builds for the Simulator, which this
   doesn't need). A commit that fails waits for the next one, with one notification.
 - **When it installs:** `bugflow.apps` runs every 10 minutes (`bugflow install`; it's its own job, so a long fix
-  session doesn't hold it up). A device that's behind gets the build when `devicectl` sees it on the network. The app
-  isn't launched, as with an App Store update. The Mac has to be awake and on the same network.
+  session doesn't hold it up). A device that's behind gets the build when `devicectl` sees it on the network, **only
+  if a developer build of the app is on it already**: like an App Store update, it updates what's there and never
+  adds an app. A device without the app, or with the App Store's or TestFlight's copy, is left alone without a word,
+  so `--to all` is fine for every app. Each pass asks each device on the network what's on it, once for all apps; a
+  device no pass has looked at yet waits until one has. The app isn't launched. The Mac has to be awake and on the
+  same network.
 - **What it won't overwrite:** a device whose last install came from a branch is **held** while that branch is being
   tested: until the branch is in main, its PR merges or closes, the branch is deleted, or `bugflow apps release`. So
   install branch builds with `bugflow apps install` (it refuses a branch behind main, which would undo main's work on
@@ -164,12 +168,13 @@ bin/bugflow install                                     # the launchd jobs, bugf
   `release`: it may be testing a build from Xcode or another tool); and, once a device has an install from here, a
   build on it the install log doesn't know, from Xcode's Run button say. Builds from here number `CFBundleVersion` by
   commit count, and the log records it, while Xcode's keep the project's (usually 1). `hold` holds a device by hand.
-- **Notifications:** at each install; once a day for a device held, or behind and unseen, for 3 days; and once when
-  the app isn't on a device at all (the updates don't put it back).
+- **Notifications:** at each install; once a day for a device held, or behind and unseen, for 3 days (only where the
+  app is on the device); and once when a commit doesn't build or pass its tests.
 - **Privacy:** device names and UDIDs live only in `~/.claude/bugflow/devices`, never in a repo.
 
 **State**, in `~/.claude/bugflow`: `devices`, `installs.log` (every install from here: time, app, device, branch,
-commit, build number), `apps.log` (the updates' events), `devices.seen`, and per app `<owner>--<name>/` with
+commit, build number), `apps.log` (the updates' events), `devices.seen`, `devices.apps` (the developer builds on
+each device when a pass last looked), and per app `<owner>--<name>/` with
 `app.json`, `checkout/`, `hold-<device>` / `release-<device>`, `first-<device>` (when a device with no install from
 here was first met, for its reminder), `failed-<commit>` and `build.log`. Errors from the
 launchd job go to `apps-launchd.log`.
