@@ -74,6 +74,20 @@ enum Format {
         return Calendar.current.isDateInToday(date) ? time.string(from: date) : day.string(from: date)
     }
 
+    /// When a run went, start to end: "10:35–10:54 AM" (the shared AM/PM said once), or the start alone when it has
+    /// no end.
+    static func span(_ start: Date?, _ end: Date?) -> String {
+        guard let start, let end else { return when(start) }
+        let calendar = Calendar.current
+        guard calendar.isDate(start, inSameDayAs: end) else { return "\(when(start))–\(when(end))" }
+        var from = when(start)
+        let to = time.string(from: end)
+        for symbol in [time.amSymbol, time.pmSymbol].compactMap({ $0 }) where from.hasSuffix(symbol) && to.hasSuffix(symbol) {
+            from = String(from.dropLast(symbol.count)).trimmingCharacters(in: .whitespaces)
+        }
+        return "\(from)–\(to)"
+    }
+
     static func elapsed(since date: Date?, now: Date = Date()) -> String {
         guard let date else { return "" }
         let minutes = max(0, Int(now.timeIntervalSince(date) / 60))
