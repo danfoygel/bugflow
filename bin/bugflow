@@ -4,8 +4,8 @@
 # Claude headless in that repo's checkout, with plugin/skills/fix-approved-bugs/SKILL.md filled in from the repo's
 # .github/bugflow.json and .github/bugflow.md: one session per job (closing out merged fixes together, then each PR's
 # review feedback, then each approved issue), each on the model, effort and budget of its tier (the issue's size-*
-# label from triage, or housekeeping). Each repo runs on its own, one run at a time; each finished session opens in
-# the Claude desktop app.
+# label from triage, or housekeeping). Each repo runs on its own, one run at a time; `bugflow open` (or the menubar
+# app's Open) shows a session in the Claude desktop app.
 #
 #   bugflow run [--force] [<checkout>…]    check, and run where there's work (every registered repo if none named);
 #                                          --force runs even with nothing to do (a test: it ends "Nothing to close or fix.")
@@ -20,6 +20,7 @@
 #   bugflow config <checkout>              check a repo's config and print what it says
 #   bugflow install | uninstall            the launchd job (BUGFLOW_KEYCHAIN_ITEM at install names Claude's token)
 #   bugflow logs [<checkout>]              where the logs are, and the last runs
+#   bugflow open <checkout> <session>      a run's session in the Claude desktop app, to read or continue
 #
 # State: $BUGFLOW_HOME (default ~/.claude/bugflow): `repos` (one checkout per line), and per repo <owner>--<name>/
 # with runs.log (a start and an end line per session), runs/<time>-<session>.jsonl (each run's stream) and
@@ -93,10 +94,6 @@ $instructions"
     title=$(py result title "$log")
     [ -n "$title" ] && "$CLAUDE" -p --resume "$session" "/rename $started · $title" </dev/null >/dev/null 2>&1
 
-    # The run, in the desktop app's sidebar, to read or continue. `--desktop` refuses without a terminal, which launchd
-    # doesn't give it: `script` lends it one.
-    TERM=xterm-256color script -q /dev/null "$CLAUDE" --desktop --resume "$session" </dev/null >/dev/null 2>&1 \
-        || echo "$(stamp) couldn't open $session in the desktop app" >>"$state/check.log"
     last_status=$(py result status "$log")
     return 0
 }
@@ -331,6 +328,23 @@ cmd_logs() {
     done < <(checkouts "$@")
 }
 
+cmd_open() {
+    [ $# -eq 2 ] || die "usage: bugflow open <checkout> <session>"
+    local checkout session=$2
+    # abs's die only leaves its subshell: without the exit, a missing checkout would open from the caller's directory.
+    checkout=$(abs "$1") || exit 1
+    [[ $session =~ ^[0-9a-f-]+$ ]] || die "not a session id: $session"
+    # Sessions belong to the directory they ran in. `--desktop` refuses without a terminal, which launchd and the
+    # menubar app don't give it: `script` lends it one (BSD's on the Mac, util-linux's elsewhere).
+    cd "$checkout" || exit 1
+    if [ "$(uname)" = Darwin ]; then
+        TERM=xterm-256color script -q /dev/null "$CLAUDE" --desktop --resume "$session" </dev/null >/dev/null 2>&1
+    else
+        TERM=xterm-256color script -qec "$(printf '%q ' "$CLAUDE" --desktop --resume "$session")" /dev/null \
+            </dev/null >/dev/null 2>&1
+    fi || die "couldn't open $session in the desktop app"
+}
+
 command=${1:-}
 shift || true
 case "$command" in
@@ -345,5 +359,6 @@ case "$command" in
     install) cmd_install ;;
     uninstall) cmd_uninstall ;;
     logs) cmd_logs "$@" ;;
+    open) cmd_open "$@" ;;
     *) sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; [ -z "$command" ] || exit 64 ;;
 esac

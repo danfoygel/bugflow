@@ -14,8 +14,7 @@ struct WatchView: View {
     }
 
     private var run: FixerRun? {
-        guard let runs = store.runs[target.checkout] else { return nil }
-        return [runs.latest, runs.lastFinished].compactMap { $0 }.first { $0.session == target.session }
+        store.runs[target.checkout]?.run(target.session)
     }
     private var isRunning: Bool { run?.state == .running && !tail.finished }
 
@@ -81,6 +80,9 @@ struct WatchView: View {
                 }
                 Spacer()
                 Toggle("Follow", isOn: $follow).toggleStyle(.switch).controlSize(.small)
+                if let run {
+                    OpenButton(run: run, checkout: target.checkout, label: "Open in Claude")
+                }
                 Button {
                     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: target.logPath)])
                 } label: {
