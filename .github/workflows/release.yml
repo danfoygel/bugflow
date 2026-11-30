@@ -1,0 +1,78 @@
+# Moves the `v1` tag, which code repos call bugflow's reusable workflows by, to main once main's tests pass, so a
+# merged change reaches every repo without a manual release. Only forward, and only to main's current tip: a run
+# for an older push steps aside for the newer one. A PR labeled `breaking` (a change callers must adapt to) anywhere
+# since v1 freezes it there: tag `v2` and move callers to it by hand, and point this workflow at v2.
+# GITHUB_TOKEN can move a tag past commits that change .github/workflows (checked: the workflows permission applies
+# to pushing them, not to pointing a ref at commits already in the repo).
+
+name: Release v1
+
+on:
+  workflow_run:
+    workflows: [Test]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: release-v1
+  cancel-in-progress: false
+
+jobs:
+  move:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Move v1 to the tested commit
+        # -eo pipefail: any failed lookup stops the step before the move, never reads as "nothing found".
+        shell: bash
+        run: |
+          main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [ "$main" != "$SHA" ]; then
+            echo "main has moved on to ${main:0:7}: its own test run moves v1."
+            exit 0
+          fi
+          # The commit v1 points at, peeling an annotated tag (one made by hand) to its commit.
+          ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v1" --jq '"\(.object.type) \(.object.sha)"')
+          read -r type current <<<"$ref"
+          if [ "$type" = tag ]; then
+            current=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$current" --jq .object.sha)
+          fi
+          if [ "$current" = "$SHA" ]; then
+            echo "v1 is already at ${SHA:0:7}."
+            exit 0
+          fi
+          # Only forward: never onto a commit that doesn't contain what v1 has now.
+          gh api "repos/$GITHUB_REPOSITORY/compare/$current...$SHA" > "$RUNNER_TEMP/compare.json"
+          status=$(jq -r .status "$RUNNER_TEMP/compare.json")
+          if [ "$status" != ahead ]; then
+            echo "::error::${SHA:0:7} isn't ahead of v1 (${current:0:7}, $status): not moving it."
+            exit 1
+          fi
+          # A breaking change anywhere between v1 and here keeps v1 where it is, however many merges follow it, until
+          # someone moves it by hand. The compare lists only so many commits: if it didn't list them all, don't guess.
+          total=$(jq -r .total_commits "$RUNNER_TEMP/compare.json")
+          listed=$(jq -r '.commits | length' "$RUNNER_TEMP/compare.json")
+          if [ "$listed" != "$total" ]; then
+            echo "::error::$total commits since v1, but the compare listed $listed: move v1 by hand."
+            exit 1
+          fi
+          breaking=$(jq -r '.commits[].sha' "$RUNNER_TEMP/compare.json" | while read -r commit; do
+            gh api "repos/$GITHUB_REPOSITORY/commits/$commit/pulls" \
+              --jq '.[] | select(any(.labels[]; .name == "breaking")) | "#\(.number)"' || exit 1
+          done | sort -u | paste -sd ',' - | sed 's/,/, /g')
+          if [ -n "$breaking" ]; then
+            echo "::warning::$breaking, since v1 (${current:0:7}), is labeled breaking: v1 stays put. Tag v2 and move callers to it by hand."
+            exit 0
+          fi
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/v1" -f sha="$SHA" -F force=true >/dev/null
+          echo "v1: ${current:0:7} → ${SHA:0:7}" | tee -a "$GITHUB_STEP_SUMMARY"
