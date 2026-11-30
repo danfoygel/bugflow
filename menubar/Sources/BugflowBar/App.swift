@@ -10,6 +10,8 @@ struct WatchTarget: Codable, Hashable {
     let logPath: String
     let issues: [Int]
     let started: Date?
+    var model: String? = nil
+    var effort: String? = nil
 }
 
 @main
@@ -102,7 +104,8 @@ struct WatchButton: View {
         if let log = run.logPath {
             Button(label) {
                 openWindow(id: "watch", value: WatchTarget(session: run.session, app: run.app, checkout: checkout,
-                                                           logPath: log, issues: run.issues, started: run.started))
+                                                           logPath: log, issues: run.issues, started: run.started,
+                                                           model: run.model, effort: run.effort))
                 NSApp.activate(ignoringOtherApps: true)
             }
         }

@@ -58,8 +58,12 @@ struct WatchView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 status
+                if let settings {
+                    Text(settings).font(.callout).foregroundStyle(.secondary)
+                        .help("The model and effort this session runs on")
+                }
                 Spacer()
                 Toggle("Follow", isOn: $follow).toggleStyle(.switch).controlSize(.small)
                 Button {
@@ -89,6 +93,12 @@ struct WatchView: View {
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
+    }
+
+    /// `opus · high`: from the target, else the run as runs.log has it now.
+    private var settings: String? {
+        let parts = [target.model ?? run?.model, target.effort ?? run?.effort].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     @ViewBuilder private var status: some View {

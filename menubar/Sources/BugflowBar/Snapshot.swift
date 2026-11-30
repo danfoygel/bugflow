@@ -23,7 +23,8 @@ enum Snapshot {
         if let run, let log = run.logPath,
            let checkout = store.repos.first(where: { store.runs[$0.checkout]?.latest?.session == run.session })?.checkout {
             let target = WatchTarget(session: run.session, app: run.app, checkout: checkout, logPath: log,
-                                     issues: run.issues, started: run.started)
+                                     issues: run.issues, started: run.started, model: run.model,
+                                     effort: run.effort)
             await save(WatchView(target: target).environmentObject(store), size: CGSize(width: 760, height: 900),
                        to: dir + "/watch.png", settle: 3)
         }
