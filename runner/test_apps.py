@@ -159,8 +159,25 @@ class DeviceTests(Base):
             self.assertEqual(asked, ["00008130-BBBB0000000000000"])
             self.assertEqual(found["sam"]["apps"], {"me.demo": "5"})
             self.assertEqual(apps.inventory(targets, set(), dry=True)["sam"]["apps"], {"me.demo": "5"})   # kept
+            apps.inventory(targets, {"sam"}, dry=False)
+            self.assertEqual(len(asked), 1)                  # not asked again within the hour
+            apps.inventory(targets, {"sam"}, dry=False, max_age=0)
+            self.assertEqual(len(asked), 2)                  # an old answer is asked again
         finally:
             apps.device_apps = saved
+
+    def test_a_pass_asks_only_devices_an_app_goes_to(self):
+        asked, passes = [], []
+        saved = (apps.device_apps, apps.update)
+        apps.device_apps = lambda udid: asked.append(udid) or {}
+        apps.update = lambda app, known, dry, say, apps_on: passes.append(app["name"])
+        apps.paired = lambda: {u: ("", True) for _, u, _ in apps.devices()}   # everyone's here
+        try:
+            quiet(apps.cmd_apps_run, apps.argparse.Namespace(dry_run=False))
+        finally:
+            apps.device_apps, apps.update = saved
+        self.assertEqual(passes, ["Demo"])
+        self.assertEqual(sorted(asked), ["00008110-CCCC0000000000000", "00008130-BBBB0000000000000"])   # not dan
 
     def test_reasons(self):
         self.assertEqual(apps.reason("ERROR: The device is locked (10003)"), "locked: unlock it")

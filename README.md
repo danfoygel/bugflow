@@ -157,8 +157,9 @@ bin/bugflow install                                     # the launchd jobs, bugf
   session doesn't hold it up). A device that's behind gets the build when `devicectl` sees it on the network, **only
   if a developer build of the app is on it already**: like an App Store update, it updates what's there and never
   adds an app. A device without the app, or with the App Store's or TestFlight's copy, is left alone without a word,
-  so `--to all` is fine for every app. Each pass asks each device on the network what's on it, once for all apps; a
-  device no pass has looked at yet waits until one has. The app isn't launched. The Mac has to be awake and on the
+  so `--to all` is fine for every app. A pass asks a device on the network what's on it, for all apps at once, if
+  some app goes to it and it wasn't asked in the last hour (an install asks it again first); a device no pass has
+  looked at yet waits until one has. The app isn't launched. The Mac has to be awake and on the
   same network.
 - **What it won't overwrite:** a device whose last install came from a branch is **held** while that branch is being
   tested: until the branch is in main, its PR merges or closes, the branch is deleted, or `bugflow apps release`. So

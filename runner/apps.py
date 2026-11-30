@@ -264,9 +264,11 @@ def device_apps(udid):
     return developer_apps(data)
 
 
-def inventory(targets, here, dry):
+def inventory(targets, here, dry, max_age=3600):
     """What's on each device, as last seen: {name: {"at": seconds, "apps": {bundle ID: version}}}, from
-    $BUGFLOW_HOME/devices.apps; unless dry, asked again of each device in `here` (names) first."""
+    $BUGFLOW_HOME/devices.apps; unless dry, asked again first of each target in `here` (names) whose entry is older
+    than max_age, so a pass doesn't wake every phone every 10 minutes. An install asks the device itself again
+    anyway (install_due), so an hour-old answer never decides one."""
     path = os.path.join(HOME, "devices.apps")
     try:
         with open(path) as f:
@@ -276,7 +278,7 @@ def inventory(targets, here, dry):
     if dry:
         return found
     for name, udid in targets:
-        if name in here:
+        if name in here and now() - found.get(name, {}).get("at", 0) >= max_age:
             apps = device_apps(udid)
             if apps is not None:
                 found[name] = {"at": now(), "apps": apps}
@@ -914,10 +916,15 @@ def cmd_apps_run(args, say=print):
         known = paired()
         if known is None:
             say("devicectl couldn't list the devices: none counts as on the network")
-        # What's on each device on the network, asked once per pass for every app.
-        every = devices()
-        here = {name for name, udid, _ in every if known and known.get(udid, ("", False))[1]}
-        apps_on = inventory([(name, udid) for name, udid, _ in every], here, args.dry_run)
+        # What's on the devices some app goes to, for every app at once (and asked of each at most hourly).
+        reached = {}
+        for app in apps:
+            try:
+                reached.update(expand(app["to"]))
+            except Failure:
+                pass   # update() says so for that app
+        here = {name for name, udid in reached.items() if known and known.get(udid, ("", False))[1]}
+        apps_on = inventory(sorted(reached.items()), here, args.dry_run)
         for app in apps:
             try:
                 update(app, known, args.dry_run, say, apps_on)
