@@ -42,4 +42,33 @@ final class MenuTextTests: XCTestCase {
         XCTAssertLessThanOrEqual(span.components(separatedBy: am).count - 1, 1, span)
         XCTAssertEqual(Format.span(start, nil), Format.when(start))
     }
+    private func device(_ name: String, _ state: String, installed: Bool?) -> AppDevice {
+        AppDevice(name: name, state: state, why: "", installed: installed, version: nil, checked: nil, seen: nil)
+    }
+    private func app(_ devices: [AppDevice], updates: Bool = true) -> AppStatus {
+        AppStatus(name: "App", repo: "me/app", checkout: "/x", bundleId: "me.app", main: "main", commit: "abc",
+                  updates: updates, devices: devices, installs: [], error: nil)
+    }
+
+    func testAppSummaryCountsInstalledAndBehind() {
+        let status = app([device("dan", "current", installed: true), device("sam", "update", installed: true),
+                          device("lee", "update", installed: true), device("kim", "absent", installed: false),
+                          device("pat", "held", installed: true), device("joe", "update", installed: nil)])
+        XCTAssertEqual(status.summary, "Installed on 4 of 6 devices · 2 need an update · 1 held · 1 not looked at yet")
+        XCTAssertTrue(status.needsAttention)
+    }
+
+    func testAppSummaryWhenAllAreCurrent() {
+        XCTAssertEqual(app([device("dan", "current", installed: true), device("sam", "absent", installed: false)]).summary,
+                       "Installed on 1 of 2 devices · up to date")
+        XCTAssertEqual(app([], updates: false).summary, "Installed by hand only (no updates turned on)")
+    }
+
+    func testRepoFindsItsAppByRepoName() {
+        let repo = RepoStatus(checkout: "/elsewhere", app: "App", codeRepo: "me/app", bugsRepo: nil, bugLabel: nil,
+                              ownerName: nil, error: nil, stateDir: nil, issueGroups: nil, prGroups: nil, issues: nil,
+                              prs: nil)
+        XCTAssertEqual(repo.app(in: [app([])])?.repo, "me/app")
+        XCTAssertNil(repo.app(in: []))
+    }
 }

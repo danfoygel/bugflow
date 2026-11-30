@@ -1,0 +1,105 @@
+import Foundation
+
+// What `bugflow apps status --json` prints: one entry per app registered for development builds (runner/apps.py
+// report), matched to a repo by its owner/name.
+
+struct AppDevice: Codable, Hashable, Identifiable {
+    let name: String
+    /// current, update, held (runner/apps.py verdict), or absent: no developer build of the app on it.
+    let state: String
+    let why: String
+    /// Whether a developer build of the app is on it as last looked; nil when no pass has looked yet.
+    let installed: Bool?
+    /// Its build number (CFBundleVersion), when it has one.
+    let version: String?
+    let checked: Double?
+    let seen: Double?
+    var id: String { name }
+
+    var behind: Bool { installed == true && state == "update" }
+    var held: Bool { installed == true && state == "held" }
+}
+
+struct AppInstall: Codable, Hashable {
+    let at: Double
+    let device: String
+    let branch: String
+    let commit: String
+    let version: String?
+    /// "update" (the updates put main on) or "hand" (`bugflow apps install`).
+    let how: String?
+
+    var date: Date { Date(timeIntervalSince1970: at) }
+    var short: String { String(commit.prefix(7)) + (commit.hasSuffix("-dirty") ? "+" : "") }
+    var howText: String {
+        switch how {
+        case "update": return "Update"
+        case "hand": return "By hand"
+        default: return "–"
+        }
+    }
+}
+
+struct AppStatus: Codable, Identifiable {
+    let name: String
+    let repo: String
+    let checkout: String
+    let bundleId: String?
+    let main: String?
+    /// origin's main as last fetched.
+    let commit: String?
+    /// Whether main goes to devices by itself (`apps add --to`).
+    let updates: Bool
+    let devices: [AppDevice]
+    let installs: [AppInstall]
+    let error: String?
+
+    var id: String { repo }
+
+    /// The menu's line for the app: "Installed on 1 of 3 devices · 1 needs an update · 2 not looked at yet".
+    var summary: String {
+        if let error { return error }
+        guard updates else { return "Installed by hand only (no updates turned on)" }
+        guard !devices.isEmpty else { return "No devices" }
+        let on = devices.filter { $0.installed == true }.count
+        let behind = devices.filter(\.behind).count
+        let held = devices.filter(\.held).count
+        let unknown = devices.filter { $0.installed == nil }.count
+        var parts = ["Installed on \(on) of \(devices.count) device\(devices.count == 1 ? "" : "s")"]
+        if behind > 0 { parts.append("\(behind) need\(behind == 1 ? "s" : "") an update") }
+        if held > 0 { parts.append("\(held) held") }
+        if on > 0 && behind == 0 && held == 0 { parts.append(on == 1 ? "up to date" : "all up to date") }
+        if unknown > 0 { parts.append("\(unknown) not looked at yet") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// A line per device, for the summary's tooltip: "dan: current · build 546 · has 3c62ca7 (main)".
+    var details: String {
+        devices.map { device in
+            var parts = ["\(device.name): \(device.installed == nil ? "not looked at yet" : stateText(device))"]
+            if let version = device.version { parts.append("build \(version)") }
+            parts.append(device.why)
+            return parts.joined(separator: " · ")
+        }.joined(separator: "\n")
+    }
+
+    func stateText(_ device: AppDevice) -> String {
+        switch device.state {
+        case "current": return "up to date"
+        case "update": return "needs an update"
+        case "held": return "held"
+        case "absent": return "not installed"
+        default: return device.state
+        }
+    }
+
+    var needsAttention: Bool { devices.contains(where: \.behind) }
+}
+
+extension RepoStatus {
+    /// The app this repo builds, if it's registered for development builds.
+    func app(in apps: [AppStatus]) -> AppStatus? {
+        let path = URL(fileURLWithPath: checkout).resolvingSymlinksInPath().path
+        return apps.first { $0.repo == codeRepo } ?? apps.first { URL(fileURLWithPath: $0.checkout).resolvingSymlinksInPath().path == path }
+    }
+}

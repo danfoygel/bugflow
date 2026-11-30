@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// `BugflowBar --snapshot <dir>`: draws the menu, the latest run's watch window and the run history offscreen, with
-/// real data, to <dir>/menu.png, <dir>/watch.png and <dir>/history.png, then quits. For checking the layout without clicking the menubar.
+/// `BugflowBar --snapshot <dir>`: draws the menu, the latest run's watch window, the run history and the app installs
+/// offscreen, with real data, to <dir>/menu.png, <dir>/watch.png, <dir>/history.png and <dir>/installs.png, then quits. For checking the layout without clicking the menubar.
 @MainActor
 enum Snapshot {
     static var directory: String? {
@@ -12,6 +12,7 @@ enum Snapshot {
     }
 
     static func run(store: Store, to dir: String) async {
+        await store.refreshApps()
         await store.refresh()
         store.pollRuns()
         for dark in [false, true] {
@@ -31,6 +32,9 @@ enum Snapshot {
         UserDefaults.standard.set("", forKey: "historyRepo")
         await save(HistoryView().environmentObject(store), size: CGSize(width: 900, height: 560),
                    to: dir + "/history.png")
+        UserDefaults.standard.set(store.apps.first?.repo ?? "", forKey: "installsApp")
+        await save(InstallsView().environmentObject(store), size: CGSize(width: 820, height: 560),
+                   to: dir + "/installs.png")
         await captureLiveMenu(to: dir + "/menu-live.png")
         NSApp.terminate(nil)
     }

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+The menubar app shows the app updates: for a repo whose app is registered, how many of its devices have the app and
+how many need an update, and an **Installs** link to every install of it, newest first (when, which device, by the
+updates or by hand, build, commit, branch), with where each device stands. `bin/bugflow apps status --json` gives it
+the data, and `installs.log` now records whether each install came from the updates or by hand (older lines are told
+apart by the updates' notifications in `apps.log`).
+
 The menubar app keeps every fixer run, not only the last: each repo's **Runs** opens a window listing them all, newest
 first (or every repo's, with their total cost), with each run's tier, duration, cost, issues and closing summary.
 Finished sessions no longer open in the Claude desktop app on their own; each run has an **Open** action instead (in
