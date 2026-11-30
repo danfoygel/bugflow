@@ -38,14 +38,8 @@ enum Snapshot {
     /// The real menubar window: clicks this app's status item and draws the window that opens (it shows on screen
     /// for a moment). Its size is the one the menubar gives the menu, which the offscreen drawings can't show.
     private static func captureLiveMenu(to path: String) async {
-        func button(in view: NSView?) -> NSButton? {
-            guard let view else { return nil }
-            if let found = view as? NSButton { return found }
-            return view.subviews.lazy.compactMap { button(in: $0) }.first
-        }
         let before = Set(NSApp.windows.map(ObjectIdentifier.init))
-        guard let item = NSApp.windows.first(where: { String(describing: type(of: $0)).contains("StatusBar") }),
-              let click = button(in: item.contentView) else {
+        guard let click = statusItemButton(), let item = click.window else {
             print("snapshot: no status item found")
             return
         }

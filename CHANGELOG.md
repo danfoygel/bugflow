@@ -6,7 +6,8 @@ The menubar app keeps every fixer run, not only the last: each repo's **Runs** o
 first (or every repo's, with their total cost), with each run's tier, duration, cost, issues and closing summary.
 Finished sessions no longer open in the Claude desktop app on their own; each run has an **Open** action instead (in
 the run list, on a repo's last run and in the watch window), and `bin/bugflow open <checkout> <session>` does the
-same from a terminal.
+same from a terminal. The menubar window closes when it opens the run list or a run's watch window, which used to
+open behind it.
 
 The fixer resolves merge conflicts on its own PRs. When a fix PR conflicts with main (usually because a sibling
 fix merged first and touched the same lines), the runner gives it a review session that merges main into the branch

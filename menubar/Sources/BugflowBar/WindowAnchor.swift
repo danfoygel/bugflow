@@ -8,6 +8,9 @@ import SwiftUI
 /// resized the AppKit way, bottom edge fixed, so its top drifts down into the screen (or up under the menubar).
 /// This puts the top back where it was when the window opened after every resize.
 struct WindowAnchor: NSViewRepresentable {
+    /// The menubar window, once it has opened.
+    @MainActor static weak var menu: NSWindow?
+
     func makeNSView(context: Context) -> AnchorView { AnchorView() }
     func updateNSView(_ nsView: AnchorView, context: Context) {}
 
@@ -21,6 +24,7 @@ struct WindowAnchor: NSViewRepresentable {
             observers = []
             top = nil
             guard let window else { return }
+            WindowAnchor.menu = window
             let center = NotificationCenter.default
             // Opening the window shows it and makes it key, after SwiftUI has placed it: that's the top to keep.
             observers.append(center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window,
