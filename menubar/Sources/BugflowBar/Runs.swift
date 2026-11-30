@@ -10,6 +10,9 @@ struct FixerRun: Identifiable, Hashable, Codable {
     let started: Date?
     /// The session's tier (housekeeping, small or large); nil in logs from before bin/bugflow wrote it.
     var tier: String? = nil
+    /// The model and effort bin/bugflow started the session with (its tier's, from bugflow.json); nil in older logs.
+    var model: String? = nil
+    var effort: String? = nil
     let reasons: [String]
     let issues: [Int]
     let logPath: String?
@@ -53,7 +56,7 @@ enum Runs {
             if let m = startLine.firstMatch(in: line, range: whole) {
                 let group = { (i: Int) in String(line[Range(m.range(at: i), in: line)!]) }
                 let session = group(2)
-                let tier = Range(m.range(at: 3), in: line).map { line[$0].prefix { $0 != ":" } }.map(String.init)
+                let (tier, model, effort) = settings(Range(m.range(at: 3), in: line).map { String(line[$0]) })
                 let reasons = group(4).split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
                 // As bin/bugflow names the run: the issue numbers its reasons start with.
                 let issues = Array(Set(reasons.compactMap { reason -> Int? in
@@ -61,7 +64,7 @@ enum Runs {
                     return Int(reason.dropFirst().prefix { $0.isNumber })
                 })).sorted()
                 runs.append(FixerRun(app: app, session: session, started: stamp.date(from: group(1)), tier: tier,
-                                     reasons: reasons, issues: issues,
+                                     model: model, effort: effort, reasons: reasons, issues: issues,
                                      logPath: logPath(stateDir: stateDir, session: session), state: .stopped))
             } else if let m = endLine.firstMatch(in: line, range: whole) {
                 let group = { (i: Int) in String(line[Range(m.range(at: i), in: line)!]) }
@@ -79,6 +82,15 @@ enum Runs {
             runs[runs.count - 1] = last
         }
         return RepoRuns(latest: runs.last, lastFinished: runs.last { $0.state == .finished })
+    }
+
+    /// A start line's `<tier>: <model>, <effort>`, any part of which may be missing.
+    static func settings(_ text: String?) -> (tier: String?, model: String?, effort: String?) {
+        guard let text else { return (nil, nil, nil) }
+        let nonEmpty = { (s: Substring?) in s.map { $0.trimmingCharacters(in: .whitespaces) }.flatMap { $0.isEmpty ? nil : $0 } }
+        let halves = text.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        let rest = halves.count > 1 ? halves[1].split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false) : []
+        return (nonEmpty(halves.first), nonEmpty(rest.first), nonEmpty(rest.count > 1 ? rest[1] : nil))
     }
 
     static func lockHeld(stateDir: String) -> Bool {

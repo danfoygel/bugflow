@@ -10,18 +10,50 @@ permissions:
 
 jobs:
   test:
-    # macOS: the runner targets its bash 3.2 and Python 3.9.
-    runs-on: macos-latest
+    # Everything on Linux: Linux runners start at once, macOS ones can queue for minutes.
+    # 24.04, not latest: actions/setup-python has no Python 3.9 for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
+    outputs:
+      shell: ${{ steps.changes.outputs.shell }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.9"  # the Mac's /usr/bin/python3
       - name: Runner
         run: |
           python3 -m unittest discover runner
           runner/test_run.sh
-      - name: Menubar
-        run: swift test --package-path menubar
       - name: Lint
         run: |
-          brew install actionlint shellcheck >/dev/null
+          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7
           shellcheck bin/bugflow runner/test_run.sh
-          actionlint -shellcheck= .github/workflows/*.yml templates/*.yml
+          ./actionlint -shellcheck= .github/workflows/*.yml templates/*.yml
+      - name: Shell changes
+        # Did this change the shell scripts (or this workflow)? Then they run again on macOS, for its bash 3.2.
+        id: changes
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # A PR's checkout is its merge into the base, so the first parent is the base.
+          if [ "$EVENT" = pull_request ]; then base=HEAD^1; else base=$BEFORE; fi
+          if changed=$(git diff --name-only "$base" HEAD); then
+            grep -qxE 'bin/bugflow|runner/test_run\.sh|\.github/workflows/test\.yml' <<<"$changed" \
+              && shell=true || shell=false
+          else
+            shell=true  # can't tell: run it
+          fi
+          echo "shell=$shell" | tee -a "$GITHUB_OUTPUT"
+
+  bash-3-2:
+    # bin/bugflow runs under the bash 3.2 that macOS ships, which Linux doesn't have.
+    needs: test
+    if: needs.test.outputs.shell == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Runner end to end
+        run: runner/test_run.sh

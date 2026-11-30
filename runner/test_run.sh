@@ -75,5 +75,6 @@ printf '#!/bin/bash\necho "[]"\n' >"$T/bin/gh"
 "$ROOT/bin/bugflow" run --force "$T/repo" || fail "forced run"
 grep -q 'start .* (housekeeping: sonnet, low): forced test run' "$state/runs.log" || fail "forced housekeeping"
 grep -q 'Your job this run: close out' "$T/claude-args" || fail "forced job"
-"$ROOT/bin/bugflow" unregister "$T/repo" >/dev/null && [ -z "$("$ROOT/bin/bugflow" list)" ] || fail unregister
+"$ROOT/bin/bugflow" unregister "$T/repo" >/dev/null || fail unregister
+[ -z "$("$ROOT/bin/bugflow" list)" ] || fail "still listed after unregister"
 echo "test_run.sh: ok"

@@ -55,6 +55,34 @@ struct RepoStatus: Codable, Identifiable {
     var prsForOwner: [StatusPR] { allPRs.filter { ownerKeys.prs.contains($0.group) } }
     var waitingOnOwner: Int { issuesForOwner.count + prsForOwner.count }
 
+    /// Who the groups that aren't the owner's wait on, by group key (runner/bugflow.py ISSUE_GROUPS / PR_GROUPS), in
+    /// the order the summary names them; a key not here counts as "other".
+    private static let waitingOn: [(who: String, issues: Set<String>, prs: Set<String>)] = [
+        ("on the fixer", ["fixer", "fixing"], ["fixer"]),
+        ("on their PRs", ["pr"], []),
+        ("in triage", ["triage"], []),
+        ("on Claude's review", [], ["review"]),
+        ("merging", [], ["automerge"]),
+        ("in draft", [], ["draft"]),
+    ]
+
+    /// What the items that aren't waiting on the owner are waiting on: "1 on the fixer · 7 on their PRs".
+    var othersSummary: String {
+        let ownerKeys = self.ownerKeys
+        let issueKeys = allIssues.map(\.group).filter { !ownerKeys.issues.contains($0) }
+        let prKeys = allPRs.map(\.group).filter { !ownerKeys.prs.contains($0) }
+        var parts: [String] = []
+        var named = 0
+        for bucket in Self.waitingOn {
+            let count = issueKeys.filter(bucket.issues.contains).count + prKeys.filter(bucket.prs.contains).count
+            if count > 0 { parts.append("\(count) \(bucket.who)") }
+            named += count
+        }
+        let other = issueKeys.count + prKeys.count - named
+        if other > 0 { parts.append("\(other) other") }
+        return parts.joined(separator: " · ")
+    }
+
     func issueGroup(_ key: String) -> StatusGroup? { issueGroups?.first { $0.key == key } }
     func prGroup(_ key: String) -> StatusGroup? { prGroups?.first { $0.key == key } }
 
