@@ -40,6 +40,15 @@ func showHistory(of checkout: String, with openWindow: OpenWindowAction) {
     NSApp.activate(ignoringOtherApps: true)
 }
 
+/// Opens the installs window on one app (its owner/name, "" for all of them).
+@MainActor
+func showInstalls(of repo: String, with openWindow: OpenWindowAction) {
+    UserDefaults.standard.set(repo, forKey: "installsApp")
+    closeMenu()
+    openWindow(id: "installs")
+    NSApp.activate(ignoringOtherApps: true)
+}
+
 /// Closes the menubar window if it's open. It floats above ordinary windows, so a window opened from it would show
 /// up behind it. It's closed the way a click on the status item closes it, so SwiftUI knows it's shut and the next
 /// click opens it again.
@@ -99,6 +108,12 @@ struct BugflowBar: App {
                 .environmentObject(store)
         }
         .defaultSize(width: 900, height: 560)
+
+        Window("App installs", id: "installs") {
+            InstallsView()
+                .environmentObject(store)
+        }
+        .defaultSize(width: 820, height: 560)
     }
 }
 

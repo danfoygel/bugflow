@@ -166,6 +166,12 @@ struct RepoSection: View {
                         .font(.caption)
                         .help("Every fixer run in \(repo.name)")
                 }
+                if let app {
+                    Button("Installs") { showInstalls(of: app.repo, with: openWindow) }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                        .help("Every install of \(app.name) on the devices, and where each device stands")
+                }
             }
             if let error = repo.error {
                 Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
@@ -201,12 +207,17 @@ struct RepoSection: View {
                     }
                 }
             }
+            if let app {
+                AppLine(app: app)
+            }
             if let runs = store.runs[repo.checkout] {
                 LastRun(runs: runs, checkout: repo.checkout)
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
     }
+
+    private var app: AppStatus? { repo.app(in: store.apps) }
 
     private struct Item { let number: Int; let title: String; let note: String?; let url: String; let isPR: Bool }
 
@@ -282,6 +293,25 @@ private struct ItemRow: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .help(help.map { "\($0) · \(url)" } ?? url)
+    }
+}
+
+/// How many of an app's devices have it and how many need main: its tooltip says where each device stands.
+private struct AppLine: View {
+    let app: AppStatus
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "iphone")
+                .font(.caption)
+                .foregroundStyle(app.error != nil ? .red : app.needsAttention ? .orange : .secondary)
+            Text(app.summary)
+                .font(.caption)
+                .foregroundStyle(app.error != nil ? .red : .secondary)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+        }
+        .help(app.details)
     }
 }
 
