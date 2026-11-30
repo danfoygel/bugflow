@@ -4,7 +4,8 @@
 
 A macOS menubar app (`menubar/`): open bug reports and PRs across every registered repo, what waits on you with a
 link to each, each repo's last run, and while the fixer runs, the issues it's working on and a window that follows
-its stream live. `bin/bugflow status --json` gives it the report as data.
+its stream live, starting with the prompt the session was given (saved beside the stream as
+`runs/<time>-<session>.prompt.txt`). `bin/bugflow status --json` gives it the report as data.
 
 ## 0.3.0
 

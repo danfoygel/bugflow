@@ -108,7 +108,8 @@ Sessions start with `--permission-mode auto` in the repo's main checkout; each f
 post as them, marked `<!-- claude-desktop -->` so triage ignores them and the checks can tell them apart.
 
 **Watching a run:** each run's stream is written to `runs/<time>-<session>.jsonl` as it happens, so
-`tail -f` follows it; the menubar app below shows it readably.
+`tail -f` follows it, and the prompt it started with to `runs/<time>-<session>.prompt.txt`; the menubar app below
+shows both readably.
 
 **Claude's login:** a long-lived token in the keychain, item `bugflow-claude` (or `BUGFLOW_KEYCHAIN_ITEM` when you ran
 `bin/bugflow install`). To make or renew it, in Terminal (not inside a Claude session):
@@ -121,7 +122,7 @@ security add-generic-password -U -a "$USER" -s bugflow-claude -w
 The second command asks for the token twice. A run that can't log in posts a macOS notification.
 
 **State** lives in `~/.claude/bugflow` (`BUGFLOW_HOME`): `repos`, and per repo `<owner>--<name>/` with `runs.log`,
-`runs/<time>-<session>.jsonl` (one per session), `check.log` and `run.lock`.
+`runs/<time>-<session>.jsonl` and `.prompt.txt` (one each per session), `check.log` and `run.lock`.
 
 ## The menubar app
 

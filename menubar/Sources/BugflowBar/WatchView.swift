@@ -6,6 +6,7 @@ struct WatchView: View {
     let target: WatchTarget
     @StateObject private var tail: StreamTail
     @State private var follow = true
+    @State private var prompt: StreamEntry?
 
     init(target: WatchTarget) {
         self.target = target
@@ -25,8 +26,15 @@ struct WatchView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
+                        // Under the stream's first line (`Started · <model>`), or alone until there is one.
+                        if tail.entries.isEmpty, let prompt {
+                            EntryRow(entry: prompt)
+                        }
                         ForEach(tail.entries) { entry in
                             EntryRow(entry: entry).id(entry.id)
+                            if entry.id == 0, let prompt {
+                                EntryRow(entry: prompt)
+                            }
                         }
                         if isRunning {
                             TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -53,6 +61,13 @@ struct WatchView: View {
         .frame(minWidth: 520, minHeight: 360)
         .navigationTitle("\(target.app) fixer · \(Format.when(target.started))")
         .onAppear { tail.start() }
+        .task {
+            let (log, session, started) = (target.logPath, target.session, target.started)
+            let text = await Task.detached { Runs.prompt(logPath: log, session: session) }.value
+            guard let text else { return }
+            let first = text.split(separator: "\n").first.map(String.init) ?? ""
+            prompt = StreamEntry(kind: .prompt, time: started, title: first, detail: text, toolName: "Prompt")
+        }
         .onDisappear { tail.stop() }
     }
 
@@ -133,7 +148,7 @@ private struct EntryRow: View {
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.08)))
-        case .tool:
+        case .tool, .prompt:
             VStack(alignment: .leading, spacing: 4) {
                 Button {
                     expanded.toggle()
@@ -144,7 +159,7 @@ private struct EntryRow: View {
                         Image(systemName: icon).foregroundStyle(entry.isError ? .red : .secondary)
                         Text(entry.toolName ?? "").font(.callout.weight(.medium))
                         Text(entry.title).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                        if entry.output == nil {
+                        if entry.kind == .tool && entry.output == nil {
                             ProgressView().controlSize(.mini)
                         }
                     }
@@ -176,6 +191,7 @@ private struct EntryRow: View {
     }
 
     private var icon: String {
+        if entry.kind == .prompt { return "text.bubble" }
         switch entry.toolName {
         case "Bash": return "terminal"
         case "Read": return "doc.text"
