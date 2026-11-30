@@ -192,6 +192,17 @@ class SchemeTests(unittest.TestCase):
         self.assertEqual(apps.choose_scheme("Proj", ["App", "AppWatch", "AppTests"]), "App")
         self.assertIsNone(apps.choose_scheme("Proj", ["One", "Two"]))
 
+    def test_json_beside_xcodebuild_log_lines(self):
+        # What Packyderm's -showBuildSettings gave: a log line with brackets of its own before the JSON.
+        out = ("2026-11-30 13:13:36.050 xcodebuild[58769:1052965] [MT] IDERunDestination: Supported platforms "
+               "for the buildables in the current scheme is empty.\n"
+               '[\n  {\n    "buildSettings" : {"PRODUCT_TYPE" : "x"},\n    "target" : "Packyderm"\n  }\n]\n'
+               "** something after **\n")
+        self.assertEqual(apps.json_in(out, "[")[0]["target"], "Packyderm")
+        self.assertEqual(apps.json_in('note {x}\n{"project": {"name": "P"}}\n', "{")["project"]["name"], "P")
+        with self.assertRaises(ValueError):
+            apps.json_in("xcodebuild: error: no such scheme [Foo]\n", "[")
+
 
 class VerdictTests(Base):
     def test_no_record_is_held_until_released(self):
