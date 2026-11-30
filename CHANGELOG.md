@@ -7,6 +7,12 @@ bugflow's notifications open what they're about when clicked (the README's login
 `~/.claude/bugflow/Notifier.app` ("Bugflow" in System Settings › Notifications), from [`notifier/`](notifier). Without
 Swift to build it, notifications go through `osascript` as before.
 
+The fixer's "✅ Fixed" comment ends with a hidden `<!-- bugfiler-fix {"commit":…,"mergedAt":…} -->` line: the
+merge commit and when it reached main (the commit's date when GitHub made it, else the PR's merge time). The fixer
+closes with `--body-file`, so the line's quotes survive. BugFiler 0.4.0 reads it to tell when a reporter's phone has a build with the fix, so the
+report says "Fix coming" until then and "Fixed" after. Without it, BugFiler goes by when the issue was closed, a few
+minutes after the merge.
+
 The menubar app keeps every fixer run, not only the last: each repo's **Runs** opens a window listing them all, newest
 first (or every repo's, with their total cost), with each run's tier, duration, cost, issues and closing summary.
 Finished sessions no longer open in the Claude desktop app on their own; each run has an **Open** action instead (in
