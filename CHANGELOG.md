@@ -11,11 +11,14 @@ open behind it.
 
 App updates for development builds: `bin/bugflow apps add <checkout> --to <devices>` and each new commit of the
 app's main is built once (after its `--test` command passes) and installed on those devices whenever they're on the
-Mac's network, the way the App Store updates an app. Any iOS app, with or without the rest of bugflow. A device whose
-last install came from a branch is held until that branch is in main or its PR closes, so a build being tested isn't
-overwritten, and so is one with uncommitted changes, or with no install from here yet (until a first `release`);
-`bin/bugflow apps install` installs a branch from a worktree, and `hold` / `release` hold a device by hand. Devices are listed privately in `~/.claude/bugflow/devices` (`bin/bugflow devices`). A second launchd job,
-`bugflow.apps`, runs every 10 minutes: run `bin/bugflow install` again to get it.
+Mac's network, the way the App Store updates an app: only where a developer build of the app is on the device
+already (never over the App Store's or TestFlight's copy, and never adding an app), so `--to all` suits every app.
+Any iOS app, with or without the rest of bugflow. A device whose last install came from a branch is held until that
+branch is in main or its PR closes, so a build being tested isn't overwritten, and so is one with uncommitted
+changes, or with no install from here yet (until a first `release`); `bin/bugflow apps install` installs a branch
+from a worktree, and `hold` / `release` hold a device by hand. Devices are listed privately in
+`~/.claude/bugflow/devices` (`bin/bugflow devices`). A second launchd job, `bugflow.apps`, runs every 10 minutes:
+run `bin/bugflow install` again to get it.
 
 The fixer resolves merge conflicts on its own PRs. When a fix PR conflicts with main (usually because a sibling
 fix merged first and touched the same lines), the runner gives it a review session that merges main into the branch

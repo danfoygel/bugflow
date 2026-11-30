@@ -26,7 +26,8 @@
 # Development builds of the owner's iOS apps on the family's devices (runner/apps.py; see the README):
 #   bugflow devices [add <name> <udid> [groups] | remove <name>]
 #                                          the devices (private, in $BUGFLOW_HOME/devices), and which are on the network
-#   bugflow apps [status]                  each app's devices: current, update or held, and why; the last events
+#   bugflow apps [status]                  each app's devices: current, update, held, or - (no developer build of
+#                                          it there, so left alone), and why; the last events
 #   bugflow apps add <checkout> [--to <devices>] [--scheme <s>] [--test <command>]
 #                                          register an app; with --to, its main goes to those devices by itself, the
 #                                          way the App Store updates an app (launchd's bugflow.apps, every 10 minutes)

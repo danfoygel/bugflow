@@ -132,6 +132,53 @@ class DeviceTests(Base):
         finally:
             apps.devicectl_json = saved
 
+    def test_developer_builds_only(self):
+        listing = {"result": {"apps": [
+            {"bundleIdentifier": "me.dev", "bundleVersion": "540", "builtByDeveloper": True},
+            {"bundleIdentifier": "me.store", "bundleVersion": "3", "builtByDeveloper": False},   # the App Store's
+            {"bundleIdentifier": "me.old", "bundleVersion": 7},                                # no flag: a dev build
+        ]}}
+        self.assertEqual(apps.developer_apps(listing), {"me.dev": "540", "me.old": "7"})
+        saved = apps.devicectl_json
+        apps.devicectl_json = lambda args, timeout: (0, "", listing)
+        try:
+            self.assertEqual(apps.installed_version("U", "me.store"), "none")
+            self.assertEqual(apps.installed_version("U", "me.dev"), "540")
+        finally:
+            apps.devicectl_json = saved
+
+    def test_inventory_asks_only_devices_here_and_not_when_dry(self):
+        asked = []
+        saved = apps.device_apps
+        apps.device_apps = lambda udid: asked.append(udid) or {"me.demo": "5"}
+        try:
+            targets = [(n, u) for n, u, _ in apps.devices()]
+            self.assertEqual(apps.inventory(targets, {"sam"}, dry=True), {})
+            self.assertEqual(asked, [])
+            found = apps.inventory(targets, {"sam"}, dry=False)
+            self.assertEqual(asked, ["00008130-BBBB0000000000000"])
+            self.assertEqual(found["sam"]["apps"], {"me.demo": "5"})
+            self.assertEqual(apps.inventory(targets, set(), dry=True)["sam"]["apps"], {"me.demo": "5"})   # kept
+            apps.inventory(targets, {"sam"}, dry=False)
+            self.assertEqual(len(asked), 1)                  # not asked again within the hour
+            apps.inventory(targets, {"sam"}, dry=False, max_age=0)
+            self.assertEqual(len(asked), 2)                  # an old answer is asked again
+        finally:
+            apps.device_apps = saved
+
+    def test_a_pass_asks_only_devices_an_app_goes_to(self):
+        asked, passes = [], []
+        saved = (apps.device_apps, apps.update)
+        apps.device_apps = lambda udid: asked.append(udid) or {}
+        apps.update = lambda app, known, dry, say, apps_on: passes.append(app["name"])
+        apps.paired = lambda: {u: ("", True) for _, u, _ in apps.devices()}   # everyone's here
+        try:
+            quiet(apps.cmd_apps_run, apps.argparse.Namespace(dry_run=False))
+        finally:
+            apps.device_apps, apps.update = saved
+        self.assertEqual(passes, ["Demo"])
+        self.assertEqual(sorted(asked), ["00008110-CCCC0000000000000", "00008130-BBBB0000000000000"])   # not dan
+
     def test_reasons(self):
         self.assertEqual(apps.reason("ERROR: The device is locked (10003)"), "locked: unlock it")
         self.assertEqual(apps.reason("error 4016"), "not answering: wake it, same Wi-Fi, or a cable")
@@ -259,9 +306,12 @@ class UpdateTests(Base):
         apps.installed_version = lambda udid, bundle: self.versions.get(udid, "1")
         self.known = lambda: {u: ("", u in self.here) for _, u, _ in apps.devices()}
 
-    def run_update(self, dry=False):
+    def run_update(self, dry=False, apps_on=None):
+        """One pass; every device has a developer build of the app unless apps_on says otherwise."""
         out = []
-        apps.update(self.app, self.known(), dry, say=out.append)
+        if apps_on is None:
+            apps_on = {name: {"at": time.time(), "apps": {"me.demo": "1"}} for name, _, _ in apps.devices()}
+        apps.update(self.app, self.known(), dry, say=out.append, apps_on=apps_on)
         return out
 
     def test_builds_once_and_installs_on_a_device_that_is_here(self):
@@ -303,12 +353,36 @@ class UpdateTests(Base):
         self.assertEqual(self.installs, ["00008130-BBBB0000000000000"])
         self.assertFalse(os.path.exists(os.path.join(apps.state_dir("me/demo"), "release-sam")))
 
-    def test_app_not_installed_is_not_put_back(self):
+    def test_app_deleted_since_the_look_is_not_put_back(self):
         self.log("sam", "main", self.a)
-        self.versions["00008130-BBBB0000000000000"] = "none"
+        self.versions["00008130-BBBB0000000000000"] = "none"   # gone by the second look
         self.run_update()
-        self.assertEqual(self.installs, [])
-        self.assertTrue(any("isn't on Sam's device" in note for note in self.notes))
+        self.assertEqual((self.installs, self.notes), ([], []))
+        self.assertIn("no developer build on sam any more", "\n".join(apps.read_lines(os.path.join(apps.HOME,
+                                                                                                    "apps.log"))))
+
+    def test_device_without_the_app_is_left_alone_silently(self):
+        # Behind, on hold for days, unseen for days: none of it matters on a device without a developer build.
+        self.log("sam", "main", self.a)
+        self.log("lee", "feature", self.f)
+        self.prs["feature"] = ("OPEN", 7)
+        with open(os.path.join(apps.HOME, "devices.seen"), "w") as f:
+            json.dump({"lee": time.time() - 9 * 86400}, f)
+        without = {"sam": {"at": time.time(), "apps": {"other.app": "3"}}, "lee": {"at": time.time(), "apps": {}}}
+        out = self.run_update(apps_on=without)
+        self.assertEqual((self.builds, self.installs, self.notes), ([], [], []))
+        self.assertTrue(any(line.startswith("  sam        -") and "no developer build" in line for line in out))
+
+    def test_device_not_looked_at_waits(self):
+        self.log("sam", "main", self.a)
+        self.log("lee", "main", self.a)
+        with open(os.path.join(apps.HOME, "devices.seen"), "w") as f:
+            json.dump({"lee": time.time() - 9 * 86400}, f)
+        out = self.run_update(apps_on={})
+        self.assertEqual(self.installs, [])              # sam is here, but no pass has seen what's on it
+        self.assertEqual(self.notes, [])                 # and lee's "unseen" reminder waits too
+        self.assertEqual(self.builds, [self.b])          # main is built ahead all the same
+        self.assertTrue(any("not looked at yet" in line for line in out))
 
     def test_failed_test_command_stops_that_commit(self):
         self.app["test"] = "exit 3"
@@ -355,8 +429,8 @@ class UpdateTests(Base):
         apps.paired = lambda: {}
         add = dict(action="add", udid="00008130-EEEE0000000000000")
         said = quiet_out(apps.cmd_devices, apps.argparse.Namespace(name="pat", groups="kids", **add))
-        self.assertIn(f"Demo goes to pat now; it's held until its first install from here: "
-                      f"bugflow apps release pat --app {self.co}", said)
+        self.assertIn(f"Demo goes to pat now, if a developer build of it is there; it's held until its first install "
+                      f"from here: bugflow apps release pat --app {self.co}", said)
         said = quiet_out(apps.cmd_devices, apps.argparse.Namespace(name="kim", groups="grownups", **add))
         self.assertNotIn("Demo goes to", said)
 

@@ -19,7 +19,8 @@ worktree, and from main by themselves, the way the App Store updates an app. bin
 
 The updates: for each app with devices, its own checkout ($BUGFLOW_HOME/<owner>--<name>/checkout) follows origin's
 default branch; each new commit is built once, after the app's --test command passes, and installed on each of its
-devices that's behind whenever devicectl sees it on the network. The app isn't launched. A device whose last install
+devices that's behind whenever devicectl sees it on the network, if a developer build of the app is on it already: a
+device without it, or with the App Store's copy, is left alone. The app isn't launched. A device whose last install
 came from a branch is held while that branch is being tested: until the branch is in main, its PR closes or the
 branch is gone, or `release`. So is a build with uncommitted changes (until `release` or the next install), a
 device with no install from here at all (until its first `release`: it may be testing a build from elsewhere), and
@@ -237,14 +238,55 @@ def paired():
     return found
 
 
+def developer_apps(data):
+    """{bundle ID: CFBundleVersion} of the developer builds in `devicectl device info apps` JSON. An App Store or
+    TestFlight copy isn't one: the updates never replace it."""
+    return {a["bundleIdentifier"]: str(a.get("bundleVersion", "?"))
+            for a in data.get("result", {}).get("apps", [])
+            if a.get("bundleIdentifier") and a.get("builtByDeveloper", True) is not False}
+
+
 def installed_version(udid, bundle_id):
-    """The app's CFBundleVersion on a device, "none" when it isn't installed, None when the device doesn't answer."""
+    """The CFBundleVersion of the app's developer build on a device, "none" when there isn't one (not installed, or
+    only from the App Store), None when the device doesn't answer."""
     code, _, data = devicectl_json(["device", "info", "apps", "--device", udid, "--bundle-id", bundle_id,
                                     "--timeout", "60"], 120)
     if code != 0 or not data:
         return None
-    apps = data.get("result", {}).get("apps", [])
-    return apps[0].get("bundleVersion", "?") if apps else "none"
+    return developer_apps(data).get(bundle_id, "none")
+
+
+def device_apps(udid):
+    """Every developer build on a device, {bundle ID: CFBundleVersion}, in one call; None when it doesn't answer."""
+    code, _, data = devicectl_json(["device", "info", "apps", "--device", udid, "--timeout", "60"], 120)
+    if code != 0 or not data:
+        return None
+    return developer_apps(data)
+
+
+def inventory(targets, here, dry, max_age=3600):
+    """What's on each device, as last seen: {name: {"at": seconds, "apps": {bundle ID: version}}}, from
+    $BUGFLOW_HOME/devices.apps; unless dry, asked again first of each target in `here` (names) whose entry is older
+    than max_age, so a pass doesn't wake every phone every 10 minutes. An install asks the device itself again
+    anyway (install_due), so an hour-old answer never decides one."""
+    path = os.path.join(HOME, "devices.apps")
+    try:
+        with open(path) as f:
+            found = json.load(f)
+    except (OSError, ValueError):
+        found = {}
+    if dry:
+        return found
+    for name, udid in targets:
+        if name in here and now() - found.get(name, {}).get("at", 0) >= max_age:
+            apps = device_apps(udid)
+            if apps is not None:
+                found[name] = {"at": now(), "apps": apps}
+    os.makedirs(HOME, exist_ok=True)
+    with open(path + ".tmp", "w") as f:
+        json.dump(found, f)
+    os.replace(path + ".tmp", path)
+    return found
 
 
 def reason(out):
@@ -288,8 +330,9 @@ def cmd_devices(args):
             except Failure:   # names a device or group that's gone: `bugflow apps` says so
                 continue
             if reaches and not last_install(app["repo"], args.name):
-                print(f"{app['name']} goes to {args.name} now; it's held until its first install from here: "
-                      f"bugflow apps release {args.name} --app {app['checkout']} to start updating it")
+                print(f"{app['name']} goes to {args.name} now, if a developer build of it is there; it's held until "
+                      f"its first install from here: bugflow apps release {args.name} --app {app['checkout']} to start "
+                      "updating it")
         return 0
     if args.action == "remove":
         lines = read_lines(os.path.join(HOME, "devices"))
@@ -730,8 +773,10 @@ def seen(names, here, dry):
     return found
 
 
-def update(app, known, dry, say=print):
-    """One pass for one app: where each of its devices stands; unless dry, build main and install it where due."""
+def update(app, known, dry, say=print, apps_on=None):
+    """One pass for one app: where each of its devices stands; unless dry, build main and install it where due.
+    apps_on: inventory(); only a device with a developer build of the app on it is updated (an App Store copy, or none,
+    is left alone, without a word), and one not yet looked at waits until it has been."""
     checkout = app["checkout"]
     main = default_branch(checkout)
     if git(checkout, "fetch", "-q", "origin", main)[0] != 0:
@@ -745,9 +790,19 @@ def update(app, known, dry, say=print):
     say(f"{app['name']}: {main} at {short}")
     due, behind, today = [], False, datetime.fromtimestamp(now()).strftime("%Y-%m-%d")
     for name, udid in targets:
+        on = (apps_on or {}).get(name)
+        has = None if on is None else app["bundle_id"] in on.get("apps", {})
+        if has is False:
+            say(f"  {name:<10} {'-':<8} no developer build of it (as of {stamp(on.get('at', 0))[:10]}): left alone")
+            continue
         state, why, since = verdict(app, name, target, main)
-        say(f"  {name:<10} {state:<8} {why}{' · on the network' if name in here else ''}")
+        unknown = " · not looked at yet: waits until it's on the network" if has is None else ""
+        say(f"  {name:<10} {state:<8} {why}{' · on the network' if name in here else ''}{unknown}")
         if dry:
+            continue
+        if has is None:
+            # Nothing known of what's on it: no reminders, and no install until a pass has looked.
+            behind = behind or state == "update"
             continue
         if state == "held" and not since and why.startswith("no install from here"):
             # First met now: the hold counts from here, so its reminder comes in DAYS like any other's.
@@ -824,8 +879,8 @@ def install_due(app, src, due, target, main, lock, say):
             say(f"  {name}: didn't say which build it has: next time")
             continue
         if version == "none":
-            notify_once(f"missing {app['repo']} {name}", f"{app['name']} isn't on {title(name)}'s device; "
-                        "the updates don't put it back")
+            # Deleted since the pass looked, or only the App Store's copy: the updates don't put a developer build on.
+            event(f"{app['name']}: no developer build on {name} any more: left alone")
             continue
         last = last_install(app["repo"], name)
         logged = last[3] if last else None
@@ -861,9 +916,18 @@ def cmd_apps_run(args, say=print):
         known = paired()
         if known is None:
             say("devicectl couldn't list the devices: none counts as on the network")
+        # What's on the devices some app goes to, for every app at once (and asked of each at most hourly).
+        reached = {}
         for app in apps:
             try:
-                update(app, known, args.dry_run, say)
+                reached.update(expand(app["to"]))
+            except Failure:
+                pass   # update() says so for that app
+        here = {name for name, udid in reached.items() if known and known.get(udid, ("", False))[1]}
+        apps_on = inventory(sorted(reached.items()), here, args.dry_run)
+        for app in apps:
+            try:
+                update(app, known, args.dry_run, say, apps_on)
             except Failure as failure:
                 say(f"{app['name']}: {failure}")
                 if not args.dry_run:
