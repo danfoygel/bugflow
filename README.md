@@ -81,7 +81,7 @@ Then, in the app's checkout, "set up bugflow for this repo" (the `bugflow-setup`
 
 ```bash
 bin/bugflow check                 # what a check finds now, per registered repo
-bin/bugflow status                # the open bug reports and PRs, and what each is waiting for
+bin/bugflow status [--json]       # the open bug reports and PRs, and what each is waiting for
 bin/bugflow run --force <checkout>  # a run even with nothing to do (it should end "Nothing to close or fix.")
 bin/bugflow logs                  # the last runs and warnings
 bin/bugflow install | uninstall   # the launchd job, bugflow.runner
@@ -91,6 +91,9 @@ claude --desktop --resume <session>   # a run again, in the desktop app
 Runs start Claude with `--permission-mode auto` and the repo's budget cap, in the repo's main checkout; each fix
 gets its own worktree under `.claude/worktrees/bug-<n>`. `gh` must be logged in as the owner: the fixer's comments
 post as them, marked `<!-- claude-desktop -->` so triage ignores them and the checks can tell them apart.
+
+**Watching a run:** each run's stream is written to `runs/<time>-<session>.jsonl` as it happens, so
+`tail -f` follows it; the menubar app below shows it readably.
 
 **Claude's login:** a long-lived token in the keychain, item `bugflow-claude` (or `BUGFLOW_KEYCHAIN_ITEM` when you ran
 `bin/bugflow install`). To make or renew it, in Terminal (not inside a Claude session):
@@ -104,6 +107,24 @@ The second command asks for the token twice. A run that can't log in posts a mac
 
 **State** lives in `~/.claude/bugflow` (`BUGFLOW_HOME`): `repos`, and per repo `<owner>--<name>/` with `runs.log`,
 `runs/<time>-<session>.jsonl`, `check.log` and `run.lock`.
+
+## The menubar app
+
+[`menubar/`](menubar) is a macOS menubar app (13 or later) over every registered repo: open bug reports and PRs, how
+many wait on you (approve, answer, close, merge, review findings, conflicts) with a link to each, the rest by what
+they wait for, and each repo's last run. While a fixer run is going the ladybug icon fills in and the menu shows the
+issues it's working on and its latest step; **Watch** opens a window that follows the run's stream live (messages,
+tool calls with their commands and output, and the result).
+
+```bash
+menubar/build.sh --install   # builds Bugflow.app into ~/Applications and opens it ("Open at login" is in its menu)
+```
+
+It asks GitHub through `bin/bugflow status --json` every 3 minutes (and when a run ends), and reads the runs from
+`~/.claude/bugflow` every few seconds. It runs the `bin/bugflow` of the checkout it was built from, so build it from
+the one you keep (it falls back to the launchd job's). `Bugflow.app/Contents/MacOS/BugflowBar --snapshot <dir>` draws
+the menu and the latest run's window to PNGs, then opens the real menu for a moment and draws that too
+(`menu-live.png`, the size the menubar gives it), and quits: a way to check the layout without clicking.
 
 ## Labels
 

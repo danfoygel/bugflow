@@ -6,6 +6,8 @@
   bugflow.py check <checkout>            is there work for the fixer? One reason per line; exit 0 work, 1 none, 2
                                          GitHub unreadable. Warnings (things only the owner can sort out) go to stderr
   bugflow.py status <checkout>           every open bug report and PR, and what each is waiting for
+  bugflow.py status-json <checkout>…     the same as JSON, for each checkout (bugflow's menubar app reads it); a repo
+                                         that can't be read has an `error`
   bugflow.py render <checkout> <file>    a template (the fixer's SKILL.md) with the repo's values filled in
   bugflow.py result summary|title <log>  a run's stream (claude -p --output-format stream-json): "$cost last words",
                                          or its "Title: …" line
@@ -299,55 +301,107 @@ def pr_state(cfg, pr, fix_prs):
     return "findings", ""
 
 
-def status_lines(cfg, issues, prs):
-    """The status report: `issues` from gh issue list (number,labels,comments), `prs` from pr_state's gh pr view."""
+# Each group of open issues and PRs: its key (issue_groups / pr_state), what it waits for ({who}: the owner's name),
+# and whether that's the owner. The order is the report's.
+ISSUE_GROUPS = (
+    ("approve", "Waiting on {who} to approve (recommend-fix)", True),
+    ("answer", "Waiting on {who}'s answers (recommend-investigate)", True),
+    ("close", "Waiting on {who} to close (recommend-close)", True),
+    ("triage", "Waiting on triage", False),
+    ("fixer", "Waiting on the fixer (approved)", False),
+    ("fixing", "Being fixed (fixing)", False),
+    ("pr", "Waiting on their PR (pr-open)", False),
+)
+PR_GROUPS = (
+    ("merge", "Waiting on {who} to merge (review looks good)", True),
+    ("automerge", "Merging automatically (the fixer's, low risk, review looks good)", False),
+    ("findings", "Waiting on {who}: review findings to fix", True),
+    ("fixer", "Waiting on the fixer: review findings or {who}'s comments", False),
+    ("review", "Waiting on Claude's review (pushed since the last one)", False),
+    ("conflicts", "Waiting on {who}: merge conflicts with main", True),
+    ("draft", "Drafts", False),
+)
+
+
+def status_data(cfg, issues, prs):
+    """The status as data (`status --json`): `issues` from gh issue list (number,title,url,labels,comments), `prs`
+    from gh pr view (number,title,url,isDraft,mergeable,commits,comments,labels)."""
     groups, fix_prs = issue_groups(cfg, issues)
-    who = cfg.owner_name
+    group_of = {n: key for key, numbers in groups.items() for n in numbers}
+    pr_of = {issue: pr for pr, issue in fix_prs.items()}
 
-    def line(label, items):
-        return f"- {label}: {len(items)} ({', '.join(items)})" if items else None
+    def described(table):
+        return [{"key": key, "label": label.format(who=cfg.owner_name), "owner": owner} for key, label, owner in table]
 
-    def numbers(items):
-        return [f"#{n}" for n in items]
-
-    on_pr = [f"#{n}" + next((f" (PR #{p})" for p, i in fix_prs.items() if i == n), "") for n in groups["pr"]]
-    where = cfg.bugs_repo + (f", label {cfg.bug_label}" if cfg.bug_label else "")
-    out = [f"**Bug reports: {len(issues)} open** ({where})"]
-    out += filter(None, [
-        line(f"Waiting on {who} to approve (recommend-fix)", numbers(groups["approve"])),
-        line(f"Waiting on {who}'s answers (recommend-investigate)", numbers(groups["answer"])),
-        line(f"Waiting on {who} to close (recommend-close)", numbers(groups["close"])),
-        line("Waiting on triage", numbers(groups["triage"])),
-        line("Waiting on the fixer (approved)", numbers(groups["fixer"])),
-        line("Being fixed (fixing)", numbers(groups["fixing"])),
-        line("Waiting on their PR (pr-open)", on_pr),
-    ])
-    pr_groups = {key: [] for key in ("merge", "automerge", "findings", "fixer", "review", "conflicts", "draft")}
+    out_prs = []
     for pr in sorted(prs, key=lambda p: p["number"]):
         key, note = pr_state(cfg, pr, fix_prs)
-        pr_groups[key].append(f"#{pr['number']}" + (f" {note}" if note else ""))
+        out_prs.append({"number": pr["number"], "title": pr.get("title", ""), "url": pr.get("url", ""),
+                        "group": key, "note": note, "issue": fix_prs.get(pr["number"])})
+    return {
+        "app": cfg.app, "checkout": cfg.checkout, "code_repo": cfg.code_repo, "bugs_repo": cfg.bugs_repo,
+        "bug_label": cfg.bug_label, "owner_name": cfg.owner_name,
+        "issue_groups": described(ISSUE_GROUPS), "pr_groups": described(PR_GROUPS),
+        "issues": [{"number": i["number"], "title": i.get("title", ""), "url": i.get("url", ""),
+                    "group": group_of[i["number"]], "pr": pr_of.get(i["number"])}
+                   for i in sorted(issues, key=lambda i: i["number"])],
+        "prs": out_prs,
+    }
+
+
+def status_lines(cfg, issues, prs):
+    """The status report, from the same `issues` and `prs` as status_data."""
+    data = status_data(cfg, issues, prs)
+
+    def lines(groups, items, name):
+        for group in groups:
+            names = [name(item) for item in items if item["group"] == group["key"]]
+            if names:
+                yield f"- {group['label']}: {len(names)} ({', '.join(names)})"
+
+    where = cfg.bugs_repo + (f", label {cfg.bug_label}" if cfg.bug_label else "")
+    out = [f"**Bug reports: {len(issues)} open** ({where})"]
+    out += lines(data["issue_groups"], data["issues"],
+                 lambda i: f"#{i['number']}" + (f" (PR #{i['pr']})" if i["pr"] else ""))
     out += ["", f"**Pull requests: {len(prs)} open** ({cfg.code_repo})"]
-    out += filter(None, [
-        line(f"Waiting on {who} to merge (review looks good)", pr_groups["merge"]),
-        line("Merging automatically (the fixer's, low risk, review looks good)", pr_groups["automerge"]),
-        line(f"Waiting on {who}: review findings to fix", pr_groups["findings"]),
-        line(f"Waiting on the fixer: review findings or {who}'s comments", pr_groups["fixer"]),
-        line("Waiting on Claude's review (pushed since the last one)", pr_groups["review"]),
-        line(f"Waiting on {who}: merge conflicts with main", pr_groups["conflicts"]),
-        line("Drafts", pr_groups["draft"]),
-    ])
+    out += lines(data["pr_groups"], data["prs"], lambda p: f"#{p['number']}" + (f" {p['note']}" if p["note"] else ""))
     return out
 
 
-def status(cfg):
+def fetch_status(cfg):
+    """(issues, prs) for status_data and status_lines."""
     only = ["--label", cfg.bug_label] if cfg.bug_label else []
     issues = gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--limit", "200", *only,
-                "--json", "number,labels,comments")
+                "--json", "number,title,url,labels,comments")
     numbers = sorted(p["number"] for p in gh("pr", "list", "--repo", cfg.code_repo, "--state", "open",
                                              "--limit", "200", "--json", "number"))
     prs = [gh("pr", "view", str(n), "--repo", cfg.code_repo,
-              "--json", "number,isDraft,mergeable,commits,comments,labels") for n in numbers]
-    return status_lines(cfg, issues, prs)
+              "--json", "number,title,url,isDraft,mergeable,commits,comments,labels") for n in numbers]
+    return issues, prs
+
+
+def status(cfg):
+    return status_lines(cfg, *fetch_status(cfg))
+
+
+def status_json(checkouts, home):
+    """Every checkout's status_data, plus its state directory under `home`; a repo that can't be read gets an
+    `error` instead, so one bad repo doesn't hide the others."""
+    out = []
+    for checkout in checkouts:
+        entry = {"checkout": os.path.abspath(checkout)}
+        try:
+            cfg = load(checkout)
+            entry.update(app=cfg.app, code_repo=cfg.code_repo)
+            entry.update(status_data(cfg, *fetch_status(cfg)))
+        except ConfigError as error:
+            entry["error"] = str(error)
+        except (RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError) as error:
+            entry["error"] = f"can't read GitHub: {error}"
+        if "code_repo" in entry:
+            entry["state_dir"] = os.path.join(home, entry["code_repo"].replace("/", "--"))
+        out.append(entry)
+    return out
 
 
 # ------------------------------------------------------------------------------------------------------------ render
@@ -440,6 +494,10 @@ def main(argv):
     try:
         if command == "result":
             print(result(argv[2], argv[3]))
+            return 0
+        if command == "status-json":
+            home = os.environ.get("BUGFLOW_HOME") or os.path.expanduser("~/.claude/bugflow")
+            print(json.dumps(status_json(argv[2:], home), indent=1))
             return 0
         # `config` alone checks the working tree's config (one being written); everything else reads main's.
         cfg = load(argv[2], from_main=not (command == "config" and len(argv) == 3))

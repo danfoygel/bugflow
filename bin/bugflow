@@ -8,7 +8,8 @@
 #   bugflow run [--force] [<checkout>…]    check, and run where there's work (every registered repo if none named);
 #                                          --force runs even with nothing to do (a test: it ends "Nothing to close or fix.")
 #   bugflow check [<checkout>…]            only say what a check finds
-#   bugflow status [<checkout>…]           the open bug reports and PRs, and what each is waiting for
+#   bugflow status [--json] [<checkout>…]  the open bug reports and PRs, and what each is waiting for (--json: as
+#                                          data, for the menubar app in menubar/)
 #   bugflow register <checkout>            add a checkout to the runs (checks its config first)
 #   bugflow unregister <checkout>
 #   bugflow list                           the registered checkouts
@@ -151,6 +152,13 @@ cmd_check() {
 
 cmd_status() {
     local checkout first=1
+    if [ "${1:-}" = "--json" ]; then
+        shift
+        local list=()
+        while IFS= read -r checkout; do [ -n "$checkout" ] && list+=("$checkout"); done < <(checkouts "$@")
+        if [ ${#list[@]} -eq 0 ]; then echo "[]"; else BUGFLOW_HOME="$HOME_DIR" py status-json "${list[@]}"; fi
+        return
+    fi
     while IFS= read -r checkout; do
         [ $first = 1 ] || echo
         first=0

@@ -1,0 +1,106 @@
+import Foundation
+
+/// A fixer run, from a repo's state directory (bin/bugflow run_one): runs.log has a start and an end line per run,
+/// runs/<time>-<session>.jsonl its stream, and run.lock/pid the process holding the repo while it's going.
+struct FixerRun: Identifiable, Hashable, Codable {
+    enum State: String, Codable { case running, finished, stopped }
+
+    let app: String
+    let session: String
+    let started: Date?
+    let reasons: [String]
+    let issues: [Int]
+    let logPath: String?
+    var ended: Date?
+    var exitCode: Int?
+    var summary: String?
+    var state: State
+
+    var id: String { session }
+    var cost: String? { summary.flatMap { $0.hasPrefix("$") ? String($0.split(separator: " ").first ?? "") : nil } }
+    var summaryText: String? {
+        guard let summary else { return nil }
+        guard cost != nil, let space = summary.firstIndex(of: " ") else { return summary }
+        return String(summary[summary.index(after: space)...])
+    }
+}
+
+struct RepoRuns: Equatable {
+    var latest: FixerRun?
+    var lastFinished: FixerRun?
+    var current: FixerRun? { latest?.state == .running ? latest : nil }
+}
+
+enum Runs {
+    private static let stamp: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f
+    }()
+    private static let startLine = try! NSRegularExpression(pattern: #"^(\S+ \S+) start (\S+): (.*)$"#)
+    private static let endLine = try! NSRegularExpression(pattern: #"^(\S+ \S+) end\s+(\S+) \(exit (-?\d+)\): (.*)$"#)
+
+    static func read(app: String, stateDir: String) -> RepoRuns {
+        guard let text = try? String(contentsOfFile: stateDir + "/runs.log", encoding: .utf8) else { return RepoRuns() }
+        var runs: [FixerRun] = []
+        for line in text.split(separator: "\n").map(String.init).suffix(200) {
+            let whole = NSRange(line.startIndex..., in: line)
+            if let m = startLine.firstMatch(in: line, range: whole) {
+                let group = { (i: Int) in String(line[Range(m.range(at: i), in: line)!]) }
+                let session = group(2)
+                let reasons = group(3).split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
+                // As bin/bugflow names the run: the issue numbers its reasons start with.
+                let issues = Array(Set(reasons.compactMap { reason -> Int? in
+                    guard reason.hasPrefix("#") else { return nil }
+                    return Int(reason.dropFirst().prefix { $0.isNumber })
+                })).sorted()
+                runs.append(FixerRun(app: app, session: session, started: stamp.date(from: group(1)), reasons: reasons,
+                                     issues: issues, logPath: logPath(stateDir: stateDir, session: session),
+                                     state: .stopped))
+            } else if let m = endLine.firstMatch(in: line, range: whole) {
+                let group = { (i: Int) in String(line[Range(m.range(at: i), in: line)!]) }
+                if let i = runs.lastIndex(where: { $0.session == group(2) }) {
+                    runs[i].ended = stamp.date(from: group(1))
+                    runs[i].exitCode = Int(group(3))
+                    runs[i].summary = group(4)
+                    runs[i].state = .finished
+                }
+            }
+        }
+        // A start with no end is going if the repo's lock is held by a live process; otherwise it was cut short.
+        if var last = runs.last, last.ended == nil, lockHeld(stateDir: stateDir) {
+            last.state = .running
+            runs[runs.count - 1] = last
+        }
+        return RepoRuns(latest: runs.last, lastFinished: runs.last { $0.state == .finished })
+    }
+
+    static func lockHeld(stateDir: String) -> Bool {
+        guard let text = try? String(contentsOfFile: stateDir + "/run.lock/pid", encoding: .utf8),
+              let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
+        return kill(pid, 0) == 0 || errno == EPERM
+    }
+
+    static func logPath(stateDir: String, session: String) -> String? {
+        let dir = stateDir + "/runs"
+        let name = (try? FileManager.default.contentsOfDirectory(atPath: dir))?.first { $0.hasSuffix("-\(session).jsonl") }
+        return name.map { dir + "/" + $0 }
+    }
+
+    /// What the run is doing now: its latest tool call or message, from the end of its stream.
+    static func activity(logPath: String) -> String? {
+        guard let handle = FileHandle(forReadingAtPath: logPath) else { return nil }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        try? handle.seek(toOffset: size > 262_144 ? size - 262_144 : 0)
+        guard let data = try? handle.readToEnd() else { return nil }
+        for line in data.split(separator: UInt8(ascii: "\n")).reversed() {
+            let entries = StreamParser.entries(from: Data(line))
+            if let entry = entries.last(where: { ($0.kind == .tool || $0.kind == .text) && !$0.title.isEmpty }) {
+                return entry.kind == .tool ? entry.title : entry.title.split(separator: "\n").first.map(String.init)
+            }
+        }
+        return nil
+    }
+}
