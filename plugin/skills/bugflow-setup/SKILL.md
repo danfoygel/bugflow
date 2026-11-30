@@ -39,7 +39,8 @@ Copy `BUGFLOW/templates/bugflow.json` and `BUGFLOW/templates/bugflow.md` to the 
   must pass, with a `# note` when it applies only sometimes), `checks_after_merge` (the tests to rerun on main),
   `risk.paths` (a regex of sensitive paths; always include `^\.github/`), `risk.names` (a regex of identifiers whose
   changed lines make a fix high risk), `risk.names_skip` (paths whose lines don't count, such as tests),
-  `fixer.model` and `fixer.budget_usd`.
+  `fixer.large`, `fixer.small` and `fixer.housekeeping` (each a `model`, `effort` and `budget_usd`; the template's
+  defaults suit most repos).
 - `bugflow.md`: keep it short, and point at CLAUDE.md rather than repeating it. `Privacy` only matters for a public
   code repo.
 Check it: `BUGFLOW/bin/bugflow config <checkout>`.
@@ -85,6 +86,6 @@ the test issue goes there (with `bug_label`, if set), once the PR is merged: tri
 
 ## Checking an existing setup
 `bugflow config`, `bugflow check` and `bugflow status` for the checkout; `gh workflow list --repo` for both repos;
-`gh secret list` for both; `gh label list` for the six labels in the bug repository (recommend-fix,
-recommend-investigate, recommend-close, approved, fixing, pr-open; and `bug_label`, if set) and four in the code repo
+`gh secret list` for both; `gh label list` for the eight labels in the bug repository (recommend-fix,
+recommend-investigate, recommend-close, approved, fixing, pr-open, size-small, size-large; and `bug_label`, if set) and four in the code repo
 (fixer, risk-high, risk-low, hold), all of them in the code repo when it holds the bugs; `bugflow logs`.

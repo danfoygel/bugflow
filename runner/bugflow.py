@@ -1,16 +1,20 @@
 """bugflow's runner, the parts that need no Claude. bin/bugflow calls it; every command takes a code repo's checkout.
 
   bugflow.py config <checkout> [key]     the working tree's .github/bugflow.json (main's if it has none), checked;
-                                         with a key, one value of main's (fixer.model; bugs_repo and owner_name
-                                         with their defaults); exit 1 if it has none
+                                         with a key, one value of main's (app; bugs_repo and owner_name with their
+                                         defaults); exit 1 if it has none
   bugflow.py check <checkout>            is there work for the fixer? One reason per line; exit 0 work, 1 none, 2
                                          GitHub unreadable. Warnings (things only the owner can sort out) go to stderr
+  bugflow.py jobs <checkout>             the same check as the runner's jobs, one per line, tab-separated: kind
+                                         (close, notify, review or fix), issue number, tier and reason
+  bugflow.py fixer <checkout> <tier>     a tier's (small, large, housekeeping) settings: "model effort budget_usd"
   bugflow.py status <checkout>           every open bug report and PR, and what each is waiting for
   bugflow.py status-json <checkout>…     the same as JSON, for each checkout (bugflow's menubar app reads it); a repo
                                          that can't be read has an `error`
   bugflow.py render <checkout> <file>    a template (the fixer's SKILL.md) with the repo's values filled in
-  bugflow.py result summary|title <log>  a run's stream (claude -p --output-format stream-json): "$cost last words",
-                                         or its "Title: …" line
+  bugflow.py result summary|title|status <log>
+                                         a run's stream (claude -p --output-format stream-json): "$cost last
+                                         words", its "Title: …" line, or how it ended (success, an error kind)
 
 Every command but `config` alone reads the config from the checkout's origin/main (the working tree's when main has
 none); `config` alone prefers the working tree. Read-only: it only asks GitHub (through `gh`, logged in as the owner) and reads files. Python 3.9, no packages.
@@ -34,6 +38,15 @@ FIX_READY = "🛠 Fix ready (Claude, desktop)"
 ADDRESSED = "🛠 Review addressed (Claude, desktop)"
 STILL_FINDINGS = "Review still has findings (Claude, desktop)"
 SUMMARY = "### 🤖 Review (Claude)"
+
+# Each run of the fixer gets a tier, and each tier its model, effort and budget (bugflow.json's fixer.<tier> over these).
+# A fix's tier is its size, from triage's size-* label (none is large); closing out merged fixes is housekeeping.
+TIERS = {
+    "large": {"model": "opus", "effort": "high", "budget_usd": 80},
+    "small": {"model": "sonnet", "effort": "medium", "budget_usd": 20},
+    "housekeeping": {"model": "sonnet", "effort": "low", "budget_usd": 10},
+}
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
 class ConfigError(Exception):
@@ -69,6 +82,21 @@ class Config:
                 return None
             value = value[part]
         return value
+
+    def fixer(self, tier):
+        """A tier's settings: TIERS, under bugflow.json's fixer.<tier>. A bugflow.json from before tiers has
+        fixer.model and fixer.budget_usd: those are the large tier's."""
+        fixer = self.values.get("fixer") or {}
+        found = dict(TIERS[tier])
+        if tier == "large":
+            found.update({key: fixer[key] for key in ("model", "budget_usd") if key in fixer})
+        found.update(fixer.get(tier) or {})
+        return found
+
+
+def size(labels):
+    """A bug report's size, from triage's label: small only when it says so."""
+    return "small" if "size-small" in labels else "large"
 
 
 def sections(text):
@@ -108,6 +136,24 @@ def check_values(values):
                 re.compile(risk[key])
             except re.error as error:
                 problems.append(f"`risk.{key}` isn't a regular expression: {error}")
+    fixer = values.get("fixer", {})
+    if not isinstance(fixer, dict):
+        return problems + ["`fixer` should be an object"]
+    tiers = [("fixer", fixer)]
+    for tier in TIERS:
+        if tier in fixer:
+            if isinstance(fixer[tier], dict):
+                tiers.append((f"fixer.{tier}", fixer[tier]))
+            else:
+                problems.append(f"`fixer.{tier}` should be an object")
+    for name, settings in tiers:
+        model, budget = settings.get("model", "x"), settings.get("budget_usd", 1)
+        if not (isinstance(model, str) and re.fullmatch(r"[\w.\[\]-]+", model)):
+            problems.append(f"`{name}.model` should be a model's name or alias")
+        if "effort" in settings and settings["effort"] not in EFFORTS:
+            problems.append(f"`{name}.effort` should be one of {', '.join(EFFORTS)}")
+        if isinstance(budget, bool) or not isinstance(budget, (int, float)) or budget <= 0:
+            problems.append(f"`{name}.budget_usd` should be a number of dollars")
     return problems
 
 
@@ -188,7 +234,8 @@ def verdict_looks_good(summary):
 # ------------------------------------------------------------------------------------------------------------- check
 
 def open_pr_work(cfg, issue, number):
-    """Why the fix PR for `issue`, still open, needs a run (the skill's step 1b), or None."""
+    """Why the fix PR for `issue`, still open, needs a run (the skill's step 1b), or None: (kind, reason), the kind
+    review (feedback to address) or notify (only telling the owner it's theirs now)."""
     pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "commits,comments,reviews")
     inline = gh("api", f"repos/{cfg.code_repo}/pulls/{number}/comments", "--paginate", "--slurp")
     inline = [c for page in inline for c in page]
@@ -204,26 +251,32 @@ def open_pr_work(cfg, issue, number):
               if r.get("submittedAt") and when(r["submittedAt"]) > cutoff and from_owner(cfg, r) and body(r).strip()]
     newer += [c for c in inline if when(c["created_at"]) > cutoff and from_owner(cfg, c)]
     if newer:
-        return f"#{issue}: {cfg.owner_name} commented on PR #{number}"
+        return "review", f"#{issue}: {cfg.owner_name} commented on PR #{number}"
 
     summaries = [c for c in comments if SUMMARY in body(c)]
     if not summaries or when(summaries[-1]["createdAt"]) <= cutoff or verdict_looks_good(summaries[-1]):
         return None
     rounds = sum(ADDRESSED in body(c) for c in comments)
     if rounds < 2:
-        return f"#{issue}: review of PR #{number} has findings (round {rounds + 1})"
+        return "review", f"#{issue}: review of PR #{number} has findings (round {rounds + 1})"
     # After two rounds the run leaves it to the owner, saying so once on the issue.
     notes = gh("issue", "view", str(issue), "--repo", cfg.bugs_repo, "--json", "comments")["comments"]
     if not any(STILL_FINDINGS in body(c) for c in notes):
-        return f"#{issue}: PR #{number} still has findings after two rounds; {cfg.owner_name} needs telling"
+        return "notify", f"#{issue}: PR #{number} still has findings after two rounds; {cfg.owner_name} needs telling"
     return None
 
 
 def find_work(cfg):
-    """(reasons, warnings). Raises RuntimeError when GitHub can't be read."""
-    reasons, warnings = [], []
+    """(jobs, warnings): each job a dict of kind, issue, tier and reason, in the order the runner takes them (each
+    kind together: close and notify in one housekeeping run, then each review, then each fix, oldest first). Raises
+    RuntimeError when GitHub can't be read."""
+    jobs, warnings = [], []
+
+    def job(kind, issue, tier, reason):
+        jobs.append({"kind": kind, "issue": issue, "tier": tier, "reason": reason})
+
     for issue in gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "pr-open",
-                    "--json", "number,comments", "--limit", "50"):
+                    "--json", "number,comments,labels", "--limit", "50"):
         n = issue["number"]
         number = fix_pr(cfg, issue)
         if not number:
@@ -231,18 +284,26 @@ def find_work(cfg):
             continue
         state = gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "state")["state"]
         if state != "OPEN":
-            reasons.append(f"#{n}: PR #{number} is {state.lower()}")
+            job("close", n, "housekeeping", f"#{n}: PR #{number} is {state.lower()}")
         else:
             why = open_pr_work(cfg, n, number)
             if why:
-                reasons.append(why)
-    for issue in gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "approved",
-                    "--search", "-label:fixing -label:pr-open", "--json", "number", "--limit", "50"):
-        reasons.append(f"#{issue['number']}: approved")
+                kind, reason = why
+                tier = size(labels_of(issue)) if kind == "review" else "housekeeping"
+                job(kind, n, tier, reason)
+    for issue in sorted(gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "approved",
+                           "--search", "-label:fixing -label:pr-open", "--json", "number,labels", "--limit", "50"),
+                        key=lambda i: i["number"]):
+        job("fix", issue["number"], size(labels_of(issue)), f"#{issue['number']}: approved")
     for issue in gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "fixing",
                     "--json", "number", "--limit", "50"):
         warnings.append(f"#{issue['number']} is labeled fixing (fine while a run is going; stuck otherwise)")
-    return reasons, warnings
+    order = ("close", "notify", "review", "fix")
+    return sorted(jobs, key=lambda j: order.index(j["kind"])), warnings
+
+
+def labels_of(issue):
+    return {label["name"] for label in issue.get("labels") or []}
 
 
 # ------------------------------------------------------------------------------------------------------------ status
@@ -252,7 +313,7 @@ def issue_groups(cfg, issues):
     groups = {key: [] for key in ("approve", "answer", "close", "triage", "fixer", "fixing", "pr")}
     fix_prs = {}
     for issue in sorted(issues, key=lambda i: i["number"]):
-        n, labels = issue["number"], {label["name"] for label in issue["labels"]}
+        n, labels = issue["number"], labels_of(issue)
         if "pr-open" in labels:
             number = fix_pr(cfg, issue)
             if number:
@@ -308,7 +369,7 @@ ISSUE_GROUPS = (
     ("answer", "Waiting on {who}'s answers (recommend-investigate)", True),
     ("close", "Waiting on {who} to close (recommend-close)", True),
     ("triage", "Waiting on triage", False),
-    ("fixer", "Waiting on the fixer (approved)", False),
+    ("fixer", "Waiting on the fixer (approved, by size)", False),
     ("fixing", "Being fixed (fixing)", False),
     ("pr", "Waiting on their PR (pr-open)", False),
 )
@@ -343,7 +404,8 @@ def status_data(cfg, issues, prs):
         "bug_label": cfg.bug_label, "owner_name": cfg.owner_name,
         "issue_groups": described(ISSUE_GROUPS), "pr_groups": described(PR_GROUPS),
         "issues": [{"number": i["number"], "title": i.get("title", ""), "url": i.get("url", ""),
-                    "group": group_of[i["number"]], "pr": pr_of.get(i["number"])}
+                    "group": group_of[i["number"]], "pr": pr_of.get(i["number"]),
+                    "size": size(labels_of(i)) if group_of[i["number"]] == "fixer" else None}
                    for i in sorted(issues, key=lambda i: i["number"])],
         "prs": out_prs,
     }
@@ -362,7 +424,8 @@ def status_lines(cfg, issues, prs):
     where = cfg.bugs_repo + (f", label {cfg.bug_label}" if cfg.bug_label else "")
     out = [f"**Bug reports: {len(issues)} open** ({where})"]
     out += lines(data["issue_groups"], data["issues"],
-                 lambda i: f"#{i['number']}" + (f" (PR #{i['pr']})" if i["pr"] else ""))
+                 lambda i: f"#{i['number']}" + (f" {i['size']}" if i["size"] else "")
+                 + (f" (PR #{i['pr']})" if i["pr"] else ""))
     out += ["", f"**Pull requests: {len(prs)} open** ({cfg.code_repo})"]
     out += lines(data["pr_groups"], data["prs"], lambda p: f"#{p['number']}" + (f" {p['note']}" if p["note"] else ""))
     return out
@@ -475,6 +538,8 @@ def result_event(path):
 def result(what, path):
     event = result_event(path)
     text = (event.get("result") or "").strip()
+    if what == "status":
+        return event.get("subtype") or "no result"
     if what == "summary":
         if not event:
             return "no result"
@@ -515,13 +580,21 @@ def main(argv):
                 if missing:
                     print(f"{NOTES} has no section for: {', '.join(missing)}")
             return 0
-        if command == "check":
-            reasons, warnings = find_work(cfg)
+        if command == "fixer":
+            if argv[3] not in TIERS:
+                print(f"bugflow.py: no tier {argv[3]} (one of {', '.join(TIERS)})", file=sys.stderr)
+                return 64
+            settings = cfg.fixer(argv[3])
+            print(settings["model"], settings["effort"], settings["budget_usd"])
+            return 0
+        if command in ("check", "jobs"):
+            jobs, warnings = find_work(cfg)
             for warning in warnings:
                 print(f"warning: {warning}", file=sys.stderr)
-            for reason in reasons:
-                print(reason)
-            return 0 if reasons else 1
+            for job in jobs:
+                print(job["reason"] if command == "check" else
+                      "\t".join(str(job[key]) for key in ("kind", "issue", "tier", "reason")))
+            return 0 if jobs else 1
         if command == "status":
             print("\n".join(status(cfg)))
             return 0

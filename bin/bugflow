@@ -2,7 +2,9 @@
 # bugflow's fixer on this Mac. launchd runs `bugflow run` every 5 minutes (`bugflow install`): for each registered
 # code repo it asks GitHub whether the fixer has work (runner/bugflow.py check: no tokens spent) and only then starts
 # Claude headless in that repo's checkout, with plugin/skills/fix-approved-bugs/SKILL.md filled in from the repo's
-# .github/bugflow.json and .github/bugflow.md. Each repo runs on its own, one run at a time; a finished run opens in
+# .github/bugflow.json and .github/bugflow.md: one session per job (closing out merged fixes together, then each PR's
+# review feedback, then each approved issue), each on the model, effort and budget of its tier (the issue's size-*
+# label from triage, or housekeeping). Each repo runs on its own, one run at a time; each finished session opens in
 # the Claude desktop app.
 #
 #   bugflow run [--force] [<checkout>…]    check, and run where there's work (every registered repo if none named);
@@ -20,8 +22,8 @@
 #   bugflow logs [<checkout>]              where the logs are, and the last runs
 #
 # State: $BUGFLOW_HOME (default ~/.claude/bugflow): `repos` (one checkout per line), and per repo <owner>--<name>/
-# with runs.log (a start and an end line per run), runs/<time>-<session>.jsonl (each run's stream), check.log
-# (warnings that need the owner) and run.lock.
+# with runs.log (a start and an end line per session), runs/<time>-<session>.jsonl (each run's stream), check.log
+# (warnings and stopped fixes, for the owner) and run.lock.
 # Claude's login: a long-lived token (`claude setup-token`) in the keychain item $BUGFLOW_KEYCHAIN_ITEM (default
 # bugflow-claude), or the CLI's own login if there's none.
 set -uo pipefail
@@ -52,8 +54,54 @@ checkouts() {
     fi
 }
 
+# One Claude session: run_session <tier> <job> <reasons>. Uses run_one's checkout, state, app, owner_name and
+# instructions. 0 when it ran, 1 when Claude couldn't log in (the run stops), 2 for anything else.
+run_session() {
+    local tier=$1 job=$2 reasons=$3 settings model effort budget session log prompt issues code summary title
+    settings=$(py fixer "$checkout" "$tier") \
+        || { echo "$(stamp) no settings for tier $tier" >>"$state/check.log"; return 2; }
+    read -r model effort budget <<<"$settings"
+    session=$(uuidgen | tr '[:upper:]' '[:lower:]')
+    log="$state/runs/$(date +%Y%m%d-%H%M%S)-$session.jsonl"
+    echo "$(stamp) start $session ($tier: $model, $effort): $(echo "$reasons" | paste -sd ';' -)" >>"$state/runs.log"
+
+    prompt="This is an automated run of the bug fixer, started by bugflow's launchd job because GitHub showed work:
+$reasons
+Your job this run: $job
+$owner_name is not present to answer questions: make reasonable choices, note them in your issue and PR comments, and
+end with the summary the instructions ask for. Take only the write actions the instructions call for.
+Then, as the very last line, a title for this run in $owner_name's session list: \`Title: <what this run did>\`, under 60
+characters, by issue number only (no names, no report text), e.g. \`Title: Closed #56 · PR #141 for #57\`.
+
+$instructions"
+
+    # Named for why it started; renamed for what it did once it ends.
+    issues=$(grep -oE '^#[0-9]+' <<<"$reasons" | sort -u | paste -sd ' ' -)
+    local started; started="$app · $(date '+%b %-d · %H:%M')"
+    "$CLAUDE" -p "$prompt" --model "$model" --effort "$effort" --session-id "$session" \
+        --name "$started · ${issues:-test}" --permission-mode auto --max-budget-usd "$budget" \
+        --output-format stream-json --verbose </dev/null >"$log" 2>&1
+    code=$?
+    summary=$(py result summary "$log")
+    echo "$(stamp) end   $session (exit $code): $summary" >>"$state/runs.log"
+
+    if grep -qiE 'authenticat|oauth|log ?in' <<<"$summary$(tail -c 2000 "$log")" && [ $code -ne 0 ]; then
+        notify "Claude couldn't log in: run claude setup-token (see bugflow's README)"
+        return 1
+    fi
+    title=$(py result title "$log")
+    [ -n "$title" ] && "$CLAUDE" -p --resume "$session" "/rename $started · $title" </dev/null >/dev/null 2>&1
+
+    # The run, in the desktop app's sidebar, to read or continue. `--desktop` refuses without a terminal, which launchd
+    # doesn't give it: `script` lends it one.
+    TERM=xterm-256color script -q /dev/null "$CLAUDE" --desktop --resume "$session" </dev/null >/dev/null 2>&1 \
+        || echo "$(stamp) couldn't open $session in the desktop app" >>"$state/check.log"
+    last_status=$(py result status "$log")
+    return 0
+}
+
 run_one() {
-    local checkout=$1 force=$2 state lock reasons status token session log prompt issues started app model budget
+    local checkout=$1 force=$2 state lock jobs status token app owner_name bugs instructions last_status code
     state=$(state_dir "$checkout") || return 1
     lock="$state/run.lock"
     mkdir -p "$state/runs"
@@ -70,58 +118,73 @@ run_one() {
 
     # The config, the checks and the fixer's worktrees all work from origin/main.
     git -C "$checkout" fetch origin --quiet 2>/dev/null || true
-    reasons=$(py check "$checkout" 2>"$state/check.err"); status=$?
+    jobs=$(py jobs "$checkout" 2>"$state/check.err"); status=$?
     # Warnings once each, not every five minutes.
     if [ -s "$state/check.err" ] && ! cmp -s "$state/check.err" "$state/check.last"; then
         sed "s/^/$(stamp) /" "$state/check.err" >>"$state/check.log"
         cp "$state/check.err" "$state/check.last"
     fi
-    if [ "$force" = 1 ]; then reasons=${reasons:-"forced test run"}
+    if [ "$force" = 1 ] && [ -z "$jobs" ]; then jobs=$(printf 'close\t0\thousekeeping\tforced test run')
     elif [ $status -ne 0 ]; then return 0
     fi
 
     token=$(security find-generic-password -a "$USER" -s "$KEYCHAIN_ITEM" -w 2>/dev/null) \
         && export CLAUDE_CODE_OAUTH_TOKEN="$token"
     app=$(py config "$checkout" app)
-    model=$(py config "$checkout" fixer.model) || model=opus
-    budget=$(py config "$checkout" fixer.budget_usd) || budget=80
     owner_name=$(py config "$checkout" owner_name)
-    session=$(uuidgen | tr '[:upper:]' '[:lower:]')
-    log="$state/runs/$(date +%Y%m%d-%H%M)-$session.jsonl"
-    echo "$(stamp) start $session: $(echo "$reasons" | paste -sd ';' -)" >>"$state/runs.log"
-
-    local instructions
+    bugs=$(py config "$checkout" bugs_repo)
     instructions=$(py render "$checkout" "$SKILL") || { echo "$(stamp) couldn't fill in $SKILL" >>"$state/check.log"; return 1; }
-    prompt="This is an automated run of the bug fixer, started by bugflow's launchd job because GitHub showed work:
-$reasons
-$owner_name is not present to answer questions: make reasonable choices, note them in your issue and PR comments, and
-end with the summary the instructions ask for. Take only the write actions the instructions call for.
-Then, as the very last line, a title for this run in $owner_name's session list: \`Title: <what this run did>\`, under 60
-characters, by issue number only (no names, no report text), e.g. \`Title: Closed #56 · PR #141 for #57\`.
-
-$instructions"
-
-    # Named for why it started; renamed for what it did once it ends.
-    issues=$(grep -oE '^#[0-9]+' <<<"$reasons" | sort -u | paste -sd ' ' -)
-    started="$app · $(date '+%b %-d · %H:%M')"
+    # Sessions belong to the directory they ran in: the checkout, for --resume and the desktop app.
     cd "$checkout" || return 1
-    "$CLAUDE" -p "$prompt" --model "$model" --session-id "$session" --name "$started · ${issues:-test}" \
-        --permission-mode auto --max-budget-usd "$budget" --output-format stream-json --verbose >"$log" 2>&1
-    local code=$?
-    local summary; summary=$(py result summary "$log")
-    echo "$(stamp) end   $session (exit $code): $summary" >>"$state/runs.log"
 
-    if grep -qiE 'authenticat|oauth|log ?in' <<<"$summary$(tail -c 2000 "$log")" && [ $code -ne 0 ]; then
-        notify "Claude couldn't log in: run claude setup-token (see bugflow's README)"
-        return 1
+    # A session per job, each on its tier's model: first one housekeeping run for every merged or closed fix (and
+    # the owner notes), then each open PR's review feedback, then each approved issue, oldest first.
+    local kind issue tier reason housekeeping="" others=""
+    while IFS=$'\t' read -r kind issue tier reason; do
+        case $kind in
+            close|notify) housekeeping+="$reason"$'\n' ;;
+            review|fix) others+="$kind"$'\t'"$issue"$'\t'"$tier"$'\t'"$reason"$'\n' ;;
+        esac
+    done <<<"$jobs"
+    if [ -n "$housekeeping" ]; then
+        run_session housekeeping "close out (step 1 for every pr-open issue, and step 1b item 3's note where it
+applies; nothing else)." "${housekeeping%$'\n'}" </dev/null
+        [ $? -eq 1 ] && return 1
     fi
-    local title; title=$(py result title "$log")
-    [ -n "$title" ] && "$CLAUDE" -p --resume "$session" "/rename $started · $title" </dev/null >/dev/null 2>&1
+    while IFS=$'\t' read -r kind issue tier reason; do
+        [ -n "$kind" ] || continue
+        if [ "$kind" = review ]; then
+            run_session "$tier" "review #$issue (step 1b for its PR alone; a $tier run)." "$reason" </dev/null
+            [ $? -eq 1 ] && return 1
+            continue
+        fi
+        # Claimed now, so a run started by hand skips it.
+        gh issue edit "$issue" --repo "$bugs" --add-label fixing </dev/null >/dev/null 2>&1 \
+            || echo "$(stamp) couldn't label #$issue fixing" >>"$state/check.log"
+        last_status=""
+        run_session "$tier" "fix #$issue (steps 3 to 6 for it alone; it's labeled fixing already; a $tier run)." \
+            "$reason" </dev/null
+        code=$?
+        if [ $code -eq 1 ]; then
+            gh issue edit "$issue" --repo "$bugs" --remove-label fixing </dev/null >/dev/null 2>&1
+            return 1
+        fi
+        unstick "$issue" "${last_status:-no result}"
+    done <<<"$others"
+}
 
-    # The run, in the desktop app's sidebar, to read or continue. `--desktop` refuses without a terminal, which launchd
-    # doesn't give it: `script` lends it one.
-    TERM=xterm-256color script -q /dev/null "$CLAUDE" --desktop --resume "$session" </dev/null >/dev/null 2>&1 \
-        || echo "$(stamp) couldn't open $session in the desktop app" >>"$state/check.log"
+# A fix run that ended with its issue still labeled fixing (out of budget, say) didn't finish: say so on the issue and
+# take it off the fixer's list until the owner approves it again, rather than retrying it every run.
+unstick() {
+    local issue=$1 how=$2 labels
+    labels=$(gh issue view "$issue" --repo "$bugs" --json labels --jq '.labels[].name' </dev/null 2>/dev/null) || return 0
+    grep -qx fixing <<<"$labels" || return 0
+    gh issue comment "$issue" --repo "$bugs" --body "<!-- claude-desktop -->
+### 🛠 Fix stopped (Claude, desktop)
+The fixer's run for this issue ended before it finished ($how), so it's off the fixer's list. Anything it pushed is on a \`claude/bug-$issue-…\` branch. Approve again to retry." </dev/null >/dev/null 2>&1
+    gh issue edit "$issue" --repo "$bugs" --remove-label fixing --remove-label approved </dev/null >/dev/null 2>&1 \
+        || echo "$(stamp) couldn't unlabel #$issue after its run stopped" >>"$state/check.log"
+    echo "$(stamp) #$issue: the fix run stopped ($how); unlabeled approved and fixing" >>"$state/check.log"
 }
 
 cmd_run() {
@@ -195,6 +258,8 @@ cmd_labels() {
     label "$bugs" approved 1d76db "$who approved the plan; the fixer will implement it"
     label "$bugs" fixing fbca04 "The fixer is working on it"
     label "$bugs" pr-open 5319e7 "A fix PR is open in the code repo"
+    label "$bugs" size-small c2e0c6 "Triage: a contained fix; the fixer uses its small model"
+    label "$bugs" size-large bfd4f2 "Triage: a bigger fix; the fixer uses its large model"
     label "$code" fixer 1d76db "Opened by the bug fixer: risk-checked, merged automatically when low risk"
     label "$code" risk-high d93f0b "Risk check: high (security, data or privacy); waits for $who"
     label "$code" risk-low 0e8a16 "Risk check: low; merges automatically once the review looks good"

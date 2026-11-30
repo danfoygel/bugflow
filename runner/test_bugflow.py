@@ -63,6 +63,29 @@ class ConfigTests(unittest.TestCase):
                 bugflow.load(checkout(broken))
             self.assertIn(problem, str(caught.exception))
 
+    def test_fixer_tiers(self):
+        cfg = bugflow.load(checkout())
+        self.assertEqual(cfg.fixer("large"), bugflow.TIERS["large"])
+        self.assertEqual(cfg.fixer("housekeeping")["model"], "sonnet")
+        # The older fixer.model / fixer.budget_usd are the large tier's; fixer.<tier> wins over both.
+        old = bugflow.load(checkout(dict(VALUES, fixer={"model": "sonnet", "budget_usd": 3})))
+        self.assertEqual(old.fixer("large"), {"model": "sonnet", "effort": "high", "budget_usd": 3})
+        self.assertEqual(old.fixer("small"), bugflow.TIERS["small"])
+        new = bugflow.load(checkout(dict(VALUES, fixer={"model": "sonnet", "small": {"model": "haiku", "effort": "low"},
+                                                        "large": {"model": "claude-opus-5-5[1m]"}})))
+        self.assertEqual(new.fixer("small"), {"model": "haiku", "effort": "low", "budget_usd": 20})
+        self.assertEqual(new.fixer("large")["model"], "claude-opus-5-5[1m]")
+        for fixer, problem in [
+            ([], "`fixer` should be an object"),
+            ({"small": "sonnet"}, "`fixer.small` should be an object"),
+            ({"large": {"effort": "huge"}}, "`fixer.large.effort` should be one of"),
+            ({"budget_usd": "80"}, "`fixer.budget_usd` should be a number"),
+            ({"housekeeping": {"budget_usd": 0}}, "`fixer.housekeeping.budget_usd` should be a number"),
+            ({"model": "opus; rm"}, "`fixer.model` should be a model's name"),
+        ]:
+            problems = bugflow.check_values(dict(VALUES, fixer=fixer))
+            self.assertTrue(any(p.startswith(problem) for p in problems), (fixer, problems))
+
     def test_bugs_in_the_code_repo(self):
         separate = bugflow.load(checkout())
         self.assertFalse(separate.same_repo)
@@ -155,6 +178,7 @@ class RenderTests(unittest.TestCase):
                 self.assertEqual("no mention of the bugs repo" in text, public and not same)
                 self.assertEqual("say `Bug #N` in the PR body" in text, same)
                 self.assertEqual("only the ones labeled\n`bug`" in text, same)
+                self.assertIn("--remove-label size-small --add-label size-large", text)
 
     def test_front_matter(self):
         self.assertEqual(bugflow.strip_front_matter("---\nname: x\n---\nbody\n"), "body\n")
@@ -173,6 +197,9 @@ class WorkTests(unittest.TestCase):
     def tearDown(self):
         bugflow.gh = self.real_gh
 
+    def reasons(self):
+        return [job["reason"] for job in bugflow.find_work(self.cfg)[0]]
+
     def fake_gh(self, *args):
         for key, answer in self.answers.items():
             if all(part in args for part in key):
@@ -183,8 +210,8 @@ class WorkTests(unittest.TestCase):
         fix = comment("me", f"{bugflow.MARK}\n### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/7",
                       "2026-01-01T00:00:00Z")
         self.answers = {
-            ("pr-open",): [{"number": 3, "comments": [fix]}],
-            ("approved",): [{"number": 5}],
+            ("pr-open",): [{"number": 3, "comments": [fix], "labels": [{"name": "size-small"}]}],
+            ("approved",): [{"number": 6, "labels": []}, {"number": 5, "labels": [{"name": "size-small"}]}],
             ("fixing",): [],
             ("pr", "view", "7", "state"): {"state": state},
             ("pr", "view", "7"): {"commits": [{"committedDate": "2026-01-02T00:00:00Z"}],
@@ -195,40 +222,48 @@ class WorkTests(unittest.TestCase):
 
     def test_merged_and_approved(self):
         self.pr(state="MERGED")
-        reasons, warnings = bugflow.find_work(self.cfg)
-        self.assertEqual(reasons, ["#3: PR #7 is merged", "#5: approved"])
+        jobs, warnings = bugflow.find_work(self.cfg)
+        self.assertEqual([(j["kind"], j["issue"], j["tier"], j["reason"]) for j in jobs], [
+            ("close", 3, "housekeeping", "#3: PR #7 is merged"),
+            ("fix", 5, "small", "#5: approved"),
+            ("fix", 6, "large", "#6: approved"),  # no size label: large; oldest first
+        ])
         self.assertEqual(warnings, [])
 
     def test_open_pr_with_nothing_new(self):
         self.pr()
-        self.assertEqual(bugflow.find_work(self.cfg)[0], ["#5: approved"])
+        self.assertEqual(self.reasons(), ["#5: approved", "#6: approved"])
 
     def test_owner_comment_after_the_last_commit(self):
         self.pr(comments=[comment("me", "please rename it", "2026-01-03T00:00:00Z")])
-        self.assertIn("#3: Sam commented on PR #7", bugflow.find_work(self.cfg)[0])
+        job = bugflow.find_work(self.cfg)[0][0]
+        self.assertEqual((job["kind"], job["tier"], job["reason"]), ("review", "small", "#3: Sam commented on PR #7"))
 
     def test_fixer_reply_and_bare_review_are_not_the_owner(self):
         self.pr(comments=[comment("me", "/review", "2026-01-03T00:00:00Z"),
                           comment("me", f"{bugflow.MARK}\nanswered", "2026-01-03T00:00:00Z")])
-        self.assertEqual(bugflow.find_work(self.cfg)[0], ["#5: approved"])
+        self.assertEqual(self.reasons(), ["#5: approved", "#6: approved"])
 
     def test_review_findings_count_rounds(self):
         summary = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes",
                           "2026-01-03T00:00:00Z")
         self.pr(comments=[summary])
-        self.assertIn("#3: review of PR #7 has findings (round 1)", bugflow.find_work(self.cfg)[0])
+        self.assertIn("#3: review of PR #7 has findings (round 1)", self.reasons())
         good = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge", "2026-01-03T00:00:00Z")
         self.pr(comments=[good])
-        self.assertEqual(bugflow.find_work(self.cfg)[0], ["#5: approved"])
+        self.assertEqual(self.reasons(), ["#5: approved", "#6: approved"])
         rounds = [comment("me", f"/review\n{bugflow.MARK}\n### {bugflow.ADDRESSED}", "2026-01-01T12:00:00Z")] * 2
         self.pr(comments=rounds + [summary])
-        self.assertIn("still has findings after two rounds", bugflow.find_work(self.cfg)[0][0])
+        job = bugflow.find_work(self.cfg)[0][0]
+        self.assertIn("still has findings after two rounds", job["reason"])
+        self.assertEqual((job["kind"], job["tier"]), ("notify", "housekeeping"))
 
     def test_pr_open_without_a_link_warns(self):
         self.pr()
         self.answers[("pr-open",)] = [{"number": 3, "comments": []}]
-        reasons, warnings = bugflow.find_work(self.cfg)
-        self.assertEqual(reasons, ["#5: approved"])
+        reasons = self.reasons()
+        warnings = bugflow.find_work(self.cfg)[1]
+        self.assertEqual(reasons, ["#5: approved", "#6: approved"])
         self.assertIn("#3 is pr-open", warnings[0])
 
     def test_another_repos_pr_link_doesnt_count(self):
@@ -244,6 +279,8 @@ class StatusTests(unittest.TestCase):
             {"number": 1, "labels": [{"name": "recommend-fix"}], "comments": []},
             {"number": 2, "labels": [], "comments": []},
             {"number": 3, "labels": [{"name": "pr-open"}], "comments": [fix]},
+            {"number": 4, "labels": [{"name": "approved"}, {"name": "size-small"}], "comments": []},
+            {"number": 5, "labels": [{"name": "approved"}], "comments": []},
         ]
         summary = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge", "2026-01-03T00:00:00Z")
         prs = [
@@ -253,7 +290,8 @@ class StatusTests(unittest.TestCase):
              "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": []},
         ]
         text = "\n".join(bugflow.status_lines(cfg, issues, prs))
-        self.assertIn("**Bug reports: 3 open** (me/demo-bugs)", text)
+        self.assertIn("**Bug reports: 5 open** (me/demo-bugs)", text)
+        self.assertIn("- Waiting on the fixer (approved, by size): 2 (#4 small, #5 large)", text)
         self.assertIn("- Waiting on Sam to approve (recommend-fix): 1 (#1)", text)
         self.assertIn("- Waiting on triage: 1 (#2)", text)
         self.assertIn("- Waiting on their PR (pr-open): 1 (#3 (PR #7))", text)
@@ -261,8 +299,9 @@ class StatusTests(unittest.TestCase):
         self.assertIn("- Waiting on Claude's review (pushed since the last one): 1 (#8)", text)
 
         data = bugflow.status_data(cfg, issues, prs)
-        self.assertEqual([(i["number"], i["group"], i["pr"]) for i in data["issues"]],
-                         [(1, "approve", None), (2, "triage", None), (3, "pr", 7)])
+        self.assertEqual([(i["number"], i["group"], i["pr"], i["size"]) for i in data["issues"]],
+                         [(1, "approve", None, None), (2, "triage", None, None), (3, "pr", 7, None),
+                          (4, "fixer", None, "small"), (5, "fixer", None, "large")])
         self.assertEqual([(p["number"], p["group"], p["issue"]) for p in data["prs"]],
                          [(7, "automerge", 3), (8, "review", None)])
         owners = {g["key"] for g in data["issue_groups"] + data["pr_groups"] if g["owner"]}
@@ -305,6 +344,10 @@ class ResultTests(unittest.TestCase):
                                 "result": "Did things.\nTitle: `Closed #1 · PR #2 for #3`"}) + "\n")
         self.assertEqual(bugflow.result("summary", path), "$1.50 Did things. Title: `Closed #1 · PR #2 for #3`")
         self.assertEqual(bugflow.result("title", path), "Closed #1 · PR #2 for #3")
+        self.assertEqual(bugflow.result("status", path), "no result")  # a result without a subtype
+        with open(path, "a") as f:
+            f.write(json.dumps({"type": "result", "subtype": "error_max_budget_usd"}) + "\n")
+        self.assertEqual(bugflow.result("status", path), "error_max_budget_usd")
         empty = os.path.join(tempfile.mkdtemp(), "none.jsonl")
         open(empty, "w").close()
         self.assertEqual(bugflow.result("summary", empty), "no result")

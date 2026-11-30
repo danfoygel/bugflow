@@ -6,6 +6,25 @@ A macOS menubar app (`menubar/`): open bug reports and PRs across every register
 link to each, each repo's last run, and while the fixer runs, the issues it's working on and a window that follows
 its stream live. `bin/bugflow status --json` gives it the report as data.
 
+## 0.3.0
+
+The fixer starts one Claude session per job instead of one per run: a housekeeping session closes out every merged
+or closed fix, then each open PR with review feedback and each approved issue (oldest first) gets a session of its
+own, one at a time. Each session starts from a fresh context, so a long queue no longer slows down or compacts, and
+each fix has its own budget and its own entry in the desktop app.
+
+Triage sizes each plan it recommends fixing, `size-small` or `size-large`, and says so in its heading. The runner
+picks each session's model, effort and budget by tier from `bugflow.json`'s `fixer.small`, `fixer.large` and
+`fixer.housekeeping` (defaults: Sonnet at medium effort with $20, Opus at high effort with $80, Sonnet at low effort
+with $10). An issue without a size is large, and the old `fixer.model` / `fixer.budget_usd` still set the large tier.
+A small run that finds the fix bigger than sized relabels it `size-large` and stops, and the next run takes it on as
+a large one. Swap the label to override triage; triage keeps a size you set unless the plan's size changes.
+
+A fix session that ends with its issue still labeled `fixing` (out of budget, say) now gets a "Fix stopped" comment
+and loses `approved` and `fixing`, rather than staying stuck. `bugflow status` shows the approved issues' sizes.
+
+Upgrading: run `bin/bugflow labels <checkout>` for each repo to create the two size labels.
+
 ## 0.2.2
 
 When an app files reports in the code repo with BugFiler, its shared label (`from-app`) is the default `bug_label`,

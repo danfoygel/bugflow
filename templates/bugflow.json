@@ -18,7 +18,8 @@
     "names_skip": ["Tests"]
   },
   "fixer": {
-    "model": "opus",
-    "budget_usd": 80
+    "large": { "model": "opus", "effort": "high", "budget_usd": 80 },
+    "small": { "model": "sonnet", "effort": "medium", "budget_usd": 20 },
+    "housekeeping": { "model": "sonnet", "effort": "low", "budget_usd": 10 }
   }
 }
