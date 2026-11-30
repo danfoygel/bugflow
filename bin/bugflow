@@ -12,7 +12,8 @@
 #   bugflow register <checkout>            add a checkout to the runs (checks its config first)
 #   bugflow unregister <checkout>
 #   bugflow list                           the registered checkouts
-#   bugflow labels <checkout>              create bugflow's labels in the repo's bug and code repos (safe to repeat)
+#   bugflow labels <checkout>              create bugflow's labels in the repo's bug and code repos (safe to repeat;
+#                                          the same repo when the code repo's issues are the bug reports)
 #   bugflow config <checkout>              check a repo's config and print what it says
 #   bugflow install | uninstall            the launchd job (BUGFLOW_KEYCHAIN_ITEM at install names Claude's token)
 #   bugflow logs [<checkout>]              where the logs are, and the last runs
@@ -190,6 +191,11 @@ cmd_labels() {
     label "$code" risk-high d93f0b "Risk check: high (security, data or privacy); waits for $who"
     label "$code" risk-low 0e8a16 "Risk check: low; merges automatically once the review looks good"
     label "$code" hold fbca04 "Don't merge this automatically"
+    # Left as it is if it's there already (a code repo's own "bug" label, say).
+    local bug_label
+    bug_label=$(py config "$checkout" bug_label) && gh label create "$bug_label" --repo "$bugs" --color d73a4a \
+        --description "A bug report: bugflow triages it" >/dev/null 2>&1 && echo "$bugs: $bug_label"
+    return 0
 }
 
 cmd_install() {

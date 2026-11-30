@@ -52,15 +52,27 @@ class ConfigTests(unittest.TestCase):
 
     def test_rejects_bad_configs(self):
         for broken, problem in [
-            ({k: v for k, v in VALUES.items() if k != "bugs_repo"}, "bugs_repo"),
-            (dict(VALUES, bugs_repo="me/demo"), "repository of its own"),
+            ({k: v for k, v in VALUES.items() if k != "code_repo"}, "code_repo"),
             (dict(VALUES, code_repo="demo"), "owner/name"),
+            (dict(VALUES, bugs_repo=["me/demo-bugs"]), "owner/name"),
+            (dict(VALUES, bug_label=" "), "label's name"),
             (dict(VALUES, verify="make"), "list of commands"),
             (dict(VALUES, risk={"paths": "("}), "regular expression"),
         ]:
             with self.assertRaises(bugflow.ConfigError) as caught:
                 bugflow.load(checkout(broken))
             self.assertIn(problem, str(caught.exception))
+
+    def test_bugs_in_the_code_repo(self):
+        separate = bugflow.load(checkout())
+        self.assertFalse(separate.same_repo)
+        self.assertIsNone(separate.bug_label)
+        for values in ({k: v for k, v in VALUES.items() if k != "bugs_repo"}, dict(VALUES, bugs_repo="me/demo")):
+            cfg = bugflow.load(checkout(dict(values, bug_label="bug")))
+            self.assertEqual(cfg.bugs_repo, "me/demo")
+            self.assertEqual(cfg.get("bugs_repo"), "me/demo")
+            self.assertIs(cfg.get("same_repo"), True)
+            self.assertEqual(cfg.bug_label, "bug")
 
     def test_missing_config(self):
         with self.assertRaises(bugflow.ConfigError):
@@ -114,6 +126,12 @@ class RenderTests(unittest.TestCase):
         self.assertNotIn("template", text)
         self.assertEqual(bugflow.render(self.cfg, "{{list:checks_after_merge}}"), "- (none)")
 
+    def test_nested_blocks(self):
+        template = "{{#public}}P{{^same_repo}}-sep{{/same_repo}}{{#same_repo}}-same{{/same_repo}}{{/public}}."
+        self.assertEqual(bugflow.render(self.cfg, template), "P-sep.")
+        same = bugflow.load(checkout(dict(VALUES, bugs_repo="me/demo")))
+        self.assertEqual(bugflow.render(same, template), "P-same.")
+
     def test_unknown_key_is_an_error(self):
         with self.assertRaises(bugflow.ConfigError):
             bugflow.render(self.cfg, "{{bug_repo}}")
@@ -122,15 +140,21 @@ class RenderTests(unittest.TestCase):
         with open(os.path.join(ROOT, "plugin", "skills", "fix-approved-bugs", "SKILL.md")) as f:
             template = bugflow.strip_front_matter(f.read())
         for public in (True, False):
-            cfg = bugflow.load(checkout(dict(VALUES, public=public, checks_after_merge=["make test"])))
-            text = bugflow.render(cfg, template)
-            self.assertNotIn("{{", text)
-            self.assertNotIn("<!-- template", text)
-            self.assertIn("gh issue list --repo me/demo-bugs", text)
-            self.assertIn("- Never deploy.", text)
-            self.assertIn("     - `make test`", text)
-            self.assertEqual("No names." in text, public)
-            self.assertEqual("PUBLIC code repo" in text, public)
+            for same in (False, True):
+                bugs = {"bugs_repo": "me/demo", "bug_label": "bug"} if same else {}
+                cfg = bugflow.load(checkout(dict(VALUES, public=public, checks_after_merge=["make test"], **bugs)))
+                text = bugflow.render(cfg, template)
+                self.assertNotIn("{{", text)
+                self.assertNotIn("<!-- template", text)
+                self.assertIn("gh issue list --repo " + ("me/demo " if same else "me/demo-bugs "), text)
+                self.assertIn("- Never deploy.", text)
+                self.assertIn("     - `make test`", text)
+                self.assertEqual("No names." in text, public)
+                self.assertEqual("PUBLIC code repo" in text, public)
+                self.assertEqual("PRIVATE repo" in text, not same)
+                self.assertEqual("no mention of the bugs repo" in text, public and not same)
+                self.assertEqual("say `Bug #N` in the PR body" in text, same)
+                self.assertEqual("only the ones labeled\n`bug`" in text, same)
 
     def test_front_matter(self):
         self.assertEqual(bugflow.strip_front_matter("---\nname: x\n---\nbody\n"), "body\n")
@@ -235,6 +259,20 @@ class StatusTests(unittest.TestCase):
         self.assertIn("- Waiting on their PR (pr-open): 1 (#3 (PR #7))", text)
         self.assertIn("- Merging automatically (the fixer's, low risk, review looks good): 1 (#7)", text)
         self.assertIn("- Waiting on Claude's review (pushed since the last one): 1 (#8)", text)
+
+
+    def test_bug_label_filters_the_issues(self):
+        cfg = bugflow.load(checkout(dict(VALUES, bugs_repo="me/demo", bug_label="bug")))
+        asked = []
+        real_gh = bugflow.gh
+        bugflow.gh = lambda *args: asked.append(args) or []
+        try:
+            text = "\n".join(bugflow.status(cfg))
+        finally:
+            bugflow.gh = real_gh
+        self.assertIn("--label", asked[0])
+        self.assertEqual(asked[0][asked[0].index("--label") + 1], "bug")
+        self.assertIn("**Bug reports: 0 open** (me/demo, label bug)", text)
 
 
 class ResultTests(unittest.TestCase):

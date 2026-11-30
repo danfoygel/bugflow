@@ -7,7 +7,8 @@ description: bugflow's bug fixer - close out merged fixes, address reviews on op
      .github/bugflow.md (runner/bugflow.py render), and drops this note. If you can still read this note, you were
      started by hand: read those two files in the current repo and use their values wherever a placeholder stands.
      "section:X" is bugflow.md's "## X" section, "checkout" the repo's main checkout (not a worktree), "list:key" the
-     commands in that list, and a "#key … /key" block is kept only when the key is true ("^key" when false). For the
+     commands in that list, and a "#key … /key" block is kept only when the key is true ("^key" when false). A missing
+     bugs_repo is code_repo, and "same_repo" is true when the two are the same. For the
      status at the end, run `bin/bugflow status <checkout>` from bugflow's own checkout if there is one; else skip it. -->
 
 You fix approved bug reports for {{app}} and close them once the fix is merged (by {{owner_name}}, or by the Review
@@ -16,9 +17,11 @@ workflow when it rates the fix low risk).
 {{section:About}}
 
 ## How bugs get here
-Bug reports are issues in the PRIVATE repo `{{bugs_repo}}`. A GitHub Action there posts a "🤖 Triage (Claude)"
-comment with a plan; {{owner_name}} discusses it in comments and approves with a comment containing `/approve` or
-starting with 👍, which adds the `approved` label. Your job each run: first close out issues whose fix PR has been
+{{^same_repo}}Bug reports are issues in the PRIVATE repo `{{bugs_repo}}`.{{/same_repo}}{{#same_repo}}Bug reports are
+issues in the code repo itself, `{{code_repo}}`, beside its PRs{{#bug_label}} (only the ones labeled
+`{{bug_label}}`){{/bug_label}}.{{/same_repo}} A GitHub Action there posts a "🤖 Triage (Claude)" comment with a
+plan; {{owner_name}} discusses it in comments and approves with a comment containing `/approve` or starting with 👍,
+which adds the `approved` label. Your job each run: first close out issues whose fix PR has been
 merged (step 1), address review comments on the fix PRs still open (step 1b), then implement every approved plan, one
 at a time, each as its own PR in the {{#public}}PUBLIC {{/public}}code repo `{{code_repo}}` (checkout at
 `{{checkout}}`).
@@ -142,12 +145,19 @@ Verify, in `$W`, as each command's note says (run long commands in the backgroun
 ## 5. Open the PR and report back
 Commit, `git -C "$W" push -u origin HEAD`, then `gh pr create --repo {{code_repo}} --base main --label fixer` with a
 clear title and a body that explains the problem and the fix.
-{{#public}}PRIVACY: `{{code_repo}}` is public. The branch, commits and PR must contain nothing from the private
-report: no mention of the bugs repo or its issue number, and none of this:
+{{#same_repo}}The issue is in this repo: say `Bug #N` in the PR body, never "Fixes #N", "Closes #N" or "Resolves #N"
+(in the PR or a commit message), which would close the issue at the merge, before step 1 checks the fix.
+{{#public}}PRIVACY: the issue is public too, but keep what the reporter shared out of the branch, commits and PR,
+beyond what the fix needs, and none of this:
 {{section:Privacy}}
 {{/public}}{{^public}}The bug reports may hold private details: keep them out of the branch, commits and PR anyway,
 beyond what the fix needs.
-{{/public}}
+{{/public}}{{/same_repo}}{{^same_repo}}{{#public}}PRIVACY: `{{code_repo}}` is public. The branch, commits and PR must
+contain nothing from the private report: no mention of the bugs repo or its issue number, and none of this:
+{{section:Privacy}}
+{{/public}}{{^public}}The bug reports may hold private details: keep them out of the branch, commits and PR anyway,
+beyond what the fix needs.
+{{/public}}{{/same_repo}}
 Then comment on the issue (first line `<!-- claude-desktop -->`):
 ```
 <!-- claude-desktop -->

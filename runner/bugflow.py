@@ -1,7 +1,8 @@
 """bugflow's runner, the parts that need no Claude. bin/bugflow calls it; every command takes a code repo's checkout.
 
   bugflow.py config <checkout> [key]     the working tree's .github/bugflow.json (main's if it has none), checked;
-                                         with a key, one value of main's (fixer.model)
+                                         with a key, one value of main's (fixer.model; bugs_repo and owner_name
+                                         with their defaults); exit 1 if it has none
   bugflow.py check <checkout>            is there work for the fixer? One reason per line; exit 0 work, 1 none, 2
                                          GitHub unreadable. Warnings (things only the owner can sort out) go to stderr
   bugflow.py status <checkout>           every open bug report and PR, and what each is waiting for
@@ -46,13 +47,20 @@ class Config:
         self.notes = notes
         self.app = values["app"]
         self.code_repo = values["code_repo"]
-        self.bugs_repo = values["bugs_repo"]
+        # Bug reports can be the code repo's own issues: no bugs_repo, or the code repo named again.
+        self.bugs_repo = values.get("bugs_repo") or values["code_repo"]
+        self.same_repo = self.bugs_repo == self.code_repo
+        # Only issues with this label are bug reports (for a code repo whose issues hold other things too).
+        self.bug_label = values.get("bug_label") or None
         self.owner = values["owner"]
         self.owner_name = values.get("owner_name") or values["owner"]
         self.public = bool(values.get("public", False))
         self.pr_url = re.compile(r"https://github\.com/" + re.escape(self.code_repo) + r"/pull/(\d+)")
 
     def get(self, dotted):
+        """A value from bugflow.json by its dotted name, or None; the ones with defaults as they apply."""
+        if dotted in ("bugs_repo", "same_repo", "owner_name"):
+            return getattr(self, dotted)
         value = self.values
         for part in dotted.split("."):
             if not isinstance(value, dict) or part not in value:
@@ -80,14 +88,14 @@ def sections(text):
 def check_values(values):
     """Problems with a bugflow.json, as sentences; empty when it's fine."""
     problems = []
-    for key in ("app", "code_repo", "bugs_repo", "owner"):
+    for key in ("app", "code_repo", "owner"):
         if not isinstance(values.get(key), str) or not values[key].strip():
             problems.append(f"`{key}` is missing")
     for key in ("code_repo", "bugs_repo"):
-        if isinstance(values.get(key), str) and not re.fullmatch(r"[\w.-]+/[\w.-]+", values[key]):
+        if values.get(key) and not (isinstance(values[key], str) and re.fullmatch(r"[\w.-]+/[\w.-]+", values[key])):
             problems.append(f"`{key}` should be owner/name")
-    if values.get("code_repo") and values.get("code_repo") == values.get("bugs_repo"):
-        problems.append("`bugs_repo` must be a repository of its own, not the code repo")
+    if "bug_label" in values and not (isinstance(values["bug_label"], str) and values["bug_label"].strip()):
+        problems.append("`bug_label` should be a label's name")
     for key in ("verify", "checks_after_merge"):
         if key in values and not (isinstance(values[key], list) and all(isinstance(c, str) for c in values[key])):
             problems.append(f"`{key}` should be a list of commands")
@@ -303,7 +311,8 @@ def status_lines(cfg, issues, prs):
         return [f"#{n}" for n in items]
 
     on_pr = [f"#{n}" + next((f" (PR #{p})" for p, i in fix_prs.items() if i == n), "") for n in groups["pr"]]
-    out = [f"**Bug reports: {len(issues)} open** ({cfg.bugs_repo})"]
+    where = cfg.bugs_repo + (f", label {cfg.bug_label}" if cfg.bug_label else "")
+    out = [f"**Bug reports: {len(issues)} open** ({where})"]
     out += filter(None, [
         line(f"Waiting on {who} to approve (recommend-fix)", numbers(groups["approve"])),
         line(f"Waiting on {who}'s answers (recommend-investigate)", numbers(groups["answer"])),
@@ -331,7 +340,8 @@ def status_lines(cfg, issues, prs):
 
 
 def status(cfg):
-    issues = gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--limit", "200",
+    only = ["--label", cfg.bug_label] if cfg.bug_label else []
+    issues = gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--limit", "200", *only,
                 "--json", "number,labels,comments")
     numbers = sorted(p["number"] for p in gh("pr", "list", "--repo", cfg.code_repo, "--state", "open",
                                              "--limit", "200", "--json", "number"))
@@ -349,17 +359,17 @@ def render(cfg, template):
       {{list:key}}              a list of commands, one "- `command`" line each, indented as the placeholder is
                                 (alone on its line)
       {{section:Name}}          bugflow.md's `## Name` section (empty if it has none)
-      {{#key}}…{{/key}}         kept when the value is true, {{^key}}…{{/key}} when it's false
+      {{#key}}…{{/key}}         kept when the value is true, {{^key}}…{{/key}} when it's false (blocks of
+                                different keys can nest)
       <!-- template: … -->      dropped: a note for whoever reads the template itself
-    An unknown key is an error, so a typo in a template can't reach Claude as a blank."""
+    `bugs_repo`, `same_repo` and `owner_name` are as they apply (Config.get). An unknown key is an error, so a typo
+    in a template can't reach Claude as a blank."""
     def value(key):
         if key == "checkout":
             return cfg.checkout
         if key == "bugflow":
             return os.environ.get("BUGFLOW_BIN") or os.path.join(os.path.dirname(HERE), "bin", "bugflow")
         found = cfg.get(key)
-        if found is None and key == "owner_name":
-            return cfg.owner_name
         if found is None:
             raise ConfigError(f"the template names {{{{{key}}}}}, which {CONFIG} doesn't have")
         return found
@@ -370,7 +380,12 @@ def render(cfg, template):
         return inner if on == (kind == "#") else ""
 
     text = re.sub(r"<!-- template:.*?-->\n*", "", template, flags=re.S)
-    text = re.sub(r"\{\{([#^])([\w.]+)\}\}(.*?)\{\{/\2\}\}", block, text, flags=re.S)
+    # Until nothing changes, so a block can hold another key's block.
+    while True:
+        done = re.sub(r"\{\{([#^])([\w.]+)\}\}(.*?)\{\{/\2\}\}", block, text, flags=re.S)
+        if done == text:
+            break
+        text = done
     text = re.sub(r"\{\{section:(\w+)\}\}", lambda m: cfg.notes.get(m.group(1), ""), text)
     def commands(match):
         indent, items = match.group(1), cfg.get(match.group(2)) or []
@@ -430,13 +445,15 @@ def main(argv):
         cfg = load(argv[2], from_main=not (command == "config" and len(argv) == 3))
         if command == "config":
             if len(argv) > 3:
-                found = cfg.owner_name if argv[3] == "owner_name" else cfg.get(argv[3])
+                found = cfg.get(argv[3])
                 if found is None:
                     return 1
                 print(json.dumps(found) if isinstance(found, (dict, list)) else found)
             else:
                 missing = [s for s in SECTIONS if s not in cfg.notes]
-                print(f"{cfg.app}: {cfg.code_repo}, bugs in {cfg.bugs_repo}, owner {cfg.owner}")
+                bugs = "its own issues" if cfg.same_repo else cfg.bugs_repo
+                label = f" labeled {cfg.bug_label}" if cfg.bug_label else ""
+                print(f"{cfg.app}: {cfg.code_repo}, bugs in {bugs}{label}, owner {cfg.owner}")
                 if missing:
                     print(f"{NOTES} has no section for: {', '.join(missing)}")
             return 0

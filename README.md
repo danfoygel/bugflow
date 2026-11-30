@@ -4,7 +4,7 @@ Bug reports triaged by Claude, approved ones fixed as pull requests, every pull 
 fixes merged by themselves. Extracted from ScreenThyme, where it runs.
 
 ```
-bug repository (private)                     this Mac                               code repository
+bug repository (private, or the code repo)   this Mac                               code repository
 ────────────────────────                     ────────                               ───────────────
 issue filed ──▶ triage (Action):             fixer (launchd, every 5 min):          review (Action):
                 plan + recommend-*  ──👍──▶  approved → fixing → PR (label fixer) ──▶ inline comments + summary,
@@ -15,7 +15,7 @@ issue filed ──▶ triage (Action):             fixer (launchd, every 5 min):
 
 | Part | Where | What |
 |---|---|---|
-| [`triage.yml`](.github/workflows/triage.yml) | reusable workflow, called from the bug repository | Claude reads the report and the code, posts a plan, labels `recommend-fix` / `-investigate` / `-close`; a 👍 or `/approve` from the owner labels it `approved` |
+| [`triage.yml`](.github/workflows/triage.yml) | reusable workflow, called from the bug repository (or the code repo) | Claude reads the report and the code, posts a plan, labels `recommend-fix` / `-investigate` / `-close`; a 👍 or `/approve` from the owner labels it `approved` |
 | [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs; for the fixer's PRs a separate risk check, then an automatic merge when low risk and the review looks good |
 | [`bin/bugflow`](bin/bugflow) | this Mac, from launchd | checks GitHub for work (no tokens spent) and starts Claude headless with the fixer's instructions, one run at a time per repo |
 | [`fix-approved-bugs`](plugin/skills/fix-approved-bugs/SKILL.md) | the plugin's skill, and the fixer's instructions | close out merged fixes, address reviews, implement approved plans in worktrees |
@@ -25,13 +25,33 @@ issue filed ──▶ triage (Action):             fixer (launchd, every 5 min):
 
 Each code repo has two files, read from `main` by every part (a PR can't change its own review or risk rating):
 
-- **`.github/bugflow.json`**: the app's name, `code_repo`, `bugs_repo` (always a repository of its own), `owner` (the
-  GitHub login whose comments count) and `owner_name`, `public`, `verify` (the commands a fix must pass),
-  `checks_after_merge`, `risk.paths` / `risk.names` / `risk.names_skip` (a fix touching these is high risk whatever
-  Claude says), and `fixer.model` / `fixer.budget_usd`. Start from [`templates/bugflow.json`](templates/bugflow.json).
+- **`.github/bugflow.json`**: the app's name, `code_repo`, `bugs_repo` (a repository of its own, or left out when the
+  bug reports are the code repo's own issues: see below), `bug_label` (optional: only issues with this label are bug
+  reports), `owner` (the GitHub login whose comments count) and `owner_name`, `public`, `verify` (the commands a fix
+  must pass), `checks_after_merge`, `risk.paths` / `risk.names` / `risk.names_skip` (a fix touching these is high risk
+  whatever Claude says), and `fixer.model` / `fixer.budget_usd`. Start from
+  [`templates/bugflow.json`](templates/bugflow.json).
 - **`.github/bugflow.md`**: short notes per prompt, under `## About`, `## Triage`, `## Review`, `## Risk`, `## Fix`
   and `## Privacy`. The repo's CLAUDE.md stays the source for how the app works. Start from
   [`templates/bugflow.md`](templates/bugflow.md).
+
+## Bugs in the code repo itself
+
+Bug reports can live in the code repo's own issues instead of a repository of their own: leave `bugs_repo` out of
+`bugflow.json` (or set it to `code_repo`) and put the triage workflow in the code repo too, without its `code-repo`
+line. Everything else works the same, with these differences:
+
+- If the repo's issues hold more than bug reports, set `bug_label` (say `"bug"`): only issues with that label are
+  triaged, approved with a 👍 and counted by `bugflow status`, and an issue is triaged when it's given the label.
+  Without it, every issue is a bug report, and a 👍 from you on any issue approves it for the fixer.
+- The fixer's PRs name their issue as `Bug #N`, never "Fixes #N": GitHub would close the issue at the merge, before the
+  fixer checks main and closes it itself.
+- In a public repo the reports are public, so nothing is hidden from the code side; the fixer and the review still
+  keep what reporters shared (the `## Privacy` notes) out of the code. Anyone can open an issue there, and each one
+  starts a triage on your Claude token: `bug_label` limits that to the issues you (or an issue form) label.
+- The review doesn't read the issues a PR mentions: their text is from whoever filed them, and the review can lead to
+  an automatic merge.
+- No `CODE_REPO_TOKEN`: the workflow's own token reads the code.
 
 ## Setting up a repo
 
@@ -46,11 +66,12 @@ Then, in the app's checkout, "set up bugflow for this repo" (the `bugflow-setup`
 
 1. `.github/bugflow.json` and `.github/bugflow.md` in the code repo, from `templates/`; `bin/bugflow config <checkout>`
    checks them.
-2. A private bug repository, and the labels: `bin/bugflow labels <checkout>`.
-3. [`templates/triage.yml`](templates/triage.yml) in the bug repository, [`templates/review.yml`](templates/review.yml)
-   in the code repo as `.github/workflows/claude-review.yml`.
+2. A private bug repository (unless the bugs stay in the code repo), and the labels: `bin/bugflow labels <checkout>`.
+3. [`templates/triage.yml`](templates/triage.yml) in the bug repository (or in the code repo as
+   `.github/workflows/claude-triage.yml`, without `code-repo`), [`templates/review.yml`](templates/review.yml) in the
+   code repo as `.github/workflows/claude-review.yml`.
 4. Secrets: `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) in both; `CODE_REPO_TOKEN` (read access to the code) in
-   the bug repository if the code repo is private.
+   the bug repository if the code repo is private and a repository of its own.
 5. The fixer: `bin/bugflow register <checkout>`, and once per Mac `bin/bugflow install`.
 
 ## The fixer on the Mac
@@ -83,12 +104,13 @@ The second command asks for the token twice. A run that can't log in posts a mac
 
 ## Labels
 
-| Bug repository | | Code repo | |
+| Bug repository (or the code repo) | | Code repo | |
 |---|---|---|---|
 | `recommend-fix` / `-investigate` / `-close` | triage's recommendation; removing it re-runs triage | `fixer` | opened by the fixer |
 | `approved` | the owner approved the plan | `risk-low` / `risk-high` | the risk check's rating |
 | `fixing` | a fixer run has claimed it | `hold` | never merge automatically |
 | `pr-open` | its fix PR is open | | |
+| `bug_label`, if set | a bug report | | |
 
 ## Versions
 
