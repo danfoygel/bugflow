@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1
+
+`bugflow config` and `register` check origin/main's config when the checkout's working tree has none (a main
+checkout that hasn't pulled yet).
+
 ## 0.1.0
 
 Extracted from ScreenThyme: the triage and review workflows as reusable workflows, the launchd fixer as `bin/bugflow`

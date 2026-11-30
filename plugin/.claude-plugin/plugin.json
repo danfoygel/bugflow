@@ -1,6 +1,6 @@
 {
   "name": "bugflow",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Claude triages bug reports, fixes the approved ones as PRs, and reviews PRs with risk-rated auto-merge: the fixer skill and the setup skill.",
   "author": { "name": "Dan Foygel" },
   "repository": "https://github.com/danfoygel/bugflow"

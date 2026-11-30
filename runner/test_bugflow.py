@@ -79,6 +79,8 @@ class ConfigTests(unittest.TestCase):
             json.dump(dict(VALUES, app="Edited"), f)
         self.assertEqual(bugflow.load(path).app, "Demo")
         self.assertEqual(bugflow.load(path, from_main=False).app, "Edited")
+        os.remove(os.path.join(path, bugflow.CONFIG))
+        self.assertEqual(bugflow.load(path, from_main=False).app, "Demo")
 
     def test_notes_are_optional(self):
         self.assertEqual(bugflow.load(checkout(notes=None)).notes, {})

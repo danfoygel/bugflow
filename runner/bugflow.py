@@ -1,7 +1,7 @@
 """bugflow's runner, the parts that need no Claude. bin/bugflow calls it; every command takes a code repo's checkout.
 
-  bugflow.py config <checkout> [key]     the working tree's .github/bugflow.json, checked; with a key, one value of
-                                         main's (fixer.model)
+  bugflow.py config <checkout> [key]     the working tree's .github/bugflow.json (main's if it has none), checked;
+                                         with a key, one value of main's (fixer.model)
   bugflow.py check <checkout>            is there work for the fixer? One reason per line; exit 0 work, 1 none, 2
                                          GitHub unreadable. Warnings (things only the owner can sort out) go to stderr
   bugflow.py status <checkout>           every open bug report and PR, and what each is waiting for
@@ -10,7 +10,7 @@
                                          or its "Title: …" line
 
 Every command but `config` alone reads the config from the checkout's origin/main (the working tree's when main has
-none). Read-only: it only asks GitHub (through `gh`, logged in as the owner) and reads files. Python 3.9, no packages.
+none); `config` alone prefers the working tree. Read-only: it only asks GitHub (through `gh`, logged in as the owner) and reads files. Python 3.9, no packages.
 """
 import json
 import os
@@ -102,22 +102,27 @@ def check_values(values):
 
 
 def read(checkout, path, from_main):
-    """A file's text, or None if there's none: from the checkout's origin/main when `from_main` and it's there
-    (what the fixer works from, whichever branch the checkout has out), else from the working tree."""
-    if from_main:
+    """A file's text, or None if there's none. `from_main`: the checkout's origin/main (what the fixer works from,
+    whichever branch the checkout has out), else the working tree; otherwise the other way round."""
+    def main():
         out = subprocess.run(["git", "-C", checkout, "show", f"origin/main:{path}"], capture_output=True, text=True)
-        if out.returncode == 0:
-            return out.stdout
-    try:
-        with open(os.path.join(checkout, path)) as f:
-            return f.read()
-    except FileNotFoundError:
-        return None
+        return out.stdout if out.returncode == 0 else None
+
+    def tree():
+        try:
+            with open(os.path.join(checkout, path)) as f:
+                return f.read()
+        except FileNotFoundError:
+            return None
+
+    first, second = (main, tree) if from_main else (tree, main)
+    found = first()
+    return found if found is not None else second()
 
 
 def load(checkout, from_main=True):
-    """The repo's config: from origin/main by default (bugflow's runs), from the working tree for `config`, which
-    checks a config being written."""
+    """The repo's config: origin/main's by default (bugflow's runs); the working tree's first for `config`, which
+    checks a config being written (or main's, when the working tree has none)."""
     raw = read(checkout, CONFIG, from_main)
     where = f"{CONFIG} in {checkout}"
     if raw is None:
