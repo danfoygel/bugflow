@@ -424,6 +424,19 @@ def choose_scheme(project, schemes):
     return plain[0] if len(plain) == 1 else None
 
 
+def json_in(out, opener):
+    """The JSON document in xcodebuild's output, which also has its log lines (stderr too, run() merges them): the
+    first one that parses from a line starting with `opener` ("[" or "{"), whatever follows it. A log line such as
+    `xcodebuild[123:456] [MT] IDERunDestination: …` has brackets of its own, so the first bracket won't do."""
+    decoder = json.JSONDecoder()
+    for found in re.finditer(r"^" + re.escape(opener), out, re.M):
+        try:
+            return decoder.raw_decode(out, found.start())[0]
+        except ValueError:
+            continue
+    raise ValueError(f"no JSON starting with {opener}")
+
+
 def detect(src, scheme=None):
     """Where an app's Xcode project is and what it builds: {xcodegen, project or workspace, scheme, product,
     bundle_id}. In a checkout of it, generating the project first when there's a project.yml."""
@@ -444,7 +457,7 @@ def detect(src, scheme=None):
     where = ["-workspace", found["workspace"]] if workspaces else ["-project", found["project"]]
     code, out = run(["xcodebuild", "-list", "-json", *where], cwd=src, timeout=120)
     try:
-        listing = json.loads(out[out.index("{"):])
+        listing = json_in(out, "{")
     except ValueError:
         raise Failure(f"xcodebuild -list failed in {src}: {out.strip()[-300:]}")
     info = listing.get("workspace") or listing.get("project") or {}
@@ -456,7 +469,7 @@ def detect(src, scheme=None):
     code, out = run(["xcodebuild", "-showBuildSettings", "-json", *where, "-scheme", chosen,
                      "-destination", "generic/platform=iOS"], cwd=src, timeout=300)
     try:
-        targets = json.loads(out[out.index("["):])
+        targets = json_in(out, "[")
     except ValueError:
         raise Failure(f"xcodebuild -showBuildSettings failed in {src}: {out.strip()[-300:]}")
     apps = [t["buildSettings"] for t in targets
@@ -796,7 +809,8 @@ def update(app, known, dry, say=print, apps_on=None):
             say(f"  {name:<10} {'-':<8} no developer build of it (as of {stamp(on.get('at', 0))[:10]}): left alone")
             continue
         state, why, since = verdict(app, name, target, main)
-        unknown = " · not looked at yet: waits until it's on the network" if has is None else ""
+        unknown = ("" if has is not None else " · what's on it not looked at yet: the next pass does"
+                   if name in here else " · what's on it not looked at yet: a pass does once it's on the network")
         say(f"  {name:<10} {state:<8} {why}{' · on the network' if name in here else ''}{unknown}")
         if dry:
             continue
