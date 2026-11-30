@@ -15,9 +15,9 @@ issue filed ──▶ triage (Action):             fixer (launchd, every 5 min):
 
 | Part | Where | What |
 |---|---|---|
-| [`triage.yml`](.github/workflows/triage.yml) | reusable workflow, called from the bug repository (or the code repo) | Claude reads the report and the code, posts a plan, labels `recommend-fix` / `-investigate` / `-close`; a 👍 or `/approve` from the owner labels it `approved` |
+| [`triage.yml`](.github/workflows/triage.yml) | reusable workflow, called from the bug repository (or the code repo) | Claude reads the report and the code, posts a plan, labels `recommend-fix` / `-investigate` / `-close` and sizes it `size-small` / `size-large`; a 👍 or `/approve` from the owner labels it `approved` |
 | [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs; for the fixer's PRs a separate risk check, then an automatic merge when low risk and the review looks good |
-| [`bin/bugflow`](bin/bugflow) | this Mac, from launchd | checks GitHub for work (no tokens spent) and starts Claude headless with the fixer's instructions, one run at a time per repo |
+| [`bin/bugflow`](bin/bugflow) | this Mac, from launchd | checks GitHub for work (no tokens spent) and starts Claude headless with the fixer's instructions, a session per job on its tier's model, one at a time per repo |
 | [`fix-approved-bugs`](plugin/skills/fix-approved-bugs/SKILL.md) | the plugin's skill, and the fixer's instructions | close out merged fixes, address reviews, implement approved plans in worktrees |
 | [`bugflow-setup`](plugin/skills/bugflow-setup/SKILL.md) | the plugin's skill | onboards a repo: config, bug repository, labels, workflows, secrets, the fixer |
 
@@ -29,7 +29,8 @@ Each code repo has two files, read from `main` by every part (a PR can't change 
   bug reports are the code repo's own issues: see below), `bug_label` (optional: only issues with this label are bug
   reports), `owner` (the GitHub login whose comments count) and `owner_name`, `public`, `verify` (the commands a fix
   must pass), `checks_after_merge`, `risk.paths` / `risk.names` / `risk.names_skip` (a fix touching these is high risk
-  whatever Claude says), and `fixer.model` / `fixer.budget_usd`. Start from
+  whatever Claude says), and `fixer.large` / `fixer.small` / `fixer.housekeeping`, each a `model`, `effort` and
+  `budget_usd` (see [the fixer](#the-fixer-on-the-mac)). Start from
   [`templates/bugflow.json`](templates/bugflow.json).
 - **`.github/bugflow.md`**: short notes per prompt, under `## About`, `## Triage`, `## Review`, `## Risk`, `## Fix`
   and `## Privacy`. The repo's CLAUDE.md stays the source for how the app works. Start from
@@ -88,8 +89,22 @@ bin/bugflow install | uninstall   # the launchd job, bugflow.runner
 claude --desktop --resume <session>   # a run again, in the desktop app
 ```
 
-Runs start Claude with `--permission-mode auto` and the repo's budget cap, in the repo's main checkout; each fix
-gets its own worktree under `.claude/worktrees/bug-<n>`. `gh` must be logged in as the owner: the fixer's comments
+Each run that finds work starts one Claude session per job, one after another: a housekeeping session that closes
+out every merged or closed fix, then a session for each open PR with review feedback, then one for each approved
+issue, oldest first. Each session gets its tier's `model`, `effort` and `budget_usd` from `bugflow.json`'s `fixer`:
+
+| Tier | For | Default |
+|---|---|---|
+| `housekeeping` | closing out merged fixes | `sonnet`, `low`, $10 |
+| `small` | a fix or review of an issue triage labeled `size-small` | `sonnet`, `medium`, $20 |
+| `large` | everything else, including issues with no size | `opus`, `high`, $80 (or the older `fixer.model` / `fixer.budget_usd`) |
+
+A small run that finds the fix bigger than sized relabels it `size-large` and stops; the next run takes it as a
+large one. A fix session that ends with its issue still `fixing` (out of budget, say) leaves a "Fix stopped" comment
+and takes `approved` off, so it waits for the owner instead of retrying every five minutes.
+
+Sessions start with `--permission-mode auto` in the repo's main checkout; each fix gets its own worktree under
+`.claude/worktrees/bug-<n>`. `gh` must be logged in as the owner: the fixer's comments
 post as them, marked `<!-- claude-desktop -->` so triage ignores them and the checks can tell them apart.
 
 **Claude's login:** a long-lived token in the keychain, item `bugflow-claude` (or `BUGFLOW_KEYCHAIN_ITEM` when you ran
@@ -103,7 +118,7 @@ security add-generic-password -U -a "$USER" -s bugflow-claude -w
 The second command asks for the token twice. A run that can't log in posts a macOS notification.
 
 **State** lives in `~/.claude/bugflow` (`BUGFLOW_HOME`): `repos`, and per repo `<owner>--<name>/` with `runs.log`,
-`runs/<time>-<session>.jsonl`, `check.log` and `run.lock`.
+`runs/<time>-<session>.jsonl` (one per session), `check.log` and `run.lock`.
 
 ## Labels
 
@@ -113,6 +128,7 @@ The second command asks for the token twice. A run that can't log in posts a mac
 | `approved` | the owner approved the plan | `risk-low` / `risk-high` | the risk check's rating |
 | `fixing` | a fixer run has claimed it | `hold` | never merge automatically |
 | `pr-open` | its fix PR is open | | |
+| `size-small` / `size-large` | triage's size of the fix: the fixer's model; swap it to override | | |
 | `bug_label`, if set | a bug report | | |
 
 ## Versions
