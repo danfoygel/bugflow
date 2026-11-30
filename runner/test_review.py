@@ -192,6 +192,11 @@ class PostFailureTests(unittest.TestCase):
         self.assertIn("state=success", " ".join(self.calls))
         self.assertNotIn("state=error", " ".join(self.calls))
 
+    def test_a_merge_note_github_refuses_still_says_merged(self):
+        self.refuse = "Merged automatically"
+        self.assertEqual(review.post(self.cfg, self.dir), "merged (its note didn't post)")
+        self.assertEqual(self.failures(), 0)
+
     def test_an_error_after_posting_isnt_a_failed_review(self):
         self.refuse = "Risk (Claude)"
         self.assertTrue(review.post(self.cfg, self.dir).startswith("left couldn't finish after posting the review"))

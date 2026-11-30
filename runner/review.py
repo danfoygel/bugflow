@@ -462,11 +462,14 @@ def post_review(cfg, d, meta):
     # Only the commit that was reviewed and rated: a newer push gets its own review.
     try:
         gh_text("pr", "merge", number, "--repo", repo, "--merge", "--match-head-commit", sha)
-    except RuntimeError as error:
+    except (RuntimeError, subprocess.TimeoutExpired) as error:
         return f"left couldn't merge: {error}"
-    gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-",
-            input=f"{REVIEW_MARK}\nMerged automatically: a low-risk fix from the bug fixer whose review looks good to "
-                  f"merge (`{sha[:7]}`).\n")
+    try:
+        gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-",
+                input=f"{REVIEW_MARK}\nMerged automatically: a low-risk fix from the bug fixer whose review looks good "
+                      f"to merge (`{sha[:7]}`).\n")
+    except (RuntimeError, subprocess.TimeoutExpired):
+        return "merged (its note didn't post)"
     return "merged"
 
 
