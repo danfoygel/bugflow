@@ -8,7 +8,7 @@ bug repository (private, or the code repo)   this Mac                           
 ────────────────────────                     ────────                               ───────────────
 issue filed ──▶ triage (Action):             fixer (launchd, every 5 min):          review (Action):
                 plan + recommend-*  ──👍──▶  approved → fixing → PR (label fixer) ──▶ inline comments + summary,
-                answers the owner            addresses review findings (2 rounds)   "Claude review" status;
+                answers the owner            addresses findings, merges main in     "Claude review" status;
                                              closes the issue once merged ◀──────── fixer PRs: risk check →
                                                                                      low risk + looks good = merge
 ```
@@ -90,8 +90,9 @@ claude --desktop --resume <session>   # a run again, in the desktop app
 ```
 
 Each run that finds work starts one Claude session per job, one after another: a housekeeping session that closes
-out every merged or closed fix, then a session for each open PR with review feedback, then one for each approved
-issue, oldest first. Each session gets its tier's `model`, `effort` and `budget_usd` from `bugflow.json`'s `fixer`:
+out every merged or closed fix, then a session for each open PR with review feedback or merge conflicts, then one
+for each approved issue, oldest first. Each session gets its tier's `model`, `effort` and `budget_usd` from
+`bugflow.json`'s `fixer`:
 
 | Tier | For | Default |
 |---|---|---|
