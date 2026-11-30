@@ -8,8 +8,9 @@ on:
 permissions:
   contents: read
 
-# One run per PR: a new push cancels the last one's (a queued macOS job included). Pushes to main queue instead, so
-# every merge is tested in full.
+# One run per PR: a new push cancels the last one's (a queued macOS job included). On main a running run finishes,
+# but GitHub keeps only one waiting run per group, so of several merges during a run only the newest gets a run of
+# its own (it tests the ones before it too).
 concurrency:
   group: test-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
