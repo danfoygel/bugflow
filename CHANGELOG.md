@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+The review works in a private code repo: its fetch of main, from a checkout that keeps no credentials, now uses the
+job's token.
+
 ## 0.2.0
 
 Bug reports can be the code repo's own issues: leave `bugs_repo` out of `bugflow.json` (or set it to `code_repo`) and

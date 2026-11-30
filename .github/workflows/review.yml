@@ -127,8 +127,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # The checkout keeps no credentials (Claude works in it), so a private repo needs the token for this one fetch.
       - name: Fetch main
-        run: git fetch origin main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" fetch origin main
 
       # From main, not the PR: the same parsing as runner/bugflow.py's load() and sections().
       - name: Read the bugflow config from main
