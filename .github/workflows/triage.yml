@@ -281,7 +281,9 @@ jobs:
                --oneline` (and `gh pr list --repo ${{ env.CODE_REPO }} --state merged --limit 30`, if that
                works): say if something since may already have fixed it.
             4. Check `gh issue list --repo ${{ github.repository }} --state all` for duplicates.
-            5. Some reports are requests, not code bugs: say so and what someone would need to do.
+            5. Some reports are requests, not code bugs: say so and what someone would need to do. A BugFiler
+               report filed as an idea (label `enhancement`) is one. One filed as a question (label `question`)
+               gets an answer from the code, in plain words, and recommend close unless the answer shows a bug.
 
             ## Respond
             - On a new issue, one just labeled as a bug report, a re-triage

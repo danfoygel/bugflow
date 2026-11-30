@@ -41,9 +41,12 @@ Bug reports can live in the code repo's own issues instead of a repository of th
 `bugflow.json` (or set it to `code_repo`) and put the triage workflow in the code repo too, without its `code-repo`
 line. Everything else works the same, with these differences:
 
-- If the repo's issues hold more than bug reports, set `bug_label` (say `"bug"`): only issues with that label are
-  triaged, approved with a 👍 and counted by `bugflow status`, and an issue is triaged when it's given the label.
-  Without it, every issue is a bug report, and a 👍 from you on any issue approves it for the fixer.
+- `bug_label` picks which issues are reports: only issues with that label are triaged, approved with a 👍 and counted
+  by `bugflow status`, and an issue is triaged when it's given the label. When the app files reports with BugFiler
+  (`mode: .shared(label:)`), it's that label (`"from-app"`), so every report the app sends is triaged, whether a bug,
+  an idea or a question; issues you file by hand are triaged once you add it. Without an app, set it to `"bug"` if
+  the issues hold more than bug reports. Without `bug_label`, every issue is a report, and a 👍 from you on any issue
+  approves it for the fixer.
 - The fixer's PRs name their issue as `Bug #N`, never "Fixes #N": GitHub would close the issue at the merge, before the
   fixer checks main and closes it itself.
 - In a public repo the reports are public, so nothing is hidden from the code side; the fixer and the review still

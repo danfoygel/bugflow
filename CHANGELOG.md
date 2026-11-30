@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2
+
+When an app files reports in the code repo with BugFiler, its shared label (`from-app`) is the default `bug_label`,
+so the app's ideas and questions are triaged as well as its bugs (the setup skill and README). Triage answers a
+report filed as a question and treats one filed as an idea as a request.
+
 ## 0.2.1
 
 The review works in a private code repo: its fetch of main, from a checkout that keeps no credentials, now uses the

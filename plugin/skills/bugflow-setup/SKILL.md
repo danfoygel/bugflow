@@ -24,7 +24,9 @@ creating repositories, and leave every token to them.
 Read its CLAUDE.md (or README), the build and test setup, and `gh repo view --json nameWithOwner,visibility,owner`.
 Ask the owner where bug reports should live: a private repository of their own (the default, and the only way to keep
 reports private when the code is public), or the code repo's own issues. For the code repo, look at its open issues
-(`gh issue list --limit 30`): if they hold more than bugs, suggest a `bug_label` (its existing `bug` label, say).
+(`gh issue list --limit 30`). If the app files reports there with BugFiler (`mode: .shared(label:)`), use that label
+(`from-app`) as `bug_label`, so every report from the app is triaged, ideas and questions included. Otherwise, if the
+issues hold more than bugs, suggest a `bug_label` (its existing `bug` label, say).
 Note: the build command, the unit tests, anything slow, devices or services the fixer must never touch, and the
 paths where a mistake would be a security, data or privacy problem (auth, storage formats, sync, migrations,
 deletion, workflows, entitlements or permissions).
@@ -32,7 +34,7 @@ deletion, workflows, entitlements or permissions).
 ## 2. Write the config
 Copy `BUGFLOW/templates/bugflow.json` and `BUGFLOW/templates/bugflow.md` to the repo's `.github/` and fill them in:
 - `bugflow.json`: `app`, `code_repo`, `bugs_repo` (its own repository; leave it out when the bugs are the code repo's
-  issues), `bug_label` (only if some issues aren't bug reports), `owner` (GitHub login),
+  issues), `bug_label` (BugFiler's shared label when the app files reports; otherwise only if some issues aren't bug reports), `owner` (GitHub login),
   `owner_name` (what the prompts call them), `public` (the code repo's visibility), `verify` (every command a fix
   must pass, with a `# note` when it applies only sometimes), `checks_after_merge` (the tests to rerun on main),
   `risk.paths` (a regex of sensitive paths; always include `^\.github/`), `risk.names` (a regex of identifiers whose
