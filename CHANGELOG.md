@@ -3,7 +3,8 @@
 ## Unreleased
 
 The fixer's "✅ Fixed" comment ends with a hidden `<!-- bugfiler-fix {"commit":…,"mergedAt":…} -->` line: the
-merge commit and its date. BugFiler 0.4.0 reads it to tell when a reporter's phone has a build with the fix, so the
+merge commit and when it reached main (the commit's date when GitHub made it, else the PR's merge time). The fixer
+closes with `--body-file`, so the line's quotes survive. BugFiler 0.4.0 reads it to tell when a reporter's phone has a build with the fix, so the
 report says "Fix coming" until then and "Fixed" after. Without it, BugFiler goes by when the issue was closed, a few
 minutes after the merge.
 

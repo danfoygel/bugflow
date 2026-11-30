@@ -54,19 +54,26 @@ For each such issue N: find the PR URL in its latest "🛠 Fix ready (Claude, de
      one's note says:
      {{list:checks_after_merge}}
   If all of that holds (test failures clearly unrelated to this PR don't count; mention them), close it:
-  `gh issue close N --repo {{bugs_repo}} --reason completed --comment "<body>"` with this body:
+  `gh issue close N --repo {{bugs_repo}} --reason completed --body-file <file>`, the file holding this body (a file,
+  not `--comment "…"`: its last line's double quotes would break inside a quoted shell string):
   ```
   <!-- claude-desktop -->
   ### ✅ Fixed (Claude, desktop)
   Fixed by <PR url>, merged <date> as `<short sha>`. <One sentence: what the merged change does, and anything review changed.>
   **Checked:** merge commit on main; diff matches the plan<; the tests that ran pass on main>.
   **To get it:** the fix arrives with the next build from main (any build after <merge time>). If it happens again on such a build, a new report will be triaged.
-  <!-- bugfiler-fix {"commit":"<full merge commit sha>","mergedAt":"<its committer date>"} -->
+  <!-- bugfiler-fix {"commit":"<full merge commit sha>","mergedAt":"<when it reached main>"} -->
   ```
   The last line is for apps filing with BugFiler (0.4.0 and later): it says when the fix reached main, so the
-  reporter's phone shows "Fix coming" until it runs a build with it. Take the date from
-  `git -C {{checkout}} show -s --format=%cI <mergeCommit sha>`, exactly as git prints it (ISO 8601, with its
-  offset), and keep the line as written: one line, double quotes, no other fields.
+  reporter's phone shows "Fix coming" until it runs a build with it. A build counts as having the fix when the newest
+  main commit it contains is dated at or after `mergedAt`, so take it from
+  `git -C {{checkout}} show -s --format='%cn %cI' <mergeCommit sha>`:
+  - Committer `GitHub` (merged on GitHub, which is how bugflow and the owner merge): that commit date, as git prints
+    it. Not the PR's `mergedAt`, which GitHub stamps a second or two later, so a build of exactly that commit
+    would wrongly wait for a newer one.
+  - Any other committer (merged on a Mac and pushed): the PR's `mergedAt` from the `gh pr view` above. The commit's
+    own date can be hours before the push, and builds made in between don't have the fix.
+  Keep the line as written: one line, ISO 8601, double quotes, no other fields.
   Then clean up: `git -C {{checkout}} worktree remove --force {{checkout}}/.claude/worktrees/bug-N` and
   `git -C {{checkout}} branch -D <the PR's head branch>` (the local copy only; never delete remote branches).
   If something doesn't hold (merge commit not on main, the merged diff no longer addresses the report, related tests
