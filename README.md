@@ -86,7 +86,7 @@ bin/bugflow status [--json]       # the open bug reports and PRs, and what each 
 bin/bugflow run --force <checkout>  # a run even with nothing to do (it should end "Nothing to close or fix.")
 bin/bugflow logs                  # the last runs and warnings
 bin/bugflow install | uninstall   # the launchd job, bugflow.runner
-claude --desktop --resume <session>   # a run again, in the desktop app
+bin/bugflow open <checkout> <session>  # a run's session in the Claude desktop app, to read or continue
 ```
 
 Each run that finds work starts one Claude session per job, one after another: a housekeeping session that closes
@@ -130,7 +130,10 @@ The second command asks for the token twice. A run that can't log in posts a mac
 many wait on you (approve, answer, close, merge, review findings, conflicts) with a link to each, the rest by what
 they wait for, and each repo's last run. While a fixer run is going the ladybug icon fills in and the menu shows the
 issues it's working on and its latest step; **Watch** opens a window that follows the run's stream live (messages,
-tool calls with their commands and output, and the result).
+tool calls with their commands and output, and the result). Each repo's **Runs** opens every fixer run it has had,
+newest first (or every repo's, with their total cost): when, which tier, how long, what it cost, and what it said at
+the end. **View** opens a run's stream; **Open** opens its session in the Claude desktop app, to read or continue
+(finished sessions no longer open there on their own).
 
 ```bash
 menubar/build.sh --install   # builds Bugflow.app into ~/Applications and opens it ("Open at login" is in its menu)

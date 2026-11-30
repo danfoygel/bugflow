@@ -71,6 +71,47 @@ final class RunsTests: XCTestCase {
         XCTAssertEqual(runs.lastFinished?.session, "57d1beb0")
     }
 
+    /// Every run, oldest first, however long the log: not only the last one.
+    func testFullHistory() throws {
+        var lines: [String] = []
+        for n in 0..<300 {
+            let session = String(format: "%08x-0000-4000-8000-000000000000", n)
+            lines.append("2026-11-01 10:00:00 start \(session) (small: sonnet, medium): #\(n): approved")
+            lines.append("2026-11-01 10:05:00 end   \(session) (exit 0): $0.50 Fixed #\(n).")
+        }
+        let runs = try read(lines)
+        XCTAssertEqual(runs.all.count, 300)
+        XCTAssertEqual(runs.all.first?.issues, [0])
+        XCTAssertEqual(runs.latest?.issues, [299])
+        XCTAssertEqual(runs.all.compactMap(\.costValue).reduce(0, +), 150, accuracy: 0.001)
+        XCTAssertEqual(runs.latest?.duration, 300)
+        XCTAssertEqual(runs.run("00000005-0000-4000-8000-000000000000")?.summaryText, "Fixed #5.")
+    }
+
+    /// Streams are runs/<yyyymmdd>-<hhmmss>-<session>.jsonl, and sessions are UUIDs with dashes of their own; one
+    /// that shows up after the log was read is still found for a run that's going.
+    func testLogPaths() throws {
+        let first = "c83dc034-db8f-46c2-833a-14d23b20f82b", second = "4f719efa-7853-4fad-825b-7cce2dc8d262"
+        try FileManager.default.createDirectory(atPath: stateDir + "/runs", withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: stateDir + "/runs/20261129-212116-\(first).jsonl", contents: nil)
+        var runs = try read([
+            "2026-11-29 21:21:16 start \(first): #71: PR #159 is merged",
+            "2026-11-29 21:26:04 end   \(first) (exit 0): $0.48 Closed #71.",
+            "2026-11-30 08:08:18 start \(second) (large: opus, high): #78: approved",
+        ])
+        XCTAssertEqual(runs.all.first?.logPath, stateDir + "/runs/20261129-212116-\(first).jsonl")
+        XCTAssertNil(runs.latest?.logPath)
+        FileManager.default.createFile(atPath: stateDir + "/runs/20261130-080818-\(second).jsonl", contents: nil)
+        runs = Runs.read(app: "App", stateDir: stateDir)
+        XCTAssertEqual(runs.latest?.logPath, stateDir + "/runs/20261130-080818-\(second).jsonl")
+    }
+
+    func testDuration() {
+        XCTAssertEqual(Format.duration(45), "45s")
+        XCTAssertEqual(Format.duration(18 * 60 + 5), "18m")
+        XCTAssertEqual(Format.duration(65 * 60), "1h 5m")
+    }
+
     /// Model names with brackets (`opus[1m]`) and a tier with no effort.
     func testSettings() {
         XCTAssertTrue(Runs.settings("large: opus[1m], xhigh") == ("large", "opus[1m]", "xhigh"))

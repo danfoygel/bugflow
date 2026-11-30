@@ -15,7 +15,7 @@ struct FixerRun: Identifiable, Hashable, Codable {
     var effort: String? = nil
     let reasons: [String]
     let issues: [Int]
-    let logPath: String?
+    var logPath: String?
     var ended: Date?
     var exitCode: Int?
     var summary: String?
@@ -23,6 +23,9 @@ struct FixerRun: Identifiable, Hashable, Codable {
 
     var id: String { session }
     var cost: String? { summary.flatMap { $0.hasPrefix("$") ? String($0.split(separator: " ").first ?? "") : nil } }
+    /// The cost as a number, for totals.
+    var costValue: Double? { cost.flatMap { Double($0.dropFirst()) } }
+    var duration: TimeInterval? { started.flatMap { start in ended.map { $0.timeIntervalSince(start) } } }
     var summaryText: String? {
         guard let summary else { return nil }
         guard cost != nil, let space = summary.firstIndex(of: " ") else { return summary }
@@ -30,10 +33,13 @@ struct FixerRun: Identifiable, Hashable, Codable {
     }
 }
 
+/// A repo's runs, oldest first: every one runs.log has.
 struct RepoRuns: Equatable {
-    var latest: FixerRun?
-    var lastFinished: FixerRun?
+    var all: [FixerRun] = []
+    var latest: FixerRun? { all.last }
+    var lastFinished: FixerRun? { all.last { $0.state == .finished } }
     var current: FixerRun? { latest?.state == .running ? latest : nil }
+    func run(_ session: String) -> FixerRun? { all.last { $0.session == session } }
 }
 
 enum Runs {
@@ -48,10 +54,36 @@ enum Runs {
     private static let startLine = try! NSRegularExpression(pattern: #"^(\S+ \S+) start (\S+)(?: \(([^)]*)\))?: (.*)$"#)
     private static let endLine = try! NSRegularExpression(pattern: #"^(\S+ \S+) end\s+(\S+) \(exit (-?\d+)\): (.*)$"#)
 
+    /// The runs parsed from each state directory's runs.log, kept while the file is unchanged: the menu reads it
+    /// every few seconds and the log only grows.
+    private static var parsed: [String: (modified: Date, size: Int, runs: [FixerRun])] = [:]
+
     static func read(app: String, stateDir: String) -> RepoRuns {
-        guard let text = try? String(contentsOfFile: stateDir + "/runs.log", encoding: .utf8) else { return RepoRuns() }
+        let path = stateDir + "/runs.log"
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+              let modified = attributes[.modificationDate] as? Date,
+              let size = (attributes[.size] as? NSNumber)?.intValue else { return RepoRuns() }
+        var runs: [FixerRun]
+        if let cached = parsed[stateDir], cached.modified == modified, cached.size == size {
+            runs = cached.runs
+        } else {
+            guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return RepoRuns() }
+            runs = parse(text, app: app, stateDir: stateDir)
+            parsed[stateDir] = (modified, size, runs)
+        }
+        guard var last = runs.last, last.ended == nil else { return RepoRuns(all: runs) }
+        // The stream file may show up after the start line does.
+        if last.logPath == nil { last.logPath = logPaths(stateDir: stateDir)[last.session] }
+        // A start with no end is going if the repo's lock is held by a live process; otherwise it was cut short.
+        last.state = lockHeld(stateDir: stateDir) ? .running : .stopped
+        runs[runs.count - 1] = last
+        return RepoRuns(all: runs)
+    }
+
+    static func parse(_ text: String, app: String, stateDir: String) -> [FixerRun] {
+        let logs = logPaths(stateDir: stateDir)
         var runs: [FixerRun] = []
-        for line in text.split(separator: "\n").map(String.init).suffix(200) {
+        for line in text.split(separator: "\n").map(String.init) {
             let whole = NSRange(line.startIndex..., in: line)
             if let m = startLine.firstMatch(in: line, range: whole) {
                 let group = { (i: Int) in String(line[Range(m.range(at: i), in: line)!]) }
@@ -65,7 +97,7 @@ enum Runs {
                 })).sorted()
                 runs.append(FixerRun(app: app, session: session, started: stamp.date(from: group(1)), tier: tier,
                                      model: model, effort: effort, reasons: reasons, issues: issues,
-                                     logPath: logPath(stateDir: stateDir, session: session), state: .stopped))
+                                     logPath: logs[session], state: .stopped))
             } else if let m = endLine.firstMatch(in: line, range: whole) {
                 let group = { (i: Int) in String(line[Range(m.range(at: i), in: line)!]) }
                 if let i = runs.lastIndex(where: { $0.session == group(2) }) {
@@ -76,12 +108,7 @@ enum Runs {
                 }
             }
         }
-        // A start with no end is going if the repo's lock is held by a live process; otherwise it was cut short.
-        if var last = runs.last, last.ended == nil, lockHeld(stateDir: stateDir) {
-            last.state = .running
-            runs[runs.count - 1] = last
-        }
-        return RepoRuns(latest: runs.last, lastFinished: runs.last { $0.state == .finished })
+        return runs
     }
 
     /// A start line's `<tier>: <model>, <effort>`, any part of which may be missing.
@@ -99,10 +126,17 @@ enum Runs {
         return kill(pid, 0) == 0 || errno == EPERM
     }
 
-    static func logPath(stateDir: String, session: String) -> String? {
+    /// Each run's stream, runs/<time>-<session>.jsonl, by session.
+    static func logPaths(stateDir: String) -> [String: String] {
         let dir = stateDir + "/runs"
-        let name = (try? FileManager.default.contentsOfDirectory(atPath: dir))?.first { $0.hasSuffix("-\(session).jsonl") }
-        return name.map { dir + "/" + $0 }
+        var found: [String: String] = [:]
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] where name.hasSuffix(".jsonl") {
+            // <yyyymmdd>-<hhmmss>-<session>: the session (a UUID) has dashes of its own.
+            let parts = name.dropLast(".jsonl".count).split(separator: "-", maxSplits: 2)
+            guard parts.count == 3 else { continue }
+            found[String(parts[2])] = dir + "/" + name
+        }
+        return found
     }
 
     /// What the run is doing now: its latest tool call or message, from the end of its stream.

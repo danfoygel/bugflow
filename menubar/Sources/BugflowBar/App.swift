@@ -14,6 +14,30 @@ struct WatchTarget: Codable, Hashable {
     var effort: String? = nil
 }
 
+extension WatchTarget {
+    init?(run: FixerRun, checkout: String) {
+        guard let log = run.logPath else { return nil }
+        self.init(session: run.session, app: run.app, checkout: checkout, logPath: log, issues: run.issues,
+                  started: run.started, model: run.model, effort: run.effort)
+    }
+}
+
+/// Opens a run's watch window and brings the app forward (a menubar app isn't active on its own).
+@MainActor
+func watch(_ run: FixerRun, checkout: String, with openWindow: OpenWindowAction) {
+    guard let target = WatchTarget(run: run, checkout: checkout) else { return }
+    openWindow(id: "watch", value: target)
+    NSApp.activate(ignoringOtherApps: true)
+}
+
+/// Opens the history window on one repo's runs ("" for all of them).
+@MainActor
+func showHistory(of checkout: String, with openWindow: OpenWindowAction) {
+    UserDefaults.standard.set(checkout, forKey: "historyRepo")
+    openWindow(id: "history")
+    NSApp.activate(ignoringOtherApps: true)
+}
+
 @main
 struct BugflowBar: App {
     @StateObject private var store = Store()
@@ -42,6 +66,12 @@ struct BugflowBar: App {
             }
         }
         .defaultSize(width: 760, height: 720)
+
+        Window("Fixer runs", id: "history") {
+            HistoryView()
+                .environmentObject(store)
+        }
+        .defaultSize(width: 900, height: 560)
     }
 }
 
@@ -96,6 +126,12 @@ enum Format {
         return minutes < 60 ? "\(minutes)m" : "\(minutes / 60)h \(minutes % 60)m"
     }
 
+    /// How long a run took: "45s", "18m", "1h 5m".
+    static func duration(_ seconds: TimeInterval) -> String {
+        let s = max(0, Int(seconds))
+        return s < 60 ? "\(s)s" : s < 3600 ? "\(s / 60)m" : "\(s / 3600)h \(s % 3600 / 60)m"
+    }
+
     static func ago(_ date: Date?) -> String {
         guard let date else { return "never" }
         let seconds = Int(Date().timeIntervalSince(date))
@@ -107,7 +143,7 @@ func open(_ url: String) {
     if let url = URL(string: url) { NSWorkspace.shared.open(url) }
 }
 
-/// Opens a run's watch window and brings the app forward (a menubar app isn't active on its own).
+/// Opens a run's watch window.
 struct WatchButton: View {
     @Environment(\.openWindow) private var openWindow
     let run: FixerRun
@@ -115,13 +151,8 @@ struct WatchButton: View {
     var label = "Watch"
 
     var body: some View {
-        if let log = run.logPath {
-            Button(label) {
-                openWindow(id: "watch", value: WatchTarget(session: run.session, app: run.app, checkout: checkout,
-                                                           logPath: log, issues: run.issues, started: run.started,
-                                                           model: run.model, effort: run.effort))
-                NSApp.activate(ignoringOtherApps: true)
-            }
+        if run.logPath != nil {
+            Button(label) { watch(run, checkout: checkout, with: openWindow) }
         }
     }
 }

@@ -26,7 +26,7 @@ esac
 SH
 cat >"$T/bin/claude" <<SH
 #!/bin/bash
-[ "\$1" = "--desktop" ] && { echo desktop >>"$T/desktop"; exit 0; }
+[ "\$1" = "--desktop" ] && { echo "\$PWD \$*" >>"$T/desktop"; exit 0; }
 printf '%s\n' "\$@" >>"$T/claude-args"
 echo '{"type": "result", "total_cost_usd": 0.25, "result": "Opened a PR.\nTitle: PR #9 for #5"}'
 SH
@@ -57,6 +57,12 @@ grep -qx 'issue comment 6 --repo me/demo-bugs --body <!-- claude-desktop -->' "$
 grep -qx '### 🛠 Fix stopped (Claude, desktop)' "$T/gh-calls" || fail "stopped comment on #6"
 grep -qx 'issue edit 6 --repo me/demo-bugs --remove-label fixing --remove-label approved' "$T/gh-calls" || fail unstick
 [ -d "$state/run.lock" ] && fail "lock left behind"
+# Sessions open in the desktop app only when asked: bugflow open, from the checkout.
+[ -e "$T/desktop" ] && fail "opened a session in the desktop app on its own"
+session=$(grep -m1 -oE 'start [0-9a-f-]+' "$state/runs.log" | cut -d' ' -f2)
+"$ROOT/bin/bugflow" open "$T/repo" "$session" || fail open
+[ "$(cat "$T/desktop")" = "$(cd "$T/repo" && pwd -P) --desktop --resume $session" ] || fail "open's arguments"
+"$ROOT/bin/bugflow" open "$T/repo" 'not a session' 2>/dev/null && fail "opened a bad session id"
 # A held lock: the run leaves without starting Claude.
 : >"$T/claude-args"; mkdir "$state/run.lock"; echo $$ >"$state/run.lock/pid"
 "$ROOT/bin/bugflow" run "$T/repo"; [ -s "$T/claude-args" ] && fail "ran despite the lock"

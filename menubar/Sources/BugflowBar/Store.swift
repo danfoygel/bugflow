@@ -10,6 +10,8 @@ final class Store: ObservableObject {
     @Published private(set) var refreshed: Date?
     @Published private(set) var refreshing = false
     @Published private(set) var problem: String?
+    /// Sessions `bugflow open` is opening in the desktop app now.
+    @Published private(set) var opening: Set<String> = []
 
     static let githubEvery: UInt64 = 180
     private var started = false
@@ -78,6 +80,23 @@ final class Store: ObservableObject {
         }
         if found != runs { runs = found }
         if doing != activity { activity = doing }
+    }
+
+    /// A run's session in the Claude desktop app, to read or continue: `bugflow open`, which starts it from the
+    /// checkout it ran in.
+    func openInDesktop(_ run: FixerRun, checkout: String) async {
+        guard let bin = Setup.bugflowBin else {
+            problem = "Can't find bin/bugflow: run `bin/bugflow install`, or rebuild the app with menubar/build.sh."
+            return
+        }
+        guard !opening.contains(run.session) else { return }
+        opening.insert(run.session)
+        defer { opening.remove(run.session) }
+        let (status, _, err) = await Shell.run("/bin/bash", [bin, "open", checkout, run.session],
+                                               env: ["BUGFLOW_HOME": Setup.home])
+        if status != 0 {
+            problem = err.split(separator: "\n").last.map(String.init) ?? "bugflow open failed (exit \(status))"
+        }
     }
 
     func title(of issue: Int, in checkout: String) -> String? {
