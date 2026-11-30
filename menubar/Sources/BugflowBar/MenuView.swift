@@ -145,6 +145,7 @@ private struct IssueLine: View {
 
 struct RepoSection: View {
     @EnvironmentObject var store: Store
+    @Environment(\.openWindow) private var openWindow
     let repo: RepoStatus
     @State private var showAll = false
 
@@ -158,6 +159,12 @@ struct RepoSection: View {
                 }
                 if let url = repo.pullsURL {
                     Link("PRs", destination: url).font(.caption)
+                }
+                if !(store.runs[repo.checkout]?.all.isEmpty ?? true) {
+                    Button("Runs") { showHistory(of: repo.checkout, with: openWindow) }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                        .help("Every fixer run in \(repo.name)")
                 }
             }
             if let error = repo.error {
@@ -291,8 +298,11 @@ private struct LastRun: View {
                     .foregroundStyle(run.state == .stopped || (run.exitCode ?? 0) != 0 ? .orange : .secondary)
                 Text(line(run)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 Spacer(minLength: 0)
-                WatchButton(run: run, checkout: checkout, label: "View")
-                    .controlSize(.mini)
+                HStack(spacing: 4) {
+                    WatchButton(run: run, checkout: checkout, label: "View")
+                    OpenButton(run: run, checkout: checkout)
+                }
+                .controlSize(.mini)
             }
             .help(run.summaryText ?? "")
         }

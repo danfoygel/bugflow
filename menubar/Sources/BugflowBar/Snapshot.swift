@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// `BugflowBar --snapshot <dir>`: draws the menu and the latest run's watch window offscreen, with real data, to
-/// <dir>/menu.png and <dir>/watch.png, then quits. For checking the layout without clicking the menubar.
+/// `BugflowBar --snapshot <dir>`: draws the menu, the latest run's watch window and the run history offscreen, with
+/// real data, to <dir>/menu.png, <dir>/watch.png and <dir>/history.png, then quits. For checking the layout without clicking the menubar.
 @MainActor
 enum Snapshot {
     static var directory: String? {
@@ -28,6 +28,9 @@ enum Snapshot {
             await save(WatchView(target: target).environmentObject(store), size: CGSize(width: 760, height: 900),
                        to: dir + "/watch.png", settle: 3)
         }
+        UserDefaults.standard.set("", forKey: "historyRepo")
+        await save(HistoryView().environmentObject(store), size: CGSize(width: 900, height: 560),
+                   to: dir + "/history.png")
         await captureLiveMenu(to: dir + "/menu-live.png")
         NSApp.terminate(nil)
     }

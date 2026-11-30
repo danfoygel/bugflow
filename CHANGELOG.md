@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+The menubar app keeps every fixer run, not only the last: each repo's **Runs** opens a window listing them all, newest
+first (or every repo's, with their total cost), with each run's tier, duration, cost, issues and closing summary.
+Finished sessions no longer open in the Claude desktop app on their own; each run has an **Open** action instead (in
+the run list, on a repo's last run and in the watch window), and `bin/bugflow open <checkout> <session>` does the
+same from a terminal.
+
 App updates for development builds: `bin/bugflow apps add <checkout> --to <devices>` and each new commit of the
 app's main is built once (after its `--test` command passes) and installed on those devices whenever they're on the
 Mac's network, the way the App Store updates an app. Any iOS app, with or without the rest of bugflow. A device whose
