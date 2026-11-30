@@ -37,6 +37,8 @@ MARK = "<!-- claude-desktop -->"
 FIX_READY = "🛠 Fix ready (Claude, desktop)"
 ADDRESSED = "🛠 Review addressed (Claude, desktop)"
 STILL_FINDINGS = "Review still has findings (Claude, desktop)"
+MERGED_MAIN = "🛠 Merged main (Claude, desktop)"
+CONFLICTS_LEFT = "Conflicts not resolved (Claude, desktop)"
 SUMMARY = "### 🤖 Review (Claude)"
 
 # Each run of the fixer gets a tier, and each tier its model, effort and budget (bugflow.json's fixer.<tier> over these).
@@ -233,10 +235,21 @@ def verdict_looks_good(summary):
 
 # ------------------------------------------------------------------------------------------------------------- check
 
+def conflicts_for_fixer(pr):
+    """Whether an open fix PR (gh pr view's mergeable, commits, comments) conflicts with main and the fixer should
+    merge main into it: not once its "Conflicts not resolved" note is newer than the PR's last commit, which leaves it
+    to the owner until something new is pushed."""
+    if pr.get("mergeable") != "CONFLICTING":
+        return False
+    last_commit = max(when(c["committedDate"]) for c in pr["commits"])
+    return not any(CONFLICTS_LEFT in body(c) and when(c["createdAt"]) > last_commit for c in pr["comments"])
+
+
 def open_pr_work(cfg, issue, number):
     """Why the fix PR for `issue`, still open, needs a run (the skill's step 1b), or None: (kind, reason), the kind
-    review (feedback to address) or notify (only telling the owner it's theirs now)."""
-    pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "commits,comments,reviews")
+    review (feedback to address, or conflicts with main to resolve) or notify (only telling the owner it's theirs
+    now)."""
+    pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "mergeable,commits,comments,reviews")
     inline = gh("api", f"repos/{cfg.code_repo}/pulls/{number}/comments", "--paginate", "--slurp")
     inline = [c for page in inline for c in page]
     comments, reviews = pr["comments"], pr["reviews"]
@@ -252,6 +265,10 @@ def open_pr_work(cfg, issue, number):
     newer += [c for c in inline if when(c["created_at"]) > cutoff and from_owner(cfg, c)]
     if newer:
         return "review", f"#{issue}: {cfg.owner_name} commented on PR #{number}"
+    # A sibling fix merged first and touched the same lines: the fixer merges main in, and the push is reviewed and
+    # rated again before anything merges.
+    if conflicts_for_fixer(pr):
+        return "review", f"#{issue}: PR #{number} conflicts with main"
 
     summaries = [c for c in comments if SUMMARY in body(c)]
     if not summaries or when(summaries[-1]["createdAt"]) <= cutoff or verdict_looks_good(summaries[-1]):
@@ -339,14 +356,16 @@ def pr_state(cfg, pr, fix_prs):
     labels = {label["name"] for label in pr["labels"]}
     if pr["isDraft"]:
         return "draft", ""
+    issue = fix_prs.get(pr["number"])
     if pr["mergeable"] == "CONFLICTING":
+        if issue and conflicts_for_fixer(pr):
+            return "fixer", f"conflicts with main, for bugs #{issue}"
         return "conflicts", ""
     comments = pr["comments"]
     summaries = [c for c in comments if author(c) == "github-actions" and SUMMARY in body(c)]
     last_commit = max(when(c["committedDate"]) for c in pr["commits"])
     if not summaries or when(summaries[-1]["createdAt"]) < last_commit:
         return "review", ""
-    issue = fix_prs.get(pr["number"])
     if issue and any(from_owner(cfg, c) and when(c["createdAt"]) > last_commit for c in comments):
         return "fixer", f"{cfg.owner_name}'s comment, for bugs #{issue}"
     if verdict_looks_good(summaries[-1]):
@@ -377,7 +396,7 @@ PR_GROUPS = (
     ("merge", "Waiting on {who} to merge (review looks good)", True),
     ("automerge", "Merging automatically (the fixer's, low risk, review looks good)", False),
     ("findings", "Waiting on {who}: review findings to fix", True),
-    ("fixer", "Waiting on the fixer: review findings or {who}'s comments", False),
+    ("fixer", "Waiting on the fixer: review findings, {who}'s comments or conflicts", False),
     ("review", "Waiting on Claude's review (pushed since the last one)", False),
     ("conflicts", "Waiting on {who}: merge conflicts with main", True),
     ("draft", "Drafts", False),

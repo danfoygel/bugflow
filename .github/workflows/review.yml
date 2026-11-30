@@ -459,7 +459,7 @@ jobs:
       - name: Merge a low-risk fix
         run: |
           # Through files, not arguments: a PR after a few rounds outgrows the 128 KB an argument can hold.
-          gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json state,labels,commits,comments,reviews > "$RUNNER_TEMP/pr.json"
+          gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json state,mergeable,labels,commits,comments,reviews > "$RUNNER_TEMP/pr.json"
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR/comments" > "$RUNNER_TEMP/inline.json"
           # One answer, "merge" or why not. A failure here (a call above, jq) ends the step before the merge.
           # The owner's own words since the last commit, in a comment, a review or on a line (not the fixer's, which
@@ -471,6 +471,8 @@ jobs:
                 (.body | contains("<!-- claude-desktop -->") | not) and (.body | gsub("\\s"; "") != "/review");
               if $p.state != "OPEN" then "Not open."
               elif ([$p.labels[].name] | index("hold")) != null then "Labeled hold."
+              elif $p.mergeable == "CONFLICTING"
+                then "Conflicts with main: the bug fixer merges main in, and that push is reviewed and rated again."
               elif ([($p.comments[] | select(.author.login == $owner and his(.createdAt))),
                      ($p.reviews[] | select(.author.login == $owner and his(.submittedAt))),
                      ($inline[0][][] | select(.user.login == $owner and his(.created_at)))] | length) > 0
