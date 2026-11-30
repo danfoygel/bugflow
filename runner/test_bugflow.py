@@ -298,6 +298,28 @@ class StatusTests(unittest.TestCase):
         self.assertIn("- Merging automatically (the fixer's, low risk, review looks good): 1 (#7)", text)
         self.assertIn("- Waiting on Claude's review (pushed since the last one): 1 (#8)", text)
 
+        data = bugflow.status_data(cfg, issues, prs)
+        self.assertEqual([(i["number"], i["group"], i["pr"], i["size"]) for i in data["issues"]],
+                         [(1, "approve", None, None), (2, "triage", None, None), (3, "pr", 7, None),
+                          (4, "fixer", None, "small"), (5, "fixer", None, "large")])
+        self.assertEqual([(p["number"], p["group"], p["issue"]) for p in data["prs"]],
+                         [(7, "automerge", 3), (8, "review", None)])
+        owners = {g["key"] for g in data["issue_groups"] + data["pr_groups"] if g["owner"]}
+        self.assertEqual(owners, {"approve", "answer", "close", "merge", "findings", "conflicts"})
+
+    def test_status_json_keeps_going_past_a_bad_repo(self):
+        good, bad = checkout(), tempfile.mkdtemp()
+        real_gh = bugflow.gh
+        bugflow.gh = lambda *args: []
+        try:
+            data = bugflow.status_json([bad, good], "/home")
+        finally:
+            bugflow.gh = real_gh
+        self.assertIn("error", data[0])
+        self.assertNotIn("error", data[1])
+        self.assertEqual(data[1]["state_dir"], "/home/me--demo")
+        self.assertEqual((data[1]["issues"], data[1]["prs"]), ([], []))
+
 
     def test_bug_label_filters_the_issues(self):
         cfg = bugflow.load(checkout(dict(VALUES, bugs_repo="me/demo", bug_label="bug")))

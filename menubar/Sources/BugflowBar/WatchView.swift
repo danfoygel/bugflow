@@ -1,0 +1,209 @@
+import SwiftUI
+
+/// A fixer run as it happens: its stream, followed as the file grows, newest at the bottom.
+struct WatchView: View {
+    @EnvironmentObject var store: Store
+    let target: WatchTarget
+    @StateObject private var tail: StreamTail
+    @State private var follow = true
+
+    init(target: WatchTarget) {
+        self.target = target
+        _tail = StateObject(wrappedValue: StreamTail(path: target.logPath))
+    }
+
+    private var run: FixerRun? {
+        guard let runs = store.runs[target.checkout] else { return nil }
+        return [runs.latest, runs.lastFinished].compactMap { $0 }.first { $0.session == target.session }
+    }
+    private var isRunning: Bool { run?.state == .running && !tail.finished }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(tail.entries) { entry in
+                            EntryRow(entry: entry).id(entry.id)
+                        }
+                        if isRunning {
+                            TimelineView(.periodic(from: .now, by: 1)) { context in
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.small)
+                                    Text("Working · last update \(Int(context.date.timeIntervalSince(tail.lastChange)))s ago")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            .id(-1)
+                        }
+                    }
+                    .padding(16)
+                    .textSelection(.enabled)
+                }
+                .onChange(of: tail.entries.count) { _ in
+                    guard follow else { return }
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo(isRunning ? -1 : (tail.entries.last?.id ?? 0), anchor: .bottom)
+                    }
+                }
+            }
+        }
+        .frame(minWidth: 520, minHeight: 360)
+        .navigationTitle("\(target.app) fixer · \(Format.when(target.started))")
+        .onAppear { tail.start() }
+        .onDisappear { tail.stop() }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                status
+                Spacer()
+                Toggle("Follow", isOn: $follow).toggleStyle(.switch).controlSize(.small)
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: target.logPath)])
+                } label: {
+                    Label("Log", systemImage: "doc.text.magnifyingglass")
+                }
+                .help(target.logPath)
+            }
+            if !target.issues.isEmpty {
+                HStack(spacing: 10) {
+                    ForEach(target.issues, id: \.self) { number in
+                        if let issue = store.repos.first(where: { $0.checkout == target.checkout })?
+                            .allIssues.first(where: { $0.number == number }) {
+                            Button("#\(number)") { open(issue.url) }
+                                .buttonStyle(.link)
+                                .help(issue.title)
+                        } else {
+                            Text("#\(number)").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .font(.callout)
+            }
+            if let reasons = run?.reasons, target.issues.isEmpty {
+                Text(reasons.joined(separator: "; ")).font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 10)
+    }
+
+    @ViewBuilder private var status: some View {
+        if isRunning {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                Label("Running \(Format.elapsed(since: target.started, now: context.date))", systemImage: "ladybug.fill")
+                    .foregroundStyle(.orange)
+            }
+            .font(.headline)
+        } else if let run, run.state == .stopped {
+            Label("Stopped without a result", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                .font(.headline)
+        } else {
+            Label("Finished \(Format.when(run?.ended))", systemImage: "checkmark.circle").foregroundStyle(.green)
+                .font(.headline)
+        }
+    }
+}
+
+private struct EntryRow: View {
+    let entry: StreamEntry
+    @State private var expanded = false
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(entry.time.map { Format.time.string(from: $0) } ?? "")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.tertiary)
+                .frame(width: 58, alignment: .trailing)
+            content
+                .padding(.leading, entry.nested ? 18 : 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch entry.kind {
+        case .info:
+            Text(entry.title).font(.caption).foregroundStyle(.secondary)
+        case .text:
+            Text(markdown(entry.title))
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.08)))
+        case .tool:
+            VStack(alignment: .leading, spacing: 4) {
+                Button {
+                    expanded.toggle()
+                } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                            .font(.caption2).foregroundStyle(.secondary).frame(width: 10)
+                        Image(systemName: icon).foregroundStyle(entry.isError ? .red : .secondary)
+                        Text(entry.toolName ?? "").font(.callout.weight(.medium))
+                        Text(entry.title).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                        if entry.output == nil {
+                            ProgressView().controlSize(.mini)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if expanded {
+                    if let detail = entry.detail, !detail.isEmpty {
+                        Code(text: detail)
+                    }
+                    if let output = entry.output, !output.isEmpty {
+                        Code(text: output, tint: entry.isError ? .red : nil)
+                    }
+                }
+            }
+        case .done:
+            VStack(alignment: .leading, spacing: 6) {
+                Label(entry.title, systemImage: entry.isError ? "xmark.octagon" : "checkmark.seal")
+                    .font(.headline)
+                    .foregroundStyle(entry.isError ? .red : .green)
+                if let detail = entry.detail {
+                    Text(markdown(detail))
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.3)))
+        }
+    }
+
+    private var icon: String {
+        switch entry.toolName {
+        case "Bash": return "terminal"
+        case "Read": return "doc.text"
+        case "Edit", "Write", "MultiEdit": return "pencil"
+        case "Grep", "Glob": return "magnifyingglass"
+        case "Task", "Agent": return "person.2"
+        case "WebFetch", "WebSearch": return "globe"
+        default: return "wrench.and.screwdriver"
+        }
+    }
+
+    private func markdown(_ text: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+    }
+}
+
+private struct Code: View {
+    let text: String
+    var tint: Color?
+
+    var body: some View {
+        Text(text)
+            .font(.system(.caption, design: .monospaced))
+            .foregroundStyle(tint ?? .primary)
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
+            .padding(.leading, 16)
+    }
+}

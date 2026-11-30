@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+A macOS menubar app (`menubar/`): open bug reports and PRs across every registered repo, what waits on you with a
+link to each, each repo's last run, and while the fixer runs, the issues it's working on and a window that follows
+its stream live. `bin/bugflow status --json` gives it the report as data.
+
 ## 0.3.0
 
 The fixer starts one Claude session per job instead of one per run: a housekeeping session closes out every merged
