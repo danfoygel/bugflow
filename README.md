@@ -156,9 +156,10 @@ the menu and the latest run's window to PNGs, then opens the real menu for a mom
 ## Versions
 
 Callers use `@v1`. [`release.yml`](.github/workflows/release.yml) moves it to main each time main's tests pass, so
-a merged change reaches every code repo within minutes. It only moves forward, and not for a PR labeled `breaking`
-(one callers must adapt to): tag that `v2` and move the callers by hand. The plugin's version is in
-[`plugin/.claude-plugin/plugin.json`](plugin/.claude-plugin/plugin.json). See [CHANGELOG.md](CHANGELOG.md).
+a merged change reaches every code repo within minutes. It only moves forward, and a PR labeled `breaking` (one
+callers must adapt to) freezes it, however many merges follow: tag `v2`, move the callers by hand, and point
+`release.yml` at it. The plugin's version is in [`plugin/.claude-plugin/plugin.json`](plugin/.claude-plugin/plugin.json).
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## Tests
 

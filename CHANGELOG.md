@@ -11,7 +11,7 @@ resolved" on the PR, which leaves it to the owner until a new commit; after thre
 Review workflow's merge job now skips a conflicting PR with a note instead of failing.
 
 `v1` moves by itself: `release.yml` moves the tag to main once main's tests pass, forward only, so merged changes
-reach callers without a manual release. A PR labeled `breaking` leaves it where it is.
+reach callers without a manual release. A PR labeled `breaking` anywhere since `v1` freezes it.
 
 A macOS menubar app (`menubar/`): open bug reports and PRs across every registered repo, what waits on you with a
 link to each, each repo's last run, and while the fixer runs, the issues it's working on and a window that follows
