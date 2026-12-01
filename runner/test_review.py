@@ -203,6 +203,20 @@ class PostFailureTests(unittest.TestCase):
         self.assertNotIn("merged automatically", calls)
         self.assertNotIn("pr merge", calls)
 
+    def test_a_label_github_refuses_on_another_pr_doesnt_lose_the_findings(self):
+        import json
+        review.write(os.path.join(self.dir, "meta.json"), json.dumps(
+            {"issue": 5, "pr": "9", "sha": "abc1234", "base": "000", "fixer": False, "rounds": 1}))
+        review.write(os.path.join(self.dir, "review", "summary.md"), f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n")
+        self.refuse = "--add-label risk-"
+        self.assertEqual(review.post(self.cfg, self.dir), "findings 1")
+        self.assertIn("### 🛡 Risk (Claude): low", "\n".join(self.calls))
+
+    def test_a_label_github_refuses_on_the_fixers_pr_stops_it(self):
+        self.refuse = "--add-label risk-"
+        self.assertTrue(review.post(self.cfg, self.dir).startswith("left couldn't finish after posting the review"))
+        self.assertNotIn("pr merge", "\n".join(self.calls))
+
     def test_a_high_risk_fix_waits(self):
         review.write(os.path.join(self.dir, "risk", "risk.md"), "high\n- touches the store\n")
         self.assertEqual(review.post(self.cfg, self.dir), "left high risk")

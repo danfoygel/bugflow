@@ -450,7 +450,14 @@ def post_review(cfg, d, meta):
     # Every PR reviewed here is rated, as in the Review workflow; only the fixer's merge on it.
     rating, reasons = rate(cfg, answer, *changes(cfg, meta["base"], sha))
     other = "high" if rating == "low" else "low"
-    gh_text("pr", "edit", number, "--repo", repo, "--add-label", f"risk-{rating}", "--remove-label", f"risk-{other}")
+    try:
+        gh_text("pr", "edit", number, "--repo", repo, "--add-label", f"risk-{rating}", "--remove-label", f"risk-{other}")
+    except (RuntimeError, subprocess.TimeoutExpired) as error:
+        # The fixer's PR can't merge without its label; on anyone else's (one missing the `fixer` label, most likely
+        # in a repo without bugflow's labels) the rest still goes on, as in the Review workflow.
+        if meta["fixer"]:
+            raise
+        print(f"review.py: couldn't label PR #{number} risk-{rating}: {error}", file=sys.stderr)
     gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-",
             input=f"{REVIEW_MARK}\n### 🛡 Risk (Claude): {rating}\n" + "\n".join(reasons)
             + f"\n\n{after_rating(cfg, meta['fixer'], rating)}\n**Checked:** `{sha}`\n")
