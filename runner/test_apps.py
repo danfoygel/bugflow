@@ -415,6 +415,16 @@ class UpdateTests(Base):
         self.assertTrue(any(line.startswith("  lee        held") and "build 1, from Xcode?" in line for line in out), out)
         self.assertTrue(any("didn't build or pass its tests, so no device gets it" in line for line in out), out)
 
+    def test_install_in_the_same_second_as_the_look_counts_as_after_it(self):
+        # The pass looked (build 1 on it) and installed main within one second: installs.log's time has no fraction
+        # of a second, and the install still came after the look, so status says current, not "a build the log
+        # doesn't know".
+        self.log("sam", "main", self.target, "2", when="2026-11-20 10:00:00")
+        on = {"sam": {"at": apps.epoch("2026-11-20 10:00:00") + 0.6, "apps": {"me.demo": "1"}}}
+        self.assertEqual(apps.known_build(self.app, "sam", on["sam"]), (True, "2"))
+        out = self.run_update(dry=True, apps_on=on)
+        self.assertTrue(any(line.startswith("  sam        current") for line in out), out)
+
     def test_signing_failure_says_how_to_fix_it_and_is_tried_again_hourly(self):
         self.log("sam", "main", self.a)
         state = apps.state_dir("me/demo")
