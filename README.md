@@ -239,7 +239,7 @@ bin/bugflow install                                     # the launchd jobs, bugf
 - **Privacy:** device names and UDIDs live only in `~/.claude/bugflow/devices`, never in a repo.
 
 **State**, in `~/.claude/bugflow`: `devices`, `installs.log` (every install from here: time, app, device, branch,
-commit, build number, and `update` or `hand`), `apps.log` (the updates' events), `devices.seen`, `devices.apps` (the developer builds on
+commit, build number, and `update` or `hand`), `apps.log` (the updates' events), `devices.seen` (and `devices.here`: sightings only, for the devices menu), `devices.apps` (the developer builds on
 each device when a pass last looked), and per app `<owner>--<name>/` with
 `app.json`, `checkout/`, `hold-<device>` / `release-<device>`, `first-<device>` (when a device with no install from
 here was first met, for its reminder), `failed-<commit>` and `build.log`. Errors from the
@@ -260,7 +260,7 @@ updates](#apps-on-the-familys-devices), a line says how many of its devices have
 when, which device, by the updates or by hand, the build number, commit and branch, with each device's state above.
 
 A second item, an iPhone next to the ladybug, lists every [registered device](#apps-on-the-familys-devices): when it
-was last on the network (from `devicectl`'s last connection and the updates' passes), whether it's on the Mac's Wi-Fi
+was last on the network (from `devicectl`'s last connection and the updates' passes, `devices.here`), whether it's on the Mac's Wi-Fi
 (or a cable), whether its screen is locked (asked of each device that's here, a few seconds), and battery and charging,
 which show "–": `devicectl` doesn't report them, and nothing else on the Mac can ask an iPhone over Wi-Fi without
 pairing tools of its own. It asks again each time it opens (through `bin/bugflow devices status --json`). Each device

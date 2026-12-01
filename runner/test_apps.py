@@ -154,12 +154,18 @@ class DeviceTests(Base):
             return 0, "", {"result": {"passcodeRequired": args[args.index("--device") + 1].startswith("00008150")}}
         saved = apps.devicectl_json, apps.now
         apps.devicectl_json, apps.now = devicectl, lambda: 1796200000.0
-        with open(os.path.join(apps.HOME, "devices.seen"), "w") as f:
+        with open(os.path.join(apps.HOME, "devices.here"), "w") as f:
             json.dump({"sam": 1796140000.0}, f)   # the updates saw sam after CoreDevice last connected to it
+        with open(os.path.join(apps.HOME, "devices.seen"), "w") as f:
+            json.dump({"sam": 1796190000.0, "lee": 1796190000.0}, f)   # first-met times count for reminders only
         try:
             found = {d["name"]: d for d in apps.device_status()}
+            os.remove(os.path.join(apps.HOME, "devices.here"))
+            apps.devicectl_json = lambda args, timeout: (0, "", {"result": {"devices": []}})
+            never = {d["name"]: d["seen"] for d in apps.device_status()}
         finally:
             apps.devicectl_json, apps.now = saved
+        self.assertEqual(never, {"dan": None, "sam": None, "lee": None})   # in devices.seen, never here: never seen
         self.assertEqual(sorted(asked), ["00008110-CCCC0000000000000", "00008150-AAAA0000000000000"])  # here only
         dan, sam, lee = found["dan"], found["sam"], found["lee"]
         self.assertEqual((dan["here"], dan["network"], dan["locked"], dan["model"]), (True, "wifi", True, "iPhone 17"))
@@ -177,6 +183,18 @@ class DeviceTests(Base):
         finally:
             apps.devicectl_json = saved[0]
         self.assertIsNone(apps.iso_epoch(None))
+
+    def test_seen_records_sightings_apart_from_first_met(self):
+        saved = apps.now
+        apps.now = lambda: 1796200000.0
+        try:
+            found = apps.seen(["dan", "sam"], {"dan"}, False)
+        finally:
+            apps.now = saved
+        self.assertEqual(found, {"dan": 1796200000.0, "sam": 1796200000.0})   # sam first met: counts from now
+        self.assertEqual(apps.read_json(os.path.join(apps.HOME, "devices.here")), {"dan": 1796200000.0})
+        quiet(apps.seen, ["dan", "sam"], set(), True)                            # dry: nothing written
+        self.assertEqual(apps.read_json(os.path.join(apps.HOME, "devices.here")), {"dan": 1796200000.0})
 
     def test_screenshot(self):
         calls = []

@@ -368,15 +368,11 @@ def device_status():
     """Each registered device as it is now, for the menubar app (`devices status --json`): [{name, groups, model,
     paired, here, network, seen, locked, battery, charging}], in the devices file's order. here: on the network or a
     cable now; network: "wifi", "cable" or None (not here); seen: now when here, else the latest of when CoreDevice
-    last connected to it and when the updates last saw it (seconds, or None); locked: asked of each device that's
+    last connected to it and when the updates last saw it on the network (devices.here; seconds, or None); locked: asked of each device that's
     here, all at once (a couple of seconds each), None when it's not here or doesn't answer. battery (percent) and
     charging are None: devicectl doesn't report them, and nothing else on the Mac can ask an iPhone over Wi-Fi."""
     known = listing()
-    try:
-        with open(os.path.join(HOME, "devices.seen")) as f:
-            last_seen = json.load(f)
-    except (OSError, ValueError):
-        last_seen = {}
+    last_seen = read_json(os.path.join(HOME, "devices.here"))   # not devices.seen: it counts first-met as seen
     out = []
     for name, udid, groups in devices():
         entry = (known or {}).get(udid)
@@ -922,21 +918,36 @@ def cmd_hold(args, hold):
 
 def seen(names, here, dry):
     """When each device was last on the network: {name: seconds}. Updated (unless dry) for those here; a device first
-    met now counts from now."""
-    path = os.path.join(HOME, "devices.seen")
+    met now counts from now, for the reminders. Sightings alone (no first-met times) go to devices.here, for
+    `devices status`."""
+    found = read_json(os.path.join(HOME, "devices.seen"))
+    sightings = read_json(os.path.join(HOME, "devices.here"))
+    for name in names:
+        if name in here or name not in found:
+            found[name] = now()
+        if name in here:
+            sightings[name] = found[name]
+    if not dry:
+        write_json(os.path.join(HOME, "devices.seen"), found)
+        write_json(os.path.join(HOME, "devices.here"), sightings)
+    return found
+
+
+def read_json(path):
+    """A JSON object from a state file; {} when it's missing or unreadable."""
     try:
         with open(path) as f:
             found = json.load(f)
     except (OSError, ValueError):
-        found = {}
-    for name in names:
-        if name in here or name not in found:
-            found[name] = now()
-    if not dry:
-        with open(path + ".tmp", "w") as f:
-            json.dump(found, f)
-        os.replace(path + ".tmp", path)
-    return found
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w") as f:
+        json.dump(data, f)
+    os.replace(path + ".tmp", path)
 
 
 def has_app(app, on):
