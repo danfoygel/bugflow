@@ -835,11 +835,12 @@ def known_build(app, name, on):
     """What's on a device as best known, from its inventory() entry and installs.log: (has, version). As the last look
     found it, unless an install from here came after it (or with no look yet): then it's there, with the install's
     build number. has is None when there's neither a look nor an install. The updates themselves still wait for a
-    look (update()); this is only for saying where a device stands."""
+    look (update()); this is only for saying where a device stands. installs.log's times are whole seconds, so an
+    install in the same second as the look counts as after it: a pass looks before it installs."""
     has = has_app(app, on)
     version = on["apps"][app["bundle_id"]] if has else None
     last = last_install(app["repo"], name)
-    if last and epoch(last[0]) >= (on or {}).get("at", 0):
+    if last and epoch(last[0]) >= int((on or {}).get("at", 0)):
         has, version = True, last[3] or version
     return has, version
 
