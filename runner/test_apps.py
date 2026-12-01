@@ -403,6 +403,81 @@ class UpdateTests(Base):
         self.assertEqual((self.builds, self.installs), ([], []))
         self.assertEqual(len([n for n in self.notes if "didn't build or pass its tests" in n]), 1)
 
+    def test_dry_run_says_main_failed_and_unknown_builds_are_held(self):
+        # What `bugflow apps` prints: the pass's own reasons, not just "update".
+        self.app["test"] = "exit 3"
+        self.log("sam", "main", self.a, "30")
+        self.log("lee", "main", self.a, "30")
+        self.run_update()
+        on = {"sam": {"at": time.time(), "apps": {"me.demo": "30"}}, "lee": {"at": time.time(), "apps": {"me.demo": "1"}}}
+        out = self.run_update(dry=True, apps_on=on)
+        self.assertTrue(any(line.startswith("  sam        update") for line in out), out)
+        self.assertTrue(any(line.startswith("  lee        held") and "build 1, from Xcode?" in line for line in out), out)
+        self.assertTrue(any("didn't build or pass its tests, so no device gets it" in line for line in out), out)
+
+    def test_signing_failure_says_how_to_fix_it_and_is_tried_again_hourly(self):
+        self.log("sam", "main", self.a)
+        state = apps.state_dir("me/demo")
+        failed = os.path.join(state, f"failed-{self.target[:7]}")
+        working, tries = apps.build, []   # setUp's fake build
+
+        def unsigned(app, src, say=print):
+            tries.append(1)
+            raise apps.Failure("build failed:\n/x/Demo.xcodeproj: error: No Accounts: Add a new account in Accounts "
+                               "settings. (in target 'Demo' from project 'Demo')\n/x/Demo.xcodeproj: error: "
+                               "Provisioning profile \"iOS Team Provisioning Profile: *\" doesn't include the Push "
+                               "Notifications capability. (in target 'Demo' from project 'Demo')")
+        apps.build = unsigned
+        self.run_update()
+        self.assertEqual((len(tries), self.installs), (1, []))
+        [note] = self.notes
+        self.assertIn("couldn't be signed", note)
+        self.assertIn("build it once in Xcode or from Terminal (xcodebuild -allowProvisioningUpdates)", note)
+        self.assertEqual(apps.failure_of(state, self.target[:7]), "signing")
+        out = self.run_update(dry=True)
+        self.assertTrue(any("couldn't be signed here" in line for line in out), out)
+        self.run_update()
+        self.assertEqual(len(tries), 1)                         # not again within the hour
+        os.utime(failed, (time.time() - 3700, time.time() - 3700))
+        self.run_update()
+        self.assertEqual((len(tries), len(self.notes)), (2, 1))  # again after it, but one notification
+        os.utime(failed, (time.time() - 3700, time.time() - 3700))
+        apps.build = working                                   # the profile is made: it builds now
+        self.run_update()
+        self.assertEqual(self.builds, [self.b])
+        self.assertEqual(self.installs, ["00008130-BBBB0000000000000"])
+        self.assertFalse(os.path.exists(failed))
+
+    def test_a_code_failure_after_the_profile_is_fixed_still_notifies(self):
+        # The same commit: first signing, then (profile made) a compile error. Each gets its own notification.
+        self.log("sam", "main", self.a)
+        state = apps.state_dir("me/demo")
+        failed = os.path.join(state, f"failed-{self.target[:7]}")
+        errors = ["/x/Demo.xcodeproj: error: No Accounts: Add a new account in Accounts settings."]
+
+        def failing(app, src, say=print):
+            raise apps.Failure("build failed:\n" + "\n".join(errors))
+        apps.build = failing
+        self.run_update()
+        errors[:] = ["/x/Demo/App.swift:3:1: error: cannot find 'Foo' in scope"]
+        os.utime(failed, (time.time() - 3700, time.time() - 3700))
+        self.run_update()
+        self.assertEqual(len(self.notes), 2, self.notes)
+        self.assertIn("couldn't be signed", self.notes[0])
+        self.assertIn("didn't build or pass its tests", self.notes[1])
+        self.assertEqual(apps.failure_of(state, self.target[:7]), "build")
+
+    def test_signing_failures_are_told_apart(self):
+        self.assertTrue(apps.signing_failed("error: No Accounts: Add a new account in Accounts settings."))
+        self.assertTrue(apps.signing_failed("error: No profiles for 'me.demo' were found"))
+        self.assertTrue(apps.signing_failed('error: "Demo" requires a provisioning profile.'))
+        self.assertFalse(apps.signing_failed("error: cannot find 'Foo' in scope"))
+        self.assertFalse(apps.signing_failed("cd Core && swift test failed"))
+        # Signing and the code both: a build failure (fixing the profile wouldn't make it build).
+        self.assertFalse(apps.signing_failed("build failed:\n/x/Demo.xcodeproj: error: No Accounts: Add a new account "
+                                             "in Accounts settings.\n/x/Demo/App.swift:3:1: error: cannot find 'Foo' "
+                                             "in scope"))
+
     def test_unseen_device_reminder(self):
         self.log("lee", "main", self.a)
         with open(os.path.join(apps.HOME, "devices.seen"), "w") as f:
@@ -486,7 +561,7 @@ class ReportTests(Base):
         self.log("lee", "feature", self.f, "31", when="2026-11-21 10:00:00")
         self.prs["feature"] = ("OPEN", 7)
         apps.event(f"Demo on Sam's device: main at {self.a}")   # the updates' notification of sam's install
-        on = {"sam": {"at": apps.epoch("2026-11-25 10:00:00"), "apps": {"me.demo": "29"}},
+        on = {"sam": {"at": apps.epoch("2026-11-25 10:00:00"), "apps": {"me.demo": "30"}},
               "lee": {"at": apps.epoch("2026-11-20 09:00:00"), "apps": {"me.demo": "1"}}}
         with open(os.path.join(apps.HOME, "devices.apps"), "w") as f:
             json.dump(on, f)
@@ -494,7 +569,7 @@ class ReportTests(Base):
         self.assertEqual((entry["name"], entry["repo"], entry["main"], entry["commit"], entry["updates"]),
                          ("Demo", "me/demo", "main", self.target, True))
         sam, lee = entry["devices"]   # kids: sam and lee, in the devices file's order
-        self.assertEqual((sam["name"], sam["state"], sam["installed"], sam["version"]), ("sam", "update", True, "29"))
+        self.assertEqual((sam["name"], sam["state"], sam["installed"], sam["version"]), ("sam", "update", True, "30"))
         # lee's build is from an install since the last look: the install log's number, not the look's.
         self.assertEqual((lee["name"], lee["state"], lee["installed"], lee["version"]), ("lee", "held", True, "31"))
         self.assertIn("PR #7", lee["why"])
@@ -519,6 +594,34 @@ class ReportTests(Base):
         sam, lee = apps.status_json()[0]["devices"]
         self.assertEqual((sam["state"], sam["installed"], sam["version"]), ("held", True, "31"))
         self.assertEqual((lee["state"], lee["installed"], lee["version"]), ("update", True, "30"))
+
+    def test_a_build_the_log_doesnt_know_is_held(self):
+        # The last install from here put build 30 on; a look since found build 1 (Xcode's): the updates leave it, so
+        # the report says held, not "needs an update" or "up to date". A release gives it back.
+        self.log("sam", "main", self.a, "30", when="2026-11-20 10:00:00")
+        self.log("lee", "main", self.target, "31", when="2026-11-20 10:00:00")
+        with open(os.path.join(apps.HOME, "devices.apps"), "w") as f:
+            json.dump({name: {"at": apps.epoch("2026-11-25 10:00:00"), "apps": {"me.demo": "1"}}
+                       for name in ("sam", "lee")}, f)
+        sam, lee = apps.status_json()[0]["devices"]
+        self.assertEqual((sam["state"], sam["version"]), ("held", "1"))
+        self.assertIn("doesn't know (build 1, from Xcode?) (release sam)", sam["why"])
+        self.assertEqual(lee["state"], "held")
+        quiet(apps.cmd_hold, apps.argparse.Namespace(devices=["sam"], app=self.co), False)
+        sam, _ = apps.status_json()[0]["devices"]
+        self.assertEqual((sam["state"], sam["why"]), ("update", "released from main"))
+
+    def test_main_that_failed_to_build(self):
+        self.log("sam", "main", self.a, "30")
+        [entry] = apps.status_json()
+        self.assertNotIn("failed", entry)
+        state = apps.state_dir("me/demo")
+        apps.write_lines(os.path.join(state, f"failed-{self.target[:7]}"), ["2026-11-25 10:00:00"])
+        [entry] = apps.status_json()
+        self.assertEqual((entry["failed"], entry["failed_why"], entry["build_log"]),
+                         (self.target[:7], "build", os.path.join(state, "build.log")))
+        apps.write_lines(os.path.join(state, f"failed-{self.target[:7]}"), ["2026-11-25 10:00:00", "signing"])
+        self.assertEqual(apps.status_json()[0]["failed_why"], "signing")
 
     def test_json_from_the_command_line(self):
         out = quiet_out(apps.main, ["apps.py", "apps", "status", "--json"])

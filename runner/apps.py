@@ -561,6 +561,35 @@ def built(app, src):
     return found if os.path.isdir(product_path(app, src)) else None
 
 
+SIGNING = re.compile(r"No Accounts|[Pp]rovisioning profile .* doesn't (include|support)|No profiles for '|"
+                     r"requires a provisioning profile|requires a development team")
+SIGNING_FIX = ("build it once in Xcode or from Terminal (xcodebuild -allowProvisioningUpdates), which can, and the "
+               "updates try again within the hour")
+
+
+def signing_failed(text):
+    """Whether a build failed on code signing: a provisioning profile the build needs (a new app's, or one with a new
+    capability, push say) isn't on this Mac, and xcodebuild under launchd can't reach Xcode's accounts to make it
+    ("No Accounts"). Nothing in the commit is wrong: one build from Xcode or Terminal makes the profile. Only when
+    every error is a signing one: a build that also fails on the code is a build failure, not retried hourly."""
+    errors = [line for line in text.splitlines() if "error:" in line]
+    return bool(errors) and all(SIGNING.search(line) for line in errors)
+
+
+def failure_of(state, short):
+    """Why main at `short` is marked failed: "signing", "build" (it didn't build or pass its tests), or None when it
+    isn't. A signing failure is tried again hourly (retry_due), since the fix happens outside the repo."""
+    lines = read_lines(os.path.join(state, f"failed-{short}"))
+    if not lines:
+        return None
+    return "signing" if "signing" in lines[1:] else "build"
+
+
+def retry_due(state, short):
+    path = os.path.join(state, f"failed-{short}")
+    return failure_of(state, short) == "signing" and now() - os.path.getmtime(path) >= 3600
+
+
 def build(app, src, say=print):
     """Builds src for devices. CFBundleVersion is HEAD's commit count (Xcode's own builds keep the project's): the
     install log records it, so the updates can tell from a device when it has a build from somewhere else. The commit
@@ -802,6 +831,38 @@ def has_app(app, on):
     return None if on is None else app["bundle_id"] in on.get("apps", {})
 
 
+def known_build(app, name, on):
+    """What's on a device as best known, from its inventory() entry and installs.log: (has, version). As the last look
+    found it, unless an install from here came after it (or with no look yet): then it's there, with the install's
+    build number. has is None when there's neither a look nor an install. The updates themselves still wait for a
+    look (update()); this is only for saying where a device stands."""
+    has = has_app(app, on)
+    version = on["apps"][app["bundle_id"]] if has else None
+    last = last_install(app["repo"], name)
+    if last and epoch(last[0]) >= (on or {}).get("at", 0):
+        has, version = True, last[3] or version
+    return has, version
+
+
+def unlogged(app, name, version, why):
+    """Whether a device's build (its CFBundleVersion) isn't the one its last install from here put on, so the updates
+    leave it alone: from Xcode's Run button, say. Not after a release (verdict's why "released …"), and not when the
+    log's line has no build number (from before the log had them)."""
+    if version is None or why.startswith("released"):
+        return False
+    last = last_install(app["repo"], name)
+    logged = last[3] if last else None
+    return bool(logged) and version != logged
+
+
+def unlogged_hold(app, name, version, state, why):
+    """verdict()'s (state, why) as the report says it: held when the device's build is one the install log doesn't
+    know, since install_due would leave it, whatever the log says it should have."""
+    if state != "held" and unlogged(app, name, version, why):
+        return "held", f"a build the install log doesn't know (build {version}, from Xcode?) (release {name})"
+    return state, why
+
+
 def update(app, known, dry, say=print, apps_on=None):
     """One pass for one app: where each of its devices stands; unless dry, build main and install it where due.
     apps_on: inventory(); only a device with a developer build of the app on it is updated (an App Store copy, or none,
@@ -827,18 +888,18 @@ def update(app, known, dry, say=print, apps_on=None):
         state, why, since = verdict(app, name, target, main)
         unknown = ("" if has is not None else " · what's on it not looked at yet: the next pass does"
                    if name in here else " · what's on it not looked at yet: a pass does once it's on the network")
-        say(f"  {name:<10} {state:<8} {why}{' · on the network' if name in here else ''}{unknown}")
-        if dry:
-            continue
-        if has is None:
-            # Nothing known of what's on it: no reminders, and no install until a pass has looked.
-            behind = behind or state == "update"
+        # Said as the report says it (a build the log doesn't know is held); what's done below goes by the verdict,
+        # and install_due asks the device itself before an install.
+        shown, shown_why = unlogged_hold(app, name, known_build(app, name, on)[1], state, why)
+        say(f"  {name:<10} {shown:<8} {shown_why}{' · on the network' if name in here else ''}{unknown}")
+        behind = behind or state == "update"
+        if dry or has is None:
+            # Not looked at: nothing known of what's on it, so no reminders, and no install until a pass has looked.
             continue
         if state == "held" and not since and why.startswith("no install from here"):
             # First met now: the hold counts from here, so its reminder comes in DAYS like any other's.
             write_lines(os.path.join(state_dir(app["repo"]), f"first-{name}"), [stamp()])
         if state == "update":
-            behind = True
             if name in here:
                 due.append((name, udid))
             elif now() - last_seen[name] >= DAYS * 86400:
@@ -849,15 +910,20 @@ def update(app, known, dry, say=print, apps_on=None):
             notify_once(f"held {app['repo']} {name} {today}",
                         f"{app['name']} on {title(name)}'s device: {why}. {main} has moved on: "
                         f"bugflow apps release {name} gives it back")
-    if dry or not behind:
-        return
-
     # Build each commit of main once, ahead of the devices turning up, and only pass on one whose tests pass.
     state = state_dir(app["repo"])
-    src = ensure_checkout(app)
-    if os.path.exists(os.path.join(state, f"failed-{short}")):
-        say(f"  {main} at {short} didn't build or pass its tests: waiting for the next commit")
+    failure = failure_of(state, short) if behind else None
+    if failure == "signing" and (dry or not retry_due(state, short)):
+        say(f"  {main} at {short} couldn't be signed here: it needs a provisioning profile the updates can't make "
+            f"(they can't reach Xcode's accounts): {SIGNING_FIX} ({os.path.join(state, 'build.log')})")
         return
+    if failure == "build":
+        say(f"  {main} at {short} didn't build or pass its tests, so no device gets it: waiting for the next commit "
+            f"({os.path.join(state, 'build.log')})")
+        return
+    if dry or not behind:
+        return
+    src = ensure_checkout(app)
     have = built(app, src)
     if not have or have["commit"] != target:
         git(src, "reset", "-q", "--hard", target)
@@ -872,13 +938,23 @@ def update(app, known, dry, say=print, apps_on=None):
                     raise Failure(f"{app['test']} failed")
             have = build(app, src, say=lines.append)
         except Failure as failure:
-            write_lines(os.path.join(state, "build.log"), lines + [str(failure)])
+            log = os.path.join(state, "build.log")
+            write_lines(log, lines + [str(failure)])
+            if signing_failed(str(failure)):
+                # Not the commit's fault: marked, and tried again hourly until a build from Xcode or Terminal has
+                # made the profile. One notification for the commit, however many tries.
+                write_lines(os.path.join(state, f"failed-{short}"), [stamp(), "signing"])
+                notify_once(f"failed {app['repo']} {short} signing", f"{app['name']}: {main} at {short} couldn't be signed: "
+                            f"it needs a provisioning profile the updates can't make (they can't reach Xcode's "
+                            f"accounts). To fix, {SIGNING_FIX}", log)
+                return
             write_lines(os.path.join(state, f"failed-{short}"), [stamp()])
             notify_once(f"failed {app['repo']} {short}", f"{app['name']}: {main} at {short} didn't build or pass "
-                        f"its tests, so no device gets it ({os.path.join(state, 'build.log')})",
-                        os.path.join(state, "build.log"))
+                        f"its tests, so no device gets it ({log})", log)
             return
         write_lines(os.path.join(state, "build.log"), lines)
+        if os.path.exists(os.path.join(state, f"failed-{short}")):
+            os.remove(os.path.join(state, f"failed-{short}"))   # a signing failure, fixed since
         event(f"{app['name']}: built {main} at {short} (build {have['version']})")
     if not due:
         return
@@ -913,9 +989,7 @@ def install_due(app, src, due, target, main, lock, say):
             # Deleted since the pass looked, or only the App Store's copy: the updates don't put a developer build on.
             event(f"{app['name']}: no developer build on {name} any more: left alone")
             continue
-        last = last_install(app["repo"], name)
-        logged = last[3] if last else None
-        if logged and version != logged and not why.startswith("released"):
+        if unlogged(app, name, version, why):
             notify_once(f"unlogged {app['repo']} {name} {version}",
                         f"{app['name']} on {title(name)}'s device is a build the install log doesn't know "
                         f"(build {version}, from Xcode?), so the updates leave it: bugflow apps release {name}")
@@ -993,9 +1067,10 @@ def installs(app):
 def report(app, apps_on, last_seen):
     """An app's status as data (`apps status --json`): where each of its devices stands against the last fetch of
     main (no fetching, no devicectl: the updates do both every 10 minutes), and its installs. A device's state is
-    verdict()'s, or "absent" when the last look found no developer build of the app on it. `installed` is the last
-    look's answer, or True when an install from here came after it (or with no look yet), or None when there's
-    neither a look nor an install."""
+    verdict()'s, or "absent" when the last look found no developer build of the app on it, or "held" when its build
+    is one the install log doesn't know (the updates leave it: install_due). `installed` and `version` are
+    known_build()'s. `failed`: main's commit (short) when it didn't build or pass its tests, so no device gets it,
+    with `failed_why` (failure_of()'s "build" or "signing") and `build_log`."""
     checkout = app["checkout"]
     main = default_branch(checkout)
     entry = {"name": app["name"], "repo": app["repo"], "checkout": checkout, "bundle_id": app["bundle_id"],
@@ -1005,6 +1080,10 @@ def report(app, apps_on, last_seen):
         entry["error"] = f"no origin/{main} in {checkout}"
         return entry
     entry["commit"] = target
+    state_path = state_dir(app["repo"])
+    failure = failure_of(state_path, target[:7])
+    if failure:
+        entry.update(failed=target[:7], failed_why=failure, build_log=os.path.join(state_path, "build.log"))
     try:
         targets = expand(app.get("to") or [])
     except Failure as failure:
@@ -1012,20 +1091,14 @@ def report(app, apps_on, last_seen):
         return entry
     for name, _ in targets:
         on = apps_on.get(name)
-        has = has_app(app, on)
-        version = on["apps"][app["bundle_id"]] if has else None
-        last = [i for i in entry["installs"] if i["device"] == name][-1:]
-        if last and last[0]["at"] >= (on or {}).get("at", 0):
-            # Installed since the last look (or with no look yet): it's there, with the install's build. The updates
-            # themselves still wait for a look (update()); this is only what the report says.
-            has = True
-            version = last[0]["version"] or version
+        has, version = known_build(app, name, on)
         device = {"name": name, "installed": has, "version": version, "checked": on.get("at") if on else None,
                   "seen": last_seen.get(name)}
         if has is False:
             device.update(state="absent", why="no developer build of it", since=None)
         else:
             state, why, since = verdict(app, name, target, main)
+            state, why = unlogged_hold(app, name, version, state, why)
             device.update(state=state, why=why, since=since or None)
         entry["devices"].append(device)
     return entry

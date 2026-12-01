@@ -195,7 +195,11 @@ bin/bugflow install                                     # the launchd jobs, bugf
   generate` when there's a `project.yml`); `--scheme` picks one when it can't tell. The updates build in a checkout of
   their own (`~/.claude/bugflow/<owner>--<name>/checkout`), following origin's default branch, and a commit is built
   only after `--test` passes (any shell command; a project's `verify` usually builds for the Simulator, which this
-  doesn't need). A commit that fails waits for the next one, with one notification.
+  doesn't need). A commit that fails waits for the next one, with one notification. Except when it fails on code
+  signing: a new app, or a new capability (push, say), needs a provisioning profile, and `xcodebuild` under launchd
+  can't reach Xcode's accounts to make one ("No Accounts"). Then the notification says so, and the commit is tried
+  again hourly: build it once in Xcode or from Terminal (`xcodebuild … -allowProvisioningUpdates`), which makes the
+  profile, and the next try installs it.
 - **When it installs:** `bugflow.apps` runs every 10 minutes (`bugflow install`; it's its own job, so a long fix
   session doesn't hold it up). A device that's behind gets the build when `devicectl` sees it on the network, **only
   if a developer build of the app is on it already**: like an App Store update, it updates what's there and never
@@ -213,7 +217,7 @@ bin/bugflow install                                     # the launchd jobs, bugf
   build on it the install log doesn't know, from Xcode's Run button say. Builds from here number `CFBundleVersion` by
   commit count, and the log records it, while Xcode's keep the project's (usually 1). `hold` holds a device by hand.
 - **Notifications:** at each install; once a day for a device held, or behind and unseen, for 3 days (only where the
-  app is on the device); and once when a commit doesn't build or pass its tests.
+  app is on the device); and once when a commit doesn't build or pass its tests (or can't be signed here).
 - **Privacy:** device names and UDIDs live only in `~/.claude/bugflow/devices`, never in a repo.
 
 **State**, in `~/.claude/bugflow`: `devices`, `installs.log` (every install from here: time, app, device, branch,

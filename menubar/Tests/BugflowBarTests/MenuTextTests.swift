@@ -45,9 +45,38 @@ final class MenuTextTests: XCTestCase {
     private func device(_ name: String, _ state: String, installed: Bool?) -> AppDevice {
         AppDevice(name: name, state: state, why: "", installed: installed, version: nil, checked: nil, seen: nil)
     }
-    private func app(_ devices: [AppDevice], updates: Bool = true) -> AppStatus {
+    private func app(_ devices: [AppDevice], updates: Bool = true, failed: String? = nil,
+                     why: String = "build") -> AppStatus {
         AppStatus(name: "App", repo: "me/app", checkout: "/x", bundleId: "me.app", main: "main", commit: "abc",
-                  updates: updates, devices: devices, installs: [], error: nil)
+                  updates: updates, devices: devices, installs: [], error: nil, failed: failed,
+                  failedWhy: failed.map { _ in why }, buildLog: failed.map { _ in "/h/me--app/build.log" })
+    }
+
+    func testAppSummaryWhenMainFailedToBuild() {
+        let status = app([device("dan", "update", installed: true), device("sam", "update", installed: true),
+                          device("lee", "current", installed: true)], failed: "7f70e65")
+        XCTAssertEqual(status.summary, "Installed on 3 of 3 devices · main at 7f70e65 didn't build, so 2 can't update")
+        XCTAssertTrue(status.details.hasPrefix("main at 7f70e65 didn't build or pass its tests: /h/me--app/build.log\n"))
+        XCTAssertTrue(status.needsAttention)
+        // Nobody behind: the failure doesn't change the line.
+        XCTAssertEqual(app([device("lee", "current", installed: true)], failed: "7f70e65").summary,
+                       "Installed on 1 of 1 device · up to date")
+    }
+
+    func testAppSummaryWhenMainCantBeSigned() {
+        let status = app([device("dan", "update", installed: true)], failed: "7f70e65", why: "signing")
+        XCTAssertEqual(status.summary, "Installed on 1 of 1 device · main at 7f70e65 can't be signed here, so 1 can't update")
+        XCTAssertTrue(status.details.contains("build it once in Xcode or Terminal"), status.details)
+    }
+
+    func testAppDecodesFailedBuild() throws {
+        let json = #"{"name":"App","repo":"me/app","checkout":"/x","bundle_id":"me.app","main":"main","commit":"abc","updates":true,"devices":[],"installs":[],"failed":"7f70e65","failed_why":"signing","build_log":"/h/build.log"}"#
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let status = try decoder.decode(AppStatus.self, from: Data(json.utf8))
+        XCTAssertEqual(status.failed, "7f70e65")
+        XCTAssertEqual(status.failedWhy, "signing")
+        XCTAssertEqual(status.buildLog, "/h/build.log")
     }
 
     func testAppSummaryCountsInstalledAndBehind() {
