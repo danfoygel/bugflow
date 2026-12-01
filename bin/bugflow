@@ -28,9 +28,12 @@
 # Development builds of the owner's iOS apps on the family's devices (runner/apps.py; see the README):
 #   bugflow devices [add <name> <udid> [groups] | remove <name>]
 #                                          the devices (private, in $BUGFLOW_HOME/devices), and which are on the network
-#   bugflow devices status [--json]        each device now: on the network (Wi-Fi or a cable), last seen, screen locked
+#   bugflow devices status [--json] [--quick]
+#                                          each device now: on the network (Wi-Fi or a cable), last seen, screen
+#                                          locked (--quick: without asking whether it's locked)
 #   bugflow devices screenshot <name> [--to <folder>]
 #                                          its screen, saved where macOS saves screenshots; prints the path
+#   bugflow devices mirror <name>          its screen live, in Xcode's Device Hub
 #   bugflow apps [status] [--json]         each app's devices: current, update, held, or - (no developer build of
 #                                          it there, so left alone), and why; the last events (--json: as data,
 #                                          with every install of each app, for the menubar app)

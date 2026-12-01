@@ -4,10 +4,12 @@ worktree, and from main by themselves, the way the App Store updates an app. bin
   apps.py devices [list]                      the devices, and which are on the network now; paired ones not listed
   apps.py devices add <name> <udid> [groups]  groups: comma-separated (kids,family)
   apps.py devices remove <name>
-  apps.py devices status [--json]             each device now: on the network (Wi-Fi or a cable), when last seen,
-                                              whether its screen is locked (asks each one that's here)
+  apps.py devices status [--json] [--quick]   each device now: on the network (Wi-Fi or a cable), when last seen,
+                                              whether its screen is locked (asks each one that's here; not with
+                                              --quick)
   apps.py devices screenshot <name> [--to <folder>]
                                               its screen, saved where macOS saves screenshots: prints the path
+  apps.py devices mirror <name>               its screen live, in Xcode's Device Hub
   apps.py apps [status] [--json]              each app and where each of its devices stands (fetches; installs nothing);
                                               --json: as data, with each app's installs, from the last fetch
   apps.py apps add <checkout> [--to <devices>] [--scheme <s>] [--test <command>]
@@ -238,8 +240,8 @@ def devicectl_json(args, timeout):
 
 
 def listing():
-    """{udid: {"name", "model", "state", "transport", "last"}} for the physical devices devicectl knows, without
-    asking them anything: state is the tunnel's (connected or disconnected: on the network or a cable now;
+    """{udid: {"name", "id", "model", "state", "transport", "last"}} for the physical devices devicectl knows, without
+    asking them anything: id is CoreDevice's identifier for it; state is the tunnel's (connected or disconnected: on the network or a cable now;
     unavailable: not), transport localNetwork or wired (none when unavailable), last when CoreDevice last connected to
     it (seconds, or None); None if devicectl can't say."""
     code, _, data = devicectl_json(["list", "devices"], 60)
@@ -251,7 +253,7 @@ def listing():
         if hardware.get("reality") == "simulated" or not hardware.get("udid"):
             continue
         connection = d.get("connectionProperties", {})
-        found[hardware["udid"]] = {"name": d.get("deviceProperties", {}).get("name", "?"),
+        found[hardware["udid"]] = {"name": d.get("deviceProperties", {}).get("name", "?"), "id": d.get("identifier"),
                                    "model": hardware.get("marketingName"), "state": connection.get("tunnelState"),
                                    "transport": connection.get("transportType"),
                                    "last": iso_epoch(connection.get("lastConnectionDate"))}
@@ -364,13 +366,14 @@ def lock_state(udid):
     return None
 
 
-def device_status():
+def device_status(quick=False):
     """Each registered device as it is now, for the menubar app (`devices status --json`): [{name, groups, model,
-    paired, here, network, seen, locked, battery, charging}], in the devices file's order. here: on the network or a
-    cable now; network: "wifi", "cable" or None (not here); seen: now when here, else the latest of when CoreDevice
-    last connected to it and when the updates last saw it on the network (devices.here; seconds, or None); locked: asked of each device that's
-    here, all at once (a couple of seconds each), None when it's not here or doesn't answer. battery (percent) and
-    charging are None: devicectl doesn't report them, and nothing else on the Mac can ask an iPhone over Wi-Fi."""
+    device_name, paired, here, network, seen, locked}], in the devices file's order. device_name: what devicectl (and
+    Device Hub's window title) calls it, "Big Green Phone"; here: on the network or a cable now; network:
+    "wifi", "cable" or None (not here); seen: now when here, else the latest of when CoreDevice last connected to it
+    and when the updates last saw it on the network (devices.here; seconds, or None); locked: asked of each device
+    that's here, all at once (a couple of seconds each), None when it's not here or doesn't answer, or with quick
+    (`--quick`: devicectl's listing only, a fraction of a second, so the menu can show the rest first)."""
     known = listing()
     last_seen = read_json(os.path.join(HOME, "devices.here"))   # not devices.seen: it counts first-met as seen
     out = []
@@ -379,13 +382,14 @@ def device_status():
         here = reachable(entry)
         times = [t for t in ((entry or {}).get("last"), last_seen.get(name)) if t]
         out.append({"name": name, "groups": groups, "model": (entry or {}).get("model"),
+                    "device_name": (entry or {}).get("name"),
                     "paired": None if known is None else entry is not None, "here": here,
                     "network": None if not here else "cable" if entry.get("transport") == "wired" else "wifi",
                     "seen": now() if here else max(times) if times else None,
-                    "locked": None, "battery": None, "charging": None, "udid": udid})
+                    "locked": None, "udid": udid})
     threads = []
     for device in out:
-        if device["here"]:
+        if device["here"] and not quick:
             def ask(device=device):
                 device["locked"] = lock_state(device["udid"])
             threads.append(threading.Thread(target=ask))
@@ -421,6 +425,26 @@ def screenshot(name, folder=None):
     return path
 
 
+def mirror(name):
+    """A live view of a device's screen, with Home, Screenshot and Rotate: Xcode's Device Hub opened on it (its
+    devices://device/open?id=<CoreDevice identifier> URL, the screenViewingURL devicectl's details give). The device
+    has to be on the network or a cable."""
+    udid = dict((d[0], d[1]) for d in devices()).get(name)
+    if not udid:
+        raise Failure(f"no device {name} (devices: {' '.join(d[0] for d in devices()) or 'none'})")
+    known = listing()
+    if known is None:
+        raise Failure(f"couldn't ask devicectl about {name}'s device (is Xcode installed?)")
+    entry = known.get(udid)
+    if not entry or not entry.get("id"):
+        raise Failure(f"{name} isn't paired with this Mac: pair it in Xcode's Devices window")
+    if not reachable(entry):
+        raise Failure(f"{name} isn't on the network: wake it, same Wi-Fi, or a cable")
+    code, out = run(["open", f"devices://device/open?id={entry['id']}"], timeout=30)
+    if code != 0:
+        raise Failure(f"couldn't open Xcode's Device Hub to mirror {name}: {out.strip() or f'exit {code}'}")
+
+
 def cmd_devices(args):
     if args.action == "add":
         if not NAME.match(args.name):
@@ -442,7 +466,7 @@ def cmd_devices(args):
                       "updating it")
         return 0
     if args.action == "status":
-        found = device_status()
+        found = device_status(quick=getattr(args, "quick", False))
         if getattr(args, "json", False):
             print(json.dumps(found, indent=1))
             return 0
@@ -453,6 +477,9 @@ def cmd_devices(args):
         return 0
     if args.action == "screenshot":
         print(screenshot(args.name, args.to))
+        return 0
+    if args.action == "mirror":
+        mirror(args.name)
         return 0
     if args.action == "remove":
         lines = read_lines(os.path.join(HOME, "devices"))
@@ -1281,10 +1308,13 @@ def parser():
     add.add_argument("udid")
     add.add_argument("groups", nargs="?")
     dev.add_parser("remove").add_argument("name")
-    dev.add_parser("status").add_argument("--json", action="store_true")
+    status = dev.add_parser("status")
+    status.add_argument("--json", action="store_true")
+    status.add_argument("--quick", action="store_true")
     shot = dev.add_parser("screenshot")
     shot.add_argument("name")
     shot.add_argument("--to")
+    dev.add_parser("mirror").add_argument("name")
     apps = sub.add_parser("apps").add_subparsers(dest="action")
     apps.add_parser("status").add_argument("--json", action="store_true")
     add = apps.add_parser("add")
