@@ -160,20 +160,21 @@ class DeviceTests(Base):
             json.dump({"sam": 1796190000.0, "lee": 1796190000.0}, f)   # first-met times count for reminders only
         try:
             found = {d["name"]: d for d in apps.device_status()}
+            quick = {d["name"]: d for d in apps.device_status(quick=True)}
             os.remove(os.path.join(apps.HOME, "devices.here"))
             apps.devicectl_json = lambda args, timeout: (0, "", {"result": {"devices": []}})
             never = {d["name"]: d["seen"] for d in apps.device_status()}
         finally:
             apps.devicectl_json, apps.now = saved
         self.assertEqual(never, {"dan": None, "sam": None, "lee": None})   # in devices.seen, never here: never seen
-        self.assertEqual(sorted(asked), ["00008110-CCCC0000000000000", "00008150-AAAA0000000000000"])  # here only
+        self.assertEqual(sorted(asked), ["00008110-CCCC0000000000000", "00008150-AAAA0000000000000"])  # here only,
+        self.assertEqual((quick["dan"]["here"], quick["dan"]["locked"]), (True, None))                  # not quick
         dan, sam, lee = found["dan"], found["sam"], found["lee"]
         self.assertEqual((dan["here"], dan["network"], dan["locked"], dan["model"]), (True, "wifi", True, "iPhone 17"))
         self.assertEqual((lee["network"], lee["locked"]), ("cable", False))
         self.assertEqual(dan["seen"], 1796200000.0)                       # here: now
         self.assertEqual((sam["here"], sam["network"], sam["locked"]), (False, None, None))
         self.assertEqual(sam["seen"], 1796140000.0)                       # the later of the two
-        self.assertIsNone(dan["battery"])
         self.assertNotIn("udid", dan)
         self.assertEqual(apps.iso_epoch("2026-12-01T14:00:00.000Z"), 1796133600.0)
         answers = iter([(1, "tunnel not ready", None), (0, "", {"result": {"passcodeRequired": False}})])

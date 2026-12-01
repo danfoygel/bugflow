@@ -4,8 +4,9 @@ worktree, and from main by themselves, the way the App Store updates an app. bin
   apps.py devices [list]                      the devices, and which are on the network now; paired ones not listed
   apps.py devices add <name> <udid> [groups]  groups: comma-separated (kids,family)
   apps.py devices remove <name>
-  apps.py devices status [--json]             each device now: on the network (Wi-Fi or a cable), when last seen,
-                                              whether its screen is locked (asks each one that's here)
+  apps.py devices status [--json] [--quick]   each device now: on the network (Wi-Fi or a cable), when last seen,
+                                              whether its screen is locked (asks each one that's here; not with
+                                              --quick)
   apps.py devices screenshot <name> [--to <folder>]
                                               its screen, saved where macOS saves screenshots: prints the path
   apps.py apps [status] [--json]              each app and where each of its devices stands (fetches; installs nothing);
@@ -364,13 +365,13 @@ def lock_state(udid):
     return None
 
 
-def device_status():
+def device_status(quick=False):
     """Each registered device as it is now, for the menubar app (`devices status --json`): [{name, groups, model,
-    paired, here, network, seen, locked, battery, charging}], in the devices file's order. here: on the network or a
-    cable now; network: "wifi", "cable" or None (not here); seen: now when here, else the latest of when CoreDevice
-    last connected to it and when the updates last saw it on the network (devices.here; seconds, or None); locked: asked of each device that's
-    here, all at once (a couple of seconds each), None when it's not here or doesn't answer. battery (percent) and
-    charging are None: devicectl doesn't report them, and nothing else on the Mac can ask an iPhone over Wi-Fi."""
+    paired, here, network, seen, locked}], in the devices file's order. here: on the network or a cable now; network:
+    "wifi", "cable" or None (not here); seen: now when here, else the latest of when CoreDevice last connected to it
+    and when the updates last saw it on the network (devices.here; seconds, or None); locked: asked of each device
+    that's here, all at once (a couple of seconds each), None when it's not here or doesn't answer, or with quick
+    (`--quick`: devicectl's listing only, a fraction of a second, so the menu can show the rest first)."""
     known = listing()
     last_seen = read_json(os.path.join(HOME, "devices.here"))   # not devices.seen: it counts first-met as seen
     out = []
@@ -382,10 +383,10 @@ def device_status():
                     "paired": None if known is None else entry is not None, "here": here,
                     "network": None if not here else "cable" if entry.get("transport") == "wired" else "wifi",
                     "seen": now() if here else max(times) if times else None,
-                    "locked": None, "battery": None, "charging": None, "udid": udid})
+                    "locked": None, "udid": udid})
     threads = []
     for device in out:
-        if device["here"]:
+        if device["here"] and not quick:
             def ask(device=device):
                 device["locked"] = lock_state(device["udid"])
             threads.append(threading.Thread(target=ask))
@@ -442,7 +443,7 @@ def cmd_devices(args):
                       "updating it")
         return 0
     if args.action == "status":
-        found = device_status()
+        found = device_status(quick=getattr(args, "quick", False))
         if getattr(args, "json", False):
             print(json.dumps(found, indent=1))
             return 0
@@ -1281,7 +1282,9 @@ def parser():
     add.add_argument("udid")
     add.add_argument("groups", nargs="?")
     dev.add_parser("remove").add_argument("name")
-    dev.add_parser("status").add_argument("--json", action="store_true")
+    status = dev.add_parser("status")
+    status.add_argument("--json", action="store_true")
+    status.add_argument("--quick", action="store_true")
     shot = dev.add_parser("screenshot")
     shot.add_argument("name")
     shot.add_argument("--to")

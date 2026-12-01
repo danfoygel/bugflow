@@ -36,7 +36,10 @@ enum Snapshot {
         UserDefaults.standard.set(store.apps.first?.repo ?? "", forKey: "installsApp")
         await save(InstallsView().environmentObject(store), size: CGSize(width: 820, height: 560),
                    to: dir + "/installs.png")
-        await devices.refresh()
+        // The moment it opens: the registered devices, before the answers come.
+        await save(DevicesMenu().environmentObject(devices), size: nil, to: dir + "/devices-loading.png", settle: 0.05)
+        while devices.refreshing { try? await Task.sleep(nanoseconds: 100_000_000) }
+        await devices.refresh(force: true)
         for dark in [false, true] {
             await save(DevicesMenu().environmentObject(devices), size: nil,
                        to: dir + (dark ? "/devices-dark.png" : "/devices.png"), dark: dark)

@@ -2,13 +2,13 @@
 
 ## Unreleased
 
-A second menubar item, an iPhone next to the ladybug, shows every registered device as it is now: when it was last
-on the network, whether it's on the Mac's Wi-Fi (or a cable), whether its screen is locked, and its battery and
-whether it's charging (shown as "–" for now: `devicectl` doesn't report them, and nothing else on the Mac can ask an
-iPhone over Wi-Fi). It asks each time it opens, a few seconds for the lock state of each device that's here, and each
-device has a **Screenshot** button that saves its screen where macOS saves screenshots and opens it. From Terminal:
-`bugflow devices status [--json]` and `bugflow devices screenshot <name> [--to <folder>]`. Rebuild the app with
-`menubar/build.sh --install`. `BugflowBar --snapshot` also draws the devices menu (`devices.png`, `devices-live.png`).
+A second menubar item, an iPhone next to the ladybug, lists every registered device the moment it opens, then fills in
+as the answers come: a green dot when it's on the network (the Mac's Wi-Fi or a cable), when it was last seen, and a
+lock when its screen is locked (a few seconds: each device that's here is asked). Each device has a **Screenshot**
+button that saves its screen where macOS saves screenshots and opens it. From Terminal: `bugflow devices status
+[--json] [--quick]` and `bugflow devices screenshot <name> [--to <folder>]`. Rebuild the app with `menubar/build.sh
+--install`. `BugflowBar --snapshot` also draws the devices menu (`devices.png`, `devices-loading.png`,
+`devices-live.png`).
 
 A `shipit` skill in the plugin (`/bugflow:shipit`, or "ship it" in a session), for any repo: it makes the fix the
 session proposed, merges the latest main (never pushing to a merged PR's branch), runs the repo's `verify`, commits,
