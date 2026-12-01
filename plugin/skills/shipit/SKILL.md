@@ -16,12 +16,16 @@ the `## Fix` section (what never to touch, slow builds to run in the background)
 0. **The proposed change.** If this session proposed a fix or change that isn't made yet, "ship it" approves it: make
    it as proposed, with its tests. If making it turns up a trade-off the owner would notice (behaviour they'd see,
    something dropped, a bigger change than proposed), stop and ask before going on. If nothing was proposed, nothing is
-   changed or unpushed (`git status --short`, `git log @{u}..` or, with no upstream, `git log origin/main..`) and the
-   owner didn't ask for a step like "merge from main", say so and stop.
-1. **The PR's state.** `gh pr view --json number,state,url,headRefName 2>/dev/null`. If it's `MERGED` (or `CLOSED`),
-   never push to that branch: its work is in main or set aside. Branch from the latest main (`git fetch -q origin &&
-   git switch -c claude/<slug> origin/main`, carrying the uncommitted work along; commits not yet in main,
-   cherry-picked) and open a new PR in step 5. If you're on main itself, branch the same way: never commit to main.
+   changed or unpushed and the owner didn't ask for a step like "merge from main", say so and stop. Changed:
+   `git status --short`. Unpushed: `git log @{u}..`, or with no upstream `git log origin/main..`; but when the
+   branch's PR has merged or closed (step 1), only commits after the PR's head count (`git log <headRefOid>..`): a
+   squash or rebase merge leaves the PR's own commits out of main by sha, so they'd still show against main.
+1. **The PR's state.** `gh pr view --json number,state,url,headRefName,headRefOid 2>/dev/null`. If it's `MERGED` (or
+   `CLOSED`), never push to that branch: its work is in main or set aside. Branch from the latest main (`git fetch -q
+   origin && git switch -c claude/<slug> origin/main`, carrying the uncommitted work along) and carry over only the
+   commits made after the PR's head: `git cherry-pick <headRefOid>..<old branch>`, if there are any. Never
+   cherry-pick the PR's own commits: after a squash or rebase merge main has their changes under other shas. Open a
+   new PR in step 5. If you're on main itself, branch the same way: never commit to main.
 2. **Merge the latest main.** `git fetch -q origin && git merge origin/main`. Resolve each conflict by reading both
    sides and keeping what each meant (never take a side wholesale, never `-X ours`/`theirs`), following the `## Ship`
    notes. Then look for conflict markers left anywhere (`git diff --check`, `git grep -n '^<<<<<<< '`).
