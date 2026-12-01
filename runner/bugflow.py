@@ -6,8 +6,9 @@
   bugflow.py check <checkout>            is there work for the fixer? One reason per line; exit 0 work, 1 none, 2
                                          GitHub unreadable. Warnings (things only the owner can sort out) go to stderr
   bugflow.py jobs <checkout>             the same check as the runner's jobs, one per line, tab-separated: kind
-                                         (close, notify, review or fix), issue number, tier and reason
-  bugflow.py fixer <checkout> <tier>     a tier's (small, large, housekeeping) settings: "model effort budget_usd"
+                                         (close, notify, review, localreview or fix), issue number, tier and reason
+  bugflow.py fixer <checkout> <tier>     a tier's (small, large, housekeeping) settings: "model effort budget_usd";
+                                         the tier `review` is the local review's (review.model and so on)
   bugflow.py status <checkout>           every open bug report and PR, and what each is waiting for
   bugflow.py status-json <checkout>…     the same as JSON, for each checkout (bugflow's menubar app reads it); a repo
                                          that can't be read has an `error`
@@ -40,6 +41,10 @@ STILL_FINDINGS = "Review still has findings (Claude, desktop)"
 MERGED_MAIN = "🛠 Merged main (Claude, desktop)"
 CONFLICTS_LEFT = "Conflicts not resolved (Claude, desktop)"
 SUMMARY = "### 🤖 Review (Claude)"
+# What the local review's comments carry (runner/review.py posts them as the owner, through `gh`), so they don't count
+# as the owner's own words. The same string is in the fixer's SKILL.md and the Review workflow.
+REVIEW_MARK = "<!-- bugflow-review -->"
+REVIEWED = re.compile(r"\*\*Reviewed:\*\*\s*`?([0-9a-f]{7,40})")
 
 # Each run of the fixer gets a tier, and each tier its model, effort and budget (bugflow.json's fixer.<tier> over these).
 # A fix's tier is its size, from triage's size-* label (none is large); closing out merged fixes is housekeeping.
@@ -49,6 +54,9 @@ TIERS = {
     "housekeeping": {"model": "sonnet", "effort": "low", "budget_usd": 10},
 }
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# The local review's and risk check's settings (bugflow.json's review over these), when review.local is on: the same
+# model as the Review workflow's.
+REVIEW = {"model": "claude-opus-5-5", "effort": "high", "budget_usd": 10}
 
 
 class ConfigError(Exception):
@@ -72,6 +80,9 @@ class Config:
         self.owner = values["owner"]
         self.owner_name = values.get("owner_name") or values["owner"]
         self.public = bool(values.get("public", False))
+        # The fixer's PRs are reviewed and risk-checked on this Mac, right after each fixer run, instead of by the
+        # Review workflow (which skips them): runner/review.py.
+        self.local_review = bool((values.get("review") or {}).get("local"))
         self.pr_url = re.compile(r"https://github\.com/" + re.escape(self.code_repo) + r"/pull/(\d+)")
 
     def get(self, dotted):
@@ -87,7 +98,10 @@ class Config:
 
     def fixer(self, tier):
         """A tier's settings: TIERS, under bugflow.json's fixer.<tier>. A bugflow.json from before tiers has
-        fixer.model and fixer.budget_usd: those are the large tier's."""
+        fixer.model and fixer.budget_usd: those are the large tier's. The tier `review` is the local review's."""
+        if tier == "review":
+            review = self.values.get("review") or {}
+            return {key: review.get(key, default) for key, default in REVIEW.items()}
         fixer = self.values.get("fixer") or {}
         found = dict(TIERS[tier])
         if tier == "large":
@@ -138,10 +152,16 @@ def check_values(values):
                 re.compile(risk[key])
             except re.error as error:
                 problems.append(f"`risk.{key}` isn't a regular expression: {error}")
+    review = values.get("review", {})
+    if not isinstance(review, dict):
+        problems.append("`review` should be an object")
+        review = {}
+    if "local" in review and not isinstance(review["local"], bool):
+        problems.append("`review.local` should be true or false")
     fixer = values.get("fixer", {})
     if not isinstance(fixer, dict):
         return problems + ["`fixer` should be an object"]
-    tiers = [("fixer", fixer)]
+    tiers = [("fixer", fixer), ("review", review)]
     for tier in TIERS:
         if tier in fixer:
             if isinstance(fixer[tier], dict):
@@ -217,8 +237,40 @@ def body(item):
 
 
 def from_owner(cfg, item):
-    """The owner's own words: not a fixer run's (they post as the owner, with the marker) or a bare /review."""
-    return author(item) == cfg.owner and MARK not in body(item) and body(item).strip() != "/review"
+    """The owner's own words: not a fixer run's or the local review's (they post as the owner, with their markers) or
+    a bare /review."""
+    text = body(item)
+    return author(item) == cfg.owner and MARK not in text and REVIEW_MARK not in text and text.strip() != "/review"
+
+
+def is_summary(item):
+    """A review's summary comment: the Review workflow's, or the local review's (posted as the owner, marked)."""
+    return SUMMARY in body(item) and (author(item) == "github-actions" or REVIEW_MARK in body(item))
+
+
+def reviewed(comments, sha):
+    """Whether a review summary among `comments` says it reviewed commit `sha`."""
+    return any(sha.startswith(found) for c in comments if is_summary(c) for found in REVIEWED.findall(body(c)))
+
+
+def state_dir(cfg):
+    """The repo's state directory on this Mac (bin/bugflow's)."""
+    home = os.environ.get("BUGFLOW_HOME") or os.path.expanduser("~/.claude/bugflow")
+    return os.path.join(home, cfg.code_repo.replace("/", "--"))
+
+
+def review_failures(cfg, sha):
+    """How many times the local review of commit `sha` failed (runner/review.py counts them)."""
+    try:
+        with open(os.path.join(state_dir(cfg), "reviews", f"failed-{sha}")) as f:
+            return len(f.read().splitlines())
+    except FileNotFoundError:
+        return 0
+
+
+def locally_reviewed(cfg, sha):
+    """Whether the local review posted its review of commit `sha` (runner/review.py marks it)."""
+    return os.path.exists(os.path.join(state_dir(cfg), "reviews", f"done-{sha}"))
 
 
 def fix_pr(cfg, issue):
@@ -247,9 +299,9 @@ def conflicts_for_fixer(pr):
 
 def open_pr_work(cfg, issue, number):
     """Why the fix PR for `issue`, still open, needs a run (the skill's step 1b), or None: (kind, reason), the kind
-    review (feedback to address, or conflicts with main to resolve) or notify (only telling the owner it's theirs
-    now)."""
-    pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "mergeable,commits,comments,reviews")
+    review (feedback to address, or conflicts with main to resolve), localreview (a push the local review hasn't
+    looked at), notify (only telling the owner it's theirs now) or warning (only telling the owner, in check.log)."""
+    pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "headRefOid,mergeable,commits,comments,reviews")
     inline = gh("api", f"repos/{cfg.code_repo}/pulls/{number}/comments", "--paginate", "--slurp")
     inline = [c for page in inline for c in page]
     comments, reviews = pr["comments"], pr["reviews"]
@@ -269,6 +321,14 @@ def open_pr_work(cfg, issue, number):
     # rated again before anything merges.
     if conflicts_for_fixer(pr):
         return "review", f"#{issue}: PR #{number} conflicts with main"
+    # Normally reviewed right after the fixer run that pushed; this catches a push from anyone else, and a run that
+    # stopped before its review. Twice failed, it's the owner's: a `/review` has the Review workflow look at it.
+    sha = pr.get("headRefOid") or ""
+    if cfg.local_review and sha and not reviewed(comments, sha) and not locally_reviewed(cfg, sha):
+        if review_failures(cfg, sha) >= 2:
+            return "warning", (f"#{issue}: the local review of PR #{number} failed twice at {sha[:7]}; "
+                               "comment /review on it for the Review workflow's")
+        return "localreview", f"#{issue}: PR #{number} has a push to review ({sha[:7]})"
 
     summaries = [c for c in comments if SUMMARY in body(c)]
     if not summaries or when(summaries[-1]["createdAt"]) <= cutoff or verdict_looks_good(summaries[-1]):
@@ -304,9 +364,11 @@ def find_work(cfg):
             job("close", n, "housekeeping", f"#{n}: PR #{number} is {state.lower()}")
         else:
             why = open_pr_work(cfg, n, number)
-            if why:
+            if why and why[0] == "warning":
+                warnings.append(why[1])
+            elif why:
                 kind, reason = why
-                tier = size(labels_of(issue)) if kind == "review" else "housekeeping"
+                tier = {"review": size(labels_of(issue)), "localreview": "review"}.get(kind, "housekeeping")
                 job(kind, n, tier, reason)
     for issue in sorted(gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "approved",
                            "--search", "-label:fixing -label:pr-open", "--json", "number,labels", "--limit", "50"),
@@ -315,7 +377,7 @@ def find_work(cfg):
     for issue in gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "fixing",
                     "--json", "number", "--limit", "50"):
         warnings.append(f"#{issue['number']} is labeled fixing (fine while a run is going; stuck otherwise)")
-    order = ("close", "notify", "review", "fix")
+    order = ("close", "notify", "review", "localreview", "fix")
     return sorted(jobs, key=lambda j: order.index(j["kind"])), warnings
 
 
@@ -362,14 +424,14 @@ def pr_state(cfg, pr, fix_prs):
             return "fixer", f"conflicts with main, for bugs #{issue}"
         return "conflicts", ""
     comments = pr["comments"]
-    summaries = [c for c in comments if author(c) == "github-actions" and SUMMARY in body(c)]
+    summaries = [c for c in comments if is_summary(c)]
     last_commit = max(when(c["committedDate"]) for c in pr["commits"])
     if not summaries or when(summaries[-1]["createdAt"]) < last_commit:
         return "review", ""
     if issue and any(from_owner(cfg, c) and when(c["createdAt"]) > last_commit for c in comments):
         return "fixer", f"{cfg.owner_name}'s comment, for bugs #{issue}"
     if verdict_looks_good(summaries[-1]):
-        # The Review workflow merges the fixer's low-risk PRs itself (unless labeled hold).
+        # The Review workflow (or the local review) merges the fixer's low-risk PRs itself (unless labeled hold).
         if "fixer" in labels and "risk-low" in labels and "hold" not in labels:
             return "automerge", ""
         return "merge", ("high risk" if "risk-high" in labels else "on hold" if "hold" in labels else "")
@@ -590,7 +652,7 @@ def main(argv):
                 found = cfg.get(argv[3])
                 if found is None:
                     return 1
-                print(json.dumps(found) if isinstance(found, (dict, list)) else found)
+                print(json.dumps(found) if isinstance(found, (dict, list, bool)) else found)
             else:
                 missing = [s for s in SECTIONS if s not in cfg.notes]
                 bugs = "its own issues" if cfg.same_repo else cfg.bugs_repo
@@ -600,8 +662,8 @@ def main(argv):
                     print(f"{NOTES} has no section for: {', '.join(missing)}")
             return 0
         if command == "fixer":
-            if argv[3] not in TIERS:
-                print(f"bugflow.py: no tier {argv[3]} (one of {', '.join(TIERS)})", file=sys.stderr)
+            if argv[3] not in TIERS and argv[3] != "review":
+                print(f"bugflow.py: no tier {argv[3]} (one of {', '.join(TIERS)} or review)", file=sys.stderr)
                 return 64
             settings = cfg.fixer(argv[3])
             print(settings["model"], settings["effort"], settings["budget_usd"])
