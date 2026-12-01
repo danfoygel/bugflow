@@ -18,8 +18,9 @@ the `## Fix` section (what never to touch, slow builds to run in the background)
    something dropped, a bigger change than proposed), stop and ask before going on. If nothing was proposed, nothing is
    changed or unpushed and the owner didn't ask for a step like "merge from main", say so and stop. Changed:
    `git status --short`. Unpushed: `git log @{u}..`, or with no upstream `git log origin/main..`; but when the
-   branch's PR has merged or closed (step 1), only commits after the PR's head count (`git log <headRefOid>..`, once it's fetched as in step 1): a
-   squash or rebase merge leaves the PR's own commits out of main by sha, so they'd still show against main.
+   branch's PR has merged or closed (step 1), only commits after the PR's head count (`git log <headRefOid>..`, once
+   it's fetched as in step 1): a squash or rebase merge leaves the PR's own commits out of main by sha, so they'd
+   still show against main.
 1. **The PR's state.** `gh pr view --json number,state,url,headRefName,headRefOid 2>/dev/null`. If it's `MERGED` (or
    `CLOSED`), never push to that branch: its work is in main or set aside. Fetch its head (`git fetch -q origin
    pull/<number>/head`: it may have been pushed from elsewhere and its branch deleted), branch from the latest main
