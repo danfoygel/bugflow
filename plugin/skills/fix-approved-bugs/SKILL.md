@@ -77,8 +77,10 @@ For each such issue N: find the PR URL in its latest "🛠 Fix ready (Claude, de
   Then clean up: `git -C {{checkout}} worktree remove --force {{checkout}}/.claude/worktrees/bug-N` and
   `git -C {{checkout}} branch -D <the PR's head branch>` (the local copy only; never delete remote branches).
   If something doesn't hold (merge commit not on main, the merged diff no longer addresses the report, related tests
-  fail), don't close it: comment `### ⚠️ Merged, but not closing (Claude, desktop)` with what you found, and
-  `gh issue edit N --repo {{bugs_repo}} --remove-label pr-open`.
+  fail), don't close it: comment `### ⚠️ Merged, but not closing (Claude, desktop)` with what you found and that the
+  issue needs a new decision, then `gh issue edit N --repo {{bugs_repo}} --remove-label pr-open --remove-label approved`.
+  The approval was for the plan that merged: never let it carry over to a fix of anything newer (a later triage plan
+  after a reopen, say), which waits for {{owner_name}}'s next 👍.
 - **Closed without merging:** comment `### PR closed unmerged (Claude, desktop)` noting it and that the issue needs a
   new decision, then `gh issue edit N --repo {{bugs_repo}} --remove-label pr-open --remove-label approved`. Leave the
   issue open and the branch in place.

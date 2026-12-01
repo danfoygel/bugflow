@@ -258,7 +258,7 @@ the menu and the latest run's window to PNGs, then opens the real menu for a mom
 | Bug repository (or the code repo) | | Code repo | |
 |---|---|---|---|
 | `recommend-fix` / `-investigate` / `-close` | triage's recommendation; removing it re-runs triage | `fixer` | opened by the fixer |
-| `approved` | the owner approved the plan | `risk-low` / `risk-high` | the risk check's rating |
+| `approved` | the owner approved the plan; a changed plan or a reopen takes it off | `risk-low` / `risk-high` | the risk check's rating |
 | `fixing` | a fixer run has claimed it | `hold` | never merge automatically |
 | `pr-open` | its fix PR is open | | |
 | `size-small` / `size-large` | triage's size of the fix: the fixer's model; swap it to override | | |
