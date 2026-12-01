@@ -10,6 +10,9 @@ section of `.github/bugflow.md` (in [`templates/bugflow.md`](templates/bugflow.m
 main on the devices after the merge. Plugin 0.4.0: run `claude plugin marketplace update bugflow` and `claude plugin
 update bugflow@bugflow` to get it.
 
+The menubar's ladybug gets an orange dot when a device needs an update (any app's line in the menu would say so),
+and its tooltip says so too. `BugflowBar --snapshot` also draws the status item, to `menubar.png`.
+
 An approval is for one plan. A triage that posts a new or changed plan on an `approved` issue takes `approved` off and
 says so (while the earlier plan's PR is open, `pr-open`, it keeps the label and says the new plan waits for that PR
 to merge or close), and reopening an issue takes off `approved` and `pr-open`, so a fixed issue reopened as "still broken" waits
