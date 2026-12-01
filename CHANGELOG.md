@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+A `shipit` skill in the plugin (`/bugflow:shipit`, or "ship it" in a session), for any repo: it makes the fix the
+session proposed, merges the latest main (never pushing to a merged PR's branch), runs the repo's `verify`, commits,
+pushes and opens or updates the PR for Claude's review. A repo's conflict and commit rules go in an optional `## Ship`
+section of `.github/bugflow.md` (in [`templates/bugflow.md`](templates/bugflow.md)). It replaces ScreenThyme's own
+`ship` skill, which Claude Code's built-in `/ship` now hides; there's no install step, since the app updates install
+main on the devices after the merge. Plugin 0.4.0: run `claude plugin marketplace update bugflow` and `claude plugin
+update bugflow@bugflow` to get it.
+
 Every PR the Review workflow reviews now gets the risk check too, not just the fixer's: your own PRs are labeled
 `risk-low` or `risk-high`, with the reasons in a 🛡 Risk comment, so you know how closely to look. On them the rating is
 for information; what merges by itself is unchanged (only the fixer's PRs, when low risk, the review looks good and
