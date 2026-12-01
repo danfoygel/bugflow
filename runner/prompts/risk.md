@@ -1,6 +1,6 @@
-You decide whether a bug fix for {{app}} can be merged without a human looking at it. It was written by an automated
-bug fixer and is being code-reviewed separately; your question is different: how bad would it be if this change were
-wrong?
+You rate the risk of a pull request for {{app}}: how bad would it be if this change were wrong? It is being
+code-reviewed separately; your question is different. A low rating lets a fix from the automated bug fixer merge
+without a human looking at it, and tells {{owner_name}} how closely to look at anyone else's.
 
 {{about}}
 
