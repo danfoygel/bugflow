@@ -562,7 +562,7 @@ def built(app, src):
 
 
 SIGNING = re.compile(r"No Accounts|[Pp]rovisioning profile .* doesn't (include|support)|No profiles for '|"
-                     r"requires a provisioning profile")
+                     r"requires a provisioning profile|requires a development team")
 SIGNING_FIX = ("build it once in Xcode or from Terminal (xcodebuild -allowProvisioningUpdates), which can, and the "
                "updates try again within the hour")
 
@@ -570,8 +570,10 @@ SIGNING_FIX = ("build it once in Xcode or from Terminal (xcodebuild -allowProvis
 def signing_failed(text):
     """Whether a build failed on code signing: a provisioning profile the build needs (a new app's, or one with a new
     capability, push say) isn't on this Mac, and xcodebuild under launchd can't reach Xcode's accounts to make it
-    ("No Accounts"). Nothing in the commit is wrong: one build from Xcode or Terminal makes the profile."""
-    return bool(SIGNING.search(text))
+    ("No Accounts"). Nothing in the commit is wrong: one build from Xcode or Terminal makes the profile. Only when
+    every error is a signing one: a build that also fails on the code is a build failure, not retried hourly."""
+    errors = [line for line in text.splitlines() if "error:" in line]
+    return bool(errors) and all(SIGNING.search(line) for line in errors)
 
 
 def failure_of(state, short):
@@ -942,7 +944,7 @@ def update(app, known, dry, say=print, apps_on=None):
                 # Not the commit's fault: marked, and tried again hourly until a build from Xcode or Terminal has
                 # made the profile. One notification for the commit, however many tries.
                 write_lines(os.path.join(state, f"failed-{short}"), [stamp(), "signing"])
-                notify_once(f"failed {app['repo']} {short}", f"{app['name']}: {main} at {short} couldn't be signed: "
+                notify_once(f"failed {app['repo']} {short} signing", f"{app['name']}: {main} at {short} couldn't be signed: "
                             f"it needs a provisioning profile the updates can't make (they can't reach Xcode's "
                             f"accounts). To fix, {SIGNING_FIX}", log)
                 return

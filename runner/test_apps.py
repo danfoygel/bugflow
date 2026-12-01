@@ -448,12 +448,35 @@ class UpdateTests(Base):
         self.assertEqual(self.installs, ["00008130-BBBB0000000000000"])
         self.assertFalse(os.path.exists(failed))
 
+    def test_a_code_failure_after_the_profile_is_fixed_still_notifies(self):
+        # The same commit: first signing, then (profile made) a compile error. Each gets its own notification.
+        self.log("sam", "main", self.a)
+        state = apps.state_dir("me/demo")
+        failed = os.path.join(state, f"failed-{self.target[:7]}")
+        errors = ["/x/Demo.xcodeproj: error: No Accounts: Add a new account in Accounts settings."]
+
+        def failing(app, src, say=print):
+            raise apps.Failure("build failed:\n" + "\n".join(errors))
+        apps.build = failing
+        self.run_update()
+        errors[:] = ["/x/Demo/App.swift:3:1: error: cannot find 'Foo' in scope"]
+        os.utime(failed, (time.time() - 3700, time.time() - 3700))
+        self.run_update()
+        self.assertEqual(len(self.notes), 2, self.notes)
+        self.assertIn("couldn't be signed", self.notes[0])
+        self.assertIn("didn't build or pass its tests", self.notes[1])
+        self.assertEqual(apps.failure_of(state, self.target[:7]), "build")
+
     def test_signing_failures_are_told_apart(self):
         self.assertTrue(apps.signing_failed("error: No Accounts: Add a new account in Accounts settings."))
         self.assertTrue(apps.signing_failed("error: No profiles for 'me.demo' were found"))
         self.assertTrue(apps.signing_failed('error: "Demo" requires a provisioning profile.'))
         self.assertFalse(apps.signing_failed("error: cannot find 'Foo' in scope"))
         self.assertFalse(apps.signing_failed("cd Core && swift test failed"))
+        # Signing and the code both: a build failure (fixing the profile wouldn't make it build).
+        self.assertFalse(apps.signing_failed("build failed:\n/x/Demo.xcodeproj: error: No Accounts: Add a new account "
+                                             "in Accounts settings.\n/x/Demo/App.swift:3:1: error: cannot find 'Foo' "
+                                             "in scope"))
 
     def test_unseen_device_reminder(self):
         self.log("lee", "main", self.a)
