@@ -188,7 +188,7 @@ final class DeviceStore: ObservableObject {
             return
         }
         recording[device.name] = .starting
-        let before = Set(MirrorRecorder.deviceHubWindowIDs())
+        let before = MirrorRecorder.deviceHubWindowIDs()
         let (code, _, err) = await Shell.run("/bin/bash", [bin, "devices", "mirror", device.name],
                                              env: ["BUGFLOW_HOME": Setup.home])
         guard code == 0 else {

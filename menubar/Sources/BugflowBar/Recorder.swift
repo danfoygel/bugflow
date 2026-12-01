@@ -55,9 +55,12 @@ final class MirrorRecorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegat
 
     /// Device Hub's mirror window of a device, once `bugflow devices mirror` has opened it: the window titled with
     /// its name ("Big Green Phone – iOS 27.2.1") when the window server says its title (Device Hub's mirrors don't
-    /// always), else the Device Hub window that wasn't there `before`, else, when its mirror was open already, the
-    /// one the mirror URL brought to the front. Waits up to `wait` seconds.
-    static func window(of deviceName: String, before: Set<CGWindowID>, wait: TimeInterval = 15) async throws -> SCWindow {
+    /// always); else the frontmost Device Hub window that wasn't there `before` (its windows then, front to back);
+    /// else, when its mirror was open already, the one the mirror URL brought to the front. A window that was in
+    /// front already counts only after `settle` seconds with no new window, so a mirror that's slow to open isn't
+    /// mistaken for whatever was in front (a Simulator, another device). Waits up to `wait` seconds.
+    static func window(of deviceName: String, before: [CGWindowID], settle: TimeInterval = 6,
+                       wait: TimeInterval = 15) async throws -> SCWindow {
         guard CGPreflightScreenCaptureAccess() else {
             CGRequestScreenCaptureAccess()  // asks once; afterwards it's only in System Settings
             throw Failure.permission
@@ -71,8 +74,10 @@ final class MirrorRecorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegat
             if let new = order.first(where: { !before.contains($0) }), let found = hub.first(where: { $0.windowID == new }) {
                 return found
             }
-            // Already open: give the URL a moment to bring it forward.
-            if Date().timeIntervalSince(started) > 1.5, let front = order.first,
+            // Already open: the window the URL brought forward, or (after settle) the one that was in front already.
+            let waited = Date().timeIntervalSince(started)
+            if let front = order.first, before.contains(front),
+               (front != before.first && waited > 1.5) || waited > settle,
                let found = hub.first(where: { $0.windowID == front }) {
                 return found
             }
