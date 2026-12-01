@@ -21,11 +21,12 @@ the `## Fix` section (what never to touch, slow builds to run in the background)
    branch's PR has merged or closed (step 1), only commits after the PR's head count (`git log <headRefOid>..`): a
    squash or rebase merge leaves the PR's own commits out of main by sha, so they'd still show against main.
 1. **The PR's state.** `gh pr view --json number,state,url,headRefName,headRefOid 2>/dev/null`. If it's `MERGED` (or
-   `CLOSED`), never push to that branch: its work is in main or set aside. Branch from the latest main (`git fetch -q
-   origin && git switch -c claude/<slug> origin/main`, carrying the uncommitted work along) and carry over only the
-   commits made after the PR's head: `git cherry-pick <headRefOid>..<old branch>`, if there are any. Never
-   cherry-pick the PR's own commits: after a squash or rebase merge main has their changes under other shas. Open a
-   new PR in step 5. If you're on main itself, branch the same way: never commit to main.
+   `CLOSED`), never push to that branch: its work is in main or set aside. Fetch its head (`git fetch -q origin
+   pull/<number>/head`: it may have been pushed from elsewhere and its branch deleted), branch from the latest main
+   (`git fetch -q origin && git switch -c claude/<slug> origin/main`, carrying the uncommitted work along) and carry
+   over only the commits made after the PR's head: `git cherry-pick <headRefOid>..<old branch>`, if there are any.
+   Never cherry-pick the PR's own commits: after a squash or rebase merge main has their changes under other shas.
+   Open a new PR in step 5. If you're on main itself, branch the same way: never commit to main.
 2. **Merge the latest main.** `git fetch -q origin && git merge origin/main`. Resolve each conflict by reading both
    sides and keeping what each meant (never take a side wholesale, never `-X ours`/`theirs`), following the `## Ship`
    notes. Then look for conflict markers left anywhere (`git diff --check`, `git grep -n '^<<<<<<< '`).
