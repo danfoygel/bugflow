@@ -201,6 +201,7 @@ bin/bugflow devices                                     # the devices, and which
 bin/bugflow devices add sam 00008130-0001… kids         # name, UDID, groups (comma-separated)
 bin/bugflow devices status [--json] [--quick]           # each device now: on the Wi-Fi, last seen, screen locked
 bin/bugflow devices screenshot sam                      # its screen, saved where macOS saves screenshots
+bin/bugflow devices mirror sam                          # its screen live, in Xcode's Device Hub
 bin/bugflow apps add ~/Dev/MyApp --to all --test "cd Core && swift test"
 bin/bugflow apps release all --app ~/Dev/MyApp          # once: start updating devices that have no install from here
 bin/bugflow apps                                        # each app's devices: current, update, held or - (not there), and why
@@ -264,8 +265,9 @@ as it opens (from the devices file), then fills in: a green dot when it's on the
 the dot's tooltip says which) and when it was last seen (`devicectl`'s last connection and the updates' passes,
 `devices.here`), from `bin/bugflow devices status --json --quick` in a fraction of a second; then a lock when its
 screen is locked, from the full status, which asks each device that's here (a few seconds). It asks again each time
-it opens. Each device on the network has a **Screenshot** button: `bin/bugflow devices screenshot`, saved as `<Name>
-<date> at <time>.png` where macOS saves screenshots (the Desktop unless you changed it), then opened.
+it opens. Each device on the network has a **Mirror** button, which opens its screen live in Xcode's Device Hub (with Home,
+Screenshot and Rotate: `bin/bugflow devices mirror`), and a **Screenshot** button: `bin/bugflow devices screenshot`,
+saved as `<Name> <date> at <time>.png` where macOS saves screenshots (the Desktop unless you changed it), then opened.
 
 ```bash
 menubar/build.sh --install   # builds Bugflow.app into ~/Applications and opens it ("Open at login" is in its menu)

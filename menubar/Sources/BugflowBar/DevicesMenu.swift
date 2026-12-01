@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 
 /// The devices menubar item's window: every registered device at once, then, as the answers come, whether it's on the
-/// network (the dot), whether its screen is locked (a lock), when it was last seen, and a screenshot of each. It asks
-/// again each time it opens.
+/// network (the dot), whether its screen is locked (a lock), when it was last seen, and for each one that's here a
+/// screenshot or a live mirror of its screen. It asks again each time it opens.
 struct DevicesMenu: View {
     @EnvironmentObject var devices: DeviceStore
 
@@ -25,12 +25,12 @@ struct DevicesMenu: View {
             } else {
                 table.padding(.horizontal, 14).padding(.vertical, 10)
             }
-            if let shot = devices.shot {
-                ShotLine(device: shot.device, path: shot.path, error: shot.error)
+            if let outcome = devices.outcome {
+                ShotLine(device: outcome.device, path: outcome.path, error: outcome.error)
                     .padding(.horizontal, 14).padding(.bottom, 10)
             }
         }
-        .frame(width: 420)
+        .frame(width: 500)
         .task { await devices.refresh() }  // the first opening, before the watcher below is in its window
         .background(MenuOpened { Task { await devices.refresh() } })
         .background(WindowAnchor(main: false))
@@ -99,8 +99,11 @@ private struct DeviceRow: View {
             Text(status?.seenText(now: now) ?? "…")
                 .foregroundStyle(status == nil ? .secondary : .primary)
                 .help(status?.seenDate.map { Format.day.string(from: $0) } ?? "")
-            ScreenshotButton(device: device, here: status?.here == true)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            HStack(spacing: 6) {
+                MirrorButton(device: device, here: status?.here == true)
+                ScreenshotButton(device: device, here: status?.here == true)
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .font(.callout)
     }
@@ -133,6 +136,32 @@ private struct DeviceRow: View {
                 .frame(width: 10, height: 10)
                 .help("Asking whether it's locked")
         }
+    }
+}
+
+private struct MirrorButton: View {
+    @EnvironmentObject var devices: DeviceStore
+    let device: RegisteredDevice
+    let here: Bool
+
+    var body: some View {
+        let busy = devices.mirroring.contains(device.name)
+        Button {
+            Task { await devices.mirror(device.name) }
+        } label: {
+            HStack(spacing: 4) {
+                if busy {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: "rectangle.on.rectangle")
+                }
+                Text("Mirror")
+            }
+        }
+        .controlSize(.small)
+        .disabled(busy || !here)
+        .help(here ? "Show \(device.title)'s screen live in Xcode's Device Hub, with Home, Screenshot and Rotate"
+                   : "\(device.title)'s device isn't on the network")
     }
 }
 

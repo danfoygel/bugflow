@@ -197,6 +197,29 @@ class DeviceTests(Base):
         quiet(apps.seen, ["dan", "sam"], set(), True)                            # dry: nothing written
         self.assertEqual(apps.read_json(os.path.join(apps.HOME, "devices.here")), {"dan": 1796200000.0})
 
+    def test_mirror_opens_device_hub(self):
+        listing = {"result": {"devices": [
+            {"identifier": "AEEA-1", "hardwareProperties": {"udid": "00008150-AAAA0000000000000", "reality": "physical"},
+             "connectionProperties": {"tunnelState": "disconnected"}},
+            {"identifier": "BBBB-2", "hardwareProperties": {"udid": "00008130-BBBB0000000000000", "reality": "physical"},
+             "connectionProperties": {"tunnelState": "unavailable"}},
+        ]}}
+        opened = []
+        saved = apps.devicectl_json
+        apps.devicectl_json = lambda args, timeout: (0, "", listing)
+        apps.run = lambda cmd, cwd=None, timeout=600: (opened.append(cmd), (0, ""))[1]
+        try:
+            apps.mirror("dan")
+            with self.assertRaisesRegex(apps.Failure, "sam isn't on the network"):
+                apps.mirror("sam")
+            with self.assertRaisesRegex(apps.Failure, "lee isn't paired"):
+                apps.mirror("lee")
+            with self.assertRaisesRegex(apps.Failure, "no device pat"):
+                apps.mirror("pat")
+        finally:
+            apps.devicectl_json = saved
+        self.assertEqual(opened, [["open", "devices://device/open?id=AEEA-1"]])
+
     def test_screenshot(self):
         calls = []
 

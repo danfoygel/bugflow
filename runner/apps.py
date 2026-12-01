@@ -9,6 +9,7 @@ worktree, and from main by themselves, the way the App Store updates an app. bin
                                               --quick)
   apps.py devices screenshot <name> [--to <folder>]
                                               its screen, saved where macOS saves screenshots: prints the path
+  apps.py devices mirror <name>               its screen live, in Xcode's Device Hub
   apps.py apps [status] [--json]              each app and where each of its devices stands (fetches; installs nothing);
                                               --json: as data, with each app's installs, from the last fetch
   apps.py apps add <checkout> [--to <devices>] [--scheme <s>] [--test <command>]
@@ -239,8 +240,8 @@ def devicectl_json(args, timeout):
 
 
 def listing():
-    """{udid: {"name", "model", "state", "transport", "last"}} for the physical devices devicectl knows, without
-    asking them anything: state is the tunnel's (connected or disconnected: on the network or a cable now;
+    """{udid: {"name", "id", "model", "state", "transport", "last"}} for the physical devices devicectl knows, without
+    asking them anything: id is CoreDevice's identifier for it; state is the tunnel's (connected or disconnected: on the network or a cable now;
     unavailable: not), transport localNetwork or wired (none when unavailable), last when CoreDevice last connected to
     it (seconds, or None); None if devicectl can't say."""
     code, _, data = devicectl_json(["list", "devices"], 60)
@@ -252,7 +253,7 @@ def listing():
         if hardware.get("reality") == "simulated" or not hardware.get("udid"):
             continue
         connection = d.get("connectionProperties", {})
-        found[hardware["udid"]] = {"name": d.get("deviceProperties", {}).get("name", "?"),
+        found[hardware["udid"]] = {"name": d.get("deviceProperties", {}).get("name", "?"), "id": d.get("identifier"),
                                    "model": hardware.get("marketingName"), "state": connection.get("tunnelState"),
                                    "transport": connection.get("transportType"),
                                    "last": iso_epoch(connection.get("lastConnectionDate"))}
@@ -422,6 +423,23 @@ def screenshot(name, folder=None):
     return path
 
 
+def mirror(name):
+    """A live view of a device's screen, with Home, Screenshot and Rotate: Xcode's Device Hub opened on it (its
+    devices://device/open?id=<CoreDevice identifier> URL, the screenViewingURL devicectl's details give). The device
+    has to be on the network or a cable."""
+    udid = dict((d[0], d[1]) for d in devices()).get(name)
+    if not udid:
+        raise Failure(f"no device {name} (devices: {' '.join(d[0] for d in devices()) or 'none'})")
+    entry = (listing() or {}).get(udid)
+    if not entry or not entry.get("id"):
+        raise Failure(f"{name} isn't paired with this Mac: pair it in Xcode's Devices window")
+    if not reachable(entry):
+        raise Failure(f"{name} isn't on the network: wake it, same Wi-Fi, or a cable")
+    code, out = run(["open", f"devices://device/open?id={entry['id']}"], timeout=30)
+    if code != 0:
+        raise Failure(f"couldn't open Xcode's Device Hub to mirror {name}: {out.strip() or f'exit {code}'}")
+
+
 def cmd_devices(args):
     if args.action == "add":
         if not NAME.match(args.name):
@@ -454,6 +472,9 @@ def cmd_devices(args):
         return 0
     if args.action == "screenshot":
         print(screenshot(args.name, args.to))
+        return 0
+    if args.action == "mirror":
+        mirror(args.name)
         return 0
     if args.action == "remove":
         lines = read_lines(os.path.join(HOME, "devices"))
@@ -1288,6 +1309,7 @@ def parser():
     shot = dev.add_parser("screenshot")
     shot.add_argument("name")
     shot.add_argument("--to")
+    dev.add_parser("mirror").add_argument("name")
     apps = sub.add_parser("apps").add_subparsers(dest="action")
     apps.add_parser("status").add_argument("--json", action="store_true")
     add = apps.add_parser("add")

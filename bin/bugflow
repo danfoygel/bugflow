@@ -33,6 +33,7 @@
 #                                          locked (--quick: without asking whether it's locked)
 #   bugflow devices screenshot <name> [--to <folder>]
 #                                          its screen, saved where macOS saves screenshots; prints the path
+#   bugflow devices mirror <name>          its screen live, in Xcode's Device Hub
 #   bugflow apps [status] [--json]         each app's devices: current, update, held, or - (no developer build of
 #                                          it there, so left alone), and why; the last events (--json: as data,
 #                                          with every install of each app, for the menubar app)

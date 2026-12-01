@@ -81,8 +81,10 @@ final class DeviceStore: ObservableObject {
     @Published private(set) var problem: String?
     /// The devices a screenshot is being taken of now.
     @Published private(set) var shooting: Set<String> = []
-    /// The last screenshot's outcome: where it was saved, or why it failed, by device.
-    @Published private(set) var shot: (device: String, path: String?, error: String?)?
+    /// The devices Device Hub is being opened on now.
+    @Published private(set) var mirroring: Set<String> = []
+    /// The last screenshot's or mirror's outcome: where the screenshot was saved, or why it failed, by device.
+    @Published private(set) var outcome: (device: String, path: String?, error: String?)?
 
     /// force: even when the last answer is only seconds old (the refresh button); otherwise opening the menu again
     /// right away keeps what it has.
@@ -131,11 +133,25 @@ final class DeviceStore: ObservableObject {
                                                env: ["BUGFLOW_HOME": Setup.home])
         let path = String(decoding: out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard code == 0, !path.isEmpty else {
-            let why = err.split(separator: "\n").last.map(String.init) ?? "exit \(code)"
-            shot = (name, nil, why.replacingOccurrences(of: "bugflow: ", with: ""))
+            outcome = (name, nil, Self.why(err, code))
             return
         }
-        shot = (name, path, nil)
+        outcome = (name, path, nil)
         NSWorkspace.shared.open(URL(fileURLWithPath: path))
+    }
+
+    /// A live view of a device's screen in Xcode's Device Hub (`bugflow devices mirror`).
+    func mirror(_ name: String) async {
+        guard let bin = Setup.bugflowBin, !mirroring.contains(name) else { return }
+        mirroring.insert(name)
+        defer { mirroring.remove(name) }
+        let (code, _, err) = await Shell.run("/bin/bash", [bin, "devices", "mirror", name],
+                                             env: ["BUGFLOW_HOME": Setup.home])
+        outcome = code == 0 ? nil : (name, nil, Self.why(err, code))
+    }
+
+    /// A failed command's last line, without its "bugflow: ".
+    private static func why(_ err: String, _ code: Int32) -> String {
+        (err.split(separator: "\n").last.map(String.init) ?? "exit \(code)").replacingOccurrences(of: "bugflow: ", with: "")
     }
 }
