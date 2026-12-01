@@ -6,6 +6,10 @@
 # fixes it, taking any notes in that comment as part of the plan, and opens a PR. Triage also sizes each plan,
 # size-small or size-large, and the fixer runs a small one on a lighter model (the owner can swap the label). The
 # fixer's comments carry <!-- claude-desktop --> so they don't wake Claude here.
+# An approval is for one plan: a triage that posts a new or changed plan takes `approved` off (with a comment saying
+# so; while the old plan's PR is open, `pr-open`, it only says the new plan waits for that PR), and reopening an issue takes off `approved` and `pr-open` (the reopen itself isn't triaged: the owner's comment
+# saying what's still wrong is). So a reopened issue waits for a 👍 on its new plan instead of being fixed again on
+# the old approval. The reopen handling needs `reopened` in the caller's issue types (templates/triage.yml).
 # Removing an issue's recommend-* label re-runs triage (the workflow's own label changes don't: GITHUB_TOKEN events
 # start no runs).
 #
@@ -43,14 +47,15 @@ on:
         required: false
 
 jobs:
-  # What an event asks for: an approval, a triage, or nothing. Only for the events that can ask for one: a manual run,
-  # an issue opened, given a label (not one of bugflow's own, which the fixer and the owner change) or losing its
-  # recommend-* label, and the owner's own comments on an issue (not the fixer's, not on a PR).
+  # What an event asks for: an approval, a triage, a reopen's reset, or nothing. Only for the events that can ask for
+  # one: a manual run, an issue opened, reopened, given a label (not one of bugflow's own, which the fixer and the
+  # owner change) or losing its recommend-* label, and the owner's own comments on an issue (not the fixer's, not on
+  # a PR).
   gate:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'issues' && (
-        github.event.action == 'opened' ||
+        github.event.action == 'opened' || github.event.action == 'reopened' ||
         (github.event.action == 'unlabeled' && startsWith(github.event.label.name, 'recommend-')) ||
         (github.event.action == 'labeled' && !startsWith(github.event.label.name, 'recommend-') &&
          !startsWith(github.event.label.name, 'size-') &&
@@ -66,6 +71,7 @@ jobs:
       issues: read
     outputs:
       approve: ${{ steps.gate.outputs.approve }}
+      reopen: ${{ steps.gate.outputs.reopen }}
       triage: ${{ steps.gate.outputs.triage }}
       app: ${{ steps.gate.outputs.app }}
       owner_name: ${{ steps.gate.outputs.owner_name }}
@@ -130,7 +136,7 @@ jobs:
                   sys.exit("::error::Can't read the issue's comments")
               return any("### 🤖 Triage (Claude)" in (c.get("body") or "") for c in comments)
 
-          approve = triage = False
+          approve = triage = reopen = False
           if kind == "workflow_dispatch":
               triage = True
           elif bug_label and bug_label not in labels:
@@ -141,6 +147,8 @@ jobs:
               triage = not approve and "🤖 Triage (Claude)" not in body
           elif action == "unlabeled":
               triage = True
+          elif action == "reopened":
+              reopen = bool(labels & {"approved", "pr-open"})
           elif action == "opened" or (action == "labeled" and event["label"]["name"] == bug_label):
               triage = not triaged()
 
@@ -157,6 +165,7 @@ jobs:
                                                if public else ".")
           out = {
               "approve": "true" if approve else "false",
+              "reopen": "true" if reopen else "false",
               "triage": "true" if triage else "false",
               "app": values.get("app") or code,
               "owner_name": values.get("owner_name") or env["GITHUB_REPOSITORY_OWNER"],
@@ -185,6 +194,23 @@ jobs:
           gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --add-label approved
           gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body \
             "Approved, with any notes in that comment as part of the plan. The bug fixer checks every 5 minutes, picks it up while its Mac is awake, and links the PR here."
+
+  # A reopened issue's approval and PR were for the fix that didn't work: take them off, so the fixer neither fixes it
+  # again on the old approval nor closes it again against the merged PR. The owner's next comment gets a new plan.
+  reopen:
+    needs: gate
+    if: needs.gate.outputs.reopen == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --remove-label approved --remove-label pr-open
+          gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body \
+            "Reopened, so the earlier approval is withdrawn. Say what's still wrong and triage will plan again; reply 👍 to that plan to have it fixed."
 
   triage:
     needs: gate
@@ -347,7 +373,9 @@ jobs:
               and `./triage-size` (the workflow labels it afterwards). ${{ needs.gate.outputs.rule }}
 
       # One recommend-* label at a time, and one size-* label; a run that leaves no (or an unknown) answer keeps the
-      # old label.
+      # old label. A recommendation written means the triage posted a new or changed plan, so an approval of the old
+      # one no longer stands: take `approved` off (the fixer picks up approved issues every 5 minutes, and would
+      # otherwise fix the new plan unapproved). Not while it's `pr-open`, where the label steers nothing.
       - name: Label recommendation
         env:
           GH_TOKEN: ${{ github.token }}
@@ -363,6 +391,24 @@ jobs:
                 gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" "${args[@]}" ;;
               *) echo "::warning::Unknown recommendation '$rec'" ;;
             esac
+            labels=$(gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
+            if grep -qx pr-open <<<"$labels"; then
+              # The old plan's PR is open: `approved` no longer steers anything (the runner skips pr-open issues), so
+              # leave it, and say the new plan waits for that PR. Close-out checks the merged diff against the latest
+              # plan, and a PR merged without it, or closed, takes `approved` and `pr-open` off.
+              gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body \
+                "A PR for the earlier plan is already open, and it won't pick up this change. Once it's merged or closed, reply 👍 (or \`/approve\`) to have this plan fixed."
+            elif grep -qx approved <<<"$labels"; then
+              # Also while `fixing`: the run in progress never re-checks `approved`, but a small run that escalates
+              # ("Needs a larger run") keeps it, and the large run would build the new plan unapproved.
+              gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --remove-label approved
+              if grep -qx fixing <<<"$labels"; then
+                msg="The plan changed while a fix of the earlier one was under way, so the approval is withdrawn. If that fix opens a PR, reply 👍 once it's merged or closed; otherwise reply 👍 (or \`/approve\`) to have this plan fixed."
+              else
+                msg="The plan changed, so the earlier approval is withdrawn: reply 👍 (or \`/approve\`) to have this one fixed."
+              fi
+              gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$msg"
+            fi
           fi
           if [ -f triage-size ]; then
             size=$(tr -d '[:space:]' < triage-size)

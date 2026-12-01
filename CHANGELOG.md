@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+An approval is for one plan. A triage that posts a new or changed plan on an `approved` issue takes `approved` off and
+says so (while the earlier plan's PR is open, `pr-open`, it keeps the label and says the new plan waits for that PR
+to merge or close), and reopening an issue takes off `approved` and `pr-open`, so a fixed issue reopened as "still broken" waits
+for a 👍 on its new plan instead of being fixed again on the first round's approval (or closed again against the
+merged PR). The fixer's "Merged, but not closing" also takes `approved` off now. The reopen part needs `reopened` in
+the triage caller's issue types: add it to `.github/workflows/triage.yml` (or `claude-triage.yml`) as in
+[`templates/triage.yml`](templates/triage.yml).
+
 The app updates' status (`bugflow apps` and the menubar's line) no longer says a device "needs an update" when the
 updates won't give it one. A device with a build the install log doesn't know (from Xcode's Run button, say) shows as
 held, with `bugflow apps release <device>` to give it back. When main didn't build or pass its tests, the menubar says
