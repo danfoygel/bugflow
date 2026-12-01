@@ -3,7 +3,8 @@
 ## Unreleased
 
 An approval is for one plan. A triage that posts a new or changed plan on an `approved` issue takes `approved` off and
-says so, and reopening an issue takes off `approved` and `pr-open`, so a fixed issue reopened as "still broken" waits
+says so (while a fix of the earlier plan is `fixing` or `pr-open`, it keeps the label and says the new plan waits
+for that fix to merge or close), and reopening an issue takes off `approved` and `pr-open`, so a fixed issue reopened as "still broken" waits
 for a 👍 on its new plan instead of being fixed again on the first round's approval (or closed again against the
 merged PR). The fixer's "Merged, but not closing" also takes `approved` off now. The reopen part needs `reopened` in
 the triage caller's issue types: add it to `.github/workflows/triage.yml` (or `claude-triage.yml`) as in
