@@ -31,6 +31,8 @@ CONFIG = ".github/bugflow.json"
 NOTES = ".github/bugflow.md"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SECTIONS = ("About", "Triage", "Review", "Risk", "Fix", "Privacy")
+# Read by hand-run skills, not the prompts: `bugflow config` doesn't ask for them.
+OPTIONAL_SECTIONS = ("Ship",)  # plugin/skills/shipit
 
 # What the fixer's comments carry, so the triage Action ignores them and these checks can tell them from the owner's
 # own (the fixer posts as the owner, through `gh`). The same strings are in the workflows and the fixer's SKILL.md.

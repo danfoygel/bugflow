@@ -140,7 +140,7 @@ class ConfigTests(unittest.TestCase):
         with open(os.path.join(ROOT, "templates", "bugflow.json")) as f:
             self.assertEqual(bugflow.check_values(json.load(f)), [])
         with open(os.path.join(ROOT, "templates", "bugflow.md")) as f:
-            self.assertEqual(set(bugflow.sections(f.read())), set(bugflow.SECTIONS))
+            self.assertEqual(set(bugflow.sections(f.read())), set(bugflow.SECTIONS + bugflow.OPTIONAL_SECTIONS))
 
 
 class RenderTests(unittest.TestCase):
@@ -174,6 +174,16 @@ class RenderTests(unittest.TestCase):
     def test_unknown_key_is_an_error(self):
         with self.assertRaises(bugflow.ConfigError):
             bugflow.render(self.cfg, "{{bug_repo}}")
+
+    def test_the_shipit_skill_is_for_any_repo(self):
+        # Run by hand in any repo, never rendered by the runner: no placeholders, and named so it isn't hidden by
+        # Claude Code's own /ship.
+        with open(os.path.join(ROOT, "plugin", "skills", "shipit", "SKILL.md")) as f:
+            text = f.read()
+        self.assertTrue(text.startswith("---\nname: shipit\ndescription: "))
+        self.assertNotIn("{{", bugflow.strip_front_matter(text))
+        self.assertIn("## Ship", text)
+        self.assertIn("never `--no-verify`", text)
 
     def test_the_fixer_skill_renders_completely(self):
         with open(os.path.join(ROOT, "plugin", "skills", "fix-approved-bugs", "SKILL.md")) as f:

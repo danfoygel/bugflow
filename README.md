@@ -20,6 +20,7 @@ issue filed ──▶ triage (Action):             fixer (launchd, every 5 min):
 | [`bin/bugflow`](bin/bugflow) | this Mac, from launchd | checks GitHub for work (no tokens spent) and starts Claude headless with the fixer's instructions, a session per job on its tier's model, one at a time per repo |
 | [`fix-approved-bugs`](plugin/skills/fix-approved-bugs/SKILL.md) | the plugin's skill, and the fixer's instructions | close out merged fixes, address reviews, implement approved plans in worktrees |
 | [`bugflow-setup`](plugin/skills/bugflow-setup/SKILL.md) | the plugin's skill | onboards a repo: config, bug repository, labels, workflows, secrets, the fixer |
+| [`shipit`](plugin/skills/shipit/SKILL.md) | the plugin's skill, run by hand | [finishes a session's change](#shipping-a-change-shipit): makes the fix it proposed, merges main, runs `verify`, commits, pushes, opens or updates the PR |
 | [`runner/apps.py`](runner/apps.py) | this Mac, from launchd | [app updates](#apps-on-the-familys-devices): each app's new main built once and installed on its devices whenever they're on the network, like App Store updates for development builds; any iOS app, with or without the rest of bugflow |
 
 ## A repo's config
@@ -36,7 +37,7 @@ Each code repo has two files, read from `main` by every part (a PR can't change 
   (`claude-opus-5-5`, `high`, $10). Start from
   [`templates/bugflow.json`](templates/bugflow.json).
 - **`.github/bugflow.md`**: short notes per prompt, under `## About`, `## Triage`, `## Review`, `## Risk`, `## Fix`
-  and `## Privacy`. The repo's CLAUDE.md stays the source for how the app works. Start from
+  and `## Privacy`, and optionally `## Ship` for [`shipit`](#shipping-a-change-shipit). The repo's CLAUDE.md stays the source for how the app works. Start from
   [`templates/bugflow.md`](templates/bugflow.md).
 
 ## Bugs in the code repo itself
@@ -80,6 +81,21 @@ Then, in the app's checkout, "set up bugflow for this repo" (the `bugflow-setup`
 4. Secrets: `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) in both; `CODE_REPO_TOKEN` (read access to the code) in
    the bug repository if the code repo is private and a repository of its own.
 5. The fixer: `bin/bugflow register <checkout>`, and once per Mac `bin/bugflow install`.
+
+## Shipping a change: `shipit`
+
+When you've worked out a change with Claude in a session, in any repo with the plugin installed, "ship it" (or
+`/bugflow:shipit`) finishes it: it makes the fix the session proposed if it isn't made yet (stopping to ask if that
+turns up a trade-off you'd notice), checks the PR (a merged PR's branch is never pushed to: it branches from main and
+opens a new PR), merges the latest main and resolves the conflicts, runs `verify` from `bugflow.json` and fixes what
+fails, commits only the change's files (hooks apply, never `--no-verify`), pushes, and opens or updates the PR, which
+the Review workflow then reviews and rates. Your words can pick the steps ("merge from main and update the PR"), and
+it turns on auto-merge only when you say so ("ship it and merge"). There's no install step: an app with
+[app updates](#apps-on-the-familys-devices) gets its new main on its devices after the merge.
+
+A repo's own rules go in a `## Ship` section of `.github/bugflow.md` (how to resolve its usual conflicts, what a
+commit needs); its `## Fix` notes apply too. It's named `shipit` because Claude Code has a built-in `/ship`, which
+hides a skill of that name.
 
 ## The fixer on the Mac
 
