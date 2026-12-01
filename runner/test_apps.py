@@ -132,6 +132,76 @@ class DeviceTests(Base):
         finally:
             apps.devicectl_json = saved
 
+    def test_device_status(self):
+        listing = {"result": {"devices": [
+            {"hardwareProperties": {"udid": "00008150-AAAA0000000000000", "reality": "physical",
+                                    "marketingName": "iPhone 17"},
+             "deviceProperties": {"name": "Big Phone"},
+             "connectionProperties": {"tunnelState": "disconnected", "transportType": "localNetwork",
+                                      "lastConnectionDate": "2026-12-01T20:42:00.000Z"}},
+            {"hardwareProperties": {"udid": "00008110-CCCC0000000000000", "reality": "physical"},
+             "connectionProperties": {"tunnelState": "connected", "transportType": "wired"}},
+            {"hardwareProperties": {"udid": "00008130-BBBB0000000000000", "reality": "physical"},
+             "connectionProperties": {"tunnelState": "unavailable",
+                                      "lastConnectionDate": "2026-12-01T14:00:00.000Z"}},
+        ]}}
+        asked = []
+
+        def devicectl(args, timeout):
+            if args[:2] == ["list", "devices"]:
+                return 0, "", listing
+            asked.append(args[args.index("--device") + 1])
+            return 0, "", {"result": {"passcodeRequired": args[args.index("--device") + 1].startswith("00008150")}}
+        saved = apps.devicectl_json, apps.now
+        apps.devicectl_json, apps.now = devicectl, lambda: 1796200000.0
+        with open(os.path.join(apps.HOME, "devices.seen"), "w") as f:
+            json.dump({"sam": 1796140000.0}, f)   # the updates saw sam after CoreDevice last connected to it
+        try:
+            found = {d["name"]: d for d in apps.device_status()}
+        finally:
+            apps.devicectl_json, apps.now = saved
+        self.assertEqual(sorted(asked), ["00008110-CCCC0000000000000", "00008150-AAAA0000000000000"])  # here only
+        dan, sam, lee = found["dan"], found["sam"], found["lee"]
+        self.assertEqual((dan["here"], dan["network"], dan["locked"], dan["model"]), (True, "wifi", True, "iPhone 17"))
+        self.assertEqual((lee["network"], lee["locked"]), ("cable", False))
+        self.assertEqual(dan["seen"], 1796200000.0)                       # here: now
+        self.assertEqual((sam["here"], sam["network"], sam["locked"]), (False, None, None))
+        self.assertEqual(sam["seen"], 1796140000.0)                       # the later of the two
+        self.assertIsNone(dan["battery"])
+        self.assertNotIn("udid", dan)
+        self.assertEqual(apps.iso_epoch("2026-12-01T14:00:00.000Z"), 1796133600.0)
+        answers = iter([(1, "tunnel not ready", None), (0, "", {"result": {"passcodeRequired": False}})])
+        apps.devicectl_json = lambda args, timeout: next(answers)
+        try:
+            self.assertIs(apps.lock_state("U"), False)          # asked again when the first ask fails
+        finally:
+            apps.devicectl_json = saved[0]
+        self.assertIsNone(apps.iso_epoch(None))
+
+    def test_screenshot(self):
+        calls = []
+
+        def run(cmd, cwd=None, timeout=600):
+            calls.append(cmd)
+            if cmd[0] == "defaults":
+                return 1, "does not exist"
+            path = cmd[cmd.index("--destination") + 1]
+            if cmd[cmd.index("--device") + 1].startswith("00008130"):
+                return 1, "ERROR: The device is locked (10003)"
+            open(path, "w").close()
+            return 0, f"Screenshot saved to: {path}"
+        apps.run = run
+        folder = os.path.join(self.tmp, "shots")
+        path = apps.screenshot("dan", folder)
+        self.assertTrue(os.path.exists(path))
+        self.assertTrue(os.path.basename(path).startswith("Dan ") and path.endswith(".png"))
+        self.assertIn("00008150-AAAA0000000000000", calls[-1])
+        with self.assertRaisesRegex(apps.Failure, "sam's screenshot: locked"):
+            apps.screenshot("sam", folder)
+        with self.assertRaisesRegex(apps.Failure, "no device pat"):
+            apps.screenshot("pat", folder)
+        self.assertEqual(apps.screenshot_folder(), os.path.expanduser("~/Desktop"))
+
     def test_developer_builds_only(self):
         listing = {"result": {"apps": [
             {"bundleIdentifier": "me.dev", "bundleVersion": "540", "builtByDeveloper": True},
