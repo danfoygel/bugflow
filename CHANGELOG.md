@@ -2,16 +2,6 @@
 
 ## Unreleased
 
-A second menubar item, an iPhone next to the ladybug, lists every registered device the moment it opens, then fills in
-as the answers come: a green dot when it's on the network (the Mac's Wi-Fi or a cable), when it was last seen, and a
-lock when its screen is locked (a few seconds: each device that's here is asked). Each device has a **Mirror**
-button, which shows its screen live in Xcode's Device Hub, a **Record** button that records that mirror until you
-press Stop (macOS 15, and the Screen Recording permission for Bugflow), and a **Screenshot** button that saves its screen where
-macOS saves screenshots and opens it. From Terminal: `bugflow devices status [--json] [--quick]`, `bugflow devices
-screenshot <name> [--to <folder>]` and `bugflow devices mirror <name>`. Rebuild the app with `menubar/build.sh
---install`. `BugflowBar --snapshot` also draws the devices menu (`devices.png`, `devices-loading.png`,
-`devices-live.png`).
-
 A `shipit` skill in the plugin (`/bugflow:shipit`, or "ship it" in a session), for any repo: it makes the fix the
 session proposed, merges the latest main (never pushing to a merged PR's branch), runs the repo's `verify`, commits,
 pushes and opens or updates the PR for Claude's review. A repo's conflict and commit rules go in an optional `## Ship`

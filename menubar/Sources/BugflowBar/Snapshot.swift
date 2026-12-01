@@ -1,9 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// `BugflowBar --snapshot <dir>`: draws the menu, the latest run's watch window, the run history, the app installs,
-/// the devices menu and the status item, with real data, to <dir>/menu.png, <dir>/menubar.png, <dir>/watch.png,
-/// <dir>/history.png, <dir>/installs.png and <dir>/devices.png, then quits. For checking the layout without clicking the menubar.
+/// `BugflowBar --snapshot <dir>`: draws the menu, the latest run's watch window, the run history, the app installs
+/// and the status item, with real data, to <dir>/menu.png, <dir>/menubar.png, <dir>/watch.png, <dir>/history.png and <dir>/installs.png, then quits. For checking the layout without clicking the menubar.
 @MainActor
 enum Snapshot {
     static var directory: String? {
@@ -12,7 +11,7 @@ enum Snapshot {
         return args[i + 1]
     }
 
-    static func run(store: Store, devices: DeviceStore, to dir: String) async {
+    static func run(store: Store, to dir: String) async {
         await store.refreshApps()
         await store.refresh()
         store.pollRuns()
@@ -36,17 +35,8 @@ enum Snapshot {
         UserDefaults.standard.set(store.apps.first?.repo ?? "", forKey: "installsApp")
         await save(InstallsView().environmentObject(store), size: CGSize(width: 820, height: 560),
                    to: dir + "/installs.png")
-        // The moment it opens: the registered devices, before the answers come.
-        await save(DevicesMenu().environmentObject(devices), size: nil, to: dir + "/devices-loading.png", settle: 0.05)
-        while devices.refreshing { try? await Task.sleep(nanoseconds: 100_000_000) }
-        await devices.refresh(force: true)
-        for dark in [false, true] {
-            await save(DevicesMenu().environmentObject(devices), size: nil,
-                       to: dir + (dark ? "/devices-dark.png" : "/devices.png"), dark: dark)
-        }
         captureStatusItem(to: dir + "/menubar.png")
         await captureLiveMenu(to: dir + "/menu-live.png")
-        await captureLiveMenu(to: dir + "/devices-live.png", button: .some(devicesItemButton()))
         NSApp.terminate(nil)
     }
 
@@ -60,15 +50,14 @@ enum Snapshot {
 
     /// The real menubar window: clicks this app's status item and draws the window that opens (it shows on screen
     /// for a moment). Its size is the one the menubar gives the menu, which the offscreen drawings can't show.
-    /// The ladybug's menu, or the menu of the item `button` names.
-    private static func captureLiveMenu(to path: String, button: NSButton?? = nil) async {
+    private static func captureLiveMenu(to path: String) async {
         let before = Set(NSApp.windows.map(ObjectIdentifier.init))
-        guard let click = button ?? statusItemButton(), let item = click.window else {
+        guard let click = statusItemButton(), let item = click.window else {
             print("snapshot: no status item found")
             return
         }
         click.performClick(nil)
-        try? await Task.sleep(nanoseconds: 4_000_000_000)  // the devices menu asks the devices when it opens
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
         guard let menu = NSApp.windows.first(where: { $0.isVisible && !before.contains(ObjectIdentifier($0)) })
                 ?? NSApp.windows.first(where: { $0.isVisible && $0 !== item && $0.frame.width >= 300 }),
               let view = menu.contentView else {

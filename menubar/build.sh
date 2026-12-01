@@ -31,14 +31,7 @@ cat >"$app/Contents/Info.plist" <<EOF
 </dict>
 </plist>
 EOF
-# Signed with the Mac's Apple Development certificate when it has one, so macOS keeps the app's Screen Recording
-# permission (for recording a device's mirror) across rebuilds; ad hoc otherwise, and then macOS may ask again.
-identity=$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -1)
-if [ -n "$identity" ] && codesign --force --sign "$identity" "$app" >/dev/null 2>&1; then
-    echo "Signed as $identity"
-else
-    codesign --force --sign - "$app" >/dev/null
-fi
+codesign --force --sign - "$app" >/dev/null
 echo "Built $app"
 
 if [ "${1:-}" = "--install" ]; then
