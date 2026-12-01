@@ -156,7 +156,11 @@ enum MenuIcon {
             // In a layer of its own, so tinting the ladybug and cutting round the dot touch only the icon.
             cg.beginTransparencyLayer(auxiliaryInfo: nil)
             symbol.draw(in: rect)
-            NSColor.labelColor.set()  // resolved in the menubar's appearance as it draws
+            // The menubar's light or dark follows the wallpaper, not the app, so the colour is the status item's.
+            MainActor.assumeIsolated {
+                let appearance = statusItemButton()?.effectiveAppearance ?? NSAppearance.currentDrawing()
+                appearance.performAsCurrentDrawingAppearance { NSColor.labelColor.set() }
+            }
             rect.fill(using: .sourceAtop)
             let d = (size.height * 0.4).rounded()
             let spot = NSRect(x: rect.maxX - d, y: rect.maxY - d, width: d, height: d)
