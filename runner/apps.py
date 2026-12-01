@@ -430,7 +430,10 @@ def mirror(name):
     udid = dict((d[0], d[1]) for d in devices()).get(name)
     if not udid:
         raise Failure(f"no device {name} (devices: {' '.join(d[0] for d in devices()) or 'none'})")
-    entry = (listing() or {}).get(udid)
+    known = listing()
+    if known is None:
+        raise Failure(f"couldn't ask devicectl about {name}'s device (is Xcode installed?)")
+    entry = known.get(udid)
     if not entry or not entry.get("id"):
         raise Failure(f"{name} isn't paired with this Mac: pair it in Xcode's Devices window")
     if not reachable(entry):

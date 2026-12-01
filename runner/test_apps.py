@@ -216,6 +216,9 @@ class DeviceTests(Base):
                 apps.mirror("lee")
             with self.assertRaisesRegex(apps.Failure, "no device pat"):
                 apps.mirror("pat")
+            apps.devicectl_json = lambda args, timeout: (1, "xcrun: error", None)
+            with self.assertRaisesRegex(apps.Failure, "couldn't ask devicectl about dan's device"):
+                apps.mirror("dan")                      # not "isn't paired": devicectl didn't answer
         finally:
             apps.devicectl_json = saved
         self.assertEqual(opened, [["open", "devices://device/open?id=AEEA-1"]])
