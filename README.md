@@ -199,9 +199,6 @@ phone fixed, with no one at the Mac.
 ```bash
 bin/bugflow devices                                     # the devices, and which are on the network; paired ones not listed
 bin/bugflow devices add sam 00008130-0001… kids         # name, UDID, groups (comma-separated)
-bin/bugflow devices status [--json] [--quick]           # each device now: on the Wi-Fi, last seen, screen locked
-bin/bugflow devices screenshot sam                      # its screen, saved where macOS saves screenshots
-bin/bugflow devices mirror sam                          # its screen live, in Xcode's Device Hub
 bin/bugflow apps add ~/Dev/MyApp --to all --test "cd Core && swift test"
 bin/bugflow apps release all --app ~/Dev/MyApp          # once: start updating devices that have no install from here
 bin/bugflow apps                                        # each app's devices: current, update, held or - (not there), and why
@@ -240,7 +237,7 @@ bin/bugflow install                                     # the launchd jobs, bugf
 - **Privacy:** device names and UDIDs live only in `~/.claude/bugflow/devices`, never in a repo.
 
 **State**, in `~/.claude/bugflow`: `devices`, `installs.log` (every install from here: time, app, device, branch,
-commit, build number, and `update` or `hand`), `apps.log` (the updates' events), `devices.seen` (and `devices.here`: sightings only, for the devices menu), `devices.apps` (the developer builds on
+commit, build number, and `update` or `hand`), `apps.log` (the updates' events), `devices.seen`, `devices.apps` (the developer builds on
 each device when a pass last looked), and per app `<owner>--<name>/` with
 `app.json`, `checkout/`, `hold-<device>` / `release-<device>`, `first-<device>` (when a device with no install from
 here was first met, for its reminder), `failed-<commit>` and `build.log`. Errors from the
@@ -260,22 +257,6 @@ updates](#apps-on-the-familys-devices), a line says how many of its devices have
 (its tooltip says where each device stands; while any device needs one, the ladybug icon has an orange dot), and **Installs** opens every install of it from this Mac, newest first:
 when, which device, by the updates or by hand, the build number, commit and branch, with each device's state above.
 
-A second item, an iPhone next to the ladybug, lists every [registered device](#apps-on-the-familys-devices) as soon
-as it opens (from the devices file), then fills in: a green dot when it's on the network (the Mac's Wi-Fi or a cable;
-the dot's tooltip says which) and when it was last seen (`devicectl`'s last connection and the updates' passes,
-`devices.here`), from `bin/bugflow devices status --json --quick` in a fraction of a second; then a lock when its
-screen is locked, from the full status, which asks each device that's here (a few seconds). It asks again each time
-it opens. Each device on the network has a **Mirror** button, which opens its screen live in Xcode's Device Hub (with Home,
-Screenshot and Rotate: `bin/bugflow devices mirror`); a **Record** button, which records that mirror window until you
-press **Stop** (the iPhone icon gets a red dot meanwhile; quitting the app saves it first) and saves it as `<Name>
-<date> at <time>.mp4`, then opens it; and a **Screenshot** button: `bin/bugflow devices screenshot`, saved as `<Name>
-<date> at <time>.png`. Both go where macOS saves screenshots (the Desktop unless you changed it). Recording goes
-through the mirror because Apple records only Simulators' screens directly (`devicectl device capture screen-record`
-and Device Hub's Record Screen refuse a real iPhone). It needs macOS 15 and the Screen Recording permission for
-Bugflow (System Settings › Privacy & Security › Screen & System Audio Recording). `build.sh` signs the app with the
-Mac's Apple Development certificate when it has one, so the permission lasts across rebuilds; signed ad hoc (no
-certificate), macOS may ask again after each rebuild.
-
 ```bash
 menubar/build.sh --install   # builds Bugflow.app into ~/Applications and opens it ("Open at login" is in its menu)
 ```
@@ -285,8 +266,8 @@ through `bin/bugflow apps status --json` (local: the last fetch of main, and wha
 device), and reads the runs from
 `~/.claude/bugflow` every few seconds. It runs the `bin/bugflow` of the checkout it was built from, so build it from
 the one you keep (it falls back to the launchd job's). `Bugflow.app/Contents/MacOS/BugflowBar --snapshot <dir>` draws
-the menu, the latest run's window, the devices menu (`devices.png`, `devices-loading.png`) and the status item (`menubar.png`, the icon as the menubar draws it) to PNGs, then opens the real menus for a moment and draws them too
-(`menu-live.png` and `devices-live.png`, the size the menubar gives them), and quits: a way to check the layout without clicking.
+the menu, the latest run's window and the status item (`menubar.png`, the icon as the menubar draws it) to PNGs, then opens the real menu for a moment and draws that too
+(`menu-live.png`, the size the menubar gives it), and quits: a way to check the layout without clicking.
 
 ## Labels
 
