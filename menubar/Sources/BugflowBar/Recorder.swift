@@ -14,7 +14,7 @@ final class MirrorRecorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegat
         var errorDescription: String? {
             switch self {
             case .permission:
-                return "Bugflow needs the Screen Recording permission to record the mirror: turn it on in System Settings › Privacy & Security › Screen & System Audio Recording, then try again"
+                return "Bugflow needs the Screen Recording permission to record the mirror: turn it on in System Settings › Privacy & Security › Screen & System Audio Recording, then quit and reopen Bugflow (if it's on already, remove Bugflow there with – and turn it on again: a rebuilt app can need that)"
             case .noWindow(let name):
                 return "Device Hub's mirror of \(name) didn't open"
             }
@@ -61,13 +61,17 @@ final class MirrorRecorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegat
     /// mistaken for whatever was in front (a Simulator, another device). Waits up to `wait` seconds.
     static func window(of deviceName: String, before: [CGWindowID], settle: TimeInterval = 6,
                        wait: TimeInterval = 15) async throws -> SCWindow {
-        guard CGPreflightScreenCaptureAccess() else {
-            CGRequestScreenCaptureAccess()  // asks once; afterwards it's only in System Settings
-            throw Failure.permission
-        }
         let started = Date()
         while true {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            let content: SCShareableContent
+            do {
+                content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            } catch let error as NSError where error.domain == SCStreamErrorDomain
+                && error.code == SCStreamError.userDeclined.rawValue {
+                // Not CGPreflightScreenCaptureAccess up front: it can say no until the app restarts after the grant.
+                CGRequestScreenCaptureAccess()  // asks once; afterwards it's only in System Settings
+                throw Failure.permission
+            }
             let hub = content.windows.filter { $0.owningApplication?.bundleIdentifier == deviceHub }
             if let titled = hub.first(where: { ($0.title ?? "").hasPrefix(deviceName + " ") }) { return titled }
             let order = deviceHubWindowIDs()
