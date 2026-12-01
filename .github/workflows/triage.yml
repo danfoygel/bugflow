@@ -7,7 +7,7 @@
 # size-small or size-large, and the fixer runs a small one on a lighter model (the owner can swap the label). The
 # fixer's comments carry <!-- claude-desktop --> so they don't wake Claude here.
 # An approval is for one plan: a triage that posts a new or changed plan takes `approved` off (with a comment saying
-# so; while a fix of the old plan is `fixing` or `pr-open`, it only says the new plan waits for that fix), and reopening an issue takes off `approved` and `pr-open` (the reopen itself isn't triaged: the owner's comment
+# so; while the old plan's PR is open, `pr-open`, it only says the new plan waits for that PR), and reopening an issue takes off `approved` and `pr-open` (the reopen itself isn't triaged: the owner's comment
 # saying what's still wrong is). So a reopened issue waits for a 👍 on its new plan instead of being fixed again on
 # the old approval. The reopen handling needs `reopened` in the caller's issue types (templates/triage.yml).
 # Removing an issue's recommend-* label re-runs triage (the workflow's own label changes don't: GITHUB_TOKEN events
@@ -375,7 +375,7 @@ jobs:
       # One recommend-* label at a time, and one size-* label; a run that leaves no (or an unknown) answer keeps the
       # old label. A recommendation written means the triage posted a new or changed plan, so an approval of the old
       # one no longer stands: take `approved` off (the fixer picks up approved issues every 5 minutes, and would
-      # otherwise fix the new plan unapproved). Not while it's `fixing` or `pr-open`, where the label steers nothing.
+      # otherwise fix the new plan unapproved). Not while it's `pr-open`, where the label steers nothing.
       - name: Label recommendation
         env:
           GH_TOKEN: ${{ github.token }}
@@ -392,16 +392,22 @@ jobs:
               *) echo "::warning::Unknown recommendation '$rec'" ;;
             esac
             labels=$(gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
-            if grep -qxE 'fixing|pr-open' <<<"$labels"; then
-              # A fix of the old plan is under way: `approved` no longer steers anything (the runner skips these),
-              # so leave it, and say the new plan waits for that fix. Close-out checks the merged diff against the
-              # latest plan, and a PR merged or closed without it takes `approved` and `pr-open` off.
+            if grep -qx pr-open <<<"$labels"; then
+              # The old plan's PR is open: `approved` no longer steers anything (the runner skips pr-open issues), so
+              # leave it, and say the new plan waits for that PR. Close-out checks the merged diff against the latest
+              # plan, and a PR merged without it, or closed, takes `approved` and `pr-open` off.
               gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body \
-                "A fix of the earlier plan is already under way, and it won't pick up this change. Once its PR is merged or closed, reply 👍 (or \`/approve\`) to have this plan fixed."
+                "A PR for the earlier plan is already open, and it won't pick up this change. Once it's merged or closed, reply 👍 (or \`/approve\`) to have this plan fixed."
             elif grep -qx approved <<<"$labels"; then
+              # Also while `fixing`: the run in progress never re-checks `approved`, but a small run that escalates
+              # ("Needs a larger run") keeps it, and the large run would build the new plan unapproved.
               gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --remove-label approved
-              gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body \
-                "The plan changed, so the earlier approval is withdrawn: reply 👍 (or \`/approve\`) to have this one fixed."
+              if grep -qx fixing <<<"$labels"; then
+                msg="The plan changed while a fix of the earlier one was under way, so the approval is withdrawn. If that fix opens a PR, reply 👍 once it's merged or closed; otherwise reply 👍 (or \`/approve\`) to have this plan fixed."
+              else
+                msg="The plan changed, so the earlier approval is withdrawn: reply 👍 (or \`/approve\`) to have this one fixed."
+              fi
+              gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$msg"
             fi
           fi
           if [ -f triage-size ]; then
