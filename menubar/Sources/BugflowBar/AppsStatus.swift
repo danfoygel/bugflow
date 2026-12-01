@@ -54,6 +54,14 @@ struct AppStatus: Codable, Identifiable {
     let devices: [AppDevice]
     let installs: [AppInstall]
     let error: String?
+    /// main's commit (short) when it didn't build or pass its tests, so no device gets it, and where the build said why.
+    var failed: String? = nil
+    /// Why: "build" (didn't build or pass its tests) or "signing" (needs a provisioning profile the updates can't
+    /// make: one build from Xcode or Terminal fixes it, and the updates try again hourly).
+    var failedWhy: String? = nil
+    var buildLog: String? = nil
+
+    private var signing: Bool { failedWhy == "signing" }
 
     var id: String { repo }
 
@@ -67,7 +75,11 @@ struct AppStatus: Codable, Identifiable {
         let held = devices.filter(\.held).count
         let unknown = devices.filter { $0.installed == nil }.count
         var parts = ["Installed on \(on) of \(devices.count) device\(devices.count == 1 ? "" : "s")"]
-        if behind > 0 { parts.append("\(behind) need\(behind == 1 ? "s" : "") an update") }
+        if behind > 0, let failed {
+            parts.append("\(main ?? "main") at \(failed) \(signing ? "can't be signed here" : "didn't build"), so \(behind) can't update")
+        } else if behind > 0 {
+            parts.append("\(behind) need\(behind == 1 ? "s" : "") an update")
+        }
         if held > 0 { parts.append("\(held) held") }
         if on > 0 && behind == 0 && held == 0 { parts.append(on == 1 ? "up to date" : "all up to date") }
         if unknown > 0 { parts.append("\(unknown) not looked at yet") }
@@ -76,12 +88,17 @@ struct AppStatus: Codable, Identifiable {
 
     /// A line per device, for the summary's tooltip: "dan: current · build 546 · has 3c62ca7 (main)".
     var details: String {
-        devices.map { device in
+        let failure = failed.map { commit in
+            [signing
+                ? "\(main ?? "main") at \(commit) needs a provisioning profile the updates can't make (they can't reach Xcode's accounts): build it once in Xcode or Terminal (xcodebuild -allowProvisioningUpdates), and they try again within the hour"
+                : "\(main ?? "main") at \(commit) didn't build or pass its tests: \(buildLog ?? "build.log")"]
+        } ?? []
+        return (failure + devices.map { device in
             var parts = ["\(device.name): \(device.installed == nil ? "not looked at yet" : stateText(device))"]
             if let version = device.version { parts.append("build \(version)") }
             parts.append(device.why)
             return parts.joined(separator: " · ")
-        }.joined(separator: "\n")
+        }).joined(separator: "\n")
     }
 
     func stateText(_ device: AppDevice) -> String {

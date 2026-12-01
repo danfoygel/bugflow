@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+The app updates' status (`bugflow apps` and the menubar's line) no longer says a device "needs an update" when the
+updates won't give it one. A device with a build the install log doesn't know (from Xcode's Run button, say) shows as
+held, with `bugflow apps release <device>` to give it back. When main didn't build or pass its tests, the menubar says
+"main at <commit> didn't build, so N can't update", with the build log in the tooltip, and `bugflow apps` says so too
+(it used to say this only in an update pass).
+
+A main that fails on code signing in the app updates (a new app, or a new capability like push, needs a provisioning
+profile, and the 10-minute job can't reach Xcode's accounts to make one) now gets its own notification: build it once
+in Xcode or from Terminal (`xcodebuild -allowProvisioningUpdates`). Such a commit is tried again hourly instead of
+waiting for the next one, so once the profile exists the devices get it with nothing more to do. The menubar says
+"can't be signed here".
+
 The fixer's PRs can be reviewed on the Mac: with `"review": {"local": true}` in `bugflow.json`, the runner reviews and
 risk-checks each push to a fixer PR as soon as the session that pushed ends (two restricted Claude sessions side by
 side, with the Review workflow's prompts), posts the same comments, label and "Claude review" status, merges a
