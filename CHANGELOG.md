@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+A `shipit` skill in the plugin (`/bugflow:shipit`, or "ship it" in a session), for any repo: it makes the fix the
+session proposed, merges the latest main (never pushing to a merged PR's branch), runs the repo's `verify`, commits,
+pushes and opens or updates the PR for Claude's review. A repo's conflict and commit rules go in an optional `## Ship`
+section of `.github/bugflow.md` (in [`templates/bugflow.md`](templates/bugflow.md)). It replaces ScreenThyme's own
+`ship` skill, which Claude Code's built-in `/ship` now hides; there's no install step, since the app updates install
+main on the devices after the merge. Plugin 0.4.0: run `claude plugin marketplace update bugflow` and `claude plugin
+update bugflow@bugflow` to get it.
+
 An approval is for one plan. A triage that posts a new or changed plan on an `approved` issue takes `approved` off and
 says so (while the earlier plan's PR is open, `pr-open`, it keeps the label and says the new plan waits for that PR
 to merge or close), and reopening an issue takes off `approved` and `pr-open`, so a fixed issue reopened as "still broken" waits

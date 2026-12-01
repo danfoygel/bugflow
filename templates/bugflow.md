@@ -31,6 +31,11 @@ parts that guard a rule, the parts that run unattended.
 - Anything the fixer must or must not do beyond CLAUDE.md: devices it mustn't touch, slow builds to run in the
   background, what the "Fix ready" comment's **To try it** should say.
 
+## Ship
+
+Optional, for the `shipit` skill (`/bugflow:shipit`): how to resolve this repo's usual merge conflicts (a version to
+bump past main's, a numbered list to renumber) and anything a commit needs beyond CLAUDE.md.
+
 ## Privacy
 
 Only for a public code repo: what from a bug report must never appear in it (names, usage, device ids, locations,

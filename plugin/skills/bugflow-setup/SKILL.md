@@ -42,7 +42,8 @@ Copy `BUGFLOW/templates/bugflow.json` and `BUGFLOW/templates/bugflow.md` to the 
   `fixer.large`, `fixer.small` and `fixer.housekeeping` (each a `model`, `effort` and `budget_usd`; the template's
   defaults suit most repos).
 - `bugflow.md`: keep it short, and point at CLAUDE.md rather than repeating it. `Privacy` only matters for a public
-  code repo.
+  code repo. `Ship` is optional: notes for the `shipit` skill (`/bugflow:shipit`, which finishes a session's change:
+  merge main, run `verify`, commit, push, open the PR), such as how to resolve the repo's usual merge conflicts.
 Check it: `BUGFLOW/bin/bugflow config <checkout>`.
 
 ## 3. The bug repository
