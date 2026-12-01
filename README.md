@@ -9,14 +9,14 @@ bug repository (private, or the code repo)   this Mac                           
 issue filed ──▶ triage (Action):             fixer (launchd, every 5 min):          review (Action):
                 plan + recommend-*  ──👍──▶  approved → fixing → PR (label fixer) ──▶ inline comments + summary,
                 answers the owner            addresses findings, merges main in     "Claude review" status;
-                                             closes the issue once merged ◀──────── fixer PRs: risk check →
+                                             closes the issue once merged ◀──────── risk check; fixer PRs:
                                                                                      low risk + looks good = merge
 ```
 
 | Part | Where | What |
 |---|---|---|
 | [`triage.yml`](.github/workflows/triage.yml) | reusable workflow, called from the bug repository (or the code repo) | Claude reads the report and the code, posts a plan, labels `recommend-fix` / `-investigate` / `-close` and sizes it `size-small` / `size-large`; a 👍 or `/approve` from the owner labels it `approved` |
-| [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs; for the fixer's PRs a separate risk check, then an automatic merge when low risk and the review looks good (or, with `review.local`, the fixer's PRs are [reviewed on the Mac](#local-review-of-the-fixers-prs)) |
+| [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs and, separately, rates its risk (`risk-low` / `risk-high`, with the reasons in a comment); the fixer's PRs merge automatically when low risk and the review looks good, your own never do (or, with `review.local`, the fixer's PRs are [reviewed on the Mac](#local-review-of-the-fixers-prs)) |
 | [`bin/bugflow`](bin/bugflow) | this Mac, from launchd | checks GitHub for work (no tokens spent) and starts Claude headless with the fixer's instructions, a session per job on its tier's model, one at a time per repo |
 | [`fix-approved-bugs`](plugin/skills/fix-approved-bugs/SKILL.md) | the plugin's skill, and the fixer's instructions | close out merged fixes, address reviews, implement approved plans in worktrees |
 | [`bugflow-setup`](plugin/skills/bugflow-setup/SKILL.md) | the plugin's skill | onboards a repo: config, bug repository, labels, workflows, secrets, the fixer |
@@ -29,7 +29,7 @@ Each code repo has two files, read from `main` by every part (a PR can't change 
 - **`.github/bugflow.json`**: the app's name, `code_repo`, `bugs_repo` (a repository of its own, or left out when the
   bug reports are the code repo's own issues: see below), `bug_label` (optional: only issues with this label are bug
   reports), `owner` (the GitHub login whose comments count) and `owner_name`, `public`, `verify` (the commands a fix
-  must pass), `checks_after_merge`, `risk.paths` / `risk.names` / `risk.names_skip` (a fix touching these is high risk
+  must pass), `checks_after_merge`, `risk.paths` / `risk.names` / `risk.names_skip` (a change touching these is high risk
   whatever Claude says), `fixer.large` / `fixer.small` / `fixer.housekeeping`, each a `model`, `effort` and
   `budget_usd` (see [the fixer](#the-fixer-on-the-mac)), and `review`: `local` (the fixer's PRs reviewed on the Mac:
   [see below](#local-review-of-the-fixers-prs)) and each of its sessions' `model`, `effort` and `budget_usd`
@@ -258,7 +258,7 @@ the menu, the latest run's window and the status item (`menubar.png`, the icon a
 | Bug repository (or the code repo) | | Code repo | |
 |---|---|---|---|
 | `recommend-fix` / `-investigate` / `-close` | triage's recommendation; removing it re-runs triage | `fixer` | opened by the fixer |
-| `approved` | the owner approved the plan; a changed plan or a reopen takes it off | `risk-low` / `risk-high` | the risk check's rating |
+| `approved` | the owner approved the plan; a changed plan or a reopen takes it off | `risk-low` / `risk-high` | the risk check's rating (every reviewed PR; only the fixer's act on it) |
 | `fixing` | a fixer run has claimed it | `hold` | never merge automatically |
 | `pr-open` | its fix PR is open | | |
 | `size-small` / `size-large` | triage's size of the fix: the fixer's model; swap it to override | | |
