@@ -5,10 +5,12 @@
 # the lines it has concerns about and one summary comment, and sets the "Claude review" status on the head commit
 # (success only for "looks good to merge"). It never approves, pushes or edits the branch.
 #
-# The fixer's PRs (label `fixer`) also get a risk check after each review: high if the change could raise a security
-# concern, corrupt data or affect privacy, whether by the files it touches or the names its lines change (the repo's
-# `risk` patterns) or by Claude's reading of it. A low-risk fix whose review says "looks good to merge" is merged by
-# the `merge` job; a high-risk one, or one labeled `hold`, waits for the owner.
+# Each reviewed PR also gets a risk check after its review, labeled `risk-high` or `risk-low` with its reasons in a
+# comment: high if the change could raise a security concern, corrupt data or affect privacy, whether by the files it
+# touches or the names its lines change (the repo's `risk` patterns) or by Claude's reading of it. Only the fixer's PRs
+# (label `fixer`) act on it: a low-risk fix whose review says "looks good to merge" is merged by the `merge` job; a
+# high-risk one, or one labeled `hold`, waits for the owner. On the owner's own PRs the rating is for information,
+# and they never merge by themselves.
 #
 # What Claude is told about the app, and the risk patterns, come from .github/bugflow.json and the "About", "Review",
 # "Risk" and "Privacy" sections of .github/bugflow.md, read from main: a PR can't change its own review or rating.
@@ -372,9 +374,10 @@ jobs:
               changes, merge, label or edit the PR or its branch.
             - ${{ steps.config.outputs.bugs_rule }}
 
-      # Separate from the review, so the reviewer's findings don't sway it and it answers one question.
+      # Separate from the review, so the reviewer's findings don't sway it and it answers one question. Only once the
+      # owner check, checkout and config have succeeded (the "Is it the fixer's PR" step ran), even if the review failed.
       - name: Assess the risk with Claude
-        if: ${{ !cancelled() && steps.fixer.outputs.fixer == 'true' }}
+        if: ${{ !cancelled() && steps.fixer.outcome == 'success' }}
         continue-on-error: true
         uses: anthropics/claude-code-action@v1
         env:
@@ -389,9 +392,10 @@ jobs:
             --add-dir ${{ runner.temp }}
             --allowedTools "Read,Glob,Grep,Edit(/${{ runner.temp }}/**),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(git grep:*)"
           prompt: |
-            You decide whether a bug fix for ${{ steps.config.outputs.app }} can be merged without a human looking at
-            it. It was written by an automated bug fixer and has passed a code review; your question is different:
-            how bad would it be if this change were wrong?
+            You rate the risk of a pull request for ${{ steps.config.outputs.app }}: how bad would it be if this
+            change were wrong? It has had a code review; your question is different. A low rating lets a fix from
+            the automated bug fixer merge without a human looking at it, and tells
+            ${{ steps.config.outputs.owner_name }} how closely to look at anyone else's.
 
             ${{ steps.config.outputs.about }}
 
@@ -416,12 +420,14 @@ jobs:
 
       # The rating is high, whatever Claude says, if the change touches a path matching risk.paths or changes a line
       # naming one of risk.names (outside risk.names_skip), or if Claude's answer is missing or unclear: a diff can't
-      # talk its way into an automatic merge. --no-renames lists both ends of a move.
+      # talk its way into an automatic merge. --no-renames lists both ends of a move. Every reviewed PR is rated; only
+      # the fixer's merge on it (the `merge` job).
       - name: Decide the risk
         id: risk
-        if: ${{ !cancelled() && steps.fixer.outputs.fixer == 'true' }}
+        if: ${{ !cancelled() && steps.fixer.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          FIXER: ${{ steps.fixer.outputs.fixer }}
           ANSWER: ${{ runner.temp }}/risk.md
           SENSITIVE: ${{ steps.config.outputs.paths }}
           SENSITIVE_NAMES: ${{ steps.config.outputs.names }}
@@ -458,8 +464,14 @@ jobs:
           fi
           echo "risk=$risk" >> "$GITHUB_OUTPUT"
           other=$([ "$risk" = low ] && echo high || echo low)
-          gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label "risk-$risk" --remove-label "risk-$other" >/dev/null
-          if [ "$risk" = low ]; then
+          # The fixer's PR can't merge without its label; on anyone else's a missing label is only a warning.
+          if ! gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label "risk-$risk" --remove-label "risk-$other" >/dev/null; then
+            [ "$FIXER" = true ] && exit 1
+            echo "::warning::Couldn't label the PR risk-$risk (run \`bugflow labels\` to create the labels)."
+          fi
+          if [ "$FIXER" != true ]; then
+            next="For information: only the bug fixer's PRs merge by themselves."
+          elif [ "$risk" = low ]; then
             next="If Claude's review says it looks good to merge, it's merged automatically (add the \`hold\` label to stop that)."
           else
             next="It waits for $OWNER_NAME to merge."

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Every PR the Review workflow reviews now gets the risk check too, not just the fixer's: your own PRs are labeled
+`risk-low` or `risk-high`, with the reasons in a 🛡 Risk comment, so you know how closely to look. On them the rating is
+for information; what merges by itself is unchanged (only the fixer's PRs, when low risk, the review looks good and
+nothing holds them). It's a second Claude session on each of your PRs' reviews. The label descriptions say so after
+`bugflow labels`. Nothing to change in the callers; it reaches them when `v1` moves.
+
 An approval is for one plan. A triage that posts a new or changed plan on an `approved` issue takes `approved` off and
 says so (while the earlier plan's PR is open, `pr-open`, it keeps the label and says the new plan waits for that PR
 to merge or close), and reopening an issue takes off `approved` and `pr-open`, so a fixed issue reopened as "still broken" waits

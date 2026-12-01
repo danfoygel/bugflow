@@ -173,7 +173,7 @@ class PostFailureTests(unittest.TestCase):
         review.changes = lambda cfg, base, sha: ([], [])
 
     def gh_text(self, *args, input=None):
-        self.calls.append(" ".join(args))
+        self.calls.append(" ".join(args) + (" <<< " + input if input else ""))
         if self.refuse and self.refuse in " ".join(args) + (input or ""):
             raise RuntimeError("GitHub said no")
         return ""
@@ -184,6 +184,32 @@ class PostFailureTests(unittest.TestCase):
     def test_merges(self):
         self.assertEqual(review.post(self.cfg, self.dir), "merged")
         self.assertTrue(bugflow.locally_reviewed(self.cfg, "abc1234"))
+
+    def test_the_fixers_low_risk_fix_says_it_merges(self):
+        review.post(self.cfg, self.dir)
+        calls = "\n".join(self.calls)
+        self.assertIn("--add-label risk-low --remove-label risk-high", calls)
+        self.assertIn("merged automatically (add the `hold` label", calls)
+
+    def test_another_pr_is_rated_but_never_merged(self):
+        import json
+        review.write(os.path.join(self.dir, "meta.json"), json.dumps(
+            {"issue": 5, "pr": "9", "sha": "abc1234", "base": "000", "fixer": False, "rounds": 0}))
+        self.assertEqual(review.post(self.cfg, self.dir), "left not the fixer's")
+        calls = "\n".join(self.calls)
+        self.assertIn("--add-label risk-low --remove-label risk-high", calls)
+        self.assertIn("### 🛡 Risk (Claude): low", calls)
+        self.assertIn("For information: only the bug fixer's PRs merge by themselves.", calls)
+        self.assertNotIn("merged automatically", calls)
+        self.assertNotIn("pr merge", calls)
+
+    def test_a_high_risk_fix_waits(self):
+        review.write(os.path.join(self.dir, "risk", "risk.md"), "high\n- touches the store\n")
+        self.assertEqual(review.post(self.cfg, self.dir), "left high risk")
+        calls = "\n".join(self.calls)
+        self.assertIn("--add-label risk-high --remove-label risk-low", calls)
+        self.assertIn("It waits for", calls)
+        self.assertNotIn("pr merge", calls)
 
     def test_a_failed_merge_leaves_the_review_standing(self):
         self.refuse = "pr merge"

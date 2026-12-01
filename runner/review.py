@@ -13,9 +13,9 @@ Claude sessions; this is everything around them, with no Claude:
         be read
   review.py post <checkout> <dir>
         posts what the sessions wrote (the inline comments, the summary, the risk rating, its label and the status),
-        merges a low-risk fix whose review looks good, removes head/, and prints the outcome: `merged`, `findings
-        <rounds addressed so far>`, `left <why>` or `failed <why>` (counted: only a review that wasn't posted). findings.md in <dir> holds the review, for the
-        fixer session that addresses it
+        merges a low-risk fix from the fixer (label `fixer`) whose review looks good, removes head/, and prints the
+        outcome: `merged`, `findings <rounds addressed so far>`, `left <why>` or `failed <why>` (counted: only a review
+        that wasn't posted). findings.md in <dir> holds the review, for the fixer session that addresses it
 
 The sessions get only Read, Glob, Grep and Write, confined to head/, in/ and their own answer directory, and Claude
 posts nothing itself: this posts, as the owner through `gh`, with bugflow.REVIEW_MARK on each comment so the checks
@@ -399,6 +399,16 @@ def summary_text(cfg, summary, off, sha):
             "for the Review workflow's._\n")
 
 
+def after_rating(cfg, fixer, rating):
+    """What the risk comment says happens next: as the Review workflow's "Decide the risk" step."""
+    if not fixer:
+        return "For information: only the bug fixer's PRs merge by themselves."
+    if rating == "low":
+        return ("If Claude's review says it looks good to merge, it's merged automatically (add the `hold` label to "
+                "stop that).")
+    return f"It waits for {cfg.owner_name} to merge."
+
+
 def post(cfg, d):
     meta = json.loads(read(os.path.join(d, "meta.json")))
     try:
@@ -437,21 +447,20 @@ def post_review(cfg, d, meta):
     write(os.path.join(d, "findings.md"), summary + "\n\nInline comments:\n" + "\n".join(
         f"- `{c['path']}:{c['line']}`: {c['body']}" for c in comments) + ("\n" if comments else "(none)\n"))
 
-    rating = None
-    if meta["fixer"]:
-        rating, reasons = rate(cfg, answer, *changes(cfg, meta["base"], sha))
-        other = "high" if rating == "low" else "low"
-        gh_text("pr", "edit", number, "--repo", repo, "--add-label", f"risk-{rating}", "--remove-label", f"risk-{other}")
-        after = ("If Claude's review says it looks good to merge, it's merged automatically (add the `hold` label to "
-                 "stop that)." if rating == "low" else f"It waits for {cfg.owner_name} to merge.")
-        gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-",
-                input=f"{REVIEW_MARK}\n### 🛡 Risk (Claude): {rating}\n" + "\n".join(reasons)
-                + f"\n\n{after}\n**Checked:** `{sha}`\n")
+    # Every PR reviewed here is rated, as in the Review workflow; only the fixer's merge on it.
+    rating, reasons = rate(cfg, answer, *changes(cfg, meta["base"], sha))
+    other = "high" if rating == "low" else "low"
+    gh_text("pr", "edit", number, "--repo", repo, "--add-label", f"risk-{rating}", "--remove-label", f"risk-{other}")
+    gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-",
+            input=f"{REVIEW_MARK}\n### 🛡 Risk (Claude): {rating}\n" + "\n".join(reasons)
+            + f"\n\n{after_rating(cfg, meta['fixer'], rating)}\n**Checked:** `{sha}`\n")
 
     if not looks_good:
         return f"findings {meta['rounds']}"
+    if not meta["fixer"]:
+        return "left not the fixer's"
     if rating != "low":
-        return "left " + ("high risk" if rating else "not the fixer's")
+        return "left high risk"
     pr = gh("pr", "view", number, "--repo", repo, "--json", "headRefOid,state,mergeable,labels,commits,comments,reviews")
     inline = [c for page in gh("api", f"repos/{repo}/pulls/{number}/comments", "--paginate", "--slurp") for c in page]
     if pr["headRefOid"] != sha:
