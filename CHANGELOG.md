@@ -8,6 +8,9 @@ for information; what merges by itself is unchanged (only the fixer's PRs, when 
 nothing holds them). It's a second Claude session on each of your PRs' reviews. The label descriptions say so after
 `bugflow labels`. Nothing to change in the callers; it reaches them when `v1` moves.
 
+The menubar's ladybug gets an orange dot when a device needs an update (any app's line in the menu would say so),
+and its tooltip says so too. `BugflowBar --snapshot` also draws the status item, to `menubar.png`.
+
 An approval is for one plan. A triage that posts a new or changed plan on an `approved` issue takes `approved` off and
 says so (while the earlier plan's PR is open, `pr-open`, it keeps the label and says the new plan waits for that PR
 to merge or close), and reopening an issue takes off `approved` and `pr-open`, so a fixed issue reopened as "still broken" waits

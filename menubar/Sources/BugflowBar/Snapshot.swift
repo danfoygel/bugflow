@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// `BugflowBar --snapshot <dir>`: draws the menu, the latest run's watch window, the run history and the app installs
-/// offscreen, with real data, to <dir>/menu.png, <dir>/watch.png, <dir>/history.png and <dir>/installs.png, then quits. For checking the layout without clicking the menubar.
+/// `BugflowBar --snapshot <dir>`: draws the menu, the latest run's watch window, the run history, the app installs
+/// and the status item, with real data, to <dir>/menu.png, <dir>/menubar.png, <dir>/watch.png, <dir>/history.png and <dir>/installs.png, then quits. For checking the layout without clicking the menubar.
 @MainActor
 enum Snapshot {
     static var directory: String? {
@@ -35,8 +35,17 @@ enum Snapshot {
         UserDefaults.standard.set(store.apps.first?.repo ?? "", forKey: "installsApp")
         await save(InstallsView().environmentObject(store), size: CGSize(width: 820, height: 560),
                    to: dir + "/installs.png")
+        captureStatusItem(to: dir + "/menubar.png")
         await captureLiveMenu(to: dir + "/menu-live.png")
         NSApp.terminate(nil)
+    }
+
+    /// The status item as the menubar draws it: the icon (with its dot when a device needs an update) and the count.
+    private static func captureStatusItem(to path: String) {
+        guard let button = statusItemButton(),
+              let rep = button.bitmapImageRepForCachingDisplay(in: button.bounds) else { return }
+        button.cacheDisplay(in: button.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
     }
 
     /// The real menubar window: clicks this app's status item and draws the window that opens (it shows on screen

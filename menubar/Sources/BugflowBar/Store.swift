@@ -23,6 +23,8 @@ final class Store: ObservableObject {
 
     var waitingOnOwner: Int { repos.reduce(0) { $0 + $1.waitingOnOwner } }
     var running: [FixerRun] { repos.compactMap { runs[$0.checkout]?.current } }
+    /// Whether any app has a device that needs an update: the menubar icon shows an orange dot.
+    var devicesBehind: Bool { apps.contains(where: \.needsAttention) }
 
     func start() {
         guard !started else { return }

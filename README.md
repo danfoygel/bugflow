@@ -238,7 +238,7 @@ newest first (or every repo's, with their total cost): when, which tier, how lon
 the end. **View** opens a run's stream; **Open** opens its session in the Claude desktop app, to read or continue
 (finished sessions no longer open there on their own). For a repo whose app is registered for [app
 updates](#apps-on-the-familys-devices), a line says how many of its devices have the app and how many need an update
-(its tooltip says where each device stands), and **Installs** opens every install of it from this Mac, newest first:
+(its tooltip says where each device stands; while any device needs one, the ladybug icon has an orange dot), and **Installs** opens every install of it from this Mac, newest first:
 when, which device, by the updates or by hand, the build number, commit and branch, with each device's state above.
 
 ```bash
@@ -250,7 +250,7 @@ through `bin/bugflow apps status --json` (local: the last fetch of main, and wha
 device), and reads the runs from
 `~/.claude/bugflow` every few seconds. It runs the `bin/bugflow` of the checkout it was built from, so build it from
 the one you keep (it falls back to the launchd job's). `Bugflow.app/Contents/MacOS/BugflowBar --snapshot <dir>` draws
-the menu and the latest run's window to PNGs, then opens the real menu for a moment and draws that too
+the menu, the latest run's window and the status item (`menubar.png`, the icon as the menubar draws it) to PNGs, then opens the real menu for a moment and draws that too
 (`menu-live.png`, the size the menubar gives it), and quits: a way to check the layout without clicking.
 
 ## Labels
