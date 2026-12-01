@@ -188,6 +188,7 @@ final class DeviceStore: ObservableObject {
             return
         }
         recording[device.name] = .starting
+        let before = Set(MirrorRecorder.deviceHubWindowIDs())
         let (code, _, err) = await Shell.run("/bin/bash", [bin, "devices", "mirror", device.name],
                                              env: ["BUGFLOW_HOME": Setup.home])
         guard code == 0 else {
@@ -198,7 +199,7 @@ final class DeviceStore: ObservableObject {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("bugflow-\(device.name)-\(UUID().uuidString).mp4")
         let recorder = MirrorRecorder(url: url)
         do {
-            try await recorder.start(window: MirrorRecorder.window(of: deviceName))
+            try await recorder.start(window: MirrorRecorder.window(of: deviceName, before: before))
         } catch {
             recording[device.name] = nil
             outcome = (device.name, nil, error.localizedDescription)

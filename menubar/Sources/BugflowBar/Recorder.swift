@@ -36,23 +36,50 @@ final class MirrorRecorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegat
         self.url = url
     }
 
-    /// Device Hub's mirror window of a device: its title starts with the device's name ("Big Green Phone – iOS
-    /// 27.2.1"). Waits up to `wait` seconds for it to open.
-    static func window(of deviceName: String, wait: TimeInterval = 15) async throws -> SCWindow {
+    static let deviceHub = "com.apple.dt.Devices"
+
+    /// Device Hub's windows on screen, front to back (window server order; no permission needed).
+    static func deviceHubWindowIDs() -> [CGWindowID] {
+        let pids = Set(NSRunningApplication.runningApplications(withBundleIdentifier: deviceHub).map(\.processIdentifier))
+        guard !pids.isEmpty,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return [] }
+        return list.compactMap { info in
+            guard let pid = info[kCGWindowOwnerPID as String] as? pid_t, pids.contains(pid),
+                  info[kCGWindowLayer as String] as? Int == 0,
+                  let bounds = info[kCGWindowBounds as String] as? [String: Double], (bounds["Height"] ?? 0) > 100,
+                  let id = info[kCGWindowNumber as String] as? CGWindowID else { return nil }
+            return id
+        }
+    }
+
+    /// Device Hub's mirror window of a device, once `bugflow devices mirror` has opened it: the window titled with
+    /// its name ("Big Green Phone – iOS 27.2.1") when the window server says its title (Device Hub's mirrors don't
+    /// always), else the Device Hub window that wasn't there `before`, else, when its mirror was open already, the
+    /// one the mirror URL brought to the front. Waits up to `wait` seconds.
+    static func window(of deviceName: String, before: Set<CGWindowID>, wait: TimeInterval = 15) async throws -> SCWindow {
         guard CGPreflightScreenCaptureAccess() else {
             CGRequestScreenCaptureAccess()  // asks once; afterwards it's only in System Settings
             throw Failure.permission
         }
-        let deadline = Date().addingTimeInterval(wait)
+        let started = Date()
         while true {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-            let found = content.windows.first {
-                $0.owningApplication?.bundleIdentifier == "com.apple.dt.Devices"
-                    && ($0.title ?? "").hasPrefix(deviceName + " ")
-                    && $0.frame.width > 100
+            let hub = content.windows.filter { $0.owningApplication?.bundleIdentifier == deviceHub }
+            if let titled = hub.first(where: { ($0.title ?? "").hasPrefix(deviceName + " ") }) { return titled }
+            let order = deviceHubWindowIDs()
+            if let new = order.first(where: { !before.contains($0) }), let found = hub.first(where: { $0.windowID == new }) {
+                return found
             }
-            if let found { return found }
-            if Date() > deadline { throw Failure.noWindow(deviceName) }
+            // Already open: give the URL a moment to bring it forward.
+            if Date().timeIntervalSince(started) > 1.5, let front = order.first,
+               let found = hub.first(where: { $0.windowID == front }) {
+                return found
+            }
+            if Date().timeIntervalSince(started) > wait {
+                let titles = hub.compactMap(\.title).filter { !$0.isEmpty }
+                throw Failure.noWindow(deviceName + (titles.isEmpty ? "" : " (Device Hub's windows: \(titles.joined(separator: ", ")))"))
+            }
             try await Task.sleep(nanoseconds: 300_000_000)
         }
     }

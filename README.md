@@ -272,8 +272,9 @@ press **Stop** (the iPhone icon gets a red dot meanwhile; quitting the app saves
 <date> at <time>.png`. Both go where macOS saves screenshots (the Desktop unless you changed it). Recording goes
 through the mirror because Apple records only Simulators' screens directly (`devicectl device capture screen-record`
 and Device Hub's Record Screen refuse a real iPhone). It needs macOS 15 and the Screen Recording permission for
-Bugflow (System Settings › Privacy & Security › Screen & System Audio Recording); `build.sh` signs the app ad hoc, so
-macOS may ask again after a rebuild.
+Bugflow (System Settings › Privacy & Security › Screen & System Audio Recording). `build.sh` signs the app with the
+Mac's Apple Development certificate when it has one, so the permission lasts across rebuilds; signed ad hoc (no
+certificate), macOS may ask again after each rebuild.
 
 ```bash
 menubar/build.sh --install   # builds Bugflow.app into ~/Applications and opens it ("Open at login" is in its menu)
