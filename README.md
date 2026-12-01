@@ -266,8 +266,14 @@ the dot's tooltip says which) and when it was last seen (`devicectl`'s last conn
 `devices.here`), from `bin/bugflow devices status --json --quick` in a fraction of a second; then a lock when its
 screen is locked, from the full status, which asks each device that's here (a few seconds). It asks again each time
 it opens. Each device on the network has a **Mirror** button, which opens its screen live in Xcode's Device Hub (with Home,
-Screenshot and Rotate: `bin/bugflow devices mirror`), and a **Screenshot** button: `bin/bugflow devices screenshot`,
-saved as `<Name> <date> at <time>.png` where macOS saves screenshots (the Desktop unless you changed it), then opened.
+Screenshot and Rotate: `bin/bugflow devices mirror`); a **Record** button, which records that mirror window until you
+press **Stop** (the iPhone icon gets a red dot meanwhile; quitting the app saves it first) and saves it as `<Name>
+<date> at <time>.mp4`, then opens it; and a **Screenshot** button: `bin/bugflow devices screenshot`, saved as `<Name>
+<date> at <time>.png`. Both go where macOS saves screenshots (the Desktop unless you changed it). Recording goes
+through the mirror because Apple records only Simulators' screens directly (`devicectl device capture screen-record`
+and Device Hub's Record Screen refuse a real iPhone). It needs macOS 15 and the Screen Recording permission for
+Bugflow (System Settings › Privacy & Security › Screen & System Audio Recording); `build.sh` signs the app ad hoc, so
+macOS may ask again after a rebuild.
 
 ```bash
 menubar/build.sh --install   # builds Bugflow.app into ~/Applications and opens it ("Open at login" is in its menu)

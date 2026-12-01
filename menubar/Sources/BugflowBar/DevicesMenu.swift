@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The devices menubar item's window: every registered device at once, then, as the answers come, whether it's on the
 /// network (the dot), whether its screen is locked (a lock), when it was last seen, and for each one that's here a
-/// screenshot or a live mirror of its screen. It asks again each time it opens.
+/// live mirror of its screen, a recording of that mirror, or a screenshot. It asks again each time it opens.
 struct DevicesMenu: View {
     @EnvironmentObject var devices: DeviceStore
 
@@ -30,7 +30,7 @@ struct DevicesMenu: View {
                     .padding(.horizontal, 14).padding(.bottom, 10)
             }
         }
-        .frame(width: 500)
+        .frame(width: 600)
         .task { await devices.refresh() }  // the first opening, before the watcher below is in its window
         .background(MenuOpened { Task { await devices.refresh() } })
         .background(WindowAnchor(main: false))
@@ -101,6 +101,7 @@ private struct DeviceRow: View {
                 .help(status?.seenDate.map { Format.day.string(from: $0) } ?? "")
             HStack(spacing: 6) {
                 MirrorButton(device: device, here: status?.here == true)
+                RecordButton(device: device, here: status?.here == true)
                 ScreenshotButton(device: device, here: status?.here == true)
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -162,6 +163,59 @@ private struct MirrorButton: View {
         .disabled(busy || !here)
         .help(here ? "Show \(device.title)'s screen live in Xcode's Device Hub, with Home, Screenshot and Rotate"
                    : "\(device.title)'s device isn't on the network")
+    }
+}
+
+/// Record, then Stop with how long it's been going: records the device's mirror window in Device Hub.
+private struct RecordButton: View {
+    @EnvironmentObject var devices: DeviceStore
+    let device: RegisteredDevice
+    let here: Bool
+
+    var body: some View {
+        let state = devices.recording[device.name]
+        Button {
+            Task {
+                if case .recording = state {
+                    await devices.stopRecording(device)
+                } else {
+                    await devices.startRecording(device)
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                switch state {
+                case .recording(let since)?:
+                    Image(systemName: "stop.circle.fill").foregroundStyle(.red)
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text("Stop \(Self.clock(context.date.timeIntervalSince(since)))").monospacedDigit()
+                    }
+                case .starting?, .saving?:
+                    ProgressView().controlSize(.mini)
+                    Text(state == .starting ? "Starting" : "Saving")
+                case nil:
+                    Image(systemName: "record.circle")
+                    Text("Record")
+                }
+            }
+        }
+        .controlSize(.small)
+        .disabled(state == .starting || state == .saving || (state == nil && !here))
+        .help(help(state))
+    }
+
+    private func help(_ state: DeviceStore.Recording?) -> String {
+        switch state {
+        case .recording?: return "Stop and save the recording where macOS saves screenshots, then open it"
+        case nil where !here: return "\(device.title)'s device isn't on the network"
+        default: return "Record \(device.title)'s screen: its mirror in Xcode's Device Hub, until you stop it (Bugflow needs the Screen Recording permission)"
+        }
+    }
+
+    /// "0:07", "12:30".
+    static func clock(_ seconds: TimeInterval) -> String {
+        let s = max(0, Int(seconds))
+        return "\(s / 60):" + String(format: "%02d", s % 60)
     }
 }
 

@@ -32,6 +32,8 @@ struct DeviceStatus: Codable, Hashable, Identifiable {
     let groups: [String]
     /// devicectl's name for the model ("iPhone 17"), when the Mac is paired with it.
     let model: String?
+    /// What devicectl (and Device Hub's mirror window title) calls it: "Big Green Phone".
+    var deviceName: String? = nil
     /// Whether the Mac is paired with it; nil when devicectl couldn't say.
     let paired: Bool?
     /// On the network or a cable now.
@@ -45,6 +47,13 @@ struct DeviceStatus: Codable, Hashable, Identifiable {
 
     var id: String { name }
     var seenDate: Date? { seen.map { Date(timeIntervalSince1970: $0) } }
+
+    /// For the runner's JSON (device_name).
+    static var decoder: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return decoder
+    }
 
     /// The dot's tooltip.
     var whereText: String {
@@ -83,6 +92,22 @@ final class DeviceStore: ObservableObject {
     @Published private(set) var shooting: Set<String> = []
     /// The devices Device Hub is being opened on now.
     @Published private(set) var mirroring: Set<String> = []
+    /// The devices whose mirror is being recorded, by name.
+    @Published private(set) var recording: [String: Recording] = [:]
+    private var recorders: [String: AnyObject] = [:]
+
+    enum Recording: Equatable {
+        case starting
+        case recording(since: Date)
+        case saving
+    }
+
+    /// The store the app made, for quitting: a recording going is saved first (AppDelegate).
+    static weak var current: DeviceStore?
+
+    init() {
+        Self.current = self
+    }
     /// The last screenshot's or mirror's outcome: where the screenshot was saved, or why it failed, by device.
     @Published private(set) var outcome: (device: String, path: String?, error: String?)?
 
@@ -114,7 +139,7 @@ final class DeviceStore: ObservableObject {
             return nil
         }
         do {
-            let found = try JSONDecoder().decode([DeviceStatus].self, from: out)
+            let found = try DeviceStatus.decoder.decode([DeviceStatus].self, from: out)
             problem = nil
             return found
         } catch {
@@ -148,6 +173,68 @@ final class DeviceStore: ObservableObject {
         let (code, _, err) = await Shell.run("/bin/bash", [bin, "devices", "mirror", name],
                                              env: ["BUGFLOW_HOME": Setup.home])
         outcome = code == 0 ? nil : (name, nil, Self.why(err, code))
+    }
+
+    /// Starts recording a device's screen: its mirror in Xcode's Device Hub (a real iPhone's screen can't be recorded
+    /// directly), until stopRecording.
+    func startRecording(_ device: RegisteredDevice) async {
+        guard recording[device.name] == nil, let bin = Setup.bugflowBin else { return }
+        guard #available(macOS 15.0, *) else {
+            outcome = (device.name, nil, "Recording needs macOS 15 or later")
+            return
+        }
+        guard let deviceName = status[device.name]?.deviceName else {
+            outcome = (device.name, nil, "\(device.title)'s device isn't paired with this Mac")
+            return
+        }
+        recording[device.name] = .starting
+        let (code, _, err) = await Shell.run("/bin/bash", [bin, "devices", "mirror", device.name],
+                                             env: ["BUGFLOW_HOME": Setup.home])
+        guard code == 0 else {
+            recording[device.name] = nil
+            outcome = (device.name, nil, Self.why(err, code))
+            return
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("bugflow-\(device.name)-\(UUID().uuidString).mp4")
+        let recorder = MirrorRecorder(url: url)
+        do {
+            try await recorder.start(window: MirrorRecorder.window(of: deviceName))
+        } catch {
+            recording[device.name] = nil
+            outcome = (device.name, nil, error.localizedDescription)
+            return
+        }
+        recorder.stoppedByItself = { [weak self] _ in Task { await self?.stopRecording(device) } }
+        recorders[device.name] = recorder
+        recording[device.name] = .recording(since: Date())
+        outcome = nil
+    }
+
+    /// Stops a recording and saves it where macOS saves screenshots, then opens it.
+    func stopRecording(_ device: RegisteredDevice) async {
+        guard #available(macOS 15.0, *), case .recording(let since) = recording[device.name],
+              let recorder = recorders[device.name] as? MirrorRecorder else { return }
+        recording[device.name] = .saving
+        defer {
+            recording[device.name] = nil
+            recorders[device.name] = nil
+        }
+        do {
+            try await recorder.stop()
+            let saved = CaptureFolder.url.appendingPathComponent(CaptureFolder.fileName(device.title, at: since, ext: "mp4"))
+            try FileManager.default.moveItem(at: recorder.url, to: saved)
+            outcome = (device.name, saved.path, nil)
+            NSWorkspace.shared.open(saved)
+        } catch {
+            outcome = (device.name, nil, "\(device.title)'s recording didn't save: \(error.localizedDescription)")
+        }
+    }
+
+    /// Saves every recording going (when the app quits).
+    func stopAllRecordings() async {
+        for device in registered where recording[device.name] != nil {
+            await stopRecording(device)
+        }
     }
 
     /// A failed command's last line, without its "bugflow: ".

@@ -93,6 +93,7 @@ func devicesItemButton() -> NSButton? {
 struct BugflowBar: App {
     @StateObject private var store = Store()
     @StateObject private var devices = DeviceStore()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
         MenuBarExtra {
@@ -117,6 +118,7 @@ struct BugflowBar: App {
                 .environmentObject(devices)
         } label: {
             DevicesLabel()
+                .environmentObject(devices)
         }
         .menuBarExtraStyle(.window)
 
@@ -162,34 +164,49 @@ struct MenuLabel: View {
 }
 
 /// The devices item's icon. Its image's description tells its status item from the ladybug's (statusItemButton).
+/// A red dot on it while a device's screen is being recorded.
 struct DevicesLabel: View {
+    @EnvironmentObject var devices: DeviceStore
     static let description = "Devices"
 
     var body: some View {
-        Image(nsImage: Self.image)
-            .help("bugflow: the devices")
+        let recording = !devices.recording.isEmpty
+        Image(nsImage: MenuIcon.image("iphone", description: Self.description, dot: recording ? .systemRed : nil))
+            .help(recording ? "bugflow: recording a device's screen" : "bugflow: the devices")
     }
-
-    private static let image: NSImage = {
-        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
-        let image = NSImage(systemSymbolName: "iphone", accessibilityDescription: description)?
-            .withSymbolConfiguration(config) ?? NSImage()
-        image.isTemplate = true
-        return image
-    }()
 }
 
-/// The menubar icon: the ladybug, with an orange dot at its top right when a device needs an update. The menubar
-/// draws a template image in its own colour, which would turn the dot grey too, so with the dot the image isn't a
-/// template: it draws the ladybug in the menubar's colour itself, each time the menubar draws it.
+/// Saves a recording going before the app quits.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let devices = DeviceStore.current, !devices.recording.isEmpty else { return .terminateNow }
+        Task { @MainActor in
+            await devices.stopAllRecordings()
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+}
+
+/// The menubar icons: the ladybug, with an orange dot at its top right when a device needs an update, and the
+/// devices' iPhone, with a red one while recording. The menubar draws a template image in its own colour, which would
+/// turn the dot grey too, so with the dot the image isn't a template: it draws the symbol in the menubar's colour
+/// itself, each time the menubar draws it.
 enum MenuIcon {
     static func image(running: Bool, dot: Bool) -> NSImage {
+        image(running ? "ladybug.fill" : "ladybug", description: "bugflow", dot: dot ? .systemOrange : nil,
+              dotDescription: "bugflow: a device needs an update")
+    }
+
+    /// A symbol, with a dot of that colour when there is one. Its image's description (dotDescription with the dot,
+    /// when given) tells the status items apart (statusItemButton).
+    static func image(_ name: String, description: String, dot: NSColor?, dotDescription: String? = nil) -> NSImage {
         let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
-        guard let symbol = NSImage(systemSymbolName: running ? "ladybug.fill" : "ladybug",
-                                   accessibilityDescription: "bugflow")?.withSymbolConfiguration(config) else {
+        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: description)?
+            .withSymbolConfiguration(config) else {
             return NSImage()
         }
-        guard dot else {
+        guard let dot else {
             symbol.isTemplate = true
             return symbol
         }
@@ -210,13 +227,13 @@ enum MenuIcon {
             cg.setBlendMode(.clear)
             NSBezierPath(ovalIn: spot.insetBy(dx: -1.25, dy: -1.25)).fill()
             cg.setBlendMode(.normal)
-            NSColor.systemOrange.set()
+            dot.set()
             NSBezierPath(ovalIn: spot).fill()
             cg.endTransparencyLayer()
             return true
         }
         image.cacheMode = .never  // redrawn in the menubar's current colour when it switches between light and dark
-        image.accessibilityDescription = "bugflow: a device needs an update"
+        image.accessibilityDescription = dotDescription ?? description
         return image
     }
 }

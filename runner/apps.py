@@ -368,7 +368,8 @@ def lock_state(udid):
 
 def device_status(quick=False):
     """Each registered device as it is now, for the menubar app (`devices status --json`): [{name, groups, model,
-    paired, here, network, seen, locked}], in the devices file's order. here: on the network or a cable now; network:
+    device_name, paired, here, network, seen, locked}], in the devices file's order. device_name: what devicectl (and
+    Device Hub's window title) calls it, "Big Green Phone"; here: on the network or a cable now; network:
     "wifi", "cable" or None (not here); seen: now when here, else the latest of when CoreDevice last connected to it
     and when the updates last saw it on the network (devices.here; seconds, or None); locked: asked of each device
     that's here, all at once (a couple of seconds each), None when it's not here or doesn't answer, or with quick
@@ -381,6 +382,7 @@ def device_status(quick=False):
         here = reachable(entry)
         times = [t for t in ((entry or {}).get("last"), last_seen.get(name)) if t]
         out.append({"name": name, "groups": groups, "model": (entry or {}).get("model"),
+                    "device_name": (entry or {}).get("name"),
                     "paired": None if known is None else entry is not None, "here": here,
                     "network": None if not here else "cable" if entry.get("transport") == "wired" else "wifi",
                     "seen": now() if here else max(times) if times else None,

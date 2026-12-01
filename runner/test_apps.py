@@ -171,6 +171,7 @@ class DeviceTests(Base):
         self.assertEqual((quick["dan"]["here"], quick["dan"]["locked"]), (True, None))                  # not quick
         dan, sam, lee = found["dan"], found["sam"], found["lee"]
         self.assertEqual((dan["here"], dan["network"], dan["locked"], dan["model"]), (True, "wifi", True, "iPhone 17"))
+        self.assertEqual((dan["device_name"], sam["device_name"]), ("Big Phone", "?"))
         self.assertEqual((lee["network"], lee["locked"]), ("cable", False))
         self.assertEqual(dan["seen"], 1796200000.0)                       # here: now
         self.assertEqual((sam["here"], sam["network"], sam["locked"]), (False, None, None))
