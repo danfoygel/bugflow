@@ -123,10 +123,58 @@ struct MenuLabel: View {
     var body: some View {
         let count = store.waitingOnOwner
         HStack(spacing: 3) {
-            Image(systemName: store.running.isEmpty ? "ladybug" : "ladybug.fill")
+            Image(nsImage: MenuIcon.image(running: !store.running.isEmpty, dot: store.devicesBehind))
             if count > 0 { Text("\(count)") }
         }
-        .help(store.running.isEmpty ? "bugflow" : "bugflow: the fixer is running")
+        .help(help)
+    }
+
+    private var help: String {
+        var parts = [store.running.isEmpty ? "bugflow" : "bugflow: the fixer is running"]
+        if store.devicesBehind { parts.append("a device needs an update") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// The menubar icon: the ladybug, with an orange dot at its top right when a device needs an update. The menubar
+/// draws a template image in its own colour, which would turn the dot grey too, so with the dot the image isn't a
+/// template: it draws the ladybug in the menubar's colour itself, each time the menubar draws it.
+enum MenuIcon {
+    static func image(running: Bool, dot: Bool) -> NSImage {
+        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+        guard let symbol = NSImage(systemSymbolName: running ? "ladybug.fill" : "ladybug",
+                                   accessibilityDescription: "bugflow")?.withSymbolConfiguration(config) else {
+            return NSImage()
+        }
+        guard dot else {
+            symbol.isTemplate = true
+            return symbol
+        }
+        let size = symbol.size
+        let image = NSImage(size: size, flipped: false) { rect in
+            guard let cg = NSGraphicsContext.current?.cgContext else { return false }
+            // In a layer of its own, so tinting the ladybug and cutting round the dot touch only the icon.
+            cg.beginTransparencyLayer(auxiliaryInfo: nil)
+            symbol.draw(in: rect)
+            // The menubar's light or dark follows the wallpaper, not the app, so the colour is the status item's.
+            MainActor.assumeIsolated {
+                let appearance = statusItemButton()?.effectiveAppearance ?? NSAppearance.currentDrawing()
+                appearance.performAsCurrentDrawingAppearance { NSColor.labelColor.set() }
+            }
+            rect.fill(using: .sourceAtop)
+            let d = (size.height * 0.4).rounded()
+            let spot = NSRect(x: rect.maxX - d, y: rect.maxY - d, width: d, height: d)
+            cg.setBlendMode(.clear)
+            NSBezierPath(ovalIn: spot.insetBy(dx: -1.25, dy: -1.25)).fill()
+            cg.setBlendMode(.normal)
+            NSColor.systemOrange.set()
+            NSBezierPath(ovalIn: spot).fill()
+            cg.endTransparencyLayer()
+            return true
+        }
+        image.cacheMode = .never  // redrawn in the menubar's current colour when it switches between light and dark
+        image.accessibilityDescription = "bugflow: a device needs an update"
+        return image
     }
 }
 
