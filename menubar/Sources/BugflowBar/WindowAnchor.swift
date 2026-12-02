@@ -37,21 +37,28 @@ struct WindowAnchor: NSViewRepresentable {
             // Displays coming, going or waking, after which AppKit moves windows itself.
             observers.append(center.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                 object: nil, queue: .main, using: place))
-            // The status item shifts along the menubar as other apps' items come and go.
-            if let item = statusItemButton()?.window {
-                observers.append(center.addObserver(forName: NSWindow.didMoveNotification, object: item,
-                                                    queue: .main, using: place))
-            }
+            // The status item shifts along the menubar as other apps' items come and go. Its window is looked up on
+            // each move, not kept, in case AppKit swaps it.
+            observers.append(center.addObserver(forName: NSWindow.didMoveNotification, object: nil,
+                                                queue: .main) { note in
+                MainActor.assumeIsolated {
+                    if let moved = note.object as? NSWindow, moved !== window, moved === statusItemButton()?.window {
+                        WindowAnchor.place(window)
+                    }
+                }
+            })
             WindowAnchor.place(window)
         }
 
         deinit { observers.forEach(NotificationCenter.default.removeObserver) }
     }
 
-    /// Puts the window's top left just under the status item, kept on the status item's screen.
+    /// Puts the window's top left just under the status item, kept on the status item's screen. Only while the
+    /// status item is wholly on a screen: when the menubar slides away (auto-hide, full screen) the window stays put.
     @MainActor static func place(_ window: NSWindow) {
         guard let item = statusItemButton()?.window?.frame,
-              let screen = NSScreen.screens.first(where: { $0.frame.intersects(item) }) else { return }
+              let screen = NSScreen.screens.first(where: { $0.frame.insetBy(dx: -0.5, dy: -0.5).contains(item) })
+        else { return }
         let x = min(max(item.minX, screen.frame.minX), screen.frame.maxX - window.frame.width)
         let top = NSPoint(x: x, y: item.minY - gap)
         guard abs(window.frame.minX - top.x) > 0.5 || abs(window.frame.maxY - top.y) > 0.5 else { return }
