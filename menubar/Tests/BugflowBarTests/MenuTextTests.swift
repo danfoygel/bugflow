@@ -25,10 +25,11 @@ final class MenuTextTests: XCTestCase {
     }
 
     func testSummaryCountsFixerIssuesAndPRsTogetherAndUnknownKeysAsOther() {
-        let status = repo(issues: [issue(1, "fixer"), issue(2, "fixing"), issue(3, "triage"), issue(4, "someday")],
+        let status = repo(issues: [issue(1, "fixer"), issue(2, "fixing"), issue(3, "triage"), issue(4, "someday"),
+                                   issue(5, "device")],
                           prs: [pr(10, "fixer"), pr(11, "review"), pr(12, "automerge"), pr(13, "draft")])
         XCTAssertEqual(status.othersSummary,
-                       "3 on the fixer · 1 in triage · 1 on Claude's review · 1 merging · 1 in draft · 1 other")
+                       "4 on the fixer · 1 in triage · 1 on Claude's review · 1 merging · 1 in draft · 1 other")
     }
 
     func testSpanSaysTheSharedAMPMOnce() throws {

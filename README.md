@@ -15,10 +15,10 @@ issue filed ──▶ triage (Action):             fixer (launchd, every 5 min):
 
 | Part | Where | What |
 |---|---|---|
-| [`triage.yml`](.github/workflows/triage.yml) | reusable workflow, called from the bug repository (or the code repo) | Claude reads the report and the code, posts a plan, labels `recommend-fix` / `-investigate` / `-close` and sizes it `size-small` / `size-large`; a 👍 or `/approve` from the owner labels it `approved` |
+| [`triage.yml`](.github/workflows/triage.yml) | reusable workflow, called from the bug repository (or the code repo) | Claude reads the report and the code, posts a plan, labels `recommend-fix` / `-investigate` / `-close` and sizes it `size-small` / `size-large`; a 👍 or `/approve` from the owner labels it `approved`. When the answer is on a device, it [hands the report to the fixer](#device-data) for the data first (`needs-device`) |
 | [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs and, separately, rates its risk (`risk-low` / `risk-high`, with the reasons in a comment); the fixer's PRs merge automatically when low risk and the review looks good, your own never do (or, with `review.local`, the fixer's PRs are [reviewed on the Mac](#local-review-of-the-fixers-prs)) |
 | [`bin/bugflow`](bin/bugflow) | this Mac, from launchd | checks GitHub for work (no tokens spent) and starts Claude headless with the fixer's instructions, a session per job on its tier's model, one at a time per repo |
-| [`fix-approved-bugs`](plugin/skills/fix-approved-bugs/SKILL.md) | the plugin's skill, and the fixer's instructions | close out merged fixes, address reviews, implement approved plans in worktrees |
+| [`fix-approved-bugs`](plugin/skills/fix-approved-bugs/SKILL.md) | the plugin's skill, and the fixer's instructions | close out merged fixes, address reviews, pull device data for triage, implement approved plans in worktrees |
 | [`bugflow-setup`](plugin/skills/bugflow-setup/SKILL.md) | the plugin's skill | onboards a repo: config, bug repository, labels, workflows, secrets, the fixer |
 | [`shipit`](plugin/skills/shipit/SKILL.md) | the plugin's skill, run by hand | [finishes a session's change](#shipping-a-change-shipit): makes the fix it proposed, merges main, runs `verify`, commits, pushes, opens or updates the PR |
 | [`runner/apps.py`](runner/apps.py) | this Mac, from launchd | [app updates](#apps-on-the-familys-devices): each app's new main built once and installed on its devices whenever they're on the network, like App Store updates for development builds; any iOS app, with or without the rest of bugflow |
@@ -37,7 +37,8 @@ Each code repo has two files, read from `main` by every part (a PR can't change 
   (`claude-opus-5-5`, `high`, $10). Start from
   [`templates/bugflow.json`](templates/bugflow.json).
 - **`.github/bugflow.md`**: short notes per prompt, under `## About`, `## Triage`, `## Review`, `## Risk`, `## Fix`
-  and `## Privacy`, and optionally `## Ship` for [`shipit`](#shipping-a-change-shipit). The repo's CLAUDE.md stays the source for how the app works. Start from
+  and `## Privacy`, and optionally `## Ship` for [`shipit`](#shipping-a-change-shipit) and `## Devices` for
+  [device data](#device-data). The repo's CLAUDE.md stays the source for how the app works. Start from
   [`templates/bugflow.md`](templates/bugflow.md).
 
 ## Bugs in the code repo itself
@@ -113,14 +114,14 @@ bin/bugflow open <checkout> <session>  # a run's session in the Claude desktop a
 
 Each run that finds work starts one Claude session per job, one after another: a housekeeping session that closes
 out every merged or closed fix, then a session for each open PR with review feedback or merge conflicts, then one
-for each approved issue, oldest first. Each session gets its tier's `model`, `effort` and `budget_usd` from
+for each issue that needs [device data](#device-data), then one for each approved issue, oldest first. Each session gets its tier's `model`, `effort` and `budget_usd` from
 `bugflow.json`'s `fixer`:
 
 | Tier | For | Default |
 |---|---|---|
 | `housekeeping` | closing out merged fixes | `sonnet`, `low`, $10 |
 | `small` | a fix or review of an issue triage labeled `size-small` | `sonnet`, `medium`, $20 |
-| `large` | everything else, including issues with no size | `opus`, `high`, $80 (or the older `fixer.model` / `fixer.budget_usd`) |
+| `large` | everything else, including issues with no size and device data | `opus`, `high`, $80 (or the older `fixer.model` / `fixer.budget_usd`) |
 
 A small run that finds the fix bigger than sized relabels it `size-large` and stops; the next run takes it as a
 large one. A fix session that ends with its issue still `fixing` (out of budget, say) leaves a "Fix stopped" comment
@@ -129,6 +130,20 @@ and takes `approved` off, so it waits for the owner instead of retrying every fi
 Sessions start with `--permission-mode auto` in the repo's main checkout; each fix gets its own worktree under
 `.claude/worktrees/bug-<n>`. `gh` must be logged in as the owner: the fixer's comments
 post as them, marked `<!-- claude-desktop -->` so triage ignores them and the checks can tell them apart.
+
+### Device data
+
+Some reports turn on something only a device holds: which app a vague alert was about, what a phone stored, synced or
+logged. Triage runs on GitHub and can't see it, so rather than guess it hands the report to the fixer, which runs on
+the Mac next to the devices. It posts **Needs device data** with which device, what to pull and the questions to
+answer, labeled `recommend-investigate` and `needs-device`. The fixer's next run pulls the data, comments "📱 Device
+data" with the answers, and takes both labels off; losing `recommend-investigate` runs triage again, which plans from
+the findings. A device it can't reach gets "📱 Device data not reached" and the issue stays with you: add
+`needs-device` again to retry. Triage asks at most twice per issue.
+
+It's on once the code repo's `.github/bugflow.md` has a `## Devices` section: which devices, the commands that copy
+and read their data, where copies go and when to delete them, and what the fixer must never do to a device. Without
+one, triage only says in its plan what to pull.
 
 ### Local review of the fixer's PRs
 
@@ -283,6 +298,7 @@ the menu, the latest run's window and the status item (`menubar.png`, the icon a
 | `fixing` | a fixer run has claimed it | `hold` | never merge automatically |
 | `pr-open` | its fix PR is open | | |
 | `size-small` / `size-large` | triage's size of the fix: the fixer's model; swap it to override | | |
+| `needs-device` | triage needs data from a device: the fixer pulls it, then triage plans again; add it to retry | | |
 | `bug_label`, if set | a bug report | | |
 
 ## Versions

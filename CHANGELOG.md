@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+Triage can hand a report to the fixer when the answer is on a device: which app it was, what a phone stored or logged.
+Instead of guessing (or asking you to go and look), it posts **Needs device data** with what to pull, labeled
+`recommend-investigate` and `needs-device`; the fixer on the Mac pulls it, comments "📱 Device data" with what it found,
+and takes both labels off, which runs triage again to plan from the findings. If the device can't be reached it says
+so and leaves the issue to you (add `needs-device` again to retry). It's on for a repo once its `.github/bugflow.md`
+has a `## Devices` section saying how to read the devices (in [`templates/bugflow.md`](templates/bugflow.md)), and
+needs the new label: run `bugflow labels <checkout>`. Plugin 0.5.0, for running the fixer by hand.
+
 A held device in the menubar's App installs window has an **Install main** button: after asking, it overrides the
 hold, whatever it is (a branch under test, a hold by hand, a build from Xcode), releasing the device and installing
 the updates' build of main on it right away (built first if need be). From Terminal: `bugflow apps release <device>

@@ -58,7 +58,7 @@ struct RepoStatus: Codable, Identifiable {
     /// Who the groups that aren't the owner's wait on, by group key (runner/bugflow.py ISSUE_GROUPS / PR_GROUPS), in
     /// the order the summary names them; a key not here counts as "other".
     private static let waitingOn: [(who: String, issues: Set<String>, prs: Set<String>)] = [
-        ("on the fixer", ["fixer", "fixing"], ["fixer"]),
+        ("on the fixer", ["fixer", "fixing", "device"], ["fixer"]),
         ("on their PRs", ["pr"], []),
         ("in triage", ["triage"], []),
         ("on Claude's review", [], ["review"]),
