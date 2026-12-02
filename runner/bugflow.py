@@ -380,7 +380,7 @@ def find_work(cfg):
     for issue in sorted(gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", NEEDS_DEVICE,
                            "--json", "number", "--limit", "50"), key=lambda i: i["number"]):
         n = issue["number"]
-        if "Devices" in cfg.notes:
+        if cfg.notes.get("Devices"):  # an empty section is none, as triage takes it
             job("device", n, "large", f"#{n}: needs device data")
         else:
             warnings.append(f"#{n} is labeled {NEEDS_DEVICE}, but {NOTES} has no Devices section saying how to get it")

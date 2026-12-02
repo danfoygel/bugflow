@@ -376,6 +376,9 @@ class WorkTests(unittest.TestCase):
         jobs, warnings = bugflow.find_work(self.cfg)
         self.assertEqual([j["kind"] for j in jobs], ["fix", "fix"])
         self.assertIn("#9 is labeled needs-device, but .github/bugflow.md has no Devices section", warnings[1])
+        # Nor with an empty one, which triage counts as none too.
+        self.cfg = bugflow.load(checkout(notes=NOTES + "\n## Devices\n\n"))
+        self.assertEqual([j["kind"] for j in bugflow.find_work(self.cfg)[0]], ["fix", "fix"])
 
     def test_pr_open_without_a_link_warns(self):
         self.pr()
