@@ -794,6 +794,8 @@ def cmd_hold(args, hold):
             if now_:
                 raise Failure("which app? --app <checkout>, or run it from the app's checkout")
             apps = all_apps()
+    # With --install, main is fetched and checked first: one that didn't build or pass its tests leaves every hold.
+    found = main_to_install(apps[0]) if now_ else None
     for app in apps:
         state = state_dir(app["repo"])
         for name in names:
@@ -810,14 +812,12 @@ def cmd_hold(args, hold):
                 print(f"{app['name']} on {name}: released" if now_ else
                       f"{app['name']} on {name}: released; the updates bring it to main when they next see it"
                       if app.get("to") else f"{app['name']} on {name}: released (the app has no updates turned on)")
-    return install_main(apps[0], names) if now_ else 0
+    return install_main(apps[0], names, *found) if now_ else 0
 
 
-def install_main(app, names, say=print):
-    """`apps release --install`: main on the named devices now, over whatever held them (they're released already),
-    from the updates' build of it, built first if need be. Under the updates' own lock, so a pass can't be building
-    in that checkout meanwhile. A device that doesn't take it stays released: the updates bring it to main when they
-    next see it."""
+def main_to_install(app, say=print):
+    """main for `apps release --install`, fetched: (branch, commit). Refused when it's marked as not building or
+    passing its tests, before any device is released."""
     checkout = app["checkout"]
     main = default_branch(checkout)
     if git(checkout, "fetch", "-q", "origin", main)[0] != 0:
@@ -825,10 +825,21 @@ def install_main(app, names, say=print):
     code, target = git(checkout, "rev-parse", "--verify", "-q", f"origin/{main}")
     if code != 0:
         raise Failure(f"no origin/{main} in {checkout}")
+    state = state_dir(app["repo"])
+    if failure_of(state, target[:7]) == "build":
+        raise Failure(f"{main} at {target[:7]} didn't build or pass its tests, so there's nothing to install "
+                      f"({os.path.join(state, 'build.log')})")
+    return main, target
+
+
+def install_main(app, names, main, target, say=print):
+    """`apps release --install`: main (main_to_install's) on the named devices now, over whatever held them (they're
+    released already), from the updates' build of it, built first if need be. Under the updates' own lock, so a pass
+    can't be building in that checkout meanwhile. A device left without it (the build failed, the lock wait ran out,
+    or the device didn't take it) stays released: the updates bring it to the next main that builds when they next
+    see it."""
     state, short = state_dir(app["repo"]), target[:7]
     log = os.path.join(state, "build.log")
-    if failure_of(state, short) == "build":
-        raise Failure(f"{main} at {short} didn't build or pass its tests, so there's nothing to install ({log})")
     lock = Lock(os.path.join(HOME, "apps-run.lock"), f"installing {app['name']} by hand")
     if not lock.acquire(WAIT_LOCK, say):
         raise Failure("the updates have been running for 15 minutes: try again later")

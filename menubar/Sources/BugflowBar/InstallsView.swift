@@ -24,6 +24,20 @@ struct InstallsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16).padding(.bottom, 8)
             }
+            if let problem = store.installProblem {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(problem).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                    Spacer()
+                    Button {
+                        store.installProblem = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Dismiss")
+                }
+                .padding(.horizontal, 16).padding(.bottom, 8)
+            }
             Divider()
             ForEach(shown) { app in
                 DeviceList(app: app, named: repo.isEmpty)
@@ -189,7 +203,8 @@ private struct InstallMainButton: View {
                 } message: {
                     Text("It's held: \(device.why). This releases it and replaces "
                          + (device.version.map { "build \($0)" } ?? "what's on it")
-                         + " with \(main)\(commit) now. It has to be on the network.")
+                         + " with \(main)\(commit) now. It has to be on the network; if the install doesn't go "
+                         + "through, it stays released, and the updates bring it to \(main) when they next see it.")
                 }
         }
     }

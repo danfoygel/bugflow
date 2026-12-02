@@ -408,6 +408,12 @@ class UpdateTests(Base):
         with self.assertRaisesRegex(apps.Failure, "didn't build or pass its tests"):
             self.release_install("sam")
         self.assertEqual(self.installs, [])
+        # Marked failed now: refused before any release, so a hold by hand stays.
+        apps.write_lines(os.path.join(apps.state_dir("me/demo"), "hold-dan"), ["2026-11-20 10:00:00"])
+        with self.assertRaisesRegex(apps.Failure, "nothing to install"):
+            self.release_install("dan")
+        self.assertEqual(apps.verdict(self.app, "dan", self.target, "main")[0], "held")
+        self.assertTrue(os.path.exists(os.path.join(apps.state_dir("me/demo"), "hold-dan")))
 
     def test_app_deleted_since_the_look_is_not_put_back(self):
         self.log("sam", "main", self.a)
