@@ -39,6 +39,8 @@
 #                                          from an app's checkout or worktree: this branch's build on its devices; a
 #                                          branch's install holds a device against the updates until it's in main
 #   bugflow apps hold | release <device>… [--app <checkout>]
+#   bugflow apps release <device>… --install [--app <checkout>]
+#                                          override the hold: give it back and put main on it now
 #   bugflow apps run [--dry-run]           one pass of the updates
 #
 # State: $BUGFLOW_HOME (default ~/.claude/bugflow): `repos` (one checkout per line), and per repo <owner>--<name>/
