@@ -1,51 +1,60 @@
 import AppKit
 import SwiftUI
 
-/// Keeps the menubar window hanging from the menubar while its content changes height.
+/// Keeps the menubar window hanging from its status item.
 ///
-/// MenuBarExtra's `.window` style places the window under the status item when it opens, but when the content
-/// grows or shrinks while it's open (a run ends and its card goes, a disclosure folds, a refresh) the window is
-/// resized the AppKit way, bottom edge fixed, so its top drifts down into the screen (or up under the menubar).
-/// This puts the top back where it was when the window opened after every resize.
+/// MenuBarExtra's `.window` style places the window under the status item when it opens, but not while it's open:
+/// when the content changes height (a run ends and its card goes, a disclosure folds, a refresh) AppKit resizes it
+/// with the bottom edge fixed, so its top drifts down into the screen (or up under the menubar), and a display
+/// change or wake moves it too. So after every resize, whenever it opens or comes back into view, and when the
+/// status item or the displays move, this puts the window's top left back under the status item, where SwiftUI
+/// puts it. It works from the status item rather than a remembered position, so a position that went wrong
+/// while nothing was watching (the window covered, the display asleep) isn't kept.
 struct WindowAnchor: NSViewRepresentable {
     /// The menubar window, once it has opened.
     @MainActor static weak var menu: NSWindow?
+    /// How far below the menubar SwiftUI hangs the window.
+    static let gap: CGFloat = 2
 
     func makeNSView(context: Context) -> AnchorView { AnchorView() }
     func updateNSView(_ nsView: AnchorView, context: Context) {}
 
     final class AnchorView: NSView {
-        private var top: CGFloat?
         private var observers: [NSObjectProtocol] = []
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             observers.forEach(NotificationCenter.default.removeObserver)
             observers = []
-            top = nil
             guard let window else { return }
             WindowAnchor.menu = window
             let center = NotificationCenter.default
-            // Opening the window shows it and makes it key, after SwiftUI has placed it: that's the top to keep.
-            observers.append(center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window,
-                                                queue: .main) { [weak self] _ in
-                self?.top = window.frame.maxY
-            })
-            observers.append(center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window,
-                                                queue: .main) { [weak self] _ in
-                self?.top = window.occlusionState.contains(.visible) ? window.frame.maxY : nil
-            })
-            observers.append(center.addObserver(forName: NSWindow.didResizeNotification, object: window,
-                                                queue: .main) { [weak self] _ in
-                self?.pin(window)
-            })
-        }
-
-        private func pin(_ window: NSWindow) {
-            guard window.isVisible, let top, abs(window.frame.maxY - top) > 0.5 else { return }
-            window.setFrameTopLeftPoint(NSPoint(x: window.frame.minX, y: top))
+            let place: (Notification) -> Void = { _ in MainActor.assumeIsolated { WindowAnchor.place(window) } }
+            for name in [NSWindow.didResizeNotification, NSWindow.didBecomeKeyNotification,
+                         NSWindow.didChangeOcclusionStateNotification] {
+                observers.append(center.addObserver(forName: name, object: window, queue: .main, using: place))
+            }
+            // Displays coming, going or waking, after which AppKit moves windows itself.
+            observers.append(center.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                                                object: nil, queue: .main, using: place))
+            // The status item shifts along the menubar as other apps' items come and go.
+            if let item = statusItemButton()?.window {
+                observers.append(center.addObserver(forName: NSWindow.didMoveNotification, object: item,
+                                                    queue: .main, using: place))
+            }
+            WindowAnchor.place(window)
         }
 
         deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+    }
+
+    /// Puts the window's top left just under the status item, kept on the status item's screen.
+    @MainActor static func place(_ window: NSWindow) {
+        guard let item = statusItemButton()?.window?.frame,
+              let screen = NSScreen.screens.first(where: { $0.frame.intersects(item) }) else { return }
+        let x = min(max(item.minX, screen.frame.minX), screen.frame.maxX - window.frame.width)
+        let top = NSPoint(x: x, y: item.minY - gap)
+        guard abs(window.frame.minX - top.x) > 0.5 || abs(window.frame.maxY - top.y) > 0.5 else { return }
+        window.setFrameTopLeftPoint(top)
     }
 }
