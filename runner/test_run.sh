@@ -1,6 +1,6 @@
 #!/bin/bash
-# bin/bugflow end to end, without GitHub or Claude: a fake `gh` (answers two approved issues, one sized small, and
-# records what it's asked) and a fake `claude` (records its arguments and prints a stream-json result).
+# bin/bugflow end to end, without GitHub or Claude: a fake `gh` (answers two approved issues, one sized small, and one
+# that needs device data, and records what it's asked) and a fake `claude` (records its arguments and prints a stream-json result).
 # Run: runner/test_run.sh
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -11,13 +11,15 @@ cat >"$T/repo/.github/bugflow.json" <<'JSON'
 {"app": "Demo", "code_repo": "me/demo", "bugs_repo": "me/demo-bugs", "owner": "me", "owner_name": "Sam",
  "verify": ["make test"], "fixer": {"model": "sonnet", "budget_usd": 3, "small": {"model": "haiku", "budget_usd": 2}}}
 JSON
-printf '## About\n\nDemo app.\n' >"$T/repo/.github/bugflow.md"
+printf '## About\n\nDemo app.\n\n## Devices\n\nRun phones.sh pull.\n' >"$T/repo/.github/bugflow.md"
 cat >"$T/bin/gh" <<SH
 #!/bin/bash
 echo "\$*" >>"$T/gh-calls"
 case "\$*" in
   *"--label approved"*) echo '[{"number": 6, "labels": []}, {"number": 5, "labels": [{"name": "size-small"}]}]' ;;
-  # After its run, #5 has its PR; #6 is still labeled fixing (its run stopped).
+  *"--label needs-device"*) echo '[{"number": 4}]' ;;
+  # After its run, #5 has its PR; #6 is still labeled fixing (its run stopped), and #4 needs-device.
+  "issue view 4 "*) printf 'recommend-investigate\nneeds-device\n' ;;
   "issue view 5 "*) printf 'approved\npr-open\n' ;;
   "issue view 6 "*) printf 'approved\nfixing\n' ;;
   "issue edit "*|"issue comment "*) ;;
@@ -36,21 +38,24 @@ fail() { echo "FAIL: $*"; exit 1; }
 
 "$ROOT/bin/bugflow" register "$T/repo" >/dev/null || fail register
 [ "$("$ROOT/bin/bugflow" list)" = "$(cd "$T/repo" && pwd -P)" ] || fail list
-[ "$("$ROOT/bin/bugflow" check "$T/repo" | tail -n +2)" = $'#5: approved\n#6: approved' ] || fail check
+[ "$("$ROOT/bin/bugflow" check "$T/repo" | tail -n +2)" = $'#4: needs device data\n#5: approved\n#6: approved' ] || fail check
 "$ROOT/bin/bugflow" run "$T/repo" || fail run
 state="$T/home/me--demo"
 # A session per issue, oldest first, each on its tier: #5 small (fixer.small), #6 large (the older fixer.model).
 grep -q 'start .* (small: haiku, medium): #5: approved' "$state/runs.log" || fail "runs.log start #5"
 grep -q 'start .* (large: sonnet, high): #6: approved' "$state/runs.log" || fail "runs.log start #6"
-[ "$(grep -c 'start' "$state/runs.log")" = 2 ] || fail "two sessions"
+grep -q 'start .* (large: sonnet, high): #4: needs device data' "$state/runs.log" || fail "runs.log start #4"
+[ "$(grep -c 'start' "$state/runs.log")" = 3 ] || fail "three sessions"
 grep -qF "(exit 0): \$0.25 Opened a PR." "$state/runs.log" || fail "runs.log end"
 prompts=("$state"/runs/*.prompt.txt)
-[ "${#prompts[@]}" -eq 2 ] || fail "a prompt file per session"
+[ "${#prompts[@]}" -eq 3 ] || fail "a prompt file per session"
 grep -qF 'Your job this run:' "${prompts[0]}" || fail "prompt file has the prompt"
 args=$(cat "$T/claude-args")
 [[ $args == *$'haiku\n--effort\nmedium'*$'\n2\n'*$'sonnet\n--effort\nhigh'*$'\n3\n'* ]] || fail "models and budgets"
 grep -qx 'Demo · .* · #5' "$T/claude-args" || fail "session name"
 grep -q 'Your job this run: fix #5 (.*a small run)' "$T/claude-args" || fail "job"
+grep -q 'Your job this run: device data for #4 (step 7' "$T/claude-args" || fail "device job"
+grep -qx 'Run phones.sh pull.' "$T/claude-args" || fail "Devices notes in the instructions"
 grep -q 'gh issue list --repo me/demo-bugs' "$T/claude-args" || fail "rendered skill"
 grep -q '/rename Demo · .* · PR #9 for #5' "$T/claude-args" || fail rename
 grep -q '{{' "$T/claude-args" && fail "unrendered placeholder"
@@ -59,6 +64,9 @@ grep -q '^issue comment 5' "$T/gh-calls" && fail "commented on a finished fix"
 grep -qx 'issue comment 6 --repo me/demo-bugs --body <!-- claude-desktop -->' "$T/gh-calls" || fail "comment on #6"
 grep -qx '### 🛠 Fix stopped (Claude, desktop)' "$T/gh-calls" || fail "stopped comment on #6"
 grep -qx 'issue edit 6 --repo me/demo-bugs --remove-label fixing --remove-label approved' "$T/gh-calls" || fail unstick
+grep -qx '### 📱 Device data not reached (Claude, desktop)' "$T/gh-calls" || fail "not reached comment on #4"
+grep -qx 'issue edit 4 --repo me/demo-bugs --remove-label needs-device' "$T/gh-calls" || fail "unstick #4"
+grep -q 'issue edit 4 .*--add-label fixing' "$T/gh-calls" && fail "claimed #4 as a fix"
 [ -d "$state/run.lock" ] && fail "lock left behind"
 # Sessions open in the desktop app only when asked: bugflow open, from the checkout.
 [ -e "$T/desktop" ] && fail "opened a session in the desktop app on its own"
@@ -75,8 +83,8 @@ session=$(grep -m1 -oE 'start [0-9a-f-]+' "$state/runs.log" | cut -d' ' -f2)
 rm -rf "$state/run.lock"
 # As launchd runs it (no checkout named): each registered repo in the background, still running after `run` exits.
 "$ROOT/bin/bugflow" run || fail "background run"
-for _ in $(seq 50); do [ "$(grep -c ' end ' "$state/runs.log")" -ge 4 ] && break; sleep 0.2; done
-[ "$(grep -c ' end ' "$state/runs.log")" -ge 4 ] || fail "background run didn't finish"
+for _ in $(seq 50); do [ "$(grep -c ' end ' "$state/runs.log")" -ge 6 ] && break; sleep 0.2; done
+[ "$(grep -c ' end ' "$state/runs.log")" -ge 6 ] || fail "background run didn't finish"
 for _ in $(seq 25); do [ -d "$state/run.lock" ] || break; sleep 0.2; done
 [ -d "$state/run.lock" ] && fail "background lock left behind"
 : >"$T/claude-args"

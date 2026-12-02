@@ -13,7 +13,8 @@ One to three sentences: what the app is, who uses it, how bug reports get filed,
 - What a report's body holds, if the app files them (its table, its log).
 - Which docs to read for which kind of report, beyond `code/CLAUDE.md`.
 - Reports that are requests rather than bugs, and what to say about them.
-- What data would settle a report, and where `code/CLAUDE.md` says to get it.
+- What data would settle a report, and where `code/CLAUDE.md` says to get it (with a Devices section below, triage
+  hands reports that need device data to the fixer instead).
 
 ## Review
 
@@ -30,6 +31,14 @@ parts that guard a rule, the parts that run unattended.
 
 - Anything the fixer must or must not do beyond CLAUDE.md: devices it mustn't touch, slow builds to run in the
   background, what the "Fix ready" comment's **To try it** should say.
+
+## Devices
+
+Optional: how the fixer on the Mac reads the app's devices, for reports whose answer is on one (which app or record it
+was, what a phone stored or logged). With it, triage hands such a report to the fixer (`needs-device`), which pulls
+the data, comments what it found, and has triage plan from that; without it, triage only says what to pull. Which
+devices there are, the commands that copy their data and read it, where the copies go and when to delete them, and
+what the fixer must never do to a device (install, launch, anything needing the owner's hands).
 
 ## Ship
 

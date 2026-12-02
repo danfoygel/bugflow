@@ -6,7 +6,8 @@
   bugflow.py check <checkout>            is there work for the fixer? One reason per line; exit 0 work, 1 none, 2
                                          GitHub unreadable. Warnings (things only the owner can sort out) go to stderr
   bugflow.py jobs <checkout>             the same check as the runner's jobs, one per line, tab-separated: kind
-                                         (close, notify, review, localreview or fix), issue number, tier and reason
+                                         (close, notify, review, localreview, device or fix), issue number, tier
+                                         and reason
   bugflow.py fixer <checkout> <tier>     a tier's (small, large, housekeeping) settings: "model effort budget_usd";
                                          the tier `review` is the local review's (review.model and so on)
   bugflow.py status <checkout>           every open bug report and PR, and what each is waiting for
@@ -31,8 +32,9 @@ CONFIG = ".github/bugflow.json"
 NOTES = ".github/bugflow.md"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SECTIONS = ("About", "Triage", "Review", "Risk", "Fix", "Privacy")
-# Read by hand-run skills, not the prompts: `bugflow config` doesn't ask for them.
-OPTIONAL_SECTIONS = ("Ship",)  # plugin/skills/shipit
+# Not every repo has these: `bugflow config` doesn't ask for them. Ship is for plugin/skills/shipit; Devices, how the
+# fixer reads the app's devices, turns on triage's device handoff (needs-device) and goes into the fixer's step 7.
+OPTIONAL_SECTIONS = ("Ship", "Devices")
 
 # What the fixer's comments carry, so the triage Action ignores them and these checks can tell them from the owner's
 # own (the fixer posts as the owner, through `gh`). The same strings are in the workflows and the fixer's SKILL.md.
@@ -42,6 +44,8 @@ ADDRESSED = "🛠 Review addressed (Claude, desktop)"
 STILL_FINDINGS = "Review still has findings (Claude, desktop)"
 MERGED_MAIN = "🛠 Merged main (Claude, desktop)"
 CONFLICTS_LEFT = "Conflicts not resolved (Claude, desktop)"
+# Triage's handoff: an issue whose answer is on a device, for the fixer to pull (step 7).
+NEEDS_DEVICE = "needs-device"
 SUMMARY = "### 🤖 Review (Claude)"
 # What the local review's comments carry (runner/review.py posts them as the owner, through `gh`), so they don't count
 # as the owner's own words. The same string is in the fixer's SKILL.md and the Review workflow.
@@ -49,7 +53,8 @@ REVIEW_MARK = "<!-- bugflow-review -->"
 REVIEWED = re.compile(r"\*\*Reviewed:\*\*\s*`?([0-9a-f]{7,40})")
 
 # Each run of the fixer gets a tier, and each tier its model, effort and budget (bugflow.json's fixer.<tier> over these).
-# A fix's tier is its size, from triage's size-* label (none is large); closing out merged fixes is housekeeping.
+# A fix's tier is its size, from triage's size-* label (none is large); closing out merged fixes is housekeeping;
+# pulling device data for triage is large (reading what a device holds against the code takes judgment).
 TIERS = {
     "large": {"model": "opus", "effort": "high", "budget_usd": 80},
     "small": {"model": "sonnet", "effort": "medium", "budget_usd": 20},
@@ -347,8 +352,8 @@ def open_pr_work(cfg, issue, number):
 
 def find_work(cfg):
     """(jobs, warnings): each job a dict of kind, issue, tier and reason, in the order the runner takes them (each
-    kind together: close and notify in one housekeeping run, then each review, then each fix, oldest first). Raises
-    RuntimeError when GitHub can't be read."""
+    kind together: close and notify in one housekeeping run, then each review, then each issue that needs device
+    data, then each fix, oldest first). Raises RuntimeError when GitHub can't be read."""
     jobs, warnings = [], []
 
     def job(kind, issue, tier, reason):
@@ -372,6 +377,13 @@ def find_work(cfg):
                 kind, reason = why
                 tier = {"review": size(labels_of(issue)), "localreview": "review"}.get(kind, "housekeeping")
                 job(kind, n, tier, reason)
+    for issue in sorted(gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", NEEDS_DEVICE,
+                           "--json", "number", "--limit", "50"), key=lambda i: i["number"]):
+        n = issue["number"]
+        if "Devices" in cfg.notes:
+            job("device", n, "large", f"#{n}: needs device data")
+        else:
+            warnings.append(f"#{n} is labeled {NEEDS_DEVICE}, but {NOTES} has no Devices section saying how to get it")
     for issue in sorted(gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "approved",
                            "--search", "-label:fixing -label:pr-open", "--json", "number,labels", "--limit", "50"),
                         key=lambda i: i["number"]):
@@ -379,7 +391,7 @@ def find_work(cfg):
     for issue in gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "fixing",
                     "--json", "number", "--limit", "50"):
         warnings.append(f"#{issue['number']} is labeled fixing (fine while a run is going; stuck otherwise)")
-    order = ("close", "notify", "review", "localreview", "fix")
+    order = ("close", "notify", "review", "localreview", "device", "fix")
     return sorted(jobs, key=lambda j: order.index(j["kind"])), warnings
 
 
@@ -391,7 +403,7 @@ def labels_of(issue):
 
 def issue_groups(cfg, issues):
     """Each open issue in one group, by its labels, and the fix PRs (PR number → issue number)."""
-    groups = {key: [] for key in ("approve", "answer", "close", "triage", "fixer", "fixing", "pr")}
+    groups = {key: [] for key in ("approve", "answer", "close", "triage", "device", "fixer", "fixing", "pr")}
     fix_prs = {}
     for issue in sorted(issues, key=lambda i: i["number"]):
         n, labels = issue["number"], labels_of(issue)
@@ -404,6 +416,8 @@ def issue_groups(cfg, issues):
             groups["fixing"].append(n)
         elif "approved" in labels:
             groups["fixer"].append(n)
+        elif NEEDS_DEVICE in labels:
+            groups["device"].append(n)
         elif "recommend-fix" in labels:
             groups["approve"].append(n)
         elif "recommend-investigate" in labels:
@@ -452,6 +466,7 @@ ISSUE_GROUPS = (
     ("answer", "Waiting on {who}'s answers (recommend-investigate)", True),
     ("close", "Waiting on {who} to close (recommend-close)", True),
     ("triage", "Waiting on triage", False),
+    ("device", "Waiting on the fixer: device data for triage (needs-device)", False),
     ("fixer", "Waiting on the fixer (approved, by size)", False),
     ("fixing", "Being fixed (fixing)", False),
     ("pr", "Waiting on their PR (pr-open)", False),

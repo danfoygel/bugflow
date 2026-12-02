@@ -241,6 +241,7 @@ class WorkTests(unittest.TestCase):
             ("pr-open",): [{"number": 3, "comments": [fix], "labels": [{"name": "size-small"}]}],
             ("approved",): [{"number": 6, "labels": []}, {"number": 5, "labels": [{"name": "size-small"}]}],
             ("fixing",): [],
+            (bugflow.NEEDS_DEVICE,): [],
             ("pr", "view", "7", "state"): {"state": state},
             ("pr", "view", "7"): {"mergeable": mergeable, "commits": [{"committedDate": "2026-01-02T00:00:00Z"}],
                                   "comments": list(comments), "reviews": [], "headRefOid": head},
@@ -358,6 +359,24 @@ class WorkTests(unittest.TestCase):
         self.assertEqual([j["kind"] for j in jobs], ["fix", "fix"])
         self.assertIn("failed twice at abc1234", warnings[0])
 
+    def test_device_data_before_fixes(self):
+        self.cfg = bugflow.load(checkout(notes=NOTES + "\n## Devices\n\nTools/phones.sh pull <phone>\n"))
+        self.pr()
+        self.answers[(bugflow.NEEDS_DEVICE,)] = [{"number": 9}, {"number": 8}]
+        jobs, warnings = bugflow.find_work(self.cfg)
+        self.assertEqual([(j["kind"], j["issue"], j["tier"], j["reason"]) for j in jobs], [
+            ("device", 8, "large", "#8: needs device data"),
+            ("device", 9, "large", "#9: needs device data"),
+            ("fix", 5, "small", "#5: approved"),
+            ("fix", 6, "large", "#6: approved"),
+        ])
+        self.assertEqual(warnings, [])
+        # Without a Devices section the fixer has no way to get it: the owner hears instead.
+        self.cfg = bugflow.load(checkout())
+        jobs, warnings = bugflow.find_work(self.cfg)
+        self.assertEqual([j["kind"] for j in jobs], ["fix", "fix"])
+        self.assertIn("#9 is labeled needs-device, but .github/bugflow.md has no Devices section", warnings[1])
+
     def test_pr_open_without_a_link_warns(self):
         self.pr()
         self.answers[("pr-open",)] = [{"number": 3, "comments": []}]
@@ -381,6 +400,7 @@ class StatusTests(unittest.TestCase):
             {"number": 3, "labels": [{"name": "pr-open"}], "comments": [fix]},
             {"number": 4, "labels": [{"name": "approved"}, {"name": "size-small"}], "comments": []},
             {"number": 5, "labels": [{"name": "approved"}], "comments": []},
+            {"number": 6, "labels": [{"name": "recommend-investigate"}, {"name": "needs-device"}], "comments": []},
         ]
         summary = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge", "2026-01-03T00:00:00Z")
         prs = [
@@ -390,7 +410,8 @@ class StatusTests(unittest.TestCase):
              "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": []},
         ]
         text = "\n".join(bugflow.status_lines(cfg, issues, prs))
-        self.assertIn("**Bug reports: 5 open** (me/demo-bugs)", text)
+        self.assertIn("**Bug reports: 6 open** (me/demo-bugs)", text)
+        self.assertIn("- Waiting on the fixer: device data for triage (needs-device): 1 (#6)", text)
         self.assertIn("- Waiting on the fixer (approved, by size): 2 (#4 small, #5 large)", text)
         self.assertIn("- Waiting on Sam to approve (recommend-fix): 1 (#1)", text)
         self.assertIn("- Waiting on triage: 1 (#2)", text)
@@ -401,7 +422,7 @@ class StatusTests(unittest.TestCase):
         data = bugflow.status_data(cfg, issues, prs)
         self.assertEqual([(i["number"], i["group"], i["pr"], i["size"]) for i in data["issues"]],
                          [(1, "approve", None, None), (2, "triage", None, None), (3, "pr", 7, None),
-                          (4, "fixer", None, "small"), (5, "fixer", None, "large")])
+                          (4, "fixer", None, "small"), (5, "fixer", None, "large"), (6, "device", None, None)])
         self.assertEqual([(p["number"], p["group"], p["issue"]) for p in data["prs"]],
                          [(7, "automerge", 3), (8, "review", None)])
         owners = {g["key"] for g in data["issue_groups"] + data["pr_groups"] if g["owner"]}

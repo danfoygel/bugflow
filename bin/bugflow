@@ -3,7 +3,8 @@
 # code repo it asks GitHub whether the fixer has work (runner/bugflow.py check: no tokens spent) and only then starts
 # Claude headless in that repo's checkout, with plugin/skills/fix-approved-bugs/SKILL.md filled in from the repo's
 # .github/bugflow.json and .github/bugflow.md: one session per job (closing out merged fixes together, then each PR's
-# review feedback, then each approved issue), each on the model, effort and budget of its tier (the issue's size-*
+# review feedback, then device data for each issue triage handed over, then each approved issue), each on the model,
+# effort and budget of its tier (the issue's size-*
 # label from triage, or housekeeping). Each repo runs on its own, one run at a time; `bugflow open` (or the menubar
 # app's Open) shows a session in the Claude desktop app. With bugflow.json's review.local, the fixer's PRs are reviewed
 # and risk-checked here too, right after each run that pushed (runner/review.py; see local_review).
@@ -279,14 +280,15 @@ run_one() {
     cd "$checkout" || return 1
 
     # A session per job, each on its tier's model: first one housekeeping run for every merged or closed fix (and
-    # the owner notes), then each open PR's review feedback, then each approved issue, oldest first. With
+    # the owner notes), then each open PR's review feedback, then each issue that needs device data (needs-device),
+    # then each approved issue, oldest first. With
     # review.local, each review or fix session that pushed is followed by the local review of its PR, and a push no
     # review has looked at gets one (localreview).
     local kind issue tier reason housekeeping="" others=""
     while IFS=$'\t' read -r kind issue tier reason; do
         case $kind in
             close|notify) housekeeping+="$reason"$'\n' ;;
-            review|localreview|fix) others+="$kind"$'\t'"$issue"$'\t'"$tier"$'\t'"$reason"$'\n' ;;
+            review|localreview|device|fix) others+="$kind"$'\t'"$issue"$'\t'"$tier"$'\t'"$reason"$'\n' ;;
         esac
     done <<<"$jobs"
     if [ -n "$housekeeping" ]; then
@@ -305,6 +307,12 @@ applies; nothing else)." "${housekeeping%$'\n'}" </dev/null
             code=$?
             [ $code -eq 1 ] && return 1
             if [ $code -eq 0 ]; then local_review "$issue" resume </dev/null || return 1; fi
+            continue
+        fi
+        if [ "$kind" = device ]; then
+            run_session "$tier" "device data for #$issue (step 7 for it alone; a $tier run)." "$reason" </dev/null
+            [ $? -eq 1 ] && return 1
+            unstick_device "$issue"
             continue
         fi
         # Claimed now, so a run started by hand skips it.
@@ -335,6 +343,20 @@ The fixer's run for this issue ended before it finished ($how), so it's off the 
     gh issue edit "$issue" --repo "$bugs" --remove-label fixing --remove-label approved </dev/null >/dev/null 2>&1 \
         || echo "$(stamp) couldn't unlabel #$issue after its run stopped" >>"$state/check.log"
     echo "$(stamp) #$issue: the fix run stopped ($how); unlabeled approved and fixing" >>"$state/check.log"
+}
+
+# A device-data run that left its issue labeled needs-device didn't finish (out of budget, say): say so and take the
+# label off, leaving recommend-investigate (the owner's to steer), rather than pulling again every run.
+unstick_device() {
+    local issue=$1 labels
+    labels=$(gh issue view "$issue" --repo "$bugs" --json labels --jq '.labels[].name' </dev/null 2>/dev/null) || return 0
+    grep -qx needs-device <<<"$labels" || return 0
+    gh issue comment "$issue" --repo "$bugs" --body "<!-- claude-desktop -->
+### 📱 Device data not reached (Claude, desktop)
+The fixer's run to pull device data for this issue ended before it finished, so it's off the fixer's list. Add \`needs-device\` again to retry." </dev/null >/dev/null 2>&1
+    gh issue edit "$issue" --repo "$bugs" --remove-label needs-device </dev/null >/dev/null 2>&1 \
+        || echo "$(stamp) couldn't unlabel #$issue after its device run stopped" >>"$state/check.log"
+    echo "$(stamp) #$issue: the device data run stopped; unlabeled needs-device" >>"$state/check.log"
 }
 
 cmd_run() {
@@ -410,6 +432,7 @@ cmd_labels() {
     label "$bugs" pr-open 5319e7 "A fix PR is open in the code repo"
     label "$bugs" size-small c2e0c6 "Triage: a contained fix; the fixer uses its small model"
     label "$bugs" size-large bfd4f2 "Triage: a bigger fix; the fixer uses its large model"
+    label "$bugs" needs-device c5def5 "Triage: the answer is on a device; the fixer pulls it, then triage plans"
     label "$code" fixer 1d76db "Opened by the bug fixer: risk-checked, merged automatically when low risk"
     label "$code" risk-high d93f0b "Risk check: high (security, data or privacy); a fixer PR waits for $who"
     label "$code" risk-low 0e8a16 "Risk check: low; a fixer PR merges automatically once the review looks good"
