@@ -204,6 +204,7 @@ bin/bugflow apps release all --app ~/Dev/MyApp          # once: start updating d
 bin/bugflow apps                                        # each app's devices: current, update, held or - (not there), and why
 bin/bugflow apps install [<devices>…] [--launch]        # from an app's worktree: this branch's build, by hand
 bin/bugflow apps hold sam | release sam                 # keep the updates off a device, or give it back
+bin/bugflow apps release sam --install --app ~/Dev/MyApp # override the hold: main on it now (Install main, in the app)
 bin/bugflow install                                     # the launchd jobs, bugflow.apps among them
 ```
 
@@ -232,6 +233,10 @@ bin/bugflow install                                     # the launchd jobs, bugf
   `release`: it may be testing a build from Xcode or another tool); and, once a device has an install from here, a
   build on it the install log doesn't know, from Xcode's Run button say. Builds from here number `CFBundleVersion` by
   commit count, and the log records it, while Xcode's keep the project's (usually 1). `hold` holds a device by hand.
+  `release --install` (the menubar's **Install main** on a held device, in App installs) overrides any hold at once:
+  it releases the device and installs the updates' build of main on it now, building it first if need be. It
+  refuses a main that didn't build or pass its tests, leaving the hold; a device the install doesn't reach after
+  that stays released, and the updates bring it to main when they next see it.
 - **Notifications:** at each install; once a day for a device held, or behind and unseen, for 3 days (only where the
   app is on the device); and once when a commit doesn't build or pass its tests (or can't be signed here).
 - **Privacy:** device names and UDIDs live only in `~/.claude/bugflow/devices`, never in a repo.

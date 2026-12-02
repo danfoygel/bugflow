@@ -364,6 +364,57 @@ class UpdateTests(Base):
         self.assertEqual(self.installs, ["00008130-BBBB0000000000000"])
         self.assertFalse(os.path.exists(os.path.join(apps.state_dir("me/demo"), "release-sam")))
 
+    def release_install(self, *devices):
+        args = apps.argparse.Namespace(devices=list(devices), app=self.co, install=True)
+        out = StringIO()
+        with redirect_stdout(out):
+            code = apps.cmd_hold(args, False)
+        return code, out.getvalue()
+
+    def test_release_install_overrides_any_hold_now(self):
+        # Held by hand, on a branch under test, and with main logged but Xcode's build on it (which a plain release
+        # can't give back: the log says current): --install puts main on each at once, building it first.
+        state = apps.state_dir("me/demo")
+        apps.write_lines(os.path.join(state, "hold-dan"), ["2026-11-20 10:00:00"])
+        self.log("sam", "feature", self.f, "11")
+        self.prs["feature"] = ("OPEN", 7)
+        self.log("lee", "main", self.target, "30")
+        code, out = self.release_install("dan", "sam", "lee")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.builds, [self.b])
+        self.assertEqual(sorted(self.installs), sorted(u for _, u, _ in apps.devices()))
+        for name in ("dan", "sam", "lee"):
+            self.assertEqual(apps.last_install("me/demo", name)[1:], ("main", self.target, "42"))
+            self.assertFalse(os.path.exists(os.path.join(state, f"release-{name}")))
+            self.assertFalse(os.path.exists(os.path.join(state, f"hold-{name}")))
+        self.assertEqual(self.verdict()[0], "current")
+        self.assertTrue(apps.read_lines(os.path.join(apps.HOME, "installs.log"))[-1].endswith(" hand"))
+        self.release_install("sam")
+        self.assertEqual(self.builds, [self.b])   # main's build is reused
+
+    def test_release_install_that_doesnt_take_leaves_it_released(self):
+        self.log("sam", "feature", self.f, "11")
+        self.prs["feature"] = ("OPEN", 7)
+        apps.attempt = lambda args, deadline: (False, "ERROR: device is locked")
+        code, out = self.release_install("sam")
+        self.assertEqual(code, 1)
+        self.assertIn("NOT installed", out)
+        self.assertEqual(self.verdict()[:2], ("update", "released from feature"))
+
+    def test_release_install_refuses_main_that_failed(self):
+        self.log("sam", "feature", self.f, "11")
+        self.app["test"] = "exit 3"
+        apps.save_app(self.app)
+        with self.assertRaisesRegex(apps.Failure, "didn't build or pass its tests"):
+            self.release_install("sam")
+        self.assertEqual(self.installs, [])
+        # Marked failed now: refused before any release, so a hold by hand stays.
+        apps.write_lines(os.path.join(apps.state_dir("me/demo"), "hold-dan"), ["2026-11-20 10:00:00"])
+        with self.assertRaisesRegex(apps.Failure, "nothing to install"):
+            self.release_install("dan")
+        self.assertEqual(apps.verdict(self.app, "dan", self.target, "main")[0], "held")
+        self.assertTrue(os.path.exists(os.path.join(apps.state_dir("me/demo"), "hold-dan")))
+
     def test_app_deleted_since_the_look_is_not_put_back(self):
         self.log("sam", "main", self.a)
         self.versions["00008130-BBBB0000000000000"] = "none"   # gone by the second look

@@ -16,6 +16,9 @@ worktree, and from main by themselves, the way the App Store updates an app. bin
   apps.py apps hold|release <device>… [--app <checkout>]
                                               keep the updates off a device, or give it back (the app of the current
                                               directory, or every app)
+  apps.py apps release <device>… --install [--app <checkout>]
+                                              override the hold: give it back and put main on it now (the updates'
+                                              build of it, built first if need be), whatever build it has
   apps.py apps run [--dry-run]                one pass of the updates (bugflow's launchd job bugflow.apps, every 10 min)
 
 The updates: for each app with devices, its own checkout ($BUGFLOW_HOME/<owner>--<name>/checkout) follows origin's
@@ -781,13 +784,18 @@ def verdict(app, device, target, main):
 
 def cmd_hold(args, hold):
     names = [n for n, _ in expand(args.devices)]
+    now_ = not hold and getattr(args, "install", False)
     if args.app:
         apps = [app_for(args.app)]
     else:
         try:
             apps = [app_for(os.getcwd())]
         except Failure:
+            if now_:
+                raise Failure("which app? --app <checkout>, or run it from the app's checkout")
             apps = all_apps()
+    # With --install, main is fetched and checked first: one that didn't build or pass its tests leaves every hold.
+    found = main_to_install(apps[0]) if now_ else None
     for app in apps:
         state = state_dir(app["repo"])
         for name in names:
@@ -801,9 +809,58 @@ def cmd_hold(args, hold):
                     os.remove(os.path.join(state, f"hold-{name}"))
                 last = last_install(app["repo"], name)
                 write_lines(os.path.join(state, f"release-{name}"), [" ".join(last[:3]) if last else ""])
-                print(f"{app['name']} on {name}: released; the updates bring it to main when they next see it"
+                print(f"{app['name']} on {name}: released" if now_ else
+                      f"{app['name']} on {name}: released; the updates bring it to main when they next see it"
                       if app.get("to") else f"{app['name']} on {name}: released (the app has no updates turned on)")
-    return 0
+    return install_main(apps[0], names, *found) if now_ else 0
+
+
+def main_to_install(app, say=print):
+    """main for `apps release --install`, fetched: (branch, commit). Refused when it's marked as not building or
+    passing its tests, before any device is released."""
+    checkout = app["checkout"]
+    main = default_branch(checkout)
+    if git(checkout, "fetch", "-q", "origin", main)[0] != 0:
+        say(f"couldn't fetch origin/{main}; installing the last fetch")
+    code, target = git(checkout, "rev-parse", "--verify", "-q", f"origin/{main}")
+    if code != 0:
+        raise Failure(f"no origin/{main} in {checkout}")
+    state = state_dir(app["repo"])
+    if failure_of(state, target[:7]) == "build":
+        raise Failure(f"{main} at {target[:7]} didn't build or pass its tests, so there's nothing to install "
+                      f"({os.path.join(state, 'build.log')})")
+    return main, target
+
+
+def install_main(app, names, main, target, say=print):
+    """`apps release --install`: main (main_to_install's) on the named devices now, over whatever held them (they're
+    released already), from the updates' build of it, built first if need be. Under the updates' own lock, so a pass
+    can't be building in that checkout meanwhile. A device left without it (the build failed, the lock wait ran out,
+    or the device didn't take it) stays released: the updates bring it to the next main that builds when they next
+    see it."""
+    state, short = state_dir(app["repo"]), target[:7]
+    log = os.path.join(state, "build.log")
+    lock = Lock(os.path.join(HOME, "apps-run.lock"), f"installing {app['name']} by hand")
+    if not lock.acquire(WAIT_LOCK, say):
+        raise Failure("the updates have been running for 15 minutes: try again later")
+    try:
+        say(f"{app['name']}: {main} at {short}")
+        src = build_main(app, target, main)
+        if not src:
+            why = ("couldn't be signed here: it needs a provisioning profile the updates can't make: " + SIGNING_FIX
+                   if failure_of(state, short) == "signing" else "didn't build or pass its tests")
+            raise Failure(f"{main} at {short} {why} ({log})")
+        results = install(app, src, expand(names), main, say=say)
+    finally:
+        lock.release()
+    if results is None:
+        raise Failure("another install has held the devices for 15 minutes")
+    for name, result in results.items():
+        if result.startswith("installed"):
+            release = os.path.join(state, f"release-{name}")
+            if os.path.exists(release):
+                os.remove(release)
+    return 0 if all(r.startswith("installed") for r in results.values()) else 1
 
 
 def seen(names, here, dry):
@@ -924,40 +981,8 @@ def update(app, known, dry, say=print, apps_on=None):
         return
     if dry or not behind:
         return
-    src = ensure_checkout(app)
-    have = built(app, src)
-    if not have or have["commit"] != target:
-        git(src, "reset", "-q", "--hard", target)
-        git(src, "clean", "-qfd")
-        event(f"{app['name']}: building {main} at {short}")
-        lines = []
-        try:
-            if app.get("test"):
-                code, out = run(["/bin/bash", "-c", app["test"]], cwd=src, timeout=3600)
-                lines.append(out)
-                if code != 0:
-                    raise Failure(f"{app['test']} failed")
-            have = build(app, src, say=lines.append)
-        except Failure as failure:
-            log = os.path.join(state, "build.log")
-            write_lines(log, lines + [str(failure)])
-            if signing_failed(str(failure)):
-                # Not the commit's fault: marked, and tried again hourly until a build from Xcode or Terminal has
-                # made the profile. One notification for the commit, however many tries.
-                write_lines(os.path.join(state, f"failed-{short}"), [stamp(), "signing"])
-                notify_once(f"failed {app['repo']} {short} signing", f"{app['name']}: {main} at {short} couldn't be signed: "
-                            f"it needs a provisioning profile the updates can't make (they can't reach Xcode's "
-                            f"accounts). To fix, {SIGNING_FIX}", log)
-                return
-            write_lines(os.path.join(state, f"failed-{short}"), [stamp()])
-            notify_once(f"failed {app['repo']} {short}", f"{app['name']}: {main} at {short} didn't build or pass "
-                        f"its tests, so no device gets it ({log})", log)
-            return
-        write_lines(os.path.join(state, "build.log"), lines)
-        if os.path.exists(os.path.join(state, f"failed-{short}")):
-            os.remove(os.path.join(state, f"failed-{short}"))   # a signing failure, fixed since
-        event(f"{app['name']}: built {main} at {short} (build {have['version']})")
-    if not due:
+    src = build_main(app, target, main)
+    if not src or not due:
         return
 
     # Under the install lock from here to the install, so an install from a worktree can't land in between: decide
@@ -971,6 +996,48 @@ def update(app, known, dry, say=print, apps_on=None):
         install_due(app, src, due, target, main, lock, say)
     finally:
         lock.release()
+
+
+def build_main(app, target, main):
+    """main at `target`, built once per commit in the updates' own checkout, after the app's --test command passes:
+    that checkout, or None when it didn't build or pass its tests (build.log and failed-<short> say why, with one
+    notification for the commit; a signing failure is tried again hourly by the updates)."""
+    state, short = state_dir(app["repo"]), target[:7]
+    src = ensure_checkout(app)
+    have = built(app, src)
+    if have and have["commit"] == target:
+        return src
+    git(src, "reset", "-q", "--hard", target)
+    git(src, "clean", "-qfd")
+    event(f"{app['name']}: building {main} at {short}")
+    lines = []
+    try:
+        if app.get("test"):
+            code, out = run(["/bin/bash", "-c", app["test"]], cwd=src, timeout=3600)
+            lines.append(out)
+            if code != 0:
+                raise Failure(f"{app['test']} failed")
+        have = build(app, src, say=lines.append)
+    except Failure as failure:
+        log = os.path.join(state, "build.log")
+        write_lines(log, lines + [str(failure)])
+        if signing_failed(str(failure)):
+            # Not the commit's fault: marked, and tried again hourly until a build from Xcode or Terminal has
+            # made the profile. One notification for the commit, however many tries.
+            write_lines(os.path.join(state, f"failed-{short}"), [stamp(), "signing"])
+            notify_once(f"failed {app['repo']} {short} signing", f"{app['name']}: {main} at {short} couldn't be signed: "
+                        f"it needs a provisioning profile the updates can't make (they can't reach Xcode's "
+                        f"accounts). To fix, {SIGNING_FIX}", log)
+            return None
+        write_lines(os.path.join(state, f"failed-{short}"), [stamp()])
+        notify_once(f"failed {app['repo']} {short}", f"{app['name']}: {main} at {short} didn't build or pass "
+                    f"its tests, so no device gets it ({log})", log)
+        return None
+    write_lines(os.path.join(state, "build.log"), lines)
+    if os.path.exists(os.path.join(state, f"failed-{short}")):
+        os.remove(os.path.join(state, f"failed-{short}"))   # a signing failure, fixed since
+    event(f"{app['name']}: built {main} at {short} (build {have['version']})")
+    return src
 
 
 def install_due(app, src, due, target, main, lock, say):
@@ -1173,6 +1240,8 @@ def parser():
         hold = apps.add_parser(action)
         hold.add_argument("devices", nargs="+")
         hold.add_argument("--app")
+        if action == "release":
+            hold.add_argument("--install", action="store_true")
     apps.add_parser("run").add_argument("--dry-run", action="store_true")
     return top
 

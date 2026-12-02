@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+A held device in the menubar's App installs window has an **Install main** button: after asking, it overrides the
+hold, whatever it is (a branch under test, a hold by hand, a build from Xcode), releasing the device and installing
+the updates' build of main on it right away (built first if need be). From Terminal: `bugflow apps release <device>
+--install --app <checkout>`. Rebuild the menubar app (`menubar/build.sh --install`) to get the button.
+
 A `shipit` skill in the plugin (`/bugflow:shipit`, or "ship it" in a session), for any repo: it makes the fix the
 session proposed, merges the latest main (never pushing to a merged PR's branch), runs the repo's `verify`, commits,
 pushes and opens or updates the PR for Claude's review. A repo's conflict and commit rules go in an optional `## Ship`

@@ -24,6 +24,20 @@ struct InstallsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16).padding(.bottom, 8)
             }
+            if let problem = store.installProblem {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(problem).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                    Spacer()
+                    Button {
+                        store.installProblem = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Dismiss")
+                }
+                .padding(.horizontal, 16).padding(.bottom, 8)
+            }
             Divider()
             ForEach(shown) { app in
                 DeviceList(app: app, named: repo.isEmpty)
@@ -44,7 +58,8 @@ struct InstallsView: View {
                     TableColumn("How") { row in
                         Text(row.install.howText)
                             .foregroundStyle(row.install.how == "update" ? .primary : .secondary)
-                            .help(row.install.how == "update" ? "The updates put main on it" : "bugflow apps install, from a checkout or worktree")
+                            .help(row.install.how == "update" ? "The updates put main on it"
+                                  : "bugflow apps install from a checkout or worktree, or Install main over a hold")
                     }
                     .width(min: 50, ideal: 70, max: 80)
                     TableColumn("Build") { row in Text(row.install.version ?? "–").monospacedDigit() }
@@ -151,12 +166,47 @@ private struct DeviceList: View {
                             Text(device.seen.map { "seen \(Format.when(Date(timeIntervalSince1970: $0)))" } ?? "")
                                 .font(.caption).foregroundStyle(.secondary)
                                 .help("When the updates last saw it on the network")
+                            if device.state == "held" { InstallMainButton(app: app, device: device) }
                         }
                     }
                 }
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
+    }
+}
+
+/// Overrides a held device's hold: releases it and installs main on it now (Store.installMain), after asking.
+private struct InstallMainButton: View {
+    @EnvironmentObject var store: Store
+    let app: AppStatus
+    let device: AppDevice
+    @State private var asking = false
+
+    private var main: String { app.main ?? "main" }
+    private var commit: String { app.commit.map { " at \(String($0.prefix(7)))" } ?? "" }
+
+    var body: some View {
+        if store.installing.contains(Store.key(app, device)) {
+            HStack(spacing: 4) {
+                ProgressView().controlSize(.small)
+                Text("Installing…").font(.caption).foregroundStyle(.secondary)
+            }
+            .help("Building \(main)\(commit) if need be, then installing it on \(device.name)")
+        } else {
+            Button("Install \(main)") { asking = true }
+                .controlSize(.small)
+                .help("Override the hold: release \(device.name) and install \(main)\(commit) on it now")
+                .confirmationDialog("Install \(main)\(commit) on \(device.name)?", isPresented: $asking) {
+                    Button("Install \(main)") { Task { await store.installMain(app, on: device) } }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("It's held: \(device.why). This releases it and replaces "
+                         + (device.version.map { "build \($0)" } ?? "what's on it")
+                         + " with \(main)\(commit) now. It has to be on the network; if the install doesn't go "
+                         + "through, it stays released, and the updates bring it to \(main) when they next see it.")
+                }
+        }
     }
 }
 

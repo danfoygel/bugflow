@@ -15,6 +15,13 @@ final class Store: ObservableObject {
     @Published private(set) var apps: [AppStatus] = []
     @Published private(set) var appsProblem: String?
     private var refreshingApps = false
+    /// Asked for while a refresh was running: it reads again when done, so what it read before doesn't stand.
+    private var refreshAppsAgain = false
+    /// Devices getting main now over their hold (`installMain`), as Store.key(app, device).
+    @Published private(set) var installing: Set<String> = []
+    /// Why the last Install main failed. Its own value, since a refresh clears appsProblem and an install can take an
+    /// hour: it stays until dismissed or the next install.
+    @Published var installProblem: String?
     /// Sessions `bugflow open` is opening in the desktop app now.
     @Published private(set) var opening: Set<String> = []
 
@@ -70,9 +77,20 @@ final class Store: ObservableObject {
     }
 
     func refreshApps() async {
-        guard !refreshingApps, let bin = Setup.bugflowBin else { return }
+        guard let bin = Setup.bugflowBin else { return }
+        guard !refreshingApps else {
+            refreshAppsAgain = true
+            return
+        }
         refreshingApps = true
         defer { refreshingApps = false }
+        repeat {
+            refreshAppsAgain = false
+            await readApps(bin)
+        } while refreshAppsAgain
+    }
+
+    private func readApps(_ bin: String) async {
         let (status, out, err) = await Shell.run("/bin/bash", [bin, "apps", "status", "--json"],
                                                  env: ["BUGFLOW_HOME": Setup.home])
         guard status == 0 else {
@@ -86,6 +104,35 @@ final class Store: ObservableObject {
             appsProblem = nil
         } catch {
             appsProblem = "Couldn't read bugflow's app status: \(error.localizedDescription)"
+        }
+    }
+
+    static func key(_ app: AppStatus, _ device: AppDevice) -> String { "\(app.repo)\n\(device.name)" }
+
+    /// Overrides a device's hold: `bugflow apps release <device> --install`, which gives it back to the updates and
+    /// puts main on it now (building it first if need be, and waiting for a pass of the updates to finish).
+    func installMain(_ app: AppStatus, on device: AppDevice) async {
+        guard let bin = Setup.bugflowBin else {
+            installProblem = "Can't find bin/bugflow: run `bin/bugflow install`, or rebuild the app with menubar/build.sh."
+            return
+        }
+        let key = Self.key(app, device)
+        guard !installing.contains(key) else { return }
+        installProblem = nil
+        installing.insert(key)
+        defer { installing.remove(key) }
+        let (status, out, err) = await Shell.run("/bin/bash",
+                                                 [bin, "apps", "release", device.name, "--app", app.checkout, "--install"],
+                                                 env: ["BUGFLOW_HOME": Setup.home])
+        await refreshApps()
+        if status != 0 {
+            // A refusal is on stderr ("bugflow: …"); a device that didn't take it, on stdout ("  dan  NOT installed: …").
+            let lines = (err + "\n" + String(decoding: out, as: UTF8.self)).split(separator: "\n")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            let why = lines.first { $0.hasPrefix("bugflow: ") }.map { String($0.dropFirst(9)) }
+                ?? lines.first { $0.contains("NOT installed") }
+                ?? "exit \(status)"
+            installProblem = "\(app.name) on \(device.name): main wasn't installed: \(why)"
         }
     }
 
