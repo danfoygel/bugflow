@@ -435,6 +435,24 @@ class UpdateTests(Base):
         self.assertEqual((self.builds, self.installs, self.notes), ([], [], []))
         self.assertTrue(any(line.startswith("  sam        -") and "no developer build" in line for line in out))
 
+    def test_install_by_hand_since_the_look_gets_updates(self):
+        # The hourly look found no developer build; an install by hand came after it. The next pass updates it,
+        # rather than leaving it alone until the next look.
+        self.log("sam", "main", self.a, "30", when="2026-11-20 10:00:00")
+        self.versions["00008130-BBBB0000000000000"] = "30"
+        looked = {"sam": {"at": apps.epoch("2026-11-20 09:00:00"), "apps": {}}}
+        out = self.run_update(apps_on=looked)
+        self.assertEqual(self.installs, ["00008130-BBBB0000000000000"])
+        self.assertFalse(any("no developer build" in line for line in out))
+        # An install from before the look doesn't count: the look is newer, and found none.
+        self.installs.clear()
+        self.log("lee", "main", self.a, "30", when="2026-11-20 08:00:00")
+        self.here.add("00008110-CCCC0000000000000")
+        looked = {"lee": {"at": apps.epoch("2026-11-20 09:00:00"), "apps": {}}, "sam": {"at": time.time(), "apps": {}}}
+        out = self.run_update(apps_on=looked)
+        self.assertEqual(self.installs, [])
+        self.assertTrue(any(line.startswith("  lee        -") for line in out))
+
     def test_device_not_looked_at_waits(self):
         self.log("sam", "main", self.a)
         self.log("lee", "main", self.a)

@@ -891,8 +891,8 @@ def has_app(app, on):
 def known_build(app, name, on):
     """What's on a device as best known, from its inventory() entry and installs.log: (has, version). As the last look
     found it, unless an install from here came after it (or with no look yet): then it's there, with the install's
-    build number. has is None when there's neither a look nor an install. The updates themselves still wait for a
-    look (update()); this is only for saying where a device stands. installs.log's times are whole seconds, so an
+    build number. has is None when there's neither a look nor an install. The updates go by it only after a look
+    (update()): a device never looked at still waits for one. installs.log's times are whole seconds, so an
     install in the same second as the look counts as after it: a pass looks before it installs."""
     has = has_app(app, on)
     version = on["apps"][app["bundle_id"]] if has else None
@@ -924,7 +924,8 @@ def unlogged_hold(app, name, version, state, why):
 def update(app, known, dry, say=print, apps_on=None):
     """One pass for one app: where each of its devices stands; unless dry, build main and install it where due.
     apps_on: inventory(); only a device with a developer build of the app on it is updated (an App Store copy, or none,
-    is left alone, without a word), and one not yet looked at waits until it has been."""
+    is left alone, without a word), and one not yet looked at waits until it has been. An install from here since the
+    look counts as a developer build on it, so a first install by hand doesn't wait up to an hour for the next look."""
     checkout = app["checkout"]
     main = default_branch(checkout)
     if git(checkout, "fetch", "-q", "origin", main)[0] != 0:
@@ -940,6 +941,10 @@ def update(app, known, dry, say=print, apps_on=None):
     for name, udid in targets:
         on = (apps_on or {}).get(name)
         has = has_app(app, on)
+        if has is False and known_build(app, name, on)[0]:
+            # The look found none, but an install from here came after it (by hand, between hourly looks): it's there
+            # until a look says otherwise. install_due asks the device itself before installing.
+            has = True
         if has is False:
             say(f"  {name:<10} {'-':<8} no developer build of it (as of {stamp(on.get('at', 0))[:10]}): left alone")
             continue
