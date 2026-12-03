@@ -3,10 +3,12 @@
 ## Unreleased
 
 The risk check is Claude's call alone: `risk.paths`, `risk.names` and `risk.names_skip` in `bugflow.json` are gone, so
-a change no longer rates high just for touching a sensitive path or naming a sensitive identifier. Put what makes a
-change high risk in the `## Risk` section of `.github/bugflow.md` instead (by path, if that's how you thought of it);
-leftover `risk` keys are ignored. A missing or unclear answer still rates high, and so does every PR in a repo with no
-`bugflow.json` on main.
+a change no longer rates high just for touching a sensitive path or naming a sensitive identifier. That includes
+`.github/` and `.claude`: a fixer PR that changes a workflow or Claude's settings merges by itself if Claude rates it
+low (the prompt says to rate workflows and build settings high, but nothing enforces it). Leftover `risk` keys are
+ignored without a warning, so before moving `v1` or pulling this into the local review, move what your patterns
+covered into the `## Risk` section of `.github/bugflow.md`, by path. A missing or unclear answer still rates high, and
+so does every PR in a repo with no `bugflow.json` on main.
 
 A high risk rating now explains itself. Instead of a line saying a change could affect privacy, the 🛡 risk comment
 has a section per concern: what the code did before and does now (`file:line`), the concrete impact (which data,
