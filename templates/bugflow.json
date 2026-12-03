@@ -12,11 +12,6 @@
   "checks_after_merge": [
     "the unit tests"
   ],
-  "risk": {
-    "paths": "^(\\.github/|\\.claude/|path/to/storage/|path/to/auth/)",
-    "names": "Keychain|password|token|migrate|DELETE",
-    "names_skip": ["Tests"]
-  },
   "review": { "local": false, "model": "claude-opus-5-5", "effort": "high", "budget_usd": 10 },
   "fixer": {
     "large": { "model": "opus", "effort": "high", "budget_usd": 80 },

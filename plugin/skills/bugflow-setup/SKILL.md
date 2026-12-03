@@ -37,11 +37,11 @@ Copy `BUGFLOW/templates/bugflow.json` and `BUGFLOW/templates/bugflow.md` to the 
   issues), `bug_label` (BugFiler's shared label when the app files reports; otherwise only if some issues aren't bug reports), `owner` (GitHub login),
   `owner_name` (what the prompts call them), `public` (the code repo's visibility), `verify` (every command a fix
   must pass, with a `# note` when it applies only sometimes), `checks_after_merge` (the tests to rerun on main),
-  `risk.paths` (a regex of sensitive paths; always include `^\.github/`), `risk.names` (a regex of identifiers whose
-  changed lines make a fix high risk), `risk.names_skip` (paths whose lines don't count, such as tests),
   `fixer.large`, `fixer.small` and `fixer.housekeeping` (each a `model`, `effort` and `budget_usd`; the template's
   defaults suit most repos).
-- `bugflow.md`: keep it short, and point at CLAUDE.md rather than repeating it. `Privacy` only matters for a public
+- `bugflow.md`: keep it short, and point at CLAUDE.md rather than repeating it. `Risk` is all the risk check goes on
+  beyond security, data and privacy in general: name the app's sensitive parts (its stored formats, auth, the code that
+  guards a rule or runs unattended) by path. `Privacy` only matters for a public
   code repo. `Ship` is optional: notes for the `shipit` skill (`/bugflow:shipit`, which finishes a session's change:
   merge main, run `verify`, commit, push, open the PR), such as how to resolve the repo's usual merge conflicts.
 Check it: `BUGFLOW/bin/bugflow config <checkout>`.

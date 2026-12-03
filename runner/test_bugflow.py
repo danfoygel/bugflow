@@ -17,7 +17,6 @@ VALUES = {
     "owner_name": "Sam",
     "public": True,
     "verify": ["make build", "make test   # always"],
-    "risk": {"paths": "^src/db/", "names": "Keychain"},
 }
 NOTES = "# notes\n\n## About\n\nDemo is a test app.\n\n## Fix\n\n- Never deploy.\n\n## Privacy\n\nNo names.\n"
 
@@ -43,7 +42,6 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.bugs_repo, "me/demo-bugs")
         self.assertEqual(cfg.notes["About"], "Demo is a test app.")
         self.assertEqual(cfg.notes["Fix"], "- Never deploy.")
-        self.assertEqual(cfg.get("risk.names"), "Keychain")
         self.assertIsNone(cfg.get("fixer.model"))
 
     def test_owner_name_defaults_to_login(self):
@@ -57,7 +55,6 @@ class ConfigTests(unittest.TestCase):
             (dict(VALUES, bugs_repo=["me/demo-bugs"]), "owner/name"),
             (dict(VALUES, bug_label=" "), "label's name"),
             (dict(VALUES, verify="make"), "list of commands"),
-            (dict(VALUES, risk={"paths": "("}), "regular expression"),
         ]:
             with self.assertRaises(bugflow.ConfigError) as caught:
                 bugflow.load(checkout(broken))

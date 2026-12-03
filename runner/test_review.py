@@ -49,28 +49,22 @@ class DiffTests(unittest.TestCase):
 
 
 class RiskTests(unittest.TestCase):
-    def setUp(self):
-        values = dict(VALUES, risk={"paths": "^src/db/", "names": "Keychain|token"})
-        self.cfg = bugflow.load(checkout(values))
-
     def test_claudes_answer(self):
-        self.assertEqual(review.rate(self.cfg, "low\n- only a label's wording\n", ["src/ui/a.swift"], ["+text"]),
-                         ("low", ["- only a label's wording"]))
-        self.assertEqual(review.rate(self.cfg, "**`Low`**\n* wording", [], []), ("low", ["* wording"]))
-        self.assertEqual(review.rate(self.cfg, "high\n- deletes rows\n", [], [])[0], "high")
+        self.assertEqual(review.rate("low\n- only a label's wording\n"), ("low", "- only a label's wording"))
+        self.assertEqual(review.rate("**`Low`**\n* wording"), ("low", "* wording"))
+
+    def test_the_whole_analysis_is_kept(self):
+        analysis = ("#### Crash logs upload the user's email\n- **What changes:** `src/log.py:12` adds `user.email`.\n\n"
+                    "- **Impact:** every crash report sends it.\n- **How to verify:** read `upload()`.\n")
+        self.assertEqual(review.rate("high\n\n" + analysis), ("high", analysis.strip()))
+        self.assertEqual(len(review.rate("high\n" + "x" * 30000)[1]), review.RISK_LIMIT)
 
     def test_unclear_is_high(self):
-        for answer in ("", "probably low", "medium\n- hmm"):
-            rating, reasons = review.rate(self.cfg, answer, [], [])
+        for answer in ("", "probably low", "high", "medium\n- hmm"):
+            rating, reasons = review.rate(answer)
             self.assertEqual(rating, "high", answer)
-            self.assertTrue(reasons)
-
-    def test_the_patterns_win(self):
-        rating, reasons = review.rate(self.cfg, "low\n- fine", ["src/db/store.py", "src/ui/a.py"],
-                                      ["+let token = read()", "-Keychain.save(x)", "+token again"])
-        self.assertEqual(rating, "high")
-        self.assertEqual(reasons[-1], "- Touches code where a mistake could affect security, data or privacy: "
-                                      "`src/db/store.py`; changes lines naming `Keychain`, `token`")
+            self.assertTrue(reasons.startswith("- The risk check didn't give a clear answer."), answer)
+        self.assertTrue(review.rate("medium\n- hmm")[1].endswith("- hmm"))
 
 
 class MergeTests(unittest.TestCase):
@@ -163,14 +157,12 @@ class PostFailureTests(unittest.TestCase):
         review.write(os.path.join(self.dir, "review", "summary.md"), f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n")
         review.write(os.path.join(self.dir, "risk", "risk.md"), "low\n- wording\n")
         self.calls, self.refuse = [], None
-        saved = (review.gh_text, review.gh, review.changes)
-        self.addCleanup(lambda: setattr(review, "gh_text", saved[0]) or setattr(review, "gh", saved[1])
-                        or setattr(review, "changes", saved[2]))
+        saved = (review.gh_text, review.gh)
+        self.addCleanup(lambda: setattr(review, "gh_text", saved[0]) or setattr(review, "gh", saved[1]))
         review.gh_text = self.gh_text
         review.gh = lambda *args: [[]] if args[0] == "api" else {
             "headRefOid": "abc1234", "state": "OPEN", "mergeable": "MERGEABLE", "labels": [],
             "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": [], "reviews": []}
-        review.changes = lambda cfg, base, sha: ([], [])
 
     def gh_text(self, *args, input=None):
         self.calls.append(" ".join(args) + (" <<< " + input if input else ""))

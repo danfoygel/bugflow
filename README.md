@@ -16,7 +16,7 @@ issue filed ──▶ triage (Action):             fixer (launchd, every 5 min):
 | Part | Where | What |
 |---|---|---|
 | [`triage.yml`](.github/workflows/triage.yml) | reusable workflow, called from the bug repository (or the code repo) | Claude reads the report and the code, posts a plan, labels `recommend-fix` / `-investigate` / `-close` and sizes it `size-small` / `size-large`; a 👍 or `/approve` from the owner labels it `approved` and `recommend-fix`. When the answer is on a device, it [hands the report to the fixer](#device-data) for the data first (`needs-device`) |
-| [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs and, separately, rates its risk (`risk-low` / `risk-high`, with the reasons in a comment); the fixer's PRs merge automatically when low risk and the review looks good, your own never do (or, with `review.local`, the fixer's PRs are [reviewed on the Mac](#local-review-of-the-fixers-prs)) |
+| [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs and, separately, rates its risk (`risk-low` / `risk-high`, in a comment that says, for a high one, what the impact is, why, and how to verify and mitigate it); the fixer's PRs merge automatically when low risk and the review looks good, your own never do (or, with `review.local`, the fixer's PRs are [reviewed on the Mac](#local-review-of-the-fixers-prs)) |
 | [`bin/bugflow`](bin/bugflow) | this Mac, from launchd | checks GitHub for work (no tokens spent) and starts Claude headless with the fixer's instructions, a session per job on its tier's model, one at a time per repo |
 | [`fix-approved-bugs`](plugin/skills/fix-approved-bugs/SKILL.md) | the plugin's skill, and the fixer's instructions | close out merged fixes, address reviews, pull device data for triage, implement approved plans in worktrees |
 | [`bugflow-setup`](plugin/skills/bugflow-setup/SKILL.md) | the plugin's skill | onboards a repo: config, bug repository, labels, workflows, secrets, the fixer |
@@ -30,8 +30,7 @@ Each code repo has two files, read from `main` by every part (a PR can't change 
 - **`.github/bugflow.json`**: the app's name, `code_repo`, `bugs_repo` (a repository of its own, or left out when the
   bug reports are the code repo's own issues: see below), `bug_label` (optional: only issues with this label are bug
   reports), `owner` (the GitHub login whose comments count) and `owner_name`, `public`, `verify` (the commands a fix
-  must pass), `checks_after_merge`, `risk.paths` / `risk.names` / `risk.names_skip` (a change touching these is high risk
-  whatever Claude says), `fixer.large` / `fixer.small` / `fixer.housekeeping`, each a `model`, `effort` and
+  must pass), `checks_after_merge`, `fixer.large` / `fixer.small` / `fixer.housekeeping`, each a `model`, `effort` and
   `budget_usd` (see [the fixer](#the-fixer-on-the-mac)), and `review`: `local` (the fixer's PRs reviewed on the Mac:
   [see below](#local-review-of-the-fixers-prs)) and each of its sessions' `model`, `effort` and `budget_usd`
   (`claude-opus-5-5`, `high`, $10). Start from
@@ -162,8 +161,7 @@ or two, and the fixer resumes with everything still in mind.
   label and the "Claude review" status, refusing an answer that looks like it holds a token or key.
 - **Through your account:** it posts and merges with `gh`, as you; each of its comments carries
   `<!-- bugflow-review -->`, so the checks and the fixer tell them from your own words. The merge follows the same
-  rules as the Review workflow's: a low-risk rating (high whatever Claude says when the change touches `risk.paths` or
-  `risk.names`), "looks good to merge", no `hold` label, no conflicts, no comment from you since the last commit, and
+  rules as the Review workflow's: a low-risk rating, "looks good to merge", no `hold` label, no conflicts, no comment from you since the last commit, and
   only the commit that was reviewed.
 - **Rounds:** findings go back to the fixer session up to its two rounds; after that the PR is yours, as before. A
   push the review hasn't seen (yours, or a run that stopped before its review) gets a review at the next check. A
