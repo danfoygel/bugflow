@@ -651,11 +651,15 @@ class UpdateTests(Base):
         self.log("sam", "main", self.a)
         self.unlocked.add(sam)
         path = os.path.join(apps.state_dir("me/demo"), "waiting-sam")
-        apps.write_lines(path, ["2026-11-20 10:00:00", "0" * 40])   # for an earlier main
+        # Found unlocked on two days, for an earlier main; today's makes three.
+        apps.write_lines(path, ["2026-11-20 10:00:00", "0" * 40, "2026-11-20", "2026-11-22"])
         self.assertEqual(apps.status_json()[0]["devices"][0]["state"], "update")
         self.run_update()
-        self.assertEqual(apps.read_lines(path), ["2026-11-20 10:00:00", self.target])   # kept since when
-        self.assertTrue(any("waited" in n and "bugflow apps release sam --install" in n for n in self.notes))
+        today = apps.stamp()[:10]
+        self.assertEqual(apps.read_lines(path), ["2026-11-20 10:00:00", self.target, "2026-11-20", "2026-11-22", today])
+        self.assertTrue(any("on 3 days" in n and "bugflow apps release sam --install" in n for n in self.notes))
+        self.run_update()   # the same day again: still three
+        self.assertEqual(apps.read_lines(path)[-2:], ["2026-11-22", today])
         sam_status = apps.status_json()[0]["devices"][0]
         self.assertEqual((sam_status["state"], sam_status["since"]), ("waiting", apps.epoch("2026-11-20 10:00:00")))
         # By hand, `release --install` doesn't wait for the lock, and clears the wait.
@@ -682,9 +686,29 @@ class UpdateTests(Base):
             self.run_update()
             since = apps.waiting(self.app, "sam", self.target, apps.now())
             self.assertGreater(since, saved())
-            self.assertFalse(any("waited" in n for n in self.notes))
+            self.assertFalse(any("on 3 days" in n or "on 2 days" in n for n in self.notes))
         finally:
             apps.now = saved
+
+    def test_a_day_away_keeps_the_days_found_unlocked(self):
+        # A phone with no passcode that leaves home every day: its days found unlocked add up to the reminder.
+        sam = "00008130-BBBB0000000000000"
+        self.log("sam", "main", self.a)
+        self.unlocked.add(sam)
+        saved = apps.now
+        start = saved()
+        try:
+            for day in range(3):
+                self.here = set()
+                apps.now = lambda: start + day * 86400 + 9 * 3600   # out for the day
+                self.run_update()
+                self.here = {sam}
+                apps.now = lambda: start + day * 86400 + 12 * 3600   # home, unlocked
+                self.run_update()
+        finally:
+            apps.now = saved
+        self.assertEqual(self.installs, [])
+        self.assertTrue(any("on 3 days" in n for n in self.notes), self.notes)
 
     def test_installs_log_says_how(self):
         self.log("sam", "main", self.a)

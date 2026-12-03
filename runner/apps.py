@@ -939,7 +939,7 @@ def waiting(app, name, target, seen_at):
     """When the updates first found a device unlocked with main due, still waiting for it to be locked, while main is
     still `target` (seconds), else None: waiting-<device>, the first time it was put off and the commit it was for.
     Only while it's been on the network lately (seen_at, devices.seen's): one that's gone away is just behind, as
-    unseen as any other, and its wait starts over when it's back (update() drops the file)."""
+    unseen as any other (after DAYS away, update() drops the file, and the wait starts over when it's back)."""
     lines = read_lines(os.path.join(state_dir(app["repo"]), f"waiting-{name}"))
     if not seen_at or now() - seen_at > RECENT:
         return None
@@ -947,11 +947,15 @@ def waiting(app, name, target, seen_at):
 
 
 def wait_for_lock(app, name, target):
-    """Records a device put off because it's unlocked, keeping when it was first put off (for an earlier commit too)."""
+    """Records a device put off because it's unlocked, keeping when it was first put off (for an earlier commit too):
+    waiting-<device> is that time, the commit, then each day it was found so. The number of those days, which only
+    counts days it was around and unlocked, not days away."""
     path = os.path.join(state_dir(app["repo"]), f"waiting-{name}")
     lines = read_lines(path)
-    write_lines(path, [lines[0] if lines else stamp(), target])
-    return epoch(lines[0]) if lines else now()
+    today = stamp()[:10]
+    days = [d for d in lines[2:] if d]
+    write_lines(path, [lines[0] if lines else stamp(), target] + days + ([today] if today not in days else []))
+    return len(days) + (today not in days)
 
 
 def done_waiting(app, name):
@@ -1001,8 +1005,9 @@ def update(app, known, dry, say=print, apps_on=None):
         if since_wait:
             shown, shown_why = "waiting", f"{shown_why} · {waiting_why(since_wait)}"
         say(f"  {name:<10} {shown:<8} {shown_why}{' · on the network' if name in here else ''}{unknown}")
-        if not dry and (state != "update" or name not in here and now() - last_seen[name] > RECENT):
-            # Current or held now, nothing to wait for; or away a while: time away isn't time waiting to be locked.
+        if not dry and (state != "update" or name not in here and now() - last_seen[name] >= DAYS * 86400):
+            # Current or held now, nothing to wait for; or away so long the unseen reminder has taken over: the wait
+            # starts over when it's back. A shorter trip (a day out, a locked phone off Wi-Fi) keeps its days.
             done_waiting(app, name)
         behind = behind or state == "update"
         if dry or has is None:
@@ -1119,14 +1124,14 @@ def install_due(app, src, due, target, main, lock, say):
         # Only while it's locked: an install quits the app, under whoever might be using it.
         is_locked = locked(udid)
         if is_locked is not True:
-            since = wait_for_lock(app, name, target)
+            days = wait_for_lock(app, name, target)
             say(f"  {name}: {'in use (unlocked)' if is_locked is False else 'did not say whether it is locked'}: "
                 "waiting for it to be locked")
-            if now() - since >= DAYS * 86400:
+            if days >= DAYS:
                 notify_once(f"waiting {app['repo']} {name} {datetime.fromtimestamp(now()).strftime('%Y-%m-%d')}",
-                            f"{app['name']} on {title(name)}'s device has waited {int((now() - since) // 86400)} days "
-                            f"for it to be locked (no passcode on it?): bugflow apps release {name} --install puts "
-                            f"{main} on it now")
+                            f"{app['name']} on {title(name)}'s device was unlocked whenever the updates went to "
+                            f"install it, on {days} days (no passcode on it?): bugflow apps release {name} --install "
+                            f"puts {main} on it now")
             continue
         go.append((name, udid))
     if not go:

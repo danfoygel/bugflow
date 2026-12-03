@@ -5,8 +5,9 @@
 The app updates install only while a device is locked, so they never quit an app under someone using it. A device
 that's due but unlocked (or doesn't say) shows as **waiting for the device to be locked** in `bugflow apps` and the
 menubar's App installs, and gets main at the first pass (every 10 minutes) that finds it locked. **Install main** on a
-waiting device, or `bugflow apps release <device> --install`, installs now anyway; installs by hand never wait. After 3
-days of waiting (a device with no passcode never reads as locked) a daily notification says so. Rebuild the menubar
+waiting device, or `bugflow apps release <device> --install`, installs now anyway; installs by hand never wait. Once a
+device has been found unlocked on 3 different days (one with no passcode never reads as locked) a daily notification
+says so. Rebuild the menubar
 app (`menubar/build.sh --install`) to see the waiting state.
 
 The menubar's Fixer runs window lists the sessions still to come above the runs: **Queued**, the ones the run going
