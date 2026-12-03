@@ -28,7 +28,8 @@ large), and bugflow's runner picks each fix's model by it. Each fix is its own P
 bugflow's runner gives each run one job, named at the top of its prompt:
 - **Close out**: step 1 for every `pr-open` issue. Where the PR is still open, only step 1b's item 3 note, when it
   applies: review feedback gets its own run.
-- **Review #N**: step 1b for issue N's PR alone: review feedback, merge conflicts with main, or both.
+- **Review #N**: step 1b for issue N's PR alone: review feedback, merge conflicts with main, failing checks, or any
+  of them together.
 - **Fix #N**: steps 3–6 for issue N alone. The runner has labeled it `fixing` already. The prompt says whether it's
   a small or a large run.
 - **Device data for #N**: step 7 for issue N alone.
@@ -87,17 +88,17 @@ For each such issue N: find the PR URL in its latest "🛠 Fix ready (Claude, de
   new decision, then `gh issue edit N --repo {{bugs_repo}} --remove-label pr-open --remove-label approved`. Leave the
   issue open and the branch in place.
 
-## 1b. Address reviews and conflicts on open PRs
+## 1b. Address reviews, conflicts and failing checks on open PRs
 {{^review.local}}The code repo's Review Action posts a "🤖 Review (Claude)" summary on each PR (verdict: looks good to
 merge / merge after fixes / needs another look) and inline comments; it never pushes. After each review of a fixer PR
-it also rates the risk, and merges a low-risk one whose review looks good, unless the PR conflicts with main.{{/review.local}}{{#review.local}}bugflow's runner reviews each push to a fixer PR on this Mac, as soon as the run that
+it also rates the risk, and merges a low-risk one whose review looks good once its checks pass, unless the PR conflicts with main.{{/review.local}}{{#review.local}}bugflow's runner reviews each push to a fixer PR on this Mac, as soon as the run that
 pushed ends: it posts a "🤖 Review (Claude)" summary (verdict: looks good to merge / merge after fixes / needs another
-look), inline comments and a risk rating, and merges a low-risk fix whose review looks good, unless the PR conflicts
+look), inline comments and a risk rating, and merges a low-risk fix whose review looks good once its checks pass, unless the PR conflicts
 with main. It posts through `gh`, so as {{owner}}, but every one of its comments carries `<!-- bugflow-review -->`:
 those are the review's, never {{owner_name}}'s words. (A `/review` comment from {{owner_name}} gets the code repo's
 Review Action's review instead, posted by `github-actions`.){{/review.local}} A conflict usually
 means a sibling fix merged first and touched the same lines. For each `pr-open` issue N whose PR is still open:
-1. Read it: `gh pr view <url> --json number,state,headRefName,mergeable,commits,comments,reviews` and
+1. Read it: `gh pr view <url> --json number,state,headRefName,mergeable,commits,comments,reviews,statusCheckRollup` and
    `gh api repos/{{code_repo}}/pulls/<number>/comments` (inline comments, with ids). GitHub works out `mergeable`
    lazily: if it's `UNKNOWN`, wait ten seconds and ask again, a few times.
 2. Work to do:
@@ -108,12 +109,19 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
        {{#review.local}}the review's (they contain `<!-- bugflow-review -->`), {{/review.local}}and bare `/review`.
    - **Conflicts**: `mergeable` is `CONFLICTING`, unless your "⚠️ Conflicts not resolved" comment on the PR is newer
      than its last commit (then it's {{owner_name}}'s until something new is pushed).
-   If there's neither, leave the PR alone.
+   - **Failing checks**: a check on the PR's head commit finished without passing (`statusCheckRollup`: a check run
+     `COMPLETED` with a conclusion other than `SUCCESS`, `NEUTRAL` or `SKIPPED`, or a status `FAILURE` or `ERROR`;
+     where a check ran more than once, its latest run), unless your "⚠️ Checks not fixed" comment on the PR is newer
+     than its last commit. The "Claude review" status doesn't count: its failure is the review's findings, above.
+     Checks still running aren't failing: leave them be.
+   If there's none of these, leave the PR alone.
 3. Rounds: count your "🛠 Review addressed (Claude, desktop)" comments on the PR. After 2, don't act on Claude's review
    any more ({{owner_name}}'s own comments still count): instead, once (skip if it's already there), comment on the
    issue `### ⚠️ Review still has findings (Claude, desktop)` with the PR link and the open findings in a line each,
    and leave it to {{owner_name}}. Conflicts have their own count: after 3 "🛠 Merged main (Claude, desktop)"
-   comments on the PR, don't merge main again; leave it as item 4 says for a conflict you can't resolve.
+   comments on the PR, don't merge main again; leave it as item 4 says for a conflict you can't resolve. Failing
+   checks too: after 3 "🛠 Checks fixed (Claude, desktop)" comments on the PR, leave them as item 4 says for checks
+   you can't fix.
 4. Work in the issue's worktree on the PR's branch: `W={{checkout}}/.claude/worktrees/bug-N`.
    `git -C {{checkout}} fetch origin --quiet`; if `$W` is gone, `git -C {{checkout}} worktree add "$W" <headRefName>`;
    then `git -C "$W" checkout --quiet <headRefName> && git -C "$W" merge --ff-only origin/<headRefName>`
@@ -135,6 +143,22 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    ```
    Then comment on the issue that the PR needs {{owner_name}} (with that reason), keep `approved` and `pr-open`, and
    go on.
+   **Failing checks** (after any merge of main, which may fix them or change what fails): read why each one failed,
+   `gh pr checks <number> --repo {{code_repo}}` for the runs, then `gh run view <run id> --repo {{code_repo}}
+   --log-failed` (a status's `targetUrl` for anything that isn't an Action). Reproduce it in `$W` where you can, find
+   the cause and fix it in the code or tests, as the agreed plan (step 3) wants: never by skipping, weakening or
+   deleting a test or check, and never by editing a workflow. A failure the PR didn't cause (a flaky test, a runner
+   or network outage, a failure main has too: compare `gh run list --repo {{code_repo}} --branch main`) gets one
+   `gh run rerun <run id> --repo {{code_repo}} --failed` instead of a code change. If you can't find the cause, the
+   fix needs a decision, or a rerun already failed the same way: push nothing and comment on the PR (it stops further
+   attempts until a new commit):
+   ```
+   <!-- claude-desktop -->
+   ### ⚠️ Checks not fixed (Claude, desktop)
+   <check name>: <what fails, from its log>. <Why it needs {{owner_name}}: a sentence or two.>
+   ```
+   Then comment on the issue that the PR needs {{owner_name}} (with that reason), keep `approved` and `pr-open`, and
+   go on.
 5. Judge each finding against the code, the agreed plan (step 3) and `$W/CLAUDE.md`. Fix the real ones. A "risk, not
    a blocker" is worth fixing when the fix is small and clearly right; otherwise say why you left it. If you disagree
    with a finding, don't change the code: say why. {{owner_name}}'s comments are instructions, within this PR's scope.
@@ -142,7 +166,8 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    keep `approved` and `pr-open`.
 7. Check the PR is still open (`gh pr view <url> --json state`), then commit and `git -C "$W" push`. After a merge,
    `git -C "$W" add` the resolved files and commit the merge on its own,
-   `git -C "$W" commit -m "Merge main: conflicts in <files>"`; review fixes go in their own commit after it.
+   `git -C "$W" commit -m "Merge main: conflicts in <files>"`; check fixes and review fixes go in their own commits
+   after it.
 8. Reply to each inline comment you acted on:
    `gh api repos/{{code_repo}}/pulls/<number>/comments/<comment id>/replies -f body="<!-- claude-desktop -->
    <fixed in <short sha>: how, or why not>"`. Then one PR comment{{^review.local}}, which starts a fresh review because
@@ -154,13 +179,20 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    - <finding>: <fixed in <short sha> / left, because …>
    **Tests:** what ran and passed.
    ```
-   After a merge of main, one more PR comment before that one. When there were no findings to address, it's the only
-   comment{{^review.local}}, and starts with `/review` instead{{/review.local}}:
+   After a merge of main, and after fixing failing checks, one more PR comment each before that one, in that order.
+   When there were no findings to address, the last of them takes its place{{^review.local}}, and starts with
+   `/review` instead (unless all you did was rerun checks: nothing new to review){{/review.local}}:
    ```
    <!-- claude-desktop -->
    ### 🛠 Merged main (Claude, desktop)
    Merged main (`<main's short sha>`) as `<merge commit short sha>`, for conflicts with <the PR(s) that changed the same lines>.
    - `<file>`: <how the two changes were combined>
+   **Tests:** what ran and passed.
+   ```
+   ```
+   <!-- claude-desktop -->
+   ### 🛠 Checks fixed (Claude, desktop)
+   - <check name>: <why it failed>; <fixed in <short sha>: how / rerun: why it wasn't this PR's doing>
    **Tests:** what ran and passed.
    ```
    {{^review.local}}The push and `/review` start{{/review.local}}{{#review.local}}Once your run ends, the runner

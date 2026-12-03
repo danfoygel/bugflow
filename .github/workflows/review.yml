@@ -8,7 +8,9 @@
 # Each reviewed PR also gets a risk check after its review, labeled `risk-high` or `risk-low` with its reasons in a
 # comment: high if, in Claude's reading of it, the change could raise a security concern, corrupt data or affect
 # privacy. Only the fixer's PRs (label `fixer`) act on it: a low-risk fix whose review says "looks good to merge" is
-# merged by the `merge` job; a high-risk one, or one labeled `hold`, waits for the owner. On the owner's own PRs the
+# merged by the `merge` job once its other checks have passed (one still running leaves it to bugflow's runner on the
+# owner's Mac, which merges it when they have; a failing one, to the fixer); a high-risk one, or one labeled `hold`,
+# waits for the owner. On the owner's own PRs the
 # rating is for information, and they never merge by themselves.
 #
 # What Claude is told about the app comes from .github/bugflow.json and the "About", "Review", "Risk" and "Privacy"
@@ -502,8 +504,9 @@ jobs:
           echo "state=$state" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-  # The fixer's low-risk fixes, once the review looks good. Its own job: the only one that can write to the repo, and
-  # it runs no Claude and checks out no code. `!cancelled()` and the review's own result, because a plain `if` also
+  # The fixer's low-risk fixes, once the review looks good and every other check has passed (one still running then
+  # leaves it to bugflow's runner, which merges it once they have). Its own job: the only one that can write to the
+  # repo, and it runs no Claude and checks out no code. `!cancelled()` and the review's own result, because a plain `if` also
   # needs every job above it to have succeeded, and `wait` is skipped for anything but a push.
   merge:
     needs: review
@@ -525,14 +528,27 @@ jobs:
       - name: Merge a low-risk fix
         run: |
           # Through files, not arguments: a PR after a few rounds outgrows the 128 KB an argument can hold.
-          gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json state,mergeable,labels,commits,comments,reviews > "$RUNNER_TEMP/pr.json"
+          gh pr view "$PR" --repo "$GITHUB_REPOSITORY" \
+            --json state,mergeable,labels,commits,comments,reviews,statusCheckRollup > "$RUNNER_TEMP/pr.json"
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR/comments" > "$RUNNER_TEMP/inline.json"
           # One answer, "merge" or why not. A failure here (a call above, jq) ends the step before the merge.
           # The owner's own words since the last commit, in a comment, a review or on a line (not the fixer's or the
           # local review's, which carry their markers, or a bare /review), are for the fixer to act on first.
-          why=$(jq -r -n --arg owner "$GITHUB_REPOSITORY_OWNER" \
+          # The head commit's checks, as bugflow's runner reads them (runner/bugflow.py checks_state): each by its
+          # latest run, without this run's own jobs (still going) or the "Claude review" status once it's set.
+          why=$(jq -r -n --arg owner "$GITHUB_REPOSITORY_OWNER" --arg run "/actions/runs/$GITHUB_RUN_ID/" \
             --slurpfile pr "$RUNNER_TEMP/pr.json" --slurpfile inline "$RUNNER_TEMP/inline.json" '
               $pr[0] as $p | ([$p.commits[].committedDate] | max) as $last |
+              ([$p.statusCheckRollup[]? |
+                if .__typename == "StatusContext" then
+                  select(.context != "Claude review" or .state == "PENDING") |
+                  {key: ("status " + .context), at: (.startedAt // ""), url: "", state: (.state // "PENDING")}
+                else
+                  {key: ("check " + (.workflowName // "") + " / " + (.name // "")), at: (.startedAt // ""),
+                   url: (.detailsUrl // ""),
+                   state: (if .status == "COMPLETED" then (.conclusion // "FAILURE") else (.status // "PENDING") end)}
+                end]
+               | group_by(.key) | map(max_by(.at)) | map(select(.url | contains($run) | not)) | map(.state)) as $checks |
               def his($at): .body != null and (.body | gsub("\\s"; "")) != "" and $at != null and $at > $last and
                 (.body | contains("<!-- claude-desktop -->") | not) and (.body | contains("<!-- bugflow-review -->") | not) and
                 (.body | gsub("\\s"; "") != "/review");
@@ -544,6 +560,11 @@ jobs:
                      ($p.reviews[] | select(.author.login == $owner and his(.submittedAt))),
                      ($inline[0][][] | select(.user.login == $owner and his(.created_at)))] | length) > 0
                 then "The owner commented since the last commit."
+              elif ($checks | any(. as $s | ["QUEUED", "IN_PROGRESS", "WAITING", "PENDING", "REQUESTED", "EXPECTED"]
+                                  | index($s) != null))
+                then "Checks still running: bugflow'"'"'s runner merges it once they pass."
+              elif ($checks | any(. as $s | ["SUCCESS", "NEUTRAL", "SKIPPED"] | index($s) == null))
+                then "Failing checks: the bug fixer fixes them first."
               else "merge" end')
           if [ "$why" != merge ]; then echo "$why"; exit 0; fi
           # Only the commit that was reviewed and rated: a newer push gets its own run.

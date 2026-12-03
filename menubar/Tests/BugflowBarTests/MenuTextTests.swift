@@ -13,7 +13,8 @@ final class MenuTextTests: XCTestCase {
         RepoStatus(checkout: "/x", app: "App", codeRepo: nil, bugsRepo: nil, bugLabel: nil, ownerName: nil, error: nil,
                    stateDir: nil,
                    issueGroups: [group("close", owner: true), group("triage"), group("fixer"), group("fixing"), group("pr")],
-                   prGroups: [group("merge", owner: true), group("fixer"), group("review"), group("automerge"), group("draft")],
+                   prGroups: [group("merge", owner: true), group("fixer"), group("review"), group("checks"), group("automerge"),
+                              group("draft")],
                    issues: issues, prs: prs)
     }
 
@@ -33,9 +34,10 @@ final class MenuTextTests: XCTestCase {
     func testSummaryCountsFixerIssuesAndPRsTogetherAndUnknownKeysAsOther() {
         let status = repo(issues: [issue(1, "fixer"), issue(2, "fixing"), issue(3, "triage"), issue(4, "someday"),
                                    issue(5, "device")],
-                          prs: [pr(10, "fixer"), pr(11, "review"), pr(12, "automerge"), pr(13, "draft")])
+                          prs: [pr(10, "fixer"), pr(11, "review"), pr(12, "automerge"), pr(13, "draft"),
+                                pr(14, "checks")])
         XCTAssertEqual(status.othersSummary,
-                       "4 on the fixer · 1 in triage · 1 on Claude's review · 1 merging · 1 in draft · 1 other")
+                       "4 on the fixer · 1 in triage · 1 on Claude's review · 1 on checks · 1 merging · 1 in draft · 1 other")
     }
 
     func testSpanSaysTheSharedAMPMOnce() throws {

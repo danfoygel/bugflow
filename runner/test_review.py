@@ -67,6 +67,14 @@ class RiskTests(unittest.TestCase):
         self.assertTrue(review.rate("medium\n- hmm")[1].endswith("- hmm"))
 
 
+RUN = {"__typename": "CheckRun", "workflowName": "Test", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS",
+       "startedAt": "2026-01-02T01:00:00Z"}
+LOOKS_GOOD = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Reviewed:** `abc1234`",
+                     "2026-01-03T00:00:00Z")
+RATED_LOW = comment("github-actions", "### 🛡 Risk (Claude): low\n- wording\n\n**Checked:** `abc1234`",
+                    "2026-01-03T00:00:01Z")
+
+
 class MergeTests(unittest.TestCase):
     def pr(self, **changes):
         pr = {"state": "OPEN", "mergeable": "MERGEABLE", "labels": [{"name": "fixer"}],
@@ -81,7 +89,7 @@ class MergeTests(unittest.TestCase):
                   comment("me", "an old note", "2026-01-01T00:00:00Z"),
                   comment("someone", "merge it!", "2026-01-03T00:00:00Z")]
         inline = [{"user": {"login": "me"}, "body": f"fix this\n\n{bugflow.REVIEW_MARK}", "created_at": "2026-01-03T00:00:00Z"}]
-        self.assertIsNone(review.merge_blocker("me", self.pr(comments=marked), inline))
+        self.assertIsNone(bugflow.merge_blocker("me", self.pr(comments=marked), inline))
 
     def test_what_stops_it(self):
         later = "2026-01-03T00:00:00Z"
@@ -92,8 +100,58 @@ class MergeTests(unittest.TestCase):
             (self.pr(comments=[comment("me", "wait", later)]), [], "The owner commented"),
             (self.pr(reviews=[{"author": {"login": "me"}, "body": "hmm", "submittedAt": later}]), [], "The owner"),
             (self.pr(), [{"user": {"login": "me"}, "body": "why?", "created_at": later}], "The owner"),
+            (self.pr(statusCheckRollup=[RUN | {"status": "IN_PROGRESS", "conclusion": ""}]), [], "Checks still running"),
+            (self.pr(statusCheckRollup=[RUN | {"conclusion": "FAILURE"}]), [], "Failing checks"),
         ]:
-            self.assertIn(why, review.merge_blocker("me", pr, inline))
+            self.assertIn(why, bugflow.merge_blocker("me", pr, inline))
+
+    def test_ready_once_checks_pass(self):
+        cfg = bugflow.load(checkout())
+        ready = self.pr(headRefOid="abc1234def", labels=[{"name": "fixer"}, {"name": "risk-low"}],
+                        comments=[LOOKS_GOOD, RATED_LOW], statusCheckRollup=[RUN])
+        self.assertTrue(bugflow.merge_ready(cfg, ready, []))
+        for change in [
+            {"statusCheckRollup": [RUN | {"status": "IN_PROGRESS", "conclusion": ""}]},
+            {"statusCheckRollup": [RUN | {"conclusion": "FAILURE"}]},
+            {"labels": [{"name": "risk-low"}]},  # not the fixer's
+            {"labels": [{"name": "fixer"}, {"name": "risk-high"}]},
+            {"labels": [{"name": "fixer"}, {"name": "risk-low"}, {"name": "hold"}]},
+            {"headRefOid": "fff0000"},  # pushed since the review and rating
+            {"comments": [LOOKS_GOOD]},  # not rated yet
+            {"comments": [LOOKS_GOOD, RATED_LOW, comment("github-actions", RATED_LOW["body"].replace(": low", ": high"),
+                                                         "2026-01-03T00:00:02Z")]},
+            {"comments": [RATED_LOW, comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n"
+                                                               "**Reviewed:** `abc1234`", "2026-01-03T00:00:02Z")]},
+            {"comments": [LOOKS_GOOD, RATED_LOW, comment("me", "wait", "2026-01-03T00:00:03Z")]},
+        ]:
+            self.assertFalse(bugflow.merge_ready(cfg, ready | change, []), change)
+
+
+class MergeLaterTests(unittest.TestCase):
+    """review.py merge: the runner merging a fix whose checks were still running at its review."""
+
+    def setUp(self):
+        self.cfg = bugflow.load(checkout())
+        self.calls, self.pr = [], {
+            "headRefOid": "abc1234def", "state": "OPEN", "mergeable": "MERGEABLE",
+            "labels": [{"name": "fixer"}, {"name": "risk-low"}], "commits": [{"committedDate": "2026-01-02T00:00:00Z"}],
+            "comments": [LOOKS_GOOD, RATED_LOW], "reviews": [], "statusCheckRollup": [RUN]}
+        fix = comment("me", f"### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/9", "2026-01-01T00:00:00Z")
+        saved = (review.gh_text, review.gh)
+        self.addCleanup(lambda: setattr(review, "gh_text", saved[0]) or setattr(review, "gh", saved[1]))
+        review.gh_text = lambda *args, input=None: self.calls.append(" ".join(args) + (input or "")) or ""
+        review.gh = lambda *args: ([[]] if args[0] == "api" else {"comments": [fix]} if args[0] == "issue" else self.pr)
+
+    def test_merges_the_checked_commit(self):
+        self.assertEqual(review.merge_later(self.cfg, 5), "#5: merged PR #9 (abc1234)")
+        self.assertIn("pr merge 9 --repo me/demo --merge --match-head-commit abc1234def", self.calls[0])
+        self.assertIn(bugflow.REVIEW_MARK, self.calls[1])
+
+    def test_leaves_it_while_checks_run(self):
+        self.pr["statusCheckRollup"] = [RUN | {"status": "QUEUED", "conclusion": ""}]
+        self.assertEqual(review.merge_later(self.cfg, 5),
+                         "#5: left PR #9: Checks still running: bugflow's runner merges it once they pass.")
+        self.assertEqual(self.calls, [])
 
 
 class PostTests(unittest.TestCase):
@@ -156,13 +214,14 @@ class PostFailureTests(unittest.TestCase):
             {"issue": 5, "pr": "9", "sha": "abc1234", "base": "000", "fixer": True, "rounds": 0}))
         review.write(os.path.join(self.dir, "review", "summary.md"), f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n")
         review.write(os.path.join(self.dir, "risk", "risk.md"), "low\n- wording\n")
-        self.calls, self.refuse = [], None
+        self.calls, self.refuse, self.checks = [], None, [RUN]
         saved = (review.gh_text, review.gh)
         self.addCleanup(lambda: setattr(review, "gh_text", saved[0]) or setattr(review, "gh", saved[1]))
         review.gh_text = self.gh_text
         review.gh = lambda *args: [[]] if args[0] == "api" else {
             "headRefOid": "abc1234", "state": "OPEN", "mergeable": "MERGEABLE", "labels": [],
-            "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": [], "reviews": []}
+            "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": [], "reviews": [],
+            "statusCheckRollup": self.checks}
 
     def gh_text(self, *args, input=None):
         self.calls.append(" ".join(args) + (" <<< " + input if input else ""))
@@ -176,6 +235,14 @@ class PostFailureTests(unittest.TestCase):
     def test_merges(self):
         self.assertEqual(review.post(self.cfg, self.dir), "merged")
         self.assertTrue(bugflow.locally_reviewed(self.cfg, "abc1234"))
+
+    def test_not_before_checks_pass(self):
+        self.checks.append(RUN | {"name": "lint", "status": "IN_PROGRESS", "conclusion": ""})
+        self.assertEqual(review.post(self.cfg, self.dir),
+                         "left Checks still running: bugflow's runner merges it once they pass.")
+        self.checks[-1] = RUN | {"name": "lint", "conclusion": "FAILURE"}
+        self.assertEqual(review.post(self.cfg, self.dir), "left Failing checks: the bug fixer fixes them first.")
+        self.assertNotIn("pr merge", "\n".join(self.calls))
 
     def test_the_fixers_low_risk_fix_says_it_merges(self):
         review.post(self.cfg, self.dir)

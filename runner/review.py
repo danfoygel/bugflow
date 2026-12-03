@@ -15,7 +15,12 @@ Claude sessions; this is everything around them, with no Claude:
         posts what the sessions wrote (the inline comments, the summary, the risk rating, its label and the status),
         merges a low-risk fix from the fixer (label `fixer`) whose review looks good, removes head/, and prints the
         outcome: `merged`, `findings <rounds addressed so far>`, `left <why>` or `failed <why>` (counted: only a review
-        that wasn't posted). findings.md in <dir> holds the review, for the fixer session that addresses it
+        that wasn't posted). findings.md in <dir> holds the review, for the fixer session that addresses it. A fix
+        whose checks haven't finished (or passed) isn't merged: `left Checks still running…`
+  review.py merge <checkout> <issue>
+        the runner's merge job, with review.local on or off: merges the issue's fix PR once its checks have passed,
+        when it's the fixer's, rated low and its review of the head commit looks good (bugflow.merge_ready), and
+        prints what it did. Exit 2 when GitHub can't be read or the merge fails
 
 The sessions get only Read, Glob, Grep and Write, confined to head/, in/ and their own answer directory, and Claude
 posts nothing itself: this posts, as the owner through `gh`, with bugflow.REVIEW_MARK on each comment so the checks
@@ -32,10 +37,10 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bugflow  # noqa: E402
-from bugflow import ADDRESSED, MARK, REVIEW_MARK, SUMMARY, author, body, gh, when  # noqa: E402
+from bugflow import ADDRESSED, REVIEW_MARK, SUMMARY, author, body, gh  # noqa: E402
 
 PROMPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompts")
-STATUS = "Claude review"
+STATUS = bugflow.REVIEW_STATUS
 KEEP_DAYS = 30
 # What a token or key looks like: an answer holding one is never posted (the sessions can read only the PR's checkout
 # and their inputs, but the checkout is the fixer's work, and the fixer reads bug reports).
@@ -301,30 +306,6 @@ def rate(answer):
     return "high", body
 
 
-def merge_blocker(owner, pr, inline):
-    """Why a low-risk fix that looks good shouldn't merge now, or None: as the Review workflow's merge job. `pr` is
-    gh pr view's state,mergeable,labels,commits,comments,reviews; `inline` its inline comments."""
-    last = max(when(c["committedDate"]) for c in pr["commits"])
-
-    def his(item, at):
-        text = body(item)
-        bare = re.sub(r"\s", "", text)
-        return (author(item) == owner and bare != "" and at is not None and when(at) > last
-                and MARK not in text and REVIEW_MARK not in text and bare != "/review")
-
-    if pr["state"] != "OPEN":
-        return "Not open."
-    if "hold" in {label["name"] for label in pr["labels"]}:
-        return "Labeled hold."
-    if pr.get("mergeable") == "CONFLICTING":
-        return "Conflicts with main: the bug fixer merges main in, and that push is reviewed and rated again."
-    if (any(his(c, c.get("createdAt")) for c in pr["comments"])
-            or any(his(r, r.get("submittedAt")) for r in pr["reviews"])
-            or any(his(c, c.get("created_at")) for c in inline)):
-        return "The owner commented since the last commit."
-    return None
-
-
 def marks(cfg):
     """Where the done-<sha> and failed-<sha> marks go: the repo's state directory, which bugflow.py reads."""
     path = os.path.join(bugflow.state_dir(cfg), "reviews")
@@ -449,11 +430,12 @@ def post_review(cfg, d, meta):
         return "left not the fixer's"
     if rating != "low":
         return "left high risk"
-    pr = gh("pr", "view", number, "--repo", repo, "--json", "headRefOid,state,mergeable,labels,commits,comments,reviews")
+    pr = gh("pr", "view", number, "--repo", repo, "--json",
+            "headRefOid,state,mergeable,labels,commits,comments,reviews,statusCheckRollup")
     inline = [c for page in gh("api", f"repos/{repo}/pulls/{number}/comments", "--paginate", "--slurp") for c in page]
     if pr["headRefOid"] != sha:
         return "left pushed again since the review"
-    why = merge_blocker(cfg.owner, pr, inline)
+    why = bugflow.merge_blocker(cfg.owner, pr, inline)
     if why:
         return f"left {why}"
     # Only the commit that was reviewed and rated: a newer push gets its own review.
@@ -470,14 +452,41 @@ def post_review(cfg, d, meta):
     return "merged"
 
 
+def merge_later(cfg, issue):
+    """Merges issue `issue`'s open fix PR if bugflow.merge_ready says so (the runner's merge job, in either review
+    mode: a fix whose review, here or the Review workflow's, found its checks still running), and says what happened
+    in a line."""
+    found = gh("issue", "view", str(issue), "--repo", cfg.bugs_repo, "--json", "comments")
+    number = bugflow.fix_pr(cfg, found)
+    if not number:
+        return f"#{issue}: no fix PR to merge"
+    pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json",
+            "headRefOid,state,mergeable,labels,commits,comments,reviews,statusCheckRollup")
+    inline = [c for page in gh("api", f"repos/{cfg.code_repo}/pulls/{number}/comments", "--paginate", "--slurp")
+              for c in page]
+    if not bugflow.merge_ready(cfg, pr, inline):
+        why = bugflow.merge_blocker(cfg.owner, pr, inline) or "not a low-risk fix whose review of its last commit looks good"
+        return f"#{issue}: left PR #{number}: {why}"
+    sha = pr["headRefOid"]
+    # Only the commit that was reviewed, rated and checked.
+    gh_text("pr", "merge", number, "--repo", cfg.code_repo, "--merge", "--match-head-commit", sha)
+    gh_text("pr", "comment", number, "--repo", cfg.code_repo, "--body-file", "-",
+            input=f"{REVIEW_MARK}\nMerged automatically: a low-risk fix from the bug fixer whose review looks good to "
+                  f"merge, once its checks passed (`{sha[:7]}`).\n")
+    return f"#{issue}: merged PR #{number} ({sha[:7]})"
+
+
 # -------------------------------------------------------------------------------------------------------------- main
 
 def main(argv):
-    if len(argv) < 4 or argv[1] not in ("prepare", "post") or (argv[1] == "prepare" and len(argv) < 5):
+    if len(argv) < 4 or argv[1] not in ("prepare", "post", "merge") or (argv[1] == "prepare" and len(argv) < 5):
         print(__doc__, file=sys.stderr)
         return 64
     try:
         cfg = bugflow.load(argv[2])
+        if argv[1] == "merge":
+            print(merge_later(cfg, int(argv[3])))
+            return 0
         if not cfg.local_review:
             print("review.local is off in bugflow.json on main", file=sys.stderr)
             return 1

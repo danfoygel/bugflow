@@ -100,6 +100,32 @@ printf '#!/bin/bash\necho "[]"\n' >"$T/bin/gh"
 "$ROOT/bin/bugflow" run --force "$T/repo" || fail "forced run"
 grep -q 'start .* (housekeeping: sonnet, low): forced test run' "$state/runs.log" || fail "forced housekeeping"
 grep -q 'Your job this run: close out' "$T/claude-args" || fail "forced job"
+# A low-risk fix that looks good, its checks passed since its review: merged with no session.
+: >"$T/claude-args"; : >"$T/gh-calls"
+cat >"$T/bin/gh" <<SH
+#!/bin/bash
+echo "\$*" >>"$T/gh-calls"
+fix='{"author": {"login": "me"}, "body": "### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/7", "createdAt": "2026-01-01T00:00:00Z"}'
+good='{"author": {"login": "github-actions"}, "body": "### 🤖 Review (Claude)\\n**Verdict:** looks good to merge\\n**Reviewed:** \`abc1234\`", "createdAt": "2026-01-03T00:00:00Z"}'
+low='{"author": {"login": "github-actions"}, "body": "### 🛡 Risk (Claude): low\\n**Checked:** \`abc1234\`", "createdAt": "2026-01-03T00:00:01Z"}'
+case "\$*" in
+  *"--label pr-open"*) echo "[{\"number\": 3, \"labels\": [], \"comments\": [\$fix]}]" ;;
+  "issue view 3 "*) echo "{\"comments\": [\$fix]}" ;;
+  "pr view 7 --repo me/demo --json state") echo '{"state": "OPEN"}' ;;
+  "pr view 7 "*) echo "{\"headRefOid\": \"abc1234def\", \"state\": \"OPEN\", \"mergeable\": \"MERGEABLE\",
+    \"labels\": [{\"name\": \"fixer\"}, {\"name\": \"risk-low\"}], \"reviews\": [],
+    \"commits\": [{\"committedDate\": \"2026-01-02T00:00:00Z\"}], \"comments\": [\$good, \$low],
+    \"statusCheckRollup\": [{\"__typename\": \"CheckRun\", \"name\": \"test\", \"status\": \"COMPLETED\",
+    \"conclusion\": \"SUCCESS\"}]}" ;;
+  "api "*) echo '[[]]' ;;
+  "pr merge "*|"pr comment "*) cat >/dev/null ;;
+  *) echo '[]' ;;
+esac
+SH
+"$ROOT/bin/bugflow" run "$T/repo" || fail "merge run"
+grep -qx 'pr merge 7 --repo me/demo --merge --match-head-commit abc1234def' "$T/gh-calls" || fail "merged once checks passed"
+grep -q '#3: PR #7 is ready to merge .*: #3: merged PR #7 (abc1234)' "$state/reviews.log" || fail "reviews.log merge"
+[ -s "$T/claude-args" ] && fail "started Claude to merge"
 "$ROOT/bin/bugflow" unregister "$T/repo" >/dev/null || fail unregister
 [ -z "$("$ROOT/bin/bugflow" list)" ] || fail "still listed after unregister"
 

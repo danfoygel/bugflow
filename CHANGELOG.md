@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+A PR waits on you only once its GitHub checks have finished: while any is still running (the Review workflow's
+two-minute wait included), `bugflow status` and the menubar show it as **Waiting on the checks**, not as yours to
+merge, fix or resolve. The "Claude review" status's own failure is still read as review findings.
+
+The fixer fixes its PRs' failing checks: a check on a fix PR's head commit that finished without passing gets a
+review session (after any merge conflicts, which come first), which reads the failed logs and fixes the cause in the
+code or tests (never by skipping or weakening a test or editing a workflow), or reruns a failure the PR didn't cause
+once, and says what it did in a **🛠 Checks fixed** comment. When it can't, a **⚠️ Checks not fixed** comment leaves
+the PR to you until something new is pushed, as do 3 tries. Failing checks on your own PRs, or ones the fixer left,
+show as yours: **failing checks**.
+
+A low-risk fix no longer merges by itself before its checks pass. The Review workflow's `merge` job and the local
+review both leave a fix whose other checks are still running (or failing) unmerged; the runner's 5-minute check then
+merges it once they've all passed, with no Claude session, provided it's still the fixer's, labeled `risk-low`, and
+its latest review and risk rating are both of the head commit and say looks good and low (`reviews.log` records it).
+Move `v1` to get the workflow's half. Rebuild the menubar app (`menubar/build.sh --install`) to see the new groups by
+name.
+
 The app updates install only while a device is locked, so they never quit an app under someone using it. A device
 that's due but unlocked (or doesn't say) shows as **waiting for the device to be locked** in `bugflow apps` and the
 menubar's App installs, and gets main at the first pass (every 10 minutes) that finds it locked. **Install main** on a

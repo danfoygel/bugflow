@@ -64,6 +64,7 @@ struct RepoStatus: Codable, Identifiable {
         ("on their PRs", ["pr"], []),
         ("in triage", ["triage"], []),
         ("on Claude's review", [], ["review"]),
+        ("on checks", [], ["checks"]),
         ("merging", [], ["automerge"]),
         ("in draft", [], ["draft"]),
     ]

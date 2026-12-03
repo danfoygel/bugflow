@@ -204,6 +204,8 @@ class RenderTests(unittest.TestCase):
                 self.assertIn("--remove-label size-small --add-label size-large", text)
                 self.assertIn(f"### ⚠️ {bugflow.CONFLICTS_LEFT}", text)
                 self.assertIn(f"### {bugflow.MERGED_MAIN}", text)
+                self.assertIn(f"### ⚠️ {bugflow.CHECKS_LEFT}", text)
+                self.assertIn(f"### {bugflow.CHECKS_FIXED}", text)
 
     def test_front_matter(self):
         self.assertEqual(bugflow.strip_front_matter("---\nname: x\n---\nbody\n"), "body\n")
@@ -231,7 +233,7 @@ class WorkTests(unittest.TestCase):
                 return answer
         raise AssertionError(f"unexpected gh {args}")
 
-    def pr(self, comments=(), inline=(), state="OPEN", mergeable="MERGEABLE", head="abc1234def"):
+    def pr(self, comments=(), inline=(), state="OPEN", mergeable="MERGEABLE", head="abc1234def", checks=()):
         fix = comment("me", f"{bugflow.MARK}\n### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/7",
                       "2026-01-01T00:00:00Z")
         self.answers = {
@@ -241,7 +243,8 @@ class WorkTests(unittest.TestCase):
             (bugflow.NEEDS_DEVICE,): [],
             ("pr", "view", "7", "state"): {"state": state},
             ("pr", "view", "7"): {"mergeable": mergeable, "commits": [{"committedDate": "2026-01-02T00:00:00Z"}],
-                                  "comments": list(comments), "reviews": [], "headRefOid": head},
+                                  "comments": list(comments), "reviews": [], "headRefOid": head,
+                                  "statusCheckRollup": list(checks), "state": "OPEN", "labels": [{"name": "fixer"}]},
             ("api",): [list(inline)],
             ("issue", "view", "3"): {"comments": []},
         }
@@ -302,6 +305,47 @@ class WorkTests(unittest.TestCase):
         # A note from before the PR's last commit doesn't count.
         self.pr(mergeable="CONFLICTING", comments=[comment("me", left, "2026-01-01T12:00:00Z")])
         self.assertIn("#3: PR #7 conflicts with main", self.reasons())
+
+    def test_failing_checks_are_the_fixers(self):
+        failed = {"__typename": "CheckRun", "workflowName": "Test", "name": "test", "status": "COMPLETED",
+                  "conclusion": "FAILURE", "startedAt": "2026-01-02T01:00:00Z"}
+        self.pr(checks=[failed])
+        job = bugflow.find_work(self.cfg)[0][0]
+        self.assertEqual((job["kind"], job["tier"], job["reason"]), ("review", "small", "#3: PR #7 has failing checks"))
+        # Not while they're still running, nor for the review's own status (its findings are the summary's).
+        self.pr(checks=[dict(failed, status="IN_PROGRESS", conclusion="")])
+        self.assertEqual(self.reasons(), ["#5: approved", "#6: approved"])
+        self.pr(checks=[{"__typename": "StatusContext", "context": "Claude review", "state": "FAILURE"}])
+        self.assertEqual(self.reasons(), ["#5: approved", "#6: approved"])
+        # Conflicts come first; the same run fixes both.
+        self.pr(checks=[failed], mergeable="CONFLICTING")
+        self.assertEqual(self.reasons()[0], "#3: PR #7 conflicts with main")
+        # Left for the owner until a new commit, and after three tries.
+        left = comment("me", f"{bugflow.MARK}\n### ⚠️ {bugflow.CHECKS_LEFT}\nneeds a decision", "2026-01-03T00:00:00Z")
+        self.pr(checks=[failed], comments=[left])
+        self.assertEqual(self.reasons(), ["#5: approved", "#6: approved"])
+        self.pr(checks=[failed], comments=[dict(left, createdAt="2026-01-01T12:00:00Z")])
+        self.assertIn("#3: PR #7 has failing checks", self.reasons())
+        tried = comment("me", f"{bugflow.MARK}\n### {bugflow.CHECKS_FIXED}", "2026-01-01T12:00:00Z")
+        self.pr(checks=[failed], comments=[tried] * 2)
+        self.assertIn("#3: PR #7 has failing checks", self.reasons())
+        self.pr(checks=[failed], comments=[tried] * 3)
+        self.assertEqual(self.reasons(), ["#5: approved", "#6: approved"])
+
+    def test_merges_once_checks_pass(self):
+        ok = {"__typename": "CheckRun", "workflowName": "Test", "name": "test", "status": "COMPLETED",
+              "conclusion": "SUCCESS", "startedAt": "2026-01-02T01:00:00Z"}
+        good = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Reviewed:** `abc1234`",
+                       "2026-01-03T00:00:00Z")
+        low = comment("github-actions", "### 🛡 Risk (Claude): low\n**Checked:** `abc1234`", "2026-01-03T00:00:01Z")
+        self.pr(comments=[good, low], checks=[ok])
+        view = self.answers[("pr", "view", "7")]
+        view["labels"].append({"name": "risk-low"})
+        jobs = bugflow.find_work(self.cfg)[0]
+        self.assertEqual([(j["kind"], j["issue"], j["tier"], j["reason"]) for j in jobs][0],
+                         ("merge", 3, "none", "#3: PR #7 is ready to merge (low risk, looks good, checks passed)"))
+        view["statusCheckRollup"] = [dict(ok, status="IN_PROGRESS", conclusion="")]
+        self.assertEqual(self.reasons(), ["#5: approved", "#6: approved"])
 
     def local(self):
         """review.local on, with a state directory of its own."""
@@ -426,7 +470,7 @@ class StatusTests(unittest.TestCase):
         self.assertEqual([(p["number"], p["group"], p["issue"]) for p in data["prs"]],
                          [(7, "automerge", 3), (8, "review", None)])
         owners = {g["key"] for g in data["issue_groups"] + data["pr_groups"] if g["owner"]}
-        self.assertEqual(owners, {"approve", "answer", "close", "merge", "findings", "conflicts"})
+        self.assertEqual(owners, {"approve", "answer", "close", "merge", "findings", "conflicts", "failing"})
 
     def test_conflicts(self):
         cfg = bugflow.load(checkout())
@@ -445,8 +489,63 @@ class StatusTests(unittest.TestCase):
         text = "\n".join(bugflow.status_lines(cfg, issues, [
             {"number": 7, "isDraft": False, "mergeable": "CONFLICTING", "labels": [], "comments": [],
              "commits": [{"committedDate": "2026-01-02T00:00:00Z"}]}]))
-        self.assertIn("- Waiting on the fixer: review findings, Sam's comments or conflicts: 1 "
+        self.assertIn("- Waiting on the fixer: review findings, Sam's comments, conflicts or failing checks: 1 "
                       "(#7 conflicts with main, for bugs #3)", text)
+
+    def test_nothing_waits_on_the_owner_while_checks_run(self):
+        cfg = bugflow.load(checkout())
+        good = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge", "2026-01-03T00:00:00Z")
+
+        def run(name, status="COMPLETED", conclusion="SUCCESS", started="2026-01-02T01:00:00Z"):
+            return {"__typename": "CheckRun", "workflowName": "Review", "name": name, "status": status,
+                    "conclusion": conclusion if status == "COMPLETED" else "", "startedAt": started}
+
+        def status(context, state):
+            return {"__typename": "StatusContext", "context": context, "state": state,
+                    "startedAt": "2026-01-02T01:00:00Z"}
+
+        def state(checks, mergeable="MERGEABLE", comments=(good,), draft=False):
+            pr = {"number": 8, "isDraft": draft, "mergeable": mergeable, "labels": [{"name": "risk-high"}],
+                  "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": list(comments),
+                  "statusCheckRollup": checks}
+            return bugflow.status_data(cfg, [], [pr])["prs"][0]["group"]
+
+        passed = [run("bugflow / where"), run("bugflow / review"), run("bugflow / merge", conclusion="SKIPPED"),
+                  status("Claude review", "SUCCESS")]
+        self.assertEqual(state(passed), "merge")
+        self.assertEqual(state([]), "merge")  # no checks at all
+        running = [run("bugflow / where"), run("bugflow / wait", status="IN_PROGRESS")]
+        self.assertEqual(state(running), "checks")
+        self.assertEqual(state(running, mergeable="CONFLICTING"), "checks")
+        self.assertEqual(state(running, draft=True), "draft")
+        self.assertEqual(state([run("test", status="QUEUED")]), "checks")
+        self.assertEqual(state([status("Claude review", "PENDING")]), "checks")
+        self.assertEqual(state([run("test")], mergeable="CONFLICTING"), "conflicts")
+        # Finished without passing: the owner's to look at (after conflicts, which come first).
+        self.assertEqual(state([run("test", conclusion="FAILURE")]), "failing")
+        self.assertEqual(state([run("test", conclusion="TIMED_OUT")], comments=()), "failing")
+        self.assertEqual(state([status("ci/build", "ERROR")]), "failing")
+        self.assertEqual(state([run("test", conclusion="FAILURE")], mergeable="CONFLICTING"), "conflicts")
+        # A fix PR's failing checks are the fixer's, until it gives up on them.
+        fix = comment("me", f"### {bugflow.FIX_READY}\nhttps://github.com/me/demo/pull/8", "2026-01-01T00:00:00Z")
+        issues = [{"number": 3, "labels": [{"name": "pr-open"}], "comments": [fix]}]
+        pr = {"number": 8, "isDraft": False, "mergeable": "MERGEABLE", "labels": [{"name": "fixer"}],
+              "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": [good],
+              "statusCheckRollup": [run("test", conclusion="FAILURE")]}
+        found = bugflow.status_data(cfg, issues, [pr])["prs"][0]
+        self.assertEqual((found["group"], found["note"]), ("fixer", "failing checks, for bugs #3"))
+        left = comment("me", f"{bugflow.MARK}\n### ⚠️ {bugflow.CHECKS_LEFT}", "2026-01-03T00:00:00Z")
+        self.assertEqual(bugflow.status_data(cfg, issues, [dict(pr, comments=[good, left])])["prs"][0]["group"],
+                         "failing")
+        # The review's own failing status is its findings, not a failing check.
+        findings = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** needs changes", "2026-01-03T00:00:00Z")
+        self.assertEqual(state([status("Claude review", "FAILURE")], comments=(findings,)), "findings")
+        # A run cancelled by a later run of the same check counts by the later one.
+        self.assertEqual(state([run("bugflow / wait", conclusion="CANCELLED", started="2026-01-02T01:00:00Z"),
+                                run("bugflow / wait", started="2026-01-02T02:00:00Z")]), "merge")
+        self.assertEqual(state([run("bugflow / wait", started="2026-01-02T01:00:00Z"),
+                                run("bugflow / wait", conclusion="CANCELLED", started="2026-01-02T02:00:00Z")]),
+                         "failing")
 
     def test_status_json_keeps_going_past_a_bad_repo(self):
         good, bad = checkout(), tempfile.mkdtemp()
