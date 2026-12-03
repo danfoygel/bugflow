@@ -71,6 +71,26 @@ final class RunsTests: XCTestCase {
         XCTAssertEqual(runs.lastFinished?.session, "57d1beb0")
     }
 
+    /// The run going now's queue (run.lock/queue), read while its lock is held by a live process, and not once it
+    /// isn't (a queue left by a run that was cut short).
+    func testQueue() throws {
+        try FileManager.default.createDirectory(atPath: stateDir + "/run.lock", withIntermediateDirectories: true)
+        try "\(getpid())\n".write(toFile: stateDir + "/run.lock/pid", atomically: true, encoding: .utf8)
+        try "housekeeping\t#2: PR #28 is merged;#4: PR #30 is merged\nsmall\t#9: approved\n"
+            .write(toFile: stateDir + "/run.lock/queue", atomically: true, encoding: .utf8)
+        var runs = try read(["2026-12-01 21:37:00 start 57541f6c (large: opus, high): #11: approved"])
+        XCTAssertEqual(runs.current?.session, "57541f6c")
+        XCTAssertEqual(runs.queued.map(\.tier), ["housekeeping", "small"])
+        XCTAssertEqual(runs.queued.first?.reasons, ["#2: PR #28 is merged", "#4: PR #30 is merged"])
+        XCTAssertEqual(runs.queued.map(\.issues), [[2, 4], [9]])
+        XCTAssertEqual(runs.queued.first?.state, .linedUp)
+
+        try "999999\n".write(toFile: stateDir + "/run.lock/pid", atomically: true, encoding: .utf8)
+        runs = Runs.read(app: "App", stateDir: stateDir)
+        XCTAssertEqual(runs.latest?.state, .stopped)
+        XCTAssertEqual(runs.queued, [])
+    }
+
     /// Every run, oldest first, however long the log: not only the last one.
     func testFullHistory() throws {
         var lines: [String] = []

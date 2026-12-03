@@ -30,6 +30,8 @@ cat >"$T/bin/claude" <<SH
 #!/bin/bash
 [ "\$1" = "--desktop" ] && { echo "\$PWD \$*" >>"$T/desktop"; exit 0; }
 printf '%s\n' "\$@" >>"$T/claude-args"
+# What the run still had lined up as each session started (not the /rename after it).
+[ "\$2" != --resume ] && [ -f "$T/home/me--demo/run.lock/queue" ] && { cat "$T/home/me--demo/run.lock/queue"; echo ---; } >>"$T/queues"
 echo '{"type": "result", "total_cost_usd": 0.25, "result": "Opened a PR.\nTitle: PR #9 for #5"}'
 SH
 chmod +x "$T/bin/gh" "$T/bin/claude"
@@ -68,6 +70,9 @@ grep -qx '### 📱 Device data not reached (Claude, desktop)' "$T/gh-calls" || f
 grep -qx 'issue edit 4 --repo me/demo-bugs --remove-label needs-device' "$T/gh-calls" || fail "unstick #4"
 grep -q 'issue edit 4 .*--add-label fixing' "$T/gh-calls" && fail "claimed #4 as a fix"
 [ -d "$state/run.lock" ] && fail "lock left behind"
+# The run's queue: device data for #4 first, then the fixes, oldest first; each off it as its session starts.
+[ "$(cat "$T/queues")" = $'small\t#5: approved\nlarge\t#6: approved\n---\nlarge\t#6: approved\n---\n---' ] \
+    || fail "queue: $(cat "$T/queues")"
 # Sessions open in the desktop app only when asked: bugflow open, from the checkout.
 [ -e "$T/desktop" ] && fail "opened a session in the desktop app on its own"
 session=$(grep -m1 -oE 'start [0-9a-f-]+' "$state/runs.log" | cut -d' ' -f2)

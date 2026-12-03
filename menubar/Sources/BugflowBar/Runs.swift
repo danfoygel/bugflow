@@ -34,9 +34,22 @@ struct FixerRun: Identifiable, Hashable, Codable {
     }
 }
 
-/// A repo's runs, oldest first: every one runs.log has.
+/// A session the fixer has yet to start. `linedUp`: one the run going now will start (run.lock/queue, in the order
+/// it takes them); `nextCheck`: an approved issue the run going now didn't find, which the next check will.
+struct QueuedRun: Hashable {
+    enum State: Hashable { case linedUp, nextCheck }
+
+    let app: String
+    let tier: String?
+    let reasons: [String]
+    let issues: [Int]
+    let state: State
+}
+
+/// A repo's runs, oldest first: every one runs.log has, and the sessions the run going now has lined up.
 struct RepoRuns: Equatable {
     var all: [FixerRun] = []
+    var queued: [QueuedRun] = []
     var latest: FixerRun? { all.last }
     var lastFinished: FixerRun? { all.last { $0.state == .finished } }
     var current: FixerRun? { latest?.state == .running ? latest : nil }
@@ -72,13 +85,41 @@ enum Runs {
             runs = parse(text, app: app, stateDir: stateDir)
             parsed[stateDir] = (modified, size, runs)
         }
-        guard var last = runs.last, last.ended == nil else { return RepoRuns(all: runs) }
+        let held = lockHeld(stateDir: stateDir)
+        let queued = held ? queue(app: app, stateDir: stateDir) : []
+        guard var last = runs.last, last.ended == nil else { return RepoRuns(all: runs, queued: queued) }
         // The stream file may show up after the start line does.
         if last.logPath == nil { last.logPath = logPaths(stateDir: stateDir)[last.session] }
         // A start with no end is going if the repo's lock is held by a live process; otherwise it was cut short.
-        last.state = lockHeld(stateDir: stateDir) ? .running : .stopped
+        last.state = held ? .running : .stopped
         runs[runs.count - 1] = last
-        return RepoRuns(all: runs)
+        return RepoRuns(all: runs, queued: queued)
+    }
+
+    /// The sessions the run going now has yet to start: run.lock/queue, a `<tier>\t<reasons>` line each (bin/bugflow
+    /// run_one), next first.
+    static func queue(app: String, stateDir: String) -> [QueuedRun] {
+        guard let text = try? String(contentsOfFile: stateDir + "/run.lock/queue", encoding: .utf8) else { return [] }
+        return text.split(separator: "\n").compactMap { line in
+            let parts = line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2 else { return nil }
+            let tier = parts[0].trimmingCharacters(in: .whitespaces)
+            let reasons = reasonList(String(parts[1]))
+            return QueuedRun(app: app, tier: tier.isEmpty ? nil : tier, reasons: reasons, issues: issues(in: reasons),
+                             state: .linedUp)
+        }
+    }
+
+    static func reasonList(_ text: String) -> [String] {
+        text.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    /// As bin/bugflow names a run: the issue numbers its reasons start with.
+    static func issues(in reasons: [String]) -> [Int] {
+        Array(Set(reasons.compactMap { reason -> Int? in
+            guard reason.hasPrefix("#") else { return nil }
+            return Int(reason.dropFirst().prefix { $0.isNumber })
+        })).sorted()
     }
 
     static func parse(_ text: String, app: String, stateDir: String) -> [FixerRun] {
@@ -90,12 +131,8 @@ enum Runs {
                 let group = { (i: Int) in String(line[Range(m.range(at: i), in: line)!]) }
                 let session = group(2)
                 let (tier, model, effort) = settings(Range(m.range(at: 3), in: line).map { String(line[$0]) })
-                let reasons = group(4).split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
-                // As bin/bugflow names the run: the issue numbers its reasons start with.
-                let issues = Array(Set(reasons.compactMap { reason -> Int? in
-                    guard reason.hasPrefix("#") else { return nil }
-                    return Int(reason.dropFirst().prefix { $0.isNumber })
-                })).sorted()
+                let reasons = reasonList(group(4))
+                let issues = issues(in: reasons)
                 runs.append(FixerRun(app: app, session: session, started: stamp.date(from: group(1)), tier: tier,
                                      model: model, effort: effort, reasons: reasons, issues: issues,
                                      logPath: logs[session], state: .stopped))

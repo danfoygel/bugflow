@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+The menubar's Fixer runs window lists the sessions still to come above the runs: **Queued**, the ones the run going
+now has lined up (in the order it'll take them, the next just above the run going), and **Next check**, approved
+issues it didn't find (approved since it checked, or with no run going), which the next check will start. The runner
+keeps its lineup in `run.lock/queue`, taking each off as its session starts. Rebuild the menubar app
+(`menubar/build.sh --install`) to get it; the queue shows from the first run after the update.
+
 An approval now relabels the issue `recommend-fix`, whatever triage recommended: a 👍 with a change ("👍 remove it")
 on a question triage recommended closing used to leave it `recommend-close` while the fixer built it. Not while it's
 `needs-device`, whose `recommend-investigate` the fixer takes off to re-run triage.
