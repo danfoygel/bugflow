@@ -175,10 +175,23 @@ jobs:
             exit 1
           fi
 
+      # By sha, as the local review does: refs/pull/N/head can still be the previous push for a few seconds after a
+      # new one, so a `/review` posted right after a push reviewed the new code (gh pr diff) but set the status,
+      # rated the risk and tried the merge on the old commit, and the merge was refused with nothing left to retry.
+      - name: Find the commit to review
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [ -n "$SHA" ] || SHA=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)
+          [ -n "$SHA" ] || { echo "::error::No head commit for #$PR."; exit 1; }
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
       - name: Check out the PR
         uses: actions/checkout@v6
         with:
-          ref: refs/pull/${{ env.PR }}/head
+          ref: ${{ steps.head.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -321,8 +334,9 @@ jobs:
             Comment that asked for this review (if any): ${{ github.event.comment.html_url }}
 
             ## Read
-            1. `gh pr view ${{ env.PR }} --comments` and `gh pr diff ${{ env.PR }}`. The checkout is the PR's head;
-               `git diff origin/main...HEAD` gives the same diff, and you can read any file around it.
+            1. `gh pr view ${{ env.PR }} --comments`, and the diff with `git diff origin/main...HEAD`. The checkout
+               is the commit you're reviewing, and you can read any file around it. Not `gh pr diff`: it shows the
+               PR's live head, which a push during your review moves past the commit your verdict is recorded on.
             2. Read `CLAUDE.md` if there is one (layout, conventions, gotchas), and any design docs it points to for
                the parts the change touches.
             3. On a push (`synchronize`) or a `/review` comment, this is a re-review. Read
@@ -397,8 +411,9 @@ jobs:
 
             ${{ steps.config.outputs.about }}
 
-            PR: #${{ env.PR }} in ${{ github.repository }}. The checkout is its head: read the diff with
-            `git diff origin/main...HEAD` (or `gh pr diff ${{ env.PR }}`) and any code around it. `CLAUDE.md`, if
+            PR: #${{ env.PR }} in ${{ github.repository }}. The checkout is the commit you're rating: read the diff
+            with `git diff origin/main...HEAD` (not `gh pr diff`, which shows the PR's live head and can be a newer
+            push) and any code around it. `CLAUDE.md`, if
             there is one, describes the app and its hazards.
 
             **What's high.** A mistake in the change could plausibly raise a security concern (authentication,
@@ -529,15 +544,15 @@ jobs:
         run: |
           # Through files, not arguments: a PR after a few rounds outgrows the 128 KB an argument can hold.
           gh pr view "$PR" --repo "$GITHUB_REPOSITORY" \
-            --json state,mergeable,labels,commits,comments,reviews,statusCheckRollup > "$RUNNER_TEMP/pr.json"
+            --json state,headRefOid,mergeable,labels,commits,comments,reviews,statusCheckRollup > "$RUNNER_TEMP/pr.json"
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR/comments" > "$RUNNER_TEMP/inline.json"
           # One answer, "merge" or why not. A failure here (a call above, jq) ends the step before the merge.
           # The owner's own words since the last commit, in a comment, a review or on a line (not the fixer's or the
           # local review's, which carry their markers, or a bare /review), are for the fixer to act on first.
           # The head commit's checks, as bugflow's runner reads them (runner/bugflow.py checks_state): each by its
           # latest run, without this run's own jobs (still going) or the "Claude review" status once it's set.
-          why=$(jq -r -n --arg owner "$GITHUB_REPOSITORY_OWNER" --arg run "/actions/runs/$GITHUB_RUN_ID/" \
-            --slurpfile pr "$RUNNER_TEMP/pr.json" --slurpfile inline "$RUNNER_TEMP/inline.json" '
+          why=$(jq -r -n --arg owner "$GITHUB_REPOSITORY_OWNER" --arg sha "$SHA" \
+            --arg run "/actions/runs/$GITHUB_RUN_ID/" --slurpfile pr "$RUNNER_TEMP/pr.json" --slurpfile inline "$RUNNER_TEMP/inline.json" '
               $pr[0] as $p | ([$p.commits[].committedDate] | max) as $last |
               ([$p.statusCheckRollup[]? |
                 if .__typename == "StatusContext" then
@@ -553,6 +568,8 @@ jobs:
                 (.body | contains("<!-- claude-desktop -->") | not) and (.body | contains("<!-- bugflow-review -->") | not) and
                 (.body | gsub("\\s"; "") != "/review");
               if $p.state != "OPEN" then "Not open."
+              elif $p.headRefOid != $sha
+                then "The head moved past the reviewed \($sha[0:7]): that push is reviewed and rated in its own run."
               elif ([$p.labels[].name] | index("hold")) != null then "Labeled hold."
               elif $p.mergeable == "CONFLICTING"
                 then "Conflicts with main: the bug fixer merges main in, and that push is reviewed and rated again."

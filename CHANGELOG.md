@@ -20,6 +20,15 @@ its latest review and risk rating are both of the head commit and say looks good
 Move `v1` to get the workflow's half. Rebuild the menubar app (`menubar/build.sh --install`) to see the new groups by
 name.
 
+The Review workflow checks out the PR's head commit by sha, as the local review does, not `refs/pull/N/head`, which
+can still be the previous push for a few seconds after a new one. A `/review` posted right after a push (as the fixer
+does) reviewed the new code but set the "Claude review" status, rated the risk and tried the merge on the old commit;
+the merge was refused ("Head branch was modified") and, with the push's own run standing down for the `/review`,
+nothing retried, so a low-risk fix that looked good to merge sat open. The review and risk prompts now read the diff
+with `git diff origin/main...HEAD` rather than `gh pr diff`, which shows the live head, so the verdict is about the
+commit it's recorded on; and the merge job skips quietly, instead of failing, when the head has moved past the
+reviewed commit (that push gets its own run).
+
 The app updates install only while a device is locked, so they never quit an app under someone using it. A device
 that's due but unlocked (or doesn't say) shows as **waiting for the device to be locked** in `bugflow apps` and the
 menubar's App installs, and gets main at the first pass (every 10 minutes) that finds it locked. **Install main** on a
