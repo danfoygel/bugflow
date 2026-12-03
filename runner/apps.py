@@ -56,6 +56,7 @@ HOME = os.environ.get("BUGFLOW_HOME") or os.path.expanduser("~/.claude/bugflow")
 DAYS = 3           # held, or behind and unseen, this long: a reminder a day
 WAIT_LOCK = 900    # an install waits this long for another to finish
 RECENT = 1800      # seen this recently, a device waiting to be locked shows as waiting (passes run every 10 minutes)
+EMPTY_GAP = 1800   # empty devicectl answers further apart than this (a pass is 10 minutes) aren't one run: inventory()
 NAME = re.compile(r"^[a-z][a-z0-9-]*$")
 
 
@@ -298,8 +299,10 @@ def inventory(targets, here, dry, max_age=3600):
 
     devicectl sometimes answers a phone on Wi-Fi with no apps at all, and says it succeeded. An empty answer that
     contradicts what's known (the last look found some, or an install from here came after it) doesn't count until
-    the device has answered empty for max_age: until then the last look stands, still old, so the next pass asks
-    again (`empty_since`: the first empty answer). A device really emptied of developer builds reads so an hour late."""
+    the device has answered empty, pass after pass, for max_age: until then the last look stands, still old, so the
+    next pass asks again (`empty_since`: the first empty answer of the run, `empty_last`: the latest). A gap of more
+    than EMPTY_GAP between empty answers (the phone away, or a real answer in between) starts the run over, so two
+    flakes hours apart don't add up. A device really emptied of developer builds reads so an hour late."""
     path = os.path.join(HOME, "devices.apps")
     try:
         with open(path) as f:
@@ -317,8 +320,10 @@ def inventory(targets, here, dry, max_age=3600):
             installed = last_install_at(name)
             if not apps and (last.get("apps") or installed is not None and installed >= int(last.get("at", 0))):
                 since = last.get("empty_since", now())
+                if now() - last.get("empty_last", 0) > EMPTY_GAP:
+                    since = now()
                 if now() - since < max_age:
-                    found[name] = dict(last, empty_since=since)
+                    found[name] = dict(last, empty_since=since, empty_last=now())
                     continue
             found[name] = {"at": now(), "apps": apps}
     os.makedirs(HOME, exist_ok=True)

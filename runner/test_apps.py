@@ -168,7 +168,7 @@ class DeviceTests(Base):
 
     def test_an_empty_answer_that_contradicts_the_last_look_waits_an_hour(self):
         # devicectl sometimes answers a phone on Wi-Fi with no apps, as a success. It doesn't count until it's been
-        # empty for an hour: till then the last look stands, and every pass asks again.
+        # empty pass after pass for an hour: till then the last look stands, and every pass asks again.
         answer, clock = [{"me.demo": "5"}], [apps.epoch("2026-11-20 09:00:00")]
         saved = (apps.device_apps, apps.now)
         apps.device_apps = lambda udid: answer[0]
@@ -189,10 +189,18 @@ class DeviceTests(Base):
             clock[0] += 600
             found = apps.inventory(sam, {"sam"}, dry=False)["sam"]             # back: the empty one forgotten
             self.assertEqual(found, {"at": clock[0], "apps": {"me.demo": "5"}})
-            # Empty for an hour: believed.
+            # Two empty answers an hour or more apart, the phone away in between: not one run, so not believed.
             answer[0], clock[0] = {}, clock[0] + 3600
             apps.inventory(sam, {"sam"}, dry=False)
-            clock[0] += 3600
+            clock[0] += 6 * 3600
+            apps.inventory(sam, set(), dry=False)                              # away: not asked
+            found = apps.inventory(sam, {"sam"}, dry=False)["sam"]
+            self.assertEqual((found["apps"], found["empty_since"]), ({"me.demo": "5"}, clock[0]))   # started over
+            # Empty pass after pass for an hour: believed.
+            for _ in range(5):
+                clock[0] += 600
+                self.assertEqual(apps.inventory(sam, {"sam"}, dry=False)["sam"]["apps"], {"me.demo": "5"})
+            clock[0] += 600
             found = apps.inventory(sam, {"sam"}, dry=False)["sam"]
             self.assertEqual(found, {"at": clock[0], "apps": {}})
             self.assertFalse(apps.has_app(demo, found))
@@ -208,7 +216,7 @@ class DeviceTests(Base):
             # Never looked at, but installed on: an empty answer isn't a look yet.
             os.remove(os.path.join(apps.HOME, "devices.apps"))
             found = apps.inventory(sam, {"sam"}, dry=False)["sam"]
-            self.assertEqual(found, {"empty_since": clock[0]})
+            self.assertEqual(found, {"empty_since": clock[0], "empty_last": clock[0]})
             self.assertIsNone(apps.has_app(demo, found))
             # A device with no install from here and no look: an empty answer is believed.
             lee = [("lee", "00008110-CCCC0000000000000")]
