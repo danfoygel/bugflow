@@ -78,7 +78,8 @@ RATED_LOW = comment("github-actions", "### 🛡 Risk (Claude): low\n- wording\n\
 class MergeTests(unittest.TestCase):
     def pr(self, **changes):
         pr = {"state": "OPEN", "mergeable": "MERGEABLE", "labels": [{"name": "fixer"}],
-              "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": [], "reviews": []}
+              "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": [], "reviews": [],
+              "statusCheckRollup": [RUN]}
         pr.update(changes)
         return pr
 
@@ -102,6 +103,10 @@ class MergeTests(unittest.TestCase):
             (self.pr(), [{"user": {"login": "me"}, "body": "why?", "created_at": later}], "The owner"),
             (self.pr(statusCheckRollup=[RUN | {"status": "IN_PROGRESS", "conclusion": ""}]), [], "Checks still running"),
             (self.pr(statusCheckRollup=[RUN | {"conclusion": "FAILURE"}]), [], "Failing checks"),
+            (self.pr(statusCheckRollup=[]), [], "No checks on the commit yet"),
+            (self.pr(statusCheckRollup=None), [], "No checks on the commit yet"),
+            (self.pr(statusCheckRollup=[{"__typename": "StatusContext", "context": "Claude review", "state": "SUCCESS"}]),
+             [], "No checks on the commit yet"),
         ]:
             self.assertIn(why, bugflow.merge_blocker("me", pr, inline))
 
@@ -113,6 +118,7 @@ class MergeTests(unittest.TestCase):
         for change in [
             {"statusCheckRollup": [RUN | {"status": "IN_PROGRESS", "conclusion": ""}]},
             {"statusCheckRollup": [RUN | {"conclusion": "FAILURE"}]},
+            {"statusCheckRollup": []},  # none registered yet
             {"labels": [{"name": "risk-low"}]},  # not the fixer's
             {"labels": [{"name": "fixer"}, {"name": "risk-high"}]},
             {"labels": [{"name": "fixer"}, {"name": "risk-low"}, {"name": "hold"}]},

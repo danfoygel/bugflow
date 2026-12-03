@@ -13,7 +13,8 @@ once, and says what it did in a **🛠 Checks fixed** comment. When it can't, a 
 the PR to you until something new is pushed, as do 3 tries. Failing checks on your own PRs, or ones the fixer left,
 show as yours: **failing checks**.
 
-A low-risk fix no longer merges by itself before its checks pass. The Review workflow's `merge` job and the local
+A low-risk fix no longer merges by itself before its checks pass (and a commit with no checks on it yet, besides
+"Claude review", counts as too early to tell, not passed). The Review workflow's `merge` job and the local
 review both leave a fix whose other checks are still running (or failing) unmerged; the runner's 5-minute check then
 merges it once they've all passed, with no Claude session, provided it's still the fixer's, labeled `risk-low`, and
 its latest review and risk rating are both of the head commit and say looks good and low (`reviews.log` records it).

@@ -163,7 +163,9 @@ case "\$*" in
   "pr view 9 "*) echo "{\"number\": 9, \"state\": \"OPEN\", \"isDraft\": false, \"isCrossRepository\": false,
     \"author\": {\"login\": \"me\"}, \"headRefOid\": \"\$(cat "$L/head")\", \"labels\": [{\"name\": \"fixer\"}],
     \"title\": \"Fix\", \"body\": \"Bug #5\", \"comments\": [], \"reviews\": [], \"mergeable\": \"MERGEABLE\",
-    \"commits\": [{\"committedDate\": \"2026-01-02T00:00:00Z\"}]}" ;;
+    \"commits\": [{\"committedDate\": \"2026-01-02T00:00:00Z\"}],
+    \"statusCheckRollup\": [{\"__typename\": \"CheckRun\", \"name\": \"test\", \"status\": \"COMPLETED\",
+    \"conclusion\": \"SUCCESS\"}]}" ;;
   "api repos/me/demo/pulls/9/comments --paginate --slurp") echo '[[]]' ;;
   "api repos/me/demo/pulls/9/reviews "*|"pr comment 9 "*) { echo "== \$*"; cat; echo; } >>"$L/posted" ;;
   "issue list "*) echo '[]' ;;

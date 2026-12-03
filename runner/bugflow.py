@@ -346,6 +346,11 @@ def merge_blocker(owner, pr, inline):
         return "Checks still running: bugflow's runner merges it once they pass."
     if checks == "failing":
         return "Failing checks: the bug fixer fixes them first."
+    # None at all is too early to tell, not passed: CI may not have registered yet. (Any repo with bugflow's Review
+    # workflow has at least its jobs on the commit, run or skipped.)
+    if not any(c.get("__typename") != "StatusContext" or c.get("context") != REVIEW_STATUS
+               for c in pr.get("statusCheckRollup") or []):
+        return "No checks on the commit yet: bugflow's runner merges it once there are and they've passed."
     return None
 
 
