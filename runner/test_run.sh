@@ -117,7 +117,8 @@ case "\$*" in
     \"author\": {\"login\": \"me\"}, \"isCrossRepository\": false,
     \"commits\": [{\"committedDate\": \"2026-01-02T00:00:00Z\"}], \"comments\": [\$good, \$low],
     \"statusCheckRollup\": [{\"__typename\": \"CheckRun\", \"name\": \"test\", \"status\": \"COMPLETED\",
-    \"conclusion\": \"SUCCESS\"}]}" ;;
+    \"conclusion\": \"SUCCESS\"}, {\"__typename\": \"StatusContext\", \"context\": \"Claude review\",
+    \"state\": \"SUCCESS\"}]}" ;;
   "api "*) echo '[[]]' ;;
   "pr merge "*|"pr comment "*) cat >/dev/null ;;
   *) echo '[]' ;;

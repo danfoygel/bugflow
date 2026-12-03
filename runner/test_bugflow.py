@@ -339,7 +339,8 @@ class WorkTests(unittest.TestCase):
         good = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Reviewed:** `abc1234`",
                        "2026-01-03T00:00:00Z")
         low = comment("github-actions", "### 🛡 Risk (Claude): low\n**Checked:** `abc1234`", "2026-01-03T00:00:01Z")
-        self.pr(comments=[good, low], checks=[ok])
+        reviewed = {"__typename": "StatusContext", "context": "Claude review", "state": "SUCCESS"}
+        self.pr(comments=[good, low], checks=[ok, reviewed])
         view = self.answers[("pr", "view", "7")]
         view["labels"].append({"name": "risk-low"})
         jobs = bugflow.find_work(self.cfg)[0]

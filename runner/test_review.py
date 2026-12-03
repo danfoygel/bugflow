@@ -69,6 +69,7 @@ class RiskTests(unittest.TestCase):
 
 RUN = {"__typename": "CheckRun", "workflowName": "Test", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS",
        "startedAt": "2026-01-02T01:00:00Z"}
+REVIEWED_OK = {"__typename": "StatusContext", "context": "Claude review", "state": "SUCCESS"}
 LOOKS_GOOD = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Reviewed:** `abc1234`",
                      "2026-01-03T00:00:00Z")
 RATED_LOW = comment("github-actions", "### 🛡 Risk (Claude): low\n- wording\n\n**Checked:** `abc1234`",
@@ -113,13 +114,16 @@ class MergeTests(unittest.TestCase):
     def test_ready_once_checks_pass(self):
         cfg = bugflow.load(checkout())
         ready = self.pr(headRefOid="abc1234def", labels=[{"name": "fixer"}, {"name": "risk-low"}],
-                        comments=[LOOKS_GOOD, RATED_LOW], statusCheckRollup=[RUN], author={"login": "me"},
+                        comments=[LOOKS_GOOD, RATED_LOW], statusCheckRollup=[RUN, REVIEWED_OK], author={"login": "me"},
                         isCrossRepository=False)
         self.assertTrue(bugflow.merge_ready(cfg, ready, []))
         for change in [
             {"statusCheckRollup": [RUN | {"status": "IN_PROGRESS", "conclusion": ""}]},
             {"statusCheckRollup": [RUN | {"conclusion": "FAILURE"}]},
             {"statusCheckRollup": []},  # none registered yet
+            {"statusCheckRollup": [RUN]},  # no "Claude review" status
+            {"statusCheckRollup": [RUN, REVIEWED_OK | {"state": "FAILURE"}]},
+            {"comments": [LOOKS_GOOD, RATED_LOW | {"body": RATED_LOW["body"].replace("abc1234", "0000000")}]},
             {"author": {"login": "someone"}},  # not the owner's
             {"isCrossRepository": True},  # from a fork
             {"isCrossRepository": None},  # unknown
@@ -168,6 +172,20 @@ class GuardTests(unittest.TestCase):
              "it skips or singles out a test in `src/app.py`"),
             ([changed("Tests/Big.swift", None)], "GitHub shows no diff of the test file `Tests/Big.swift`"),
             ([changed("assets/logo.png", None)], None),
+            ([changed("package.json", '@@ -3 +3 @@\n-    "lodash": "1",\n+    "lodash": "2",')], None),
+            ([changed("package.json", '@@ -3 +3 @@\n-    "test": "jest",\n+    "test": "jest --passWithNoTests",')],
+             "it changes how tests run, in `package.json`"),
+            ([changed("Package.swift", '@@ -9 +8 @@\n-        .testTarget(name: "AppTests"),')],
+             "it changes how tests run, in `Package.swift`"),
+            ([changed("Makefile")], "it changes `Makefile`"),
+            ([changed("pytest.ini")], "it changes `pytest.ini`"),
+            ([changed("web/jest.config.js")], "it changes `web/jest.config.js`"),
+            ([changed(".circleci/config.yml")], "it changes `.circleci/config.yml`"),
+            ([changed("src/lib.rs", "@@ -1 +1,2 @@\n+    #[ignore]\n     #[test]")],
+             "it skips or singles out a test in `src/lib.rs`"),
+            ([changed("src/lib.rs", "@@ -5,3 +5 @@\n-    #[test]\n-    fn it_works() {}")],
+             "it takes tests out of `src/lib.rs`"),
+            ([changed("src/app.py", "@@ -1 +1 @@\n-    it('ran', fn)\n+    log('ran')")], None),  # not a test file
         ]:
             self.assertEqual(bugflow.guarded(files), why, files)
 
@@ -180,7 +198,7 @@ class MergeLaterTests(unittest.TestCase):
         self.calls, self.pr = [], {
             "headRefOid": "abc1234def", "state": "OPEN", "mergeable": "MERGEABLE",
             "labels": [{"name": "fixer"}, {"name": "risk-low"}], "commits": [{"committedDate": "2026-01-02T00:00:00Z"}],
-            "comments": [LOOKS_GOOD, RATED_LOW], "reviews": [], "statusCheckRollup": [RUN],
+            "comments": [LOOKS_GOOD, RATED_LOW], "reviews": [], "statusCheckRollup": [RUN, REVIEWED_OK],
             "author": {"login": "me"}, "isCrossRepository": False}
         fix = comment("me", f"### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/9", "2026-01-01T00:00:00Z")
         saved = (review.gh_text, review.gh)

@@ -356,26 +356,39 @@ def merge_blocker(owner, pr, inline):
 
 
 # What a fix mustn't do to merge by itself, however its review and rating went: change .github/ (the workflows, and
-# bugflow.json and bugflow.md, which steer later reviews and ratings), delete a test file, take out more tests than it
-# adds, or skip one. Judged from the PR's files (REST pulls/N/files), so in code, not only in the fixer's prompt; the
-# owner can still merge it by hand.
+# bugflow.json and bugflow.md, which steer later reviews and ratings) or other CI and test-runner config, delete a test
+# file, take out more tests than it adds, or skip one. Judged from the PR's files (REST pulls/N/files), so in code, not
+# only in the fixer's prompt; the owner can still merge it by hand. A test loosened rather than removed or skipped
+# gets past this: that's the review's to catch.
 GUARDED_DIR = ".github/"
+GUARDED_FILE = re.compile(r"^(\.circleci/|fastlane/|\.gitlab-ci\.yml$|\.travis\.yml$|Jenkinsfile$|bitrise\.ya?ml$|"
+                          r"codemagic\.ya?ml$|azure-pipelines\.ya?ml$|\.buildkite/)|(^|/)(conftest\.py|pytest\.ini|tox\.ini|"
+                          r"setup\.cfg|noxfile\.py|Makefile|(jest|vitest|karma|playwright)\.config\.[^/]+|\.mocharc[^/]*|"
+                          r"[^/]*\.xctestplan)$")
+# Lines that change how tests run, in files that otherwise hold none: package.json's test scripts, Package.swift's
+# test targets.
+GUARDED_LINE = re.compile(r'^\s*"(pre|post)?test[^"]*"\s*:|\.testTarget\s*\(')
 TEST_FILE = re.compile(r"(^|/)(tests?|Tests|__tests__|specs?|androidTest)/|(^|/)(test_[^/]*|[^/]*_test\.[^/.]+|"
                        r"[^/]*Tests?\.(swift|kt|java|m)|[^/]*\.(test|spec)\.[^/.]+)$")
-TEST_DEF = re.compile(r"^\s*(async\s+)?(def\s+test|func\s+test|func\s+Test|fun\s+test|@Test\b|"
+# A test's definition: the unambiguous kinds count in any file (Rust keeps its tests beside the code), the rest
+# (`it(`, `test(`…) only in a test file.
+TEST_DEF_ANYWHERE = re.compile(r"^\s*(#\[(tokio::)?test\]|@Test\b|(async\s+)?def\s+test_|func\s+test[A-Z_]|"
+                               r"func\s+Test[A-Z_]|@pytest\.fixture)")
+TEST_DEF = re.compile(r"^\s*(async\s+)?(def\s+test|func\s+test|func\s+Test|fun\s+test|@Test\b|#\[(tokio::)?test\]|"
                       r"(it|test|describe)\s*\(|void\s+test)")
 TEST_SKIP = re.compile(r"@unittest\.skip|\bskipTest\(|pytest\.mark\.(skip|xfail)|\bpytest\.skip\(|\bXCTSkip|"
                        r"\b(it|test|describe)\.(skip|only|todo)\b|\bx(it|test|describe)\s*\(|\bf(it|describe)\s*\(|"
-                       r"\bt\.Skip(f|Now)?\(|@(Disabled|Ignore)\b|\bskip:\s*true\b")
+                       r"\bt\.Skip(f|Now)?\(|@(Disabled|Ignore)\b|\bskip:\s*true\b|#\[ignore\b|\.skipped\(")
 
 
 def guarded(files):
-    """Why a fix's changes need the owner to merge it, or None (GUARDED_DIR and the TEST_ patterns). `files` is
-    REST pulls/N/files: filename, status, previous_filename, patch (missing for a big or binary file)."""
+    """Why a fix's changes need the owner to merge it, or None (GUARDED_ and TEST_ above). `files` is REST
+    pulls/N/files: filename, status, previous_filename, patch (missing for a big or binary file)."""
     for f in files:
         path, before = f.get("filename") or "", f.get("previous_filename") or ""
-        if path.startswith(GUARDED_DIR) or before.startswith(GUARDED_DIR):
-            return f"it changes `{path if path.startswith(GUARDED_DIR) else before}`"
+        for name in (path, before):
+            if name and (name.startswith(GUARDED_DIR) or GUARDED_FILE.search(name)):
+                return f"it changes `{name}`"
         test = bool(TEST_FILE.search(path) or TEST_FILE.search(before))
         if f.get("status") == "removed" and test:
             return f"it deletes the test file `{path}`"
@@ -387,9 +400,12 @@ def guarded(files):
         lines = patch.splitlines()
         added = [line[1:] for line in lines if line.startswith("+") and not line.startswith("+++")]
         removed = [line[1:] for line in lines if line.startswith("-") and not line.startswith("---")]
+        if any(GUARDED_LINE.search(line) for line in added + removed):
+            return f"it changes how tests run, in `{path}`"
         if any(TEST_SKIP.search(line) for line in added):
             return f"it skips or singles out a test in `{path}`"
-        if test and sum(bool(TEST_DEF.match(line)) for line in removed) > sum(bool(TEST_DEF.match(line)) for line in added):
+        defs = TEST_DEF if test else TEST_DEF_ANYWHERE
+        if sum(bool(defs.match(line)) for line in removed) > sum(bool(defs.match(line)) for line in added):
             return f"it takes tests out of `{path}`"
     return None
 
@@ -421,6 +437,10 @@ def merge_ready(cfg, pr, inline):
         return False
     # The same round: both reviews post the summary first, then the rating.
     if when(risks[-1]["createdAt"]) < when(summaries[-1]["createdAt"]):
+        return False
+    # And the review's status on the head says so: unlike a comment, only the Review workflow or the owner can set it.
+    if not any(c.get("__typename") == "StatusContext" and c.get("context") == REVIEW_STATUS and c.get("state") == "SUCCESS"
+               for c in pr.get("statusCheckRollup") or []):
         return False
     return merge_blocker(cfg.owner, pr, inline) is None
 

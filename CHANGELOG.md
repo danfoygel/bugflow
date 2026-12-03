@@ -18,16 +18,19 @@ it. The Review workflow no longer merges at all (its `merge` job is gone: its to
 `checks: read` that callers don't grant, and asking for it would fail their runs). The local review merges a fix
 right away only if its checks have already passed; otherwise the runner's 5-minute check merges it once they all have,
 with no Claude session, provided it's still the fixer's (your PR, from a branch in the repo, named by your **Fix
-ready** comment), labeled `risk-low`, and its latest review and then its risk rating are both of the head commit and
-say looks good and low (`reviews.log` records it). A commit with no checks on it yet, besides "Claude review", is too
+ready** comment), labeled `risk-low`, its latest review and then its risk rating are both of the head commit and say
+looks good and low, and its "Claude review" status on the head is a success (`reviews.log` records it). A commit with no checks on it yet, besides "Claude review", is too
 early to tell, not passed. Only reviews posted by the Review workflow (`github-actions`) or by you with the local
 review's mark count, there and wherever bugflow reads a review: the mark alone, which anyone who can comment could
 type, no longer does.
 
 A fix never merges by itself when it changes anything under `.github/` (workflows, and `bugflow.json` and
-`bugflow.md`, which steer later reviews), deletes a test file, takes out more test definitions than it adds, or adds a
+`bugflow.md`, which steer later reviews) or other CI and test-runner config (`.circleci/`, `.gitlab-ci.yml`,
+`fastlane/`, `Makefile`, `conftest.py`, `pytest.ini`, `tox.ini`, `setup.cfg`, jest/vitest/karma config, Xcode test
+plans, a `test` script in `package.json`, a `testTarget` in `Package.swift`), deletes a test file, takes out more test definitions than it adds, or adds a
 skip or focus marker (`@unittest.skip`, `skipTest`, `pytest.mark.skip`, `XCTSkip`, `it.skip`, `.only`, `xit`,
-`t.Skip`, `@Disabled` and the like), however its review and rating went. Checked in code from the PR's files, not
+`t.Skip`, Rust's `#[ignore]`, `@Disabled` and the like), however its review and rating went. A test loosened
+rather than removed or skipped still gets past it: that's the review's to catch. Checked in code from the PR's files, not
 only asked of the fixer: such a fix gets the `hold` label and a **✋ Not merging automatically** comment saying why,
 and shows as yours to merge. Nothing to change in the callers; the workflow's half reaches them when `v1` moves (by
 itself, once main's tests pass). Rebuild the menubar app (`menubar/build.sh --install`) to see the new groups by
