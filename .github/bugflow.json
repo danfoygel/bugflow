@@ -17,11 +17,6 @@
     "runner/test_run.sh",
     "swift test --package-path menubar"
   ],
-  "risk": {
-    "paths": "^(\\.github/|\\.claude|bin/|runner/|plugin/|templates/)",
-    "names": "launchctl|LaunchAgents|Keychain|keychain|security |token|secret|permission-mode|allowedTools|gh pr merge|BUGFLOW_HOME|rm -rf",
-    "names_skip": ["Tests", "test_"]
-  },
   "fixer": {
     "large": { "model": "opus", "effort": "high", "budget_usd": 80 },
     "small": { "model": "sonnet", "effort": "medium", "budget_usd": 20 },

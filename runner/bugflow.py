@@ -152,13 +152,6 @@ def check_values(values):
     for key in ("verify", "checks_after_merge"):
         if key in values and not (isinstance(values[key], list) and all(isinstance(c, str) for c in values[key])):
             problems.append(f"`{key}` should be a list of commands")
-    risk = values.get("risk", {})
-    for key in ("paths", "names"):
-        if risk.get(key):
-            try:
-                re.compile(risk[key])
-            except re.error as error:
-                problems.append(f"`risk.{key}` isn't a regular expression: {error}")
     review = values.get("review", {})
     if not isinstance(review, dict):
         problems.append("`review` should be an object")

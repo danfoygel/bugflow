@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+The risk check is Claude's call alone: `risk.paths`, `risk.names` and `risk.names_skip` in `bugflow.json` are gone, so
+a change no longer rates high just for touching a sensitive path or naming a sensitive identifier. Put what makes a
+change high risk in the `## Risk` section of `.github/bugflow.md` instead (by path, if that's how you thought of it);
+leftover `risk` keys are ignored. A missing or unclear answer still rates high, and so does every PR in a repo with no
+`bugflow.json` on main.
+
+A high risk rating now explains itself. Instead of a line saying a change could affect privacy, the 🛡 risk comment
+has a section per concern: what the code did before and does now (`file:line`), the concrete impact (which data,
+whose, where it ends up, who could see or change it), why it's risky, how to verify it and how to mitigate it. The
+risk check is told to trace the change through its callers and data rather than rate from file names, and gets as many
+turns as the review (80) in the Review workflow. The comment carries the whole analysis, not just three bullets.
+
 The menubar shows **Open all** next to an app's name when two or more of its items are waiting for you: it opens
 each of them (the issues, then the PRs) in its own tab of your default browser. Rebuild the menubar app
 (`menubar/build.sh --install`) to get it.
