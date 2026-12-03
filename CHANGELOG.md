@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+The menubar's Fixer runs window lists the sessions still to come above the runs: **Queued**, the ones the run going
+now has lined up (in the order it'll take them, the next just above the run going), and **Next check**, approved
+issues it didn't find (approved since it checked, or with no run going), which the next check will start. The runner
+keeps its lineup in `run.lock/queue`, taking each off as its session starts. Rebuild the menubar app
+(`menubar/build.sh --install`) to get it; the queue shows from the first run after the update.
+
 The risk check is Claude's call alone: `risk.paths`, `risk.names` and `risk.names_skip` in `bugflow.json` are gone, so
 a change no longer rates high just for touching a sensitive path or naming a sensitive identifier. That includes
 `.github/` and `.claude`: a fixer PR that changes a workflow or Claude's settings merges by itself if Claude rates it

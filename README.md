@@ -197,7 +197,8 @@ then it's off until you turn it on there. A click on one of its notifications op
 opens Script Editor's Open dialog.
 
 **State** lives in `~/.claude/bugflow` (`BUGFLOW_HOME`): `repos`, and per repo `<owner>--<name>/` with `runs.log`,
-`runs/<time>-<session>.jsonl` and `.prompt.txt` (one each per session), `check.log` and `run.lock`; with
+`runs/<time>-<session>.jsonl` and `.prompt.txt` (one each per session), `check.log` and `run.lock` (with `queue`:
+the sessions the run going now still has lined up, each taken off as it starts); with
 `review.local`, `reviews.log` and `reviews/` (each commit's done or failed mark); each review's inputs and answers are
 in `~/Library/Caches/bugflow/reviews/` (`BUGFLOW_REVIEW_DIR`), kept 30 days.
 
@@ -270,8 +271,10 @@ they wait for, and each repo's last run. While a fixer run is going the ladybug 
 issues it's working on and its latest step; **Watch** opens a window that follows the run's stream live (messages,
 tool calls with their commands and output, and the result). Each repo's **Runs** opens every fixer run it has had,
 newest first (or every repo's, with their total cost): when, which tier, how long, what it cost, and what it said at
-the end. **View** opens a run's stream; **Open** opens its session in the Claude desktop app, to read or continue
-(finished sessions no longer open there on their own). For a repo whose app is registered for [app
+the end. Above the runs are the sessions still to come: **Queued**, the ones the run going now has lined up (the next
+just above it), and **Next check**, approved issues it didn't find, which the next check starts. **View** opens a
+run's stream; **Open** opens its session in the Claude desktop app, to read or continue (finished sessions no longer
+open there on their own). For a repo whose app is registered for [app
 updates](#apps-on-the-familys-devices), a line says how many of its devices have the app and how many need an update
 (its tooltip says where each device stands; while any device needs one, the ladybug icon has an orange dot), and **Installs** opens every install of it from this Mac, newest first:
 when, which device, by the updates or by hand, the build number, commit and branch, with each device's state above.

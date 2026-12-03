@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// Every fixer run runs.log has, newest first, for one repo or all of them: what each did, what it cost, and its
-/// stream (View) or its session in the desktop app (Open).
+/// stream (View) or its session in the desktop app (Open). Above them, the sessions still to come: those the run going
+/// now has lined up, and approved issues the next check will pick up.
 struct HistoryView: View {
     @EnvironmentObject var store: Store
     @Environment(\.openWindow) private var openWindow
@@ -10,10 +11,33 @@ struct HistoryView: View {
     @State private var selection: HistoryRow.ID?
 
     private var rows: [HistoryRow] {
-        store.repos
-            .filter { repo.isEmpty || $0.checkout == repo }
-            .flatMap { status in (store.runs[status.checkout]?.all ?? []).map { HistoryRow(checkout: status.checkout, run: $0) } }
-            .sorted { ($0.run.started ?? .distantPast) > ($1.run.started ?? .distantPast) }
+        let shown = store.repos.filter { repo.isEmpty || $0.checkout == repo }
+        // The last to start at the top, so the next one sits just above the run going now.
+        let queued = shown.flatMap { status in
+            queue(status).reversed().map { HistoryRow(checkout: status.checkout, item: .queued($0)) }
+        }
+        let runs = shown
+            .flatMap { status in
+                (store.runs[status.checkout]?.all ?? []).map { HistoryRow(checkout: status.checkout, item: .run($0)) }
+            }
+            .sorted { ($0.run?.started ?? .distantPast) > ($1.run?.started ?? .distantPast) }
+        return queued + runs
+    }
+
+    /// A repo's sessions still to come, next first: the run going now's queue, then the approved issues it didn't
+    /// find (approved since it checked, or with no run going), which the next check starts.
+    private func queue(_ status: RepoStatus) -> [QueuedRun] {
+        let runs = store.runs[status.checkout] ?? RepoRuns()
+        // GitHub's side can be a few minutes old: an issue a run has started on since isn't waiting any more.
+        let since = store.refreshed ?? .distantFuture
+        let taken = Set(runs.queued.flatMap(\.issues)
+                        + runs.all.filter { $0.state == .running || ($0.started ?? .distantPast) >= since }.flatMap(\.issues))
+        let waiting = status.allIssues
+            .filter { $0.group == "fixer" && !taken.contains($0.number) }
+            .sorted { $0.number < $1.number }
+            .map { QueuedRun(app: status.name, tier: $0.size ?? "large", reasons: ["#\($0.number): approved"],
+                             issues: [$0.number], state: .nextCheck) }
+        return runs.queued + waiting
     }
 
     var body: some View {
@@ -24,42 +48,57 @@ struct HistoryView: View {
             Table(rows, selection: $selection) {
                 TableColumn("Started") { row in
                     HStack(spacing: 6) {
-                        StateIcon(run: row.run)
-                        Text(Format.when(row.run.started)).monospacedDigit()
+                        switch row.item {
+                        case .run(let run):
+                            StateIcon(run: run)
+                            Text(Format.when(run.started)).monospacedDigit()
+                        case .queued(let queued):
+                            QueuedIcon(queued: queued)
+                            Text(queued.state == .linedUp ? "Queued" : "Next check").foregroundStyle(.secondary)
+                        }
                     }
                 }
                 .width(min: 110, ideal: 130, max: 150)
-                TableColumn("Repo") { row in Text(row.run.app) }
+                TableColumn("Repo") { row in Text(row.app) }
                     .width(min: 60, ideal: 90, max: 120)
-                TableColumn("Tier") { row in Text(row.run.tier ?? "–").foregroundStyle(.secondary) }
+                TableColumn("Tier") { row in Text(row.tier ?? "–").foregroundStyle(.secondary) }
                     .width(min: 50, ideal: 90, max: 100)
                 TableColumn("Took") { row in
-                    Text(row.run.duration.map(Format.duration) ?? "–").monospacedDigit().foregroundStyle(.secondary)
+                    Text(row.run?.duration.map(Format.duration) ?? "–").monospacedDigit().foregroundStyle(.secondary)
                 }
                 .width(min: 40, ideal: 50, max: 60)
-                TableColumn("Cost") { row in Text(row.run.cost ?? "–").monospacedDigit() }
+                TableColumn("Cost") { row in Text(row.run?.cost ?? "–").monospacedDigit() }
                     .width(min: 40, ideal: 50, max: 60)
                 TableColumn("Issues") { row in
-                    Text(row.run.issues.map { "#\($0)" }.joined(separator: " ")).foregroundStyle(.secondary)
+                    Text(row.issues.map { "#\($0)" }.joined(separator: " ")).foregroundStyle(.secondary)
                 }
                 .width(min: 50, ideal: 80, max: 120)
                 TableColumn("Result") { row in
-                    Text(result(row.run)).lineLimit(1).help(row.run.summaryText ?? "")
+                    switch row.item {
+                    case .run(let run):
+                        Text(result(run)).lineLimit(1).help(run.summaryText ?? "")
+                    case .queued(let queued):
+                        Text(queued.reasons.joined(separator: "; ")).lineLimit(1).foregroundStyle(.secondary)
+                    }
                 }
                 .width(min: 200)
             }
             .contextMenu(forSelectionType: HistoryRow.ID.self) { ids in
-                if let row = rows.first(where: { ids.contains($0.id) }) {
-                    RunActions(run: row.run, checkout: row.checkout)
+                if let row = rows.first(where: { ids.contains($0.id) }), let run = row.run {
+                    RunActions(run: run, checkout: row.checkout)
                 }
             } primaryAction: { ids in
-                if let row = rows.first(where: { ids.contains($0.id) }) {
-                    watch(row.run, checkout: row.checkout, with: openWindow)
+                if let row = rows.first(where: { ids.contains($0.id) }), let run = row.run {
+                    watch(run, checkout: row.checkout, with: openWindow)
                 }
             }
             if let row = rows.first(where: { $0.id == selection }) {
                 Divider()
-                Detail(row: row)
+                switch row.item {
+                case .run(let run): Detail(run: run, checkout: row.checkout)
+                case .queued(let queued):
+                    QueuedDetail(queued: queued, runGoing: store.runs[row.checkout]?.current != nil)
+                }
             }
         }
         .frame(minWidth: 640, minHeight: 360)
@@ -85,8 +124,11 @@ struct HistoryView: View {
     }
 
     private func totals(_ rows: [HistoryRow]) -> String {
-        let cost = rows.compactMap(\.run.costValue).reduce(0, +)
-        var parts = ["\(rows.count) run\(rows.count == 1 ? "" : "s")"]
+        let runs = rows.compactMap(\.run)
+        let cost = runs.compactMap(\.costValue).reduce(0, +)
+        var parts = ["\(runs.count) run\(runs.count == 1 ? "" : "s")"]
+        let queued = rows.count - runs.count
+        if queued > 0 { parts.append("\(queued) queued") }
         if cost > 0 { parts.append(String(format: "$%.2f in all", cost)) }
         return parts.joined(separator: " · ")
     }
@@ -101,9 +143,83 @@ struct HistoryView: View {
 }
 
 struct HistoryRow: Identifiable {
+    enum Item { case run(FixerRun), queued(QueuedRun) }
+
     let checkout: String
-    let run: FixerRun
-    var id: String { checkout + "\n" + run.session }
+    let item: Item
+
+    var id: String {
+        switch item {
+        case .run(let run): return checkout + "\n" + run.session
+        case .queued(let queued): return checkout + "\nqueued\n" + queued.reasons.joined(separator: ";")
+        }
+    }
+    var run: FixerRun? { if case .run(let run) = item { return run } else { return nil } }
+    var app: String {
+        switch item {
+        case .run(let run): return run.app
+        case .queued(let queued): return queued.app
+        }
+    }
+    var tier: String? {
+        switch item {
+        case .run(let run): return run.tier
+        case .queued(let queued): return queued.tier
+        }
+    }
+    var issues: [Int] {
+        switch item {
+        case .run(let run): return run.issues
+        case .queued(let queued): return queued.issues
+        }
+    }
+}
+
+private struct QueuedIcon: View {
+    let queued: QueuedRun
+
+    var body: some View {
+        switch queued.state {
+        case .linedUp:
+            Image(systemName: "clock").foregroundStyle(.secondary).help("Queued: the run going now starts it")
+        case .nextCheck:
+            Image(systemName: "clock.badge.questionmark").foregroundStyle(.tertiary)
+                .help("Approved: the next check starts it")
+        }
+    }
+}
+
+/// A selected session still to come: what it's for, and when it starts.
+private struct QueuedDetail: View {
+    let queued: QueuedRun
+    /// Whether a run is going in its repo now.
+    let runGoing: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("\(queued.app) · \(queued.state == .linedUp ? "queued" : "next check")").font(.headline)
+                if let tier = queued.tier { Text(tier).font(.callout).foregroundStyle(.secondary) }
+                Spacer()
+            }
+            Text("For: " + queued.reasons.joined(separator: "; "))
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(when).font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .textSelection(.enabled)
+        .padding(.horizontal, 16).padding(.vertical, 10)
+    }
+
+    private var when: String {
+        switch queued.state {
+        case .linedUp: return "The run going now starts it once the sessions ahead of it are done."
+        case .nextCheck where runGoing:
+            return "Approved after the run going now checked for work: the first check after that run ends starts it."
+        case .nextCheck: return "The runner's next check (every 5 minutes) starts it."
+        }
+    }
 }
 
 private struct StateIcon: View {
@@ -127,10 +243,10 @@ private struct StateIcon: View {
 
 /// The selected run in full: why it started, what it said at the end, and its actions.
 private struct Detail: View {
-    let row: HistoryRow
+    let run: FixerRun
+    let checkout: String
 
     var body: some View {
-        let run = row.run
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("\(run.app) · \(Format.span(run.started, run.ended))").font(.headline)
@@ -138,7 +254,7 @@ private struct Detail: View {
                     Text(settings.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
-                RunActions(run: run, checkout: row.checkout)
+                RunActions(run: run, checkout: checkout)
                     .controlSize(.small)
             }
             Text("Started for: " + run.reasons.joined(separator: "; "))

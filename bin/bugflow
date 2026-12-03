@@ -46,9 +46,9 @@
 #
 # State: $BUGFLOW_HOME (default ~/.claude/bugflow): `repos` (one checkout per line), and per repo <owner>--<name>/
 # with runs.log (a start and an end line per session), runs/<time>-<session>.jsonl (each run's stream) and
-# .prompt.txt (what it was asked), check.log (warnings and stopped fixes, for the owner) and run.lock; with
-# review.local, reviews.log (each local review's outcome) and reviews/ (its marks); what each review read and wrote is
-# in ~/Library/Caches/bugflow/reviews (BUGFLOW_REVIEW_DIR).
+# .prompt.txt (what it was asked), check.log (warnings and stopped fixes, for the owner) and run.lock (with queue:
+# the sessions the run still has lined up); with review.local, reviews.log (each local review's outcome) and reviews/
+# (its marks); what each review read and wrote is in ~/Library/Caches/bugflow/reviews (BUGFLOW_REVIEW_DIR).
 # Claude's login: a long-lived token (`claude setup-token`) in the keychain item $BUGFLOW_KEYCHAIN_ITEM (default
 # bugflow-claude), or the CLI's own login if there's none.
 set -uo pipefail
@@ -108,6 +108,8 @@ checkouts() {
 # run stops), 2 for anything else.
 run_session() {
     local tier=$1 job=$2 reasons=$3 settings model effort budget session log prompt issues code summary title
+    # Off run_one's queue just before its start line, so the menubar always finds it in one or the other.
+    dequeue
     settings=$(py fixer "$checkout" "$tier") \
         || { echo "$(stamp) no settings for tier $tier" >>"$state/check.log"; return 2; }
     read -r model effort budget <<<"$settings"
@@ -291,6 +293,15 @@ run_one() {
             review|localreview|device|fix) others+="$kind"$'\t'"$issue"$'\t'"$tier"$'\t'"$reason"$'\n' ;;
         esac
     done <<<"$jobs"
+    # What this run has lined up, for the menubar's Fixer runs: a "<tier><tab><reasons>" line per session still to
+    # start (reasons separated by ";", as runs.log has them), each taken off as it starts. In the lock, so it goes
+    # when the run does.
+    local queue=""
+    [ -n "$housekeeping" ] && queue+="housekeeping"$'\t'"$(printf '%s' "${housekeeping%$'\n'}" | paste -sd ';' -)"$'\n'
+    while IFS=$'\t' read -r kind issue tier reason; do
+        [ -n "$kind" ] && queue+="$tier"$'\t'"$reason"$'\n'
+    done <<<"$others"
+    printf '%s' "$queue" >"$lock/queue"
     if [ -n "$housekeeping" ]; then
         run_session housekeeping "close out (step 1 for every pr-open issue, and step 1b item 3's note where it
 applies; nothing else)." "${housekeeping%$'\n'}" </dev/null
@@ -299,6 +310,7 @@ applies; nothing else)." "${housekeeping%$'\n'}" </dev/null
     while IFS=$'\t' read -r kind issue tier reason; do
         [ -n "$kind" ] || continue
         if [ "$kind" = localreview ]; then
+            dequeue
             local_review "$issue" </dev/null || return 1
             continue
         fi
@@ -329,6 +341,12 @@ applies; nothing else)." "${housekeeping%$'\n'}" </dev/null
         unstick "$issue" "${last_status:-no result}"
         if [ $code -eq 0 ]; then local_review "$issue" resume </dev/null || return 1; fi
     done <<<"$others"
+}
+
+# Takes the next job off run_one's queue file, as its session starts (run_session's, or a localreview's). A run_session
+# from outside run_one's job loop (none today) would take another job's line.
+dequeue() {
+    sed 1d "$lock/queue" >"$lock/queue.tmp" 2>/dev/null && mv "$lock/queue.tmp" "$lock/queue"
 }
 
 # A fix run that ended with its issue still labeled fixing (out of budget, say) didn't finish: say so on the issue and
