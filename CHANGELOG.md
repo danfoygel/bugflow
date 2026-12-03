@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+The menubar shows **Open all** next to an app's name when two or more of its items are waiting for you: it opens
+each of them (the issues, then the PRs) in its own tab of your default browser. Rebuild the menubar app
+(`menubar/build.sh --install`) to get it.
+
 Triage can hand a report to the fixer when the answer is on a device: which app it was, what a phone stored or logged.
 Instead of guessing (or asking you to go and look), it posts **Needs device data** with what to pull, labeled
 `recommend-investigate` and `needs-device`; the fixer on the Mac pulls it, comments "📱 Device data" with what it found,

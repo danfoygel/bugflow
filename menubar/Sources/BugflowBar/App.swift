@@ -233,6 +233,18 @@ func open(_ url: String) {
     if let url = URL(string: url) { NSWorkspace.shared.open(url) }
 }
 
+/// Opens each in its own tab of the default browser, in order: one request to the browser with all of them, since
+/// one `open` each can land them out of order.
+func open(all urls: [String]) {
+    let urls = urls.compactMap(URL.init(string:))
+    guard let first = urls.first else { return }
+    guard let browser = NSWorkspace.shared.urlForApplication(toOpen: first) else {
+        urls.forEach { NSWorkspace.shared.open($0) }
+        return
+    }
+    NSWorkspace.shared.open(urls, withApplicationAt: browser, configuration: NSWorkspace.OpenConfiguration())
+}
+
 /// Opens a run's watch window.
 struct WatchButton: View {
     @Environment(\.openWindow) private var openWindow

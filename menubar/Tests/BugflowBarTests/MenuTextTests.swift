@@ -24,6 +24,12 @@ final class MenuTextTests: XCTestCase {
         XCTAssertEqual(status.othersSummary, "1 on the fixer · 7 on their PRs")
     }
 
+    func testOwnerURLsAreTheOwnersIssuesThenPRs() {
+        let status = repo(issues: [issue(1, "pr"), issue(2, "close"), issue(3, "close")],
+                          prs: [pr(10, "merge"), pr(11, "review")])
+        XCTAssertEqual(status.ownerURLs, ["u2", "u3", "p10"])
+    }
+
     func testSummaryCountsFixerIssuesAndPRsTogetherAndUnknownKeysAsOther() {
         let status = repo(issues: [issue(1, "fixer"), issue(2, "fixing"), issue(3, "triage"), issue(4, "someday"),
                                    issue(5, "device")],
