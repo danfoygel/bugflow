@@ -21,8 +21,9 @@ Only reviews posted by the Review workflow (`github-actions`) or by you with the
 wherever bugflow reads a review: the mark alone, which anyone who can comment could type, no longer does.
 The workflow's `merge` job reads the checks without asking for `checks: read` (which callers' `claude-review.yml`
 doesn't grant, so asking would fail their runs): when that read is refused, or doesn't show the job's own run, it
-leaves the merge to the runner rather than failing, so nothing changes for callers. Rebuild the menubar app (`menubar/build.sh --install`) to see the new groups by
-name.
+leaves the merge to the runner rather than failing. Nothing to change in the callers; the workflow's half reaches
+them when `v1` moves (by itself, once main's tests pass). Rebuild the menubar app (`menubar/build.sh --install`) to
+see the new groups by name.
 
 The Review workflow checks out the PR's head commit by sha, as the local review does, not `refs/pull/N/head`, which
 can still be the previous push for a few seconds after a new one. A `/review` posted right after a push (as the fixer
