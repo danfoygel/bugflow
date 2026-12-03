@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+A PR waits on you only once its GitHub checks have finished: while any is still running (the Review workflow's
+two-minute wait included), `bugflow status` and the menubar show it as **Waiting on the checks**, not as yours to
+merge, fix or resolve. The "Claude review" status's own failure is still read as review findings.
+
+The fixer fixes its PRs' failing checks: a check on a fix PR's head commit that finished without passing gets a
+review session (after any merge conflicts, which come first), which reads the failed logs and fixes the cause in the
+code or tests (never by skipping or weakening a test or editing a workflow), or reruns a failure the PR didn't cause
+once, and says what it did in a **🛠 Checks fixed** comment. When it can't, a **⚠️ Checks not fixed** comment leaves
+the PR to you until something new is pushed, as do 3 tries. Failing checks on your own PRs, or ones the fixer left,
+show as yours: **failing checks**.
+
+A low-risk fix no longer merges by itself before its checks pass, and bugflow's runner on your Mac is now what merges
+it. The Review workflow no longer merges at all (its `merge` job is gone: its token can't read check runs without a
+`checks: read` that callers don't grant, and asking for it would fail their runs). The local review merges a fix
+right away only if its checks have already passed; otherwise the runner's 5-minute check merges it once they all have,
+with no Claude session, provided it's still the fixer's (your PR, from a branch in the repo, named by your **Fix
+ready** comment), labeled `risk-low`, its latest review and then its risk rating are both of the head commit and say
+looks good and low, and its "Claude review" status on the head is a success (`reviews.log` records it). A commit with no checks on it yet, besides "Claude review", is too
+early to tell, not passed. Only reviews posted by the Review workflow (`github-actions`) or by you with the local
+review's mark count, there and wherever bugflow reads a review: the mark alone, which anyone who can comment could
+type, no longer does.
+
+A fix never merges by itself when it changes anything under `.github/` (workflows, and `bugflow.json` and
+`bugflow.md`, which steer later reviews) or other CI and test-runner config (`.circleci/`, `.gitlab-ci.yml`,
+`fastlane/`, `Makefile`, `conftest.py`, `pytest.ini`, `tox.ini`, `setup.cfg`, jest/vitest/karma config, Xcode test
+plans, a `test` script in `package.json`, a `testTarget` in `Package.swift`), deletes a test file, takes out more test definitions than it adds, or adds a
+skip or focus marker (`@unittest.skip`, `skipTest`, `pytest.mark.skip`, `XCTSkip`, `it.skip`, `.only`, `xit`,
+`t.Skip`, Rust's `#[ignore]`, `@Disabled` and the like), however its review and rating went. A test loosened
+rather than removed or skipped still gets past it: that's the review's to catch. Checked in code from the PR's files, not
+only asked of the fixer: such a fix gets the `hold` label and a **✋ Not merging automatically** comment saying why,
+and shows as yours to merge. Nothing to change in the callers; the workflow's half reaches them when `v1` moves (by
+itself, once main's tests pass). Rebuild the menubar app (`menubar/build.sh --install`) to see the new groups by
+name.
+
 The Review workflow checks out the PR's head commit by sha, as the local review does, not `refs/pull/N/head`, which
 can still be the previous push for a few seconds after a new one. A `/review` posted right after a push (as the fixer
 does) reviewed the new code but set the "Claude review" status, rated the risk and tried the merge on the old commit;

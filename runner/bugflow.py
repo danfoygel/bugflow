@@ -6,8 +6,8 @@
   bugflow.py check <checkout>            is there work for the fixer? One reason per line; exit 0 work, 1 none, 2
                                          GitHub unreadable. Warnings (things only the owner can sort out) go to stderr
   bugflow.py jobs <checkout>             the same check as the runner's jobs, one per line, tab-separated: kind
-                                         (close, notify, review, localreview, device or fix), issue number, tier
-                                         and reason
+                                         (merge, close, notify, review, localreview, device or fix), issue
+                                         number, tier and reason
   bugflow.py fixer <checkout> <tier>     a tier's (small, large, housekeeping) settings: "model effort budget_usd";
                                          the tier `review` is the local review's (review.model and so on)
   bugflow.py status <checkout>           every open bug report and PR, and what each is waiting for
@@ -44,6 +44,9 @@ ADDRESSED = "🛠 Review addressed (Claude, desktop)"
 STILL_FINDINGS = "Review still has findings (Claude, desktop)"
 MERGED_MAIN = "🛠 Merged main (Claude, desktop)"
 CONFLICTS_LEFT = "Conflicts not resolved (Claude, desktop)"
+CHECKS_FIXED = "🛠 Checks fixed (Claude, desktop)"
+CHECKS_LEFT = "Checks not fixed (Claude, desktop)"
+CHECKS_ROUNDS = 3  # "Checks fixed" comments on a PR before its failing checks are the owner's
 # Triage's handoff: an issue whose answer is on a device, for the fixer to pull (step 7).
 NEEDS_DEVICE = "needs-device"
 SUMMARY = "### 🤖 Review (Claude)"
@@ -243,14 +246,20 @@ def from_owner(cfg, item):
     return author(item) == cfg.owner and MARK not in text and REVIEW_MARK not in text and text.strip() != "/review"
 
 
-def is_summary(item):
-    """A review's summary comment: the Review workflow's, or the local review's (posted as the owner, marked)."""
-    return SUMMARY in body(item) and (author(item) == "github-actions" or REVIEW_MARK in body(item))
+def from_review(owner, item):
+    """Posted by a review: the Review workflow (github-actions), or the local review (as the owner, marked). The mark
+    alone proves nothing: anyone who can comment can type it."""
+    return author(item) == "github-actions" or (author(item) == owner and REVIEW_MARK in body(item))
 
 
-def reviewed(comments, sha):
+def is_summary(owner, item):
+    """A review's summary comment (from_review)."""
+    return SUMMARY in body(item) and from_review(owner, item)
+
+
+def reviewed(owner, comments, sha):
     """Whether a review summary among `comments` says it reviewed commit `sha`."""
-    return any(sha.startswith(found) for c in comments if is_summary(c) for found in REVIEWED.findall(body(c)))
+    return any(sha.startswith(found) for c in comments if is_summary(owner, c) for found in REVIEWED.findall(body(c)))
 
 
 def state_dir(cfg):
@@ -274,8 +283,9 @@ def locally_reviewed(cfg, sha):
 
 
 def fix_pr(cfg, issue):
-    """The PR number in an issue's latest "Fix ready" comment, or None."""
-    ready = [c for c in issue["comments"] if FIX_READY in body(c)]
+    """The PR number in an issue's latest "Fix ready" comment, or None: the fixer's, so posted as the owner (anyone
+    else's could point bugflow at another PR)."""
+    ready = [c for c in issue["comments"] if FIX_READY in body(c) and author(c) == cfg.owner]
     link = cfg.pr_url.search(body(ready[-1])) if ready else None
     return link.group(1) if link else None
 
@@ -297,11 +307,151 @@ def conflicts_for_fixer(pr):
     return not any(CONFLICTS_LEFT in body(c) and when(c["createdAt"]) > last_commit for c in pr["comments"])
 
 
+def checks_for_fixer(pr):
+    """Whether an open fix PR (gh pr view's commits, comments, statusCheckRollup) has failing checks the fixer should
+    fix: not once its "Checks not fixed" note is newer than the PR's last commit (the owner's until something new is
+    pushed), nor after CHECKS_ROUNDS tries."""
+    if checks_state(pr) != "failing":
+        return False
+    comments = pr["comments"]
+    if sum(CHECKS_FIXED in body(c) for c in comments) >= CHECKS_ROUNDS:
+        return False
+    last_commit = max(when(c["committedDate"]) for c in pr["commits"])
+    return not any(CHECKS_LEFT in body(c) and when(c["createdAt"]) > last_commit for c in comments)
+
+
+def merge_blocker(owner, pr, inline):
+    """Why a low-risk fix that looks good shouldn't merge now, or None: for the local review's merge and the runner's
+    (with `guarded`, on its changes). `pr` is gh pr view's state,mergeable,labels,commits,comments,reviews,
+    statusCheckRollup; `inline` its inline comments."""
+    last = max(when(c["committedDate"]) for c in pr["commits"])
+
+    def his(item, at):
+        text = body(item)
+        bare = re.sub(r"\s", "", text)
+        return (author(item) == owner and bare != "" and at is not None and when(at) > last
+                and MARK not in text and REVIEW_MARK not in text and bare != "/review")
+
+    if pr["state"] != "OPEN":
+        return "Not open."
+    if "hold" in {label["name"] for label in pr["labels"]}:
+        return "Labeled hold."
+    if pr.get("mergeable") == "CONFLICTING":
+        return "Conflicts with main: the bug fixer merges main in, and that push is reviewed and rated again."
+    if (any(his(c, c.get("createdAt")) for c in pr["comments"])
+            or any(his(r, r.get("submittedAt")) for r in pr["reviews"])
+            or any(his(c, c.get("created_at")) for c in inline)):
+        return "The owner commented since the last commit."
+    checks = checks_state(pr)
+    if checks == "running":
+        return "Checks still running: bugflow's runner merges it once they pass."
+    if checks == "failing":
+        return "Failing checks: the bug fixer fixes them first."
+    # None at all is too early to tell, not passed: CI may not have registered yet. (Any repo with bugflow's Review
+    # workflow has at least its jobs on the commit, run or skipped.)
+    if not any(c.get("__typename") != "StatusContext" or c.get("context") != REVIEW_STATUS
+               for c in pr.get("statusCheckRollup") or []):
+        return "No checks on the commit yet: bugflow's runner merges it once there are and they've passed."
+    return None
+
+
+# What a fix mustn't do to merge by itself, however its review and rating went: change .github/ (the workflows, and
+# bugflow.json and bugflow.md, which steer later reviews and ratings) or other CI and test-runner config, delete a test
+# file, take out more tests than it adds, or skip one. Judged from the PR's files (REST pulls/N/files), so in code, not
+# only in the fixer's prompt; the owner can still merge it by hand. A test loosened rather than removed or skipped
+# gets past this: that's the review's to catch.
+GUARDED_DIR = ".github/"
+GUARDED_FILE = re.compile(r"^(\.circleci/|fastlane/|\.gitlab-ci\.yml$|\.travis\.yml$|Jenkinsfile$|bitrise\.ya?ml$|"
+                          r"codemagic\.ya?ml$|azure-pipelines\.ya?ml$|\.buildkite/)|(^|/)(conftest\.py|pytest\.ini|tox\.ini|"
+                          r"setup\.cfg|noxfile\.py|Makefile|(jest|vitest|karma|playwright)\.config\.[^/]+|\.mocharc[^/]*|"
+                          r"[^/]*\.xctestplan)$")
+# Lines that change how tests run, in files that otherwise hold none: package.json's test scripts, Package.swift's
+# test targets.
+GUARDED_LINE = re.compile(r'^\s*"(pre|post)?test[^"]*"\s*:|\.testTarget\s*\(')
+TEST_FILE = re.compile(r"(^|/)(tests?|Tests|__tests__|specs?|androidTest)/|(^|/)(test_[^/]*|[^/]*_test\.[^/.]+|"
+                       r"[^/]*Tests?\.(swift|kt|java|m)|[^/]*\.(test|spec)\.[^/.]+)$")
+# A test's definition: the unambiguous kinds count in any file (Rust keeps its tests beside the code), the rest
+# (`it(`, `test(`…) only in a test file.
+TEST_DEF_ANYWHERE = re.compile(r"^\s*(#\[(tokio::)?test\]|@Test\b|(async\s+)?def\s+test_|func\s+test[A-Z_]|"
+                               r"func\s+Test[A-Z_]|@pytest\.fixture)")
+TEST_DEF = re.compile(r"^\s*(async\s+)?(def\s+test|func\s+test|func\s+Test|fun\s+test|@Test\b|#\[(tokio::)?test\]|"
+                      r"(it|test|describe)\s*\(|void\s+test)")
+TEST_SKIP = re.compile(r"@unittest\.skip|\bskipTest\(|pytest\.mark\.(skip|xfail)|\bpytest\.skip\(|\bXCTSkip|"
+                       r"\b(it|test|describe)\.(skip|only|todo)\b|\bx(it|test|describe)\s*\(|\bf(it|describe)\s*\(|"
+                       r"\bt\.Skip(f|Now)?\(|@(Disabled|Ignore)\b|\bskip:\s*true\b|#\[ignore\b|\.skipped\(")
+
+
+def guarded(files):
+    """Why a fix's changes need the owner to merge it, or None (GUARDED_ and TEST_ above). `files` is REST
+    pulls/N/files: filename, status, previous_filename, patch (missing for a big or binary file)."""
+    for f in files:
+        path, before = f.get("filename") or "", f.get("previous_filename") or ""
+        for name in (path, before):
+            if name and (name.startswith(GUARDED_DIR) or GUARDED_FILE.search(name)):
+                return f"it changes `{name}`"
+        test = bool(TEST_FILE.search(path) or TEST_FILE.search(before))
+        if f.get("status") == "removed" and test:
+            return f"it deletes the test file `{path}`"
+        patch = f.get("patch")
+        if patch is None:
+            if test:
+                return f"GitHub shows no diff of the test file `{path}`"
+            continue
+        lines = patch.splitlines()
+        added = [line[1:] for line in lines if line.startswith("+") and not line.startswith("+++")]
+        removed = [line[1:] for line in lines if line.startswith("-") and not line.startswith("---")]
+        if any(GUARDED_LINE.search(line) for line in added + removed):
+            return f"it changes how tests run, in `{path}`"
+        if any(TEST_SKIP.search(line) for line in added):
+            return f"it skips or singles out a test in `{path}`"
+        defs = TEST_DEF if test else TEST_DEF_ANYWHERE
+        if sum(bool(defs.match(line)) for line in removed) > sum(bool(defs.match(line)) for line in added):
+            return f"it takes tests out of `{path}`"
+    return None
+
+
+RISK = "### 🛡 Risk (Claude):"
+CHECKED = re.compile(r"\*\*Checked:\*\*\s*`?([0-9a-f]{7,40})")
+
+
+def merge_ready(cfg, pr, inline):
+    """Whether the runner should merge an open fix PR now (`pr` as merge_blocker's, with headRefOid): what the Review
+    workflow's review or the local review found ready but for its checks, still running then (`pr` also
+    with author,isCrossRepository). The owner's, from a branch in the repo, the fixer's,
+    labeled risk-low, and its latest review and risk rating, both of the head commit, say looks good and low."""
+    sha = pr.get("headRefOid") or ""
+    labels = {label["name"] for label in pr["labels"]}
+    if not sha or "fixer" not in labels or "risk-low" not in labels:
+        return False
+    # The fixer's PRs are the owner's, from a branch in the repo (as the local review's prepare wants).
+    if author(pr) != cfg.owner or pr.get("isCrossRepository") is not False:
+        return False
+    comments = pr["comments"]
+    summaries = [c for c in comments if is_summary(cfg.owner, c)]
+    if not summaries or not verdict_looks_good(summaries[-1]) or not reviewed(cfg.owner, summaries[-1:], sha):
+        return False
+    risks = [c for c in comments if RISK in body(c) and from_review(cfg.owner, c)]
+    if not risks or not any(sha.startswith(found) for found in CHECKED.findall(body(risks[-1]))):
+        return False
+    if not re.search(re.escape(RISK) + r"\s*low\b", body(risks[-1])):
+        return False
+    # The same round: both reviews post the summary first, then the rating.
+    if when(risks[-1]["createdAt"]) < when(summaries[-1]["createdAt"]):
+        return False
+    # And the review's status on the head says so: unlike a comment, only the Review workflow or the owner can set it.
+    if not any(c.get("__typename") == "StatusContext" and c.get("context") == REVIEW_STATUS and c.get("state") == "SUCCESS"
+               for c in pr.get("statusCheckRollup") or []):
+        return False
+    return merge_blocker(cfg.owner, pr, inline) is None
+
+
 def open_pr_work(cfg, issue, number):
     """Why the fix PR for `issue`, still open, needs a run (the skill's step 1b), or None: (kind, reason), the kind
-    review (feedback to address, or conflicts with main to resolve), localreview (a push the local review hasn't
+    review (feedback to address, conflicts with main to resolve or failing checks to fix), merge (a low-risk fix
+    that looks good, its checks passed since its review: the runner merges it, no Claude), localreview (a push the local review hasn't
     looked at), notify (only telling the owner it's theirs now) or warning (only telling the owner, in check.log)."""
-    pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "headRefOid,mergeable,commits,comments,reviews")
+    pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json",
+            "headRefOid,state,mergeable,labels,commits,comments,reviews,statusCheckRollup,author,isCrossRepository")
     inline = gh("api", f"repos/{cfg.code_repo}/pulls/{number}/comments", "--paginate", "--slurp")
     inline = [c for page in inline for c in page]
     comments, reviews = pr["comments"], pr["reviews"]
@@ -321,16 +471,22 @@ def open_pr_work(cfg, issue, number):
     # rated again before anything merges.
     if conflicts_for_fixer(pr):
         return "review", f"#{issue}: PR #{number} conflicts with main"
+    # CI the PR broke (or that broke under it) is the fixer's to fix, before anything is reviewed or merged.
+    if checks_for_fixer(pr):
+        return "review", f"#{issue}: PR #{number} has failing checks"
     # Normally reviewed right after the fixer run that pushed; this catches a push from anyone else, and a run that
     # stopped before its review. Twice failed, it's the owner's: a `/review` has the Review workflow look at it.
     sha = pr.get("headRefOid") or ""
-    if cfg.local_review and sha and not reviewed(comments, sha) and not locally_reviewed(cfg, sha):
+    if cfg.local_review and sha and not reviewed(cfg.owner, comments, sha) and not locally_reviewed(cfg, sha):
         if review_failures(cfg, sha) >= 2:
             return "warning", (f"#{issue}: the local review of PR #{number} failed twice at {sha[:7]}; "
                                "comment /review on it for the Review workflow's")
         return "localreview", f"#{issue}: PR #{number} has a push to review ({sha[:7]})"
 
-    summaries = [c for c in comments if SUMMARY in body(c)]
+    # A low-risk fix that looks good, left unmerged while its checks ran: merged now they've passed.
+    if merge_ready(cfg, pr, inline):
+        return "merge", f"#{issue}: PR #{number} is ready to merge (low risk, looks good, checks passed)"
+    summaries = [c for c in comments if is_summary(cfg.owner, c)]
     if not summaries or when(summaries[-1]["createdAt"]) <= cutoff or verdict_looks_good(summaries[-1]):
         return None
     rounds = sum(ADDRESSED in body(c) for c in comments)
@@ -368,7 +524,8 @@ def find_work(cfg):
                 warnings.append(why[1])
             elif why:
                 kind, reason = why
-                tier = {"review": size(labels_of(issue)), "localreview": "review"}.get(kind, "housekeeping")
+                tier = {"review": size(labels_of(issue)), "localreview": "review", "merge": "none"}.get(
+                    kind, "housekeeping")
                 job(kind, n, tier, reason)
     for issue in sorted(gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", NEEDS_DEVICE,
                            "--json", "number", "--limit", "50"), key=lambda i: i["number"]):
@@ -384,7 +541,7 @@ def find_work(cfg):
     for issue in gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "fixing",
                     "--json", "number", "--limit", "50"):
         warnings.append(f"#{issue['number']} is labeled fixing (fine while a run is going; stuck otherwise)")
-    order = ("close", "notify", "review", "localreview", "device", "fix")
+    order = ("merge", "close", "notify", "review", "localreview", "device", "fix")
     return sorted(jobs, key=lambda j: order.index(j["kind"])), warnings
 
 
@@ -422,18 +579,56 @@ def issue_groups(cfg, issues):
     return groups, fix_prs
 
 
+# A check run's status (or a commit status's state) while it hasn't finished, and the conclusions (or states) that pass.
+CHECK_RUNNING = {"QUEUED", "IN_PROGRESS", "WAITING", "PENDING", "REQUESTED", "EXPECTED"}
+CHECK_PASSED = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+REVIEW_STATUS = "Claude review"  # the status the review sets on the head commit (here and in the Review workflow)
+
+
+def checks_state(pr):
+    """"running" while any of an open PR's checks on its head commit (gh pr view's statusCheckRollup) hasn't
+    finished, "failing" when one finished without passing, else "" (all passed, or none). A check that ran more than
+    once counts by its latest run, so an older run cancelled by a newer one doesn't fail it. The "Claude review"
+    status counts only while pending: its failure is the review's findings, which pr_state reads from the summary."""
+    latest = {}
+    for check in pr.get("statusCheckRollup") or []:
+        if check.get("__typename") == "StatusContext":
+            key, state = ("status", check.get("context")), check.get("state") or "PENDING"
+            if check.get("context") == REVIEW_STATUS and state != "PENDING":
+                continue
+        else:
+            key = ("check", check.get("workflowName"), check.get("name"))
+            state = (check.get("conclusion") or "FAILURE") if check.get("status") == "COMPLETED" \
+                else check.get("status") or "PENDING"
+        started = check.get("startedAt") or ""
+        if key not in latest or started >= latest[key][0]:
+            latest[key] = (started, state)
+    states = {state for _, state in latest.values()}
+    if states & CHECK_RUNNING:
+        return "running"
+    return "failing" if states - CHECK_PASSED else ""
+
+
 def pr_state(cfg, pr, fix_prs):
-    """What an open PR (gh pr view's number,isDraft,mergeable,commits,comments,labels) waits for: a key and a note."""
+    """What an open PR (gh pr view's number,isDraft,mergeable,commits,comments,labels,statusCheckRollup) waits for: a
+    key and a note. Nothing waits on the owner while its checks are still running."""
     labels = {label["name"] for label in pr["labels"]}
     if pr["isDraft"]:
         return "draft", ""
+    checks = checks_state(pr)
+    if checks == "running":
+        return "checks", ""
     issue = fix_prs.get(pr["number"])
     if pr["mergeable"] == "CONFLICTING":
         if issue and conflicts_for_fixer(pr):
             return "fixer", f"conflicts with main, for bugs #{issue}"
         return "conflicts", ""
+    if checks == "failing":
+        if issue and checks_for_fixer(pr):
+            return "fixer", f"failing checks, for bugs #{issue}"
+        return "failing", ""
     comments = pr["comments"]
-    summaries = [c for c in comments if is_summary(c)]
+    summaries = [c for c in comments if is_summary(cfg.owner, c)]
     last_commit = max(when(c["committedDate"]) for c in pr["commits"])
     if not summaries or when(summaries[-1]["createdAt"]) < last_commit:
         return "review", ""
@@ -468,16 +663,18 @@ PR_GROUPS = (
     ("merge", "Waiting on {who} to merge (review looks good)", True),
     ("automerge", "Merging automatically (the fixer's, low risk, review looks good)", False),
     ("findings", "Waiting on {who}: review findings to fix", True),
-    ("fixer", "Waiting on the fixer: review findings, {who}'s comments or conflicts", False),
+    ("fixer", "Waiting on the fixer: review findings, {who}'s comments, conflicts or failing checks", False),
     ("review", "Waiting on Claude's review (pushed since the last one)", False),
     ("conflicts", "Waiting on {who}: merge conflicts with main", True),
+    ("failing", "Waiting on {who}: failing checks", True),
+    ("checks", "Waiting on the checks (still running)", False),
     ("draft", "Drafts", False),
 )
 
 
 def status_data(cfg, issues, prs):
     """The status as data (`status --json`): `issues` from gh issue list (number,title,url,labels,comments), `prs`
-    from gh pr view (number,title,url,isDraft,mergeable,commits,comments,labels)."""
+    from gh pr view (number,title,url,isDraft,mergeable,commits,comments,labels,statusCheckRollup)."""
     groups, fix_prs = issue_groups(cfg, issues)
     group_of = {n: key for key, numbers in groups.items() for n in numbers}
     pr_of = {issue: pr for pr, issue in fix_prs.items()}
@@ -530,7 +727,8 @@ def fetch_status(cfg):
     numbers = sorted(p["number"] for p in gh("pr", "list", "--repo", cfg.code_repo, "--state", "open",
                                              "--limit", "200", "--json", "number"))
     prs = [gh("pr", "view", str(n), "--repo", cfg.code_repo,
-              "--json", "number,title,url,isDraft,mergeable,commits,comments,labels") for n in numbers]
+              "--json", "number,title,url,isDraft,mergeable,commits,comments,labels,statusCheckRollup")
+           for n in numbers]
     return issues, prs
 
 

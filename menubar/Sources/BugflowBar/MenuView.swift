@@ -4,7 +4,7 @@ import SwiftUI
 /// group's full label is the tooltip.
 private let ownerVerbs = [
     "approve": "Approve", "answer": "Answer", "close": "Close",
-    "merge": "Merge", "findings": "Fix findings", "conflicts": "Conflicts",
+    "merge": "Merge", "findings": "Fix findings", "conflicts": "Conflicts", "failing": "Failing checks",
 ]
 
 struct MenuView: View {

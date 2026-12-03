@@ -47,8 +47,8 @@
 # State: $BUGFLOW_HOME (default ~/.claude/bugflow): `repos` (one checkout per line), and per repo <owner>--<name>/
 # with runs.log (a start and an end line per session), runs/<time>-<session>.jsonl (each run's stream) and
 # .prompt.txt (what it was asked), check.log (warnings and stopped fixes, for the owner) and run.lock (with queue:
-# the sessions the run still has lined up); with review.local, reviews.log (each local review's outcome) and reviews/
-# (its marks); what each review read and wrote is in ~/Library/Caches/bugflow/reviews (BUGFLOW_REVIEW_DIR).
+# the sessions the run still has lined up), reviews.log (each merge of a fix once its checks passed, and with
+# review.local each local review's outcome) and with review.local reviews/ (its marks); what each review read and wrote is in ~/Library/Caches/bugflow/reviews (BUGFLOW_REVIEW_DIR).
 # Claude's login: a long-lived token (`claude setup-token`) in the keychain item $BUGFLOW_KEYCHAIN_ITEM (default
 # bugflow-claude), or the CLI's own login if there's none.
 set -uo pipefail
@@ -282,13 +282,18 @@ run_one() {
     cd "$checkout" || return 1
 
     # A session per job, each on its tier's model: first one housekeeping run for every merged or closed fix (and
-    # the owner notes), then each open PR's review feedback, then each issue that needs device data (needs-device),
-    # then each approved issue, oldest first. With
+    # the owner notes), then each open PR's review feedback, conflicts or failing checks, then each issue that needs
+    # device data (needs-device), then each approved issue, oldest first. With
     # review.local, each review or fix session that pushed is followed by the local review of its PR, and a push no
     # review has looked at gets one (localreview).
-    local kind issue tier reason housekeeping="" others=""
+    local kind issue tier reason housekeeping="" others="" outcome
     while IFS=$'\t' read -r kind issue tier reason; do
         case $kind in
+            # A low-risk fix that looks good, whose checks were still running at its review: merged now they've
+            # passed, before any session (no Claude, nothing queued).
+            merge)
+                outcome=$(rpy merge "$checkout" "$issue" 2>&1 </dev/null) || outcome="couldn't merge: $outcome"
+                echo "$(stamp) $reason: $outcome" >>"$state/reviews.log" ;;
             close|notify) housekeeping+="$reason"$'\n' ;;
             review|localreview|device|fix) others+="$kind"$'\t'"$issue"$'\t'"$tier"$'\t'"$reason"$'\n' ;;
         esac
