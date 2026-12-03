@@ -173,10 +173,23 @@ jobs:
             exit 1
           fi
 
+      # By sha, as the local review does: refs/pull/N/head can still be the previous push for a few seconds after a
+      # new one, so a `/review` posted right after a push reviewed the new code (gh pr diff) but set the status,
+      # rated the risk and tried the merge on the old commit, and the merge was refused with nothing left to retry.
+      - name: Find the commit to review
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [ -n "$SHA" ] || SHA=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)
+          [ -n "$SHA" ] || { echo "::error::No head commit for #$PR."; exit 1; }
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
       - name: Check out the PR
         uses: actions/checkout@v6
         with:
-          ref: refs/pull/${{ env.PR }}/head
+          ref: ${{ steps.head.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
 
