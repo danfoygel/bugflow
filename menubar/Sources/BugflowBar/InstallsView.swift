@@ -131,7 +131,8 @@ struct InstallRow: Identifiable {
     }
 }
 
-/// Where each of an app's devices stands: up to date, needs an update, held, not installed, or not looked at yet.
+/// Where each of an app's devices stands: up to date, needs an update, waiting for it to be locked, held, not
+/// installed, or not looked at yet.
 private struct DeviceList: View {
     let app: AppStatus
     let named: Bool
@@ -166,7 +167,9 @@ private struct DeviceList: View {
                             Text(device.seen.map { "seen \(Format.when(Date(timeIntervalSince1970: $0)))" } ?? "")
                                 .font(.caption).foregroundStyle(.secondary)
                                 .help("When the updates last saw it on the network")
-                            if device.state == "held" { InstallMainButton(app: app, device: device) }
+                            if device.state == "held" || device.state == "waiting" {
+                                InstallMainButton(app: app, device: device)
+                            }
                         }
                     }
                 }
@@ -176,7 +179,8 @@ private struct DeviceList: View {
     }
 }
 
-/// Overrides a held device's hold: releases it and installs main on it now (Store.installMain), after asking.
+/// Overrides a held device's hold, or a device's wait for it to be locked: releases it and installs main on it now
+/// (Store.installMain), after asking.
 private struct InstallMainButton: View {
     @EnvironmentObject var store: Store
     let app: AppStatus
@@ -196,12 +200,17 @@ private struct InstallMainButton: View {
         } else {
             Button("Install \(main)") { asking = true }
                 .controlSize(.small)
-                .help("Override the hold: release \(device.name) and install \(main)\(commit) on it now")
+                .help(device.state == "waiting"
+                      ? "Don't wait for \(device.name) to be locked: install \(main)\(commit) on it now"
+                      : "Override the hold: release \(device.name) and install \(main)\(commit) on it now")
                 .confirmationDialog("Install \(main)\(commit) on \(device.name)?", isPresented: $asking) {
                     Button("Install \(main)") { Task { await store.installMain(app, on: device) } }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text("It's held: \(device.why). This releases it and replaces "
+                    Text((device.state == "waiting"
+                          ? "It's waiting for the device to be locked, so the install doesn't quit the app under "
+                            + "whoever's using it. This replaces "
+                          : "It's held: \(device.why). This releases it and replaces ")
                          + (device.version.map { "build \($0)" } ?? "what's on it")
                          + " with \(main)\(commit) now. It has to be on the network; if the install doesn't go "
                          + "through, it stays released, and the updates bring it to \(main) when they next see it.")
@@ -225,6 +234,8 @@ private struct DeviceIcon: View {
             Image(systemName: "arrow.down.circle").foregroundStyle(.orange)
         case (_, "held"):
             Image(systemName: "pause.circle").foregroundStyle(.secondary)
+        case (_, "waiting"):
+            Image(systemName: "lock.circle").foregroundStyle(.secondary)
         default:
             Image(systemName: "circle").foregroundStyle(.secondary)
         }

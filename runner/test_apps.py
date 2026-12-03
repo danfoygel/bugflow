@@ -47,8 +47,8 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.saved = {name: getattr(apps, name) for name in
-                      ("HOME", "pr_state", "paired", "installed_version", "attempt", "build", "notify", "sleep",
-                       "run")}
+                      ("HOME", "pr_state", "paired", "installed_version", "locked", "attempt", "build", "notify",
+                       "sleep", "run")}
         apps.HOME = os.path.join(self.tmp, "home")
         apps.sleep = lambda seconds: None
         self.notes = []
@@ -315,6 +315,9 @@ class UpdateTests(Base):
         apps.build = build
         apps.attempt = attempt
         apps.installed_version = lambda udid, bundle: self.versions.get(udid, "1")
+        self.unlocked = set()   # devices in use; None for one that doesn't say
+        apps.locked = lambda udid: None if udid in self.mute else udid not in self.unlocked
+        self.mute = set()
         self.known = lambda: {u: ("", u in self.here) for _, u, _ in apps.devices()}
 
     def run_update(self, dry=False, apps_on=None):
@@ -622,6 +625,43 @@ class UpdateTests(Base):
         self.run_update()
         self.run_update()
         self.assertEqual(self.builds, [self.b])
+
+    def test_an_unlocked_device_waits_until_it_is_locked(self):
+        sam = "00008130-BBBB0000000000000"
+        self.log("sam", "main", self.a)
+        self.unlocked.add(sam)
+        out = self.run_update()
+        self.assertEqual(self.installs, [])
+        self.assertIn("  sam: in use (unlocked): waiting for it to be locked", out)
+        self.assertEqual(apps.status_json()[0]["devices"][0]["state"], "waiting")
+        out = self.run_update(dry=True)
+        self.assertTrue(any(line.startswith("  sam        waiting") for line in out), out)
+        self.mute.add(sam)   # doesn't say: still waits
+        self.run_update()
+        self.assertEqual(self.installs, [])
+        self.mute.clear()
+        self.unlocked.clear()
+        self.run_update()
+        self.assertEqual(self.installs, [sam])
+        self.assertFalse(os.path.exists(os.path.join(apps.state_dir("me/demo"), "waiting-sam")))
+        self.assertEqual(apps.status_json()[0]["devices"][0]["state"], "current")
+
+    def test_waiting_is_for_mains_commit_and_reminded_after_days(self):
+        sam = "00008130-BBBB0000000000000"
+        self.log("sam", "main", self.a)
+        self.unlocked.add(sam)
+        path = os.path.join(apps.state_dir("me/demo"), "waiting-sam")
+        apps.write_lines(path, ["2026-11-20 10:00:00", "0" * 40])   # for an earlier main
+        self.assertEqual(apps.status_json()[0]["devices"][0]["state"], "update")
+        self.run_update()
+        self.assertEqual(apps.read_lines(path), ["2026-11-20 10:00:00", self.target])   # kept since when
+        self.assertTrue(any("waited" in n and "bugflow apps release sam --install" in n for n in self.notes))
+        sam_status = apps.status_json()[0]["devices"][0]
+        self.assertEqual((sam_status["state"], sam_status["since"]), ("waiting", apps.epoch("2026-11-20 10:00:00")))
+        # By hand, `release --install` doesn't wait for the lock, and clears the wait.
+        quiet(apps.cmd_hold, apps.argparse.Namespace(devices=["sam"], app=self.co, install=True), False)
+        self.assertEqual(self.installs, [sam])
+        self.assertFalse(os.path.exists(path))
 
     def test_installs_log_says_how(self):
         self.log("sam", "main", self.a)

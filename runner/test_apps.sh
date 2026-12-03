@@ -1,8 +1,8 @@
 #!/bin/bash
 # bin/bugflow's devices and apps end to end, without devices, Xcode or GitHub: a fake `xcrun devicectl` (devices on the
-# network from $T/here, each one's installed build number in $T/installed-<udid>), `xcodebuild` (a Demo.app numbered by
-# CURRENT_PROJECT_VERSION), `gh` (branch `feature` has an open PR) and `osascript` (records notifications). git is
-# real: a bare origin in $T. Run: runner/test_apps.sh
+# network from $T/here, each one's installed build number in $T/installed-<udid>, locked unless $T/unlocked-<udid>),
+# `xcodebuild` (a Demo.app numbered by CURRENT_PROJECT_VERSION), `gh` (branch `feature` has an open PR) and
+# `osascript` (records notifications). git is real: a bare origin in $T. Run: runner/test_apps.sh
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d)
@@ -42,6 +42,11 @@ PY
     demo=""
     [ -n "\$v" ] && demo="{\"bundleIdentifier\": \"me.demo\", \"bundleVersion\": \"\$v\", \"builtByDeveloper\": true}, "
     echo "{\"result\": {\"apps\": [\$demo\$store]}}" >"\$out" ;;
+  "device info lockState"*)
+    # Locked unless unlocked-<udid> says it's in use.
+    grep -qx "\$device" "$T/here" 2>/dev/null || exit 1
+    required=true; [ -e "$T/unlocked-\$device" ] && required=false
+    echo "{\"result\": {\"passcodeRequired\": \$required, \"unlockedSinceBoot\": true}}" >"\$out" ;;
   "device install app"*)
     grep -qx "\$device" "$T/here" 2>/dev/null || { echo "error 4016: unavailable"; exit 1; }
     app=\$(echo "\$args" | grep -oE '[^ ]+\.app')
@@ -110,8 +115,16 @@ bugflow apps run >/dev/null || fail "apps run"
 [ "$(installs)" = 0 ] || fail "installed over a build with no record"
 [[ $(bugflow apps) == *"sam        held     no install from here on record"* ]] || fail "no-record status"
 bugflow apps release all --app "$T/demo" >/dev/null || fail "first release"
+# In use (unlocked): it waits for a pass that finds it locked.
+touch "$T/unlocked-$SAM"
+bugflow apps run >/dev/null || fail "apps run while unlocked"
+[ "$(installs)" = 0 ] || fail "installed on an unlocked device"
+[[ $(bugflow apps) == *"sam        waiting  released"*"waiting for it to be locked"* ]] || fail "waiting status: $(bugflow apps)"
+bugflow apps status --json | grep -q '"state": "waiting"' || fail "waiting in --json"
+rm "$T/unlocked-$SAM"
 bugflow apps run >/dev/null || fail "apps run after release"
 [ "$(installs)" = 1 ] || fail "released device didn't get main"
+[ -e "$T/home/me--demo/waiting-sam" ] && fail "still waiting after the install"
 [ -e "$T/installed-$DAN" ] && fail "put the app on a device that didn't have it"
 [[ $(bugflow apps) == *"dan        -        no developer build of it"* ]] || fail "dan's status: $(bugflow apps)"
 [ -e "$T/notes" ] && grep -qi "dan" "$T/notes" && fail "a notification about dan, who doesn't have the app"

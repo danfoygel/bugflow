@@ -215,7 +215,7 @@ bin/bugflow devices                                     # the devices, and which
 bin/bugflow devices add sam 00008130-0001… kids         # name, UDID, groups (comma-separated)
 bin/bugflow apps add ~/Dev/MyApp --to all --test "cd Core && swift test"
 bin/bugflow apps release all --app ~/Dev/MyApp          # once: start updating devices that have no install from here
-bin/bugflow apps                                        # each app's devices: current, update, held or - (not there), and why
+bin/bugflow apps                                        # each app's devices: current, update, waiting, held or - (not there), and why
 bin/bugflow apps install [<devices>…] [--launch]        # from an app's worktree: this branch's build, by hand
 bin/bugflow apps hold sam | release sam                 # keep the updates off a device, or give it back
 bin/bugflow apps release sam --install --app ~/Dev/MyApp # override the hold: main on it now (Install main, in the app)
@@ -237,8 +237,12 @@ bin/bugflow install                                     # the launchd jobs, bugf
   adds an app. A device without the app, or with the App Store's or TestFlight's copy, is left alone without a word,
   so `--to all` is fine for every app. A pass asks a device on the network what's on it, for all apps at once, if
   some app goes to it and it wasn't asked in the last hour (an install asks it again first); a device no pass has
-  looked at yet waits until one has. The app isn't launched. The Mac has to be awake and on the
-  same network.
+  looked at yet waits until one has. **It installs only while the device is locked** (`devicectl device info
+  lockState`), since an install quits the app under whoever's using it: a device that's unlocked, or doesn't say,
+  shows as **waiting for the device to be locked** (`bugflow apps`, and the menubar's App installs) and gets it at
+  the first pass that finds it locked. A device with no passcode never says it's locked, so after 3 days of waiting a
+  daily notification says so; `release --install` (the menubar's **Install main** on a waiting device) installs now
+  anyway, as do installs by hand. The app isn't launched. The Mac has to be awake and on the same network.
 - **What it won't overwrite:** a device whose last install came from a branch is **held** while that branch is being
   tested: until the branch is in main, its PR merges or closes, the branch is deleted, or `bugflow apps release`. So
   install branch builds with `bugflow apps install` (it refuses a branch behind main, which would undo main's work on
@@ -251,14 +255,16 @@ bin/bugflow install                                     # the launchd jobs, bugf
   it releases the device and installs the updates' build of main on it now, building it first if need be. It
   refuses a main that didn't build or pass its tests, leaving the hold; a device the install doesn't reach after
   that stays released, and the updates bring it to main when they next see it.
-- **Notifications:** at each install; once a day for a device held, or behind and unseen, for 3 days (only where the
-  app is on the device); and once when a commit doesn't build or pass its tests (or can't be signed here).
+- **Notifications:** at each install; once a day for a device held, behind and unseen, or waiting to be locked, for 3
+  days (only where the app is on the device); and once when a commit doesn't build or pass its tests (or can't be
+  signed here).
 - **Privacy:** device names and UDIDs live only in `~/.claude/bugflow/devices`, never in a repo.
 
 **State**, in `~/.claude/bugflow`: `devices`, `installs.log` (every install from here: time, app, device, branch,
 commit, build number, and `update` or `hand`), `apps.log` (the updates' events), `devices.seen`, `devices.apps` (the developer builds on
 each device when a pass last looked), and per app `<owner>--<name>/` with
-`app.json`, `checkout/`, `hold-<device>` / `release-<device>`, `first-<device>` (when a device with no install from
+`app.json`, `checkout/`, `hold-<device>` / `release-<device>`, `waiting-<device>` (since when, and for which commit of
+main, the updates have waited for it to be locked), `first-<device>` (when a device with no install from
 here was first met, for its reminder), `failed-<commit>` and `build.log`. Errors from the
 launchd job go to `apps-launchd.log`.
 

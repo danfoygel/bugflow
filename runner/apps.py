@@ -23,8 +23,10 @@ worktree, and from main by themselves, the way the App Store updates an app. bin
 
 The updates: for each app with devices, its own checkout ($BUGFLOW_HOME/<owner>--<name>/checkout) follows origin's
 default branch; each new commit is built once, after the app's --test command passes, and installed on each of its
-devices that's behind whenever devicectl sees it on the network, if a developer build of the app is on it already: a
-device without it, or with the App Store's copy, is left alone. The app isn't launched. A device whose last install
+devices that's behind whenever devicectl sees it on the network and locked, if a developer build of the app is on it
+already: a device without it, or with the App Store's copy, is left alone. One that's unlocked (someone may be using
+the app) waits for a pass that finds it locked: `apps status` says "waiting for it to be locked". The app isn't
+launched. A device whose last install
 came from a branch is held while that branch is being tested: until the branch is in main, its PR closes or the
 branch is gone, or `release`. So is a build with uncommitted changes (until `release` or the next install), a
 device with no install from here at all (until its first `release`: it may be testing a build from elsewhere), and
@@ -34,7 +36,7 @@ once a day about a device held, or behind and unseen, for 3 days.
 
 State in $BUGFLOW_HOME (default ~/.claude/bugflow): devices (private: never in a repo), installs.log (every install
 from here: time, app, device, branch, commit, build number, and `update` or `hand`), apps.log (the updates' events), and per app
-<owner>--<name>/ with app.json, checkout/, hold-<device>, release-<device>, built and build.log.
+<owner>--<name>/ with app.json, checkout/, hold-<device>, release-<device>, waiting-<device>, built and build.log.
 Python 3.9, no packages; macOS's xcrun devicectl, xcodebuild and xcodegen, and `gh` for a branch's PR.
 """
 import argparse
@@ -275,6 +277,16 @@ def device_apps(udid):
     if code != 0 or not data:
         return None
     return developer_apps(data)
+
+
+def locked(udid):
+    """Whether a device is locked now (its passcode is needed to use it), so an install can't interrupt whoever's using
+    it: True, False, or None when it doesn't answer. A device with no passcode never says it's locked."""
+    code, _, data = devicectl_json(["device", "info", "lockState", "--device", udid, "--timeout", "60"], 120)
+    if code != 0 or not data:
+        return None
+    found = data.get("result", {}).get("passcodeRequired")
+    return found if isinstance(found, bool) else None
 
 
 def inventory(targets, here, dry, max_age=3600):
@@ -860,6 +872,7 @@ def install_main(app, names, main, target, say=print):
             release = os.path.join(state, f"release-{name}")
             if os.path.exists(release):
                 os.remove(release)
+            done_waiting(app, name)
     return 0 if all(r.startswith("installed") for r in results.values()) else 1
 
 
@@ -921,6 +934,31 @@ def unlogged_hold(app, name, version, state, why):
     return state, why
 
 
+def waiting(app, name, target):
+    """When the updates first found a device unlocked with main due, still waiting for it to be locked, while main is
+    still `target` (seconds), else None: waiting-<device>, the first time it was put off and the commit it was for."""
+    lines = read_lines(os.path.join(state_dir(app["repo"]), f"waiting-{name}"))
+    return epoch(lines[0]) if len(lines) > 1 and lines[1] == target else None
+
+
+def wait_for_lock(app, name, target):
+    """Records a device put off because it's unlocked, keeping when it was first put off (for an earlier commit too)."""
+    path = os.path.join(state_dir(app["repo"]), f"waiting-{name}")
+    lines = read_lines(path)
+    write_lines(path, [lines[0] if lines else stamp(), target])
+    return epoch(lines[0]) if lines else now()
+
+
+def done_waiting(app, name):
+    path = os.path.join(state_dir(app["repo"]), f"waiting-{name}")
+    if os.path.exists(path):
+        os.remove(path)
+
+
+def waiting_why(since):
+    return f"waiting for it to be locked, since {stamp(since)[5:16]}: an install would interrupt whoever's using it"
+
+
 def update(app, known, dry, say=print, apps_on=None):
     """One pass for one app: where each of its devices stands; unless dry, build main and install it where due.
     apps_on: inventory(); only a device with a developer build of the app on it is updated (an App Store copy, or none,
@@ -954,7 +992,12 @@ def update(app, known, dry, say=print, apps_on=None):
         # Said as the report says it (a build the log doesn't know is held); what's done below goes by the verdict,
         # and install_due asks the device itself before an install.
         shown, shown_why = unlogged_hold(app, name, known_build(app, name, on)[1], state, why)
+        since_wait = waiting(app, name, target) if shown == "update" else None
+        if since_wait:
+            shown, shown_why = "waiting", f"{shown_why} · {waiting_why(since_wait)}"
         say(f"  {name:<10} {shown:<8} {shown_why}{' · on the network' if name in here else ''}{unknown}")
+        if not dry and state != "update":
+            done_waiting(app, name)   # current or held now: nothing to wait for
         behind = behind or state == "update"
         if dry or has is None:
             # Not looked at: nothing known of what's on it, so no reminders, and no install until a pass has looked.
@@ -1067,6 +1110,18 @@ def install_due(app, src, due, target, main, lock, say):
                         f"{app['name']} on {title(name)}'s device is a build the install log doesn't know "
                         f"(build {version}, from Xcode?), so the updates leave it: bugflow apps release {name}")
             continue
+        # Only while it's locked: an install quits the app, under whoever might be using it.
+        is_locked = locked(udid)
+        if is_locked is not True:
+            since = wait_for_lock(app, name, target)
+            say(f"  {name}: {'in use (unlocked)' if is_locked is False else 'did not say whether it is locked'}: "
+                "waiting for it to be locked")
+            if now() - since >= DAYS * 86400:
+                notify_once(f"waiting {app['repo']} {name} {datetime.fromtimestamp(now()).strftime('%Y-%m-%d')}",
+                            f"{app['name']} on {title(name)}'s device has waited {int((now() - since) // 86400)} days "
+                            f"for it to be locked (no passcode on it?): bugflow apps release {name} --install puts "
+                            f"{main} on it now")
+            continue
         go.append((name, udid))
     if not go:
         return
@@ -1077,6 +1132,7 @@ def install_due(app, src, due, target, main, lock, say):
             release = os.path.join(state, f"release-{name}")
             if os.path.exists(release):
                 os.remove(release)
+            done_waiting(app, name)
             notify(f"{app['name']} on {title(name)}'s device: {main} at {short}")
         else:
             event(f"{app['name']} on {name}: {result or 'no result'}")
@@ -1141,7 +1197,8 @@ def report(app, apps_on, last_seen):
     """An app's status as data (`apps status --json`): where each of its devices stands against the last fetch of
     main (no fetching, no devicectl: the updates do both every 10 minutes), and its installs. A device's state is
     verdict()'s, or "absent" when the last look found no developer build of the app on it, or "held" when its build
-    is one the install log doesn't know (the updates leave it: install_due). `installed` and `version` are
+    is one the install log doesn't know (the updates leave it: install_due), or "waiting" when it's due but was
+    unlocked when the updates went to install main (`since`: when they first found it so). `installed` and `version` are
     known_build()'s. `failed`: main's commit (short) when it didn't build or pass its tests, so no device gets it,
     with `failed_why` (failure_of()'s "build" or "signing") and `build_log`."""
     checkout = app["checkout"]
@@ -1172,6 +1229,9 @@ def report(app, apps_on, last_seen):
         else:
             state, why, since = verdict(app, name, target, main)
             state, why = unlogged_hold(app, name, version, state, why)
+            since_wait = waiting(app, name, target) if state == "update" else None
+            if since_wait:
+                state, why, since = "waiting", waiting_why(since_wait), since_wait
             device.update(state=state, why=why, since=since or None)
         entry["devices"].append(device)
     return entry
