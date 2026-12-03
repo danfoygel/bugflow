@@ -146,82 +146,30 @@ class MergeTests(unittest.TestCase):
             self.assertFalse(bugflow.merge_ready(cfg, ready | change, []), change)
 
 
-class WorkflowChecksTests(unittest.TestCase):
-    """The Review workflow's merge job reads the checks in jq; bugflow.checks_state in Python. The same rollups must
-    get the same answers: run the job's own script (from review.yml) with a fake gh against each."""
+class GuardTests(unittest.TestCase):
+    def test_what_needs_the_owner(self):
+        def changed(path, patch="@@ -1 +1 @@\n-a\n+b", status="modified", **more):
+            return {"filename": path, "status": status, "patch": patch, **more}
 
-    SELF = {"__typename": "CheckRun", "workflowName": "Review", "name": "bugflow / merge", "status": "IN_PROGRESS",
-            "conclusion": "", "startedAt": "2026-01-02T03:00:00Z",
-            "detailsUrl": "https://github.com/me/demo/actions/runs/111/job/5"}
-
-    def setUp(self):
-        import shutil
-        import tempfile
-        if not shutil.which("jq"):
-            self.skipTest("no jq")
-        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        text = review.read(os.path.join(root, ".github", "workflows", "review.yml"))
-        step = text[text.index("      - name: Merge a low-risk fix"):]
-        step = step[step.index("run: |") + len("run: |\n"):]
-        lines = []
-        for line in step.split("\n"):
-            if line.strip() and not line.startswith(" " * 10):
-                break
-            lines.append(line[10:])
-        self.dir = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.dir, True)
-        os.makedirs(os.path.join(self.dir, "bin"))
-        os.makedirs(os.path.join(self.dir, "tmp"))
-        review.write(os.path.join(self.dir, "step.sh"), "\n".join(lines) + "\n")
-        gh = os.path.join(self.dir, "bin", "gh")
-        review.write(gh, f"""#!/bin/bash
-case "$*" in
-  *"--json statusCheckRollup"*) cat {self.dir}/checks.json ;;
-  "pr view"*) echo '{{"state": "OPEN", "headRefOid": "abc1234", "mergeable": "MERGEABLE", "labels": [],
-    "commits": [{{"committedDate": "2026-01-02T00:00:00Z"}}], "comments": [], "reviews": []}}' ;;
-  "api"*) echo '[[]]' ;;
-  "pr merge"*) echo merge ;;
-esac
-""")
-        os.chmod(gh, 0o755)
-
-    def job(self, rollup):
-        import json
-        import subprocess
-        review.write(os.path.join(self.dir, "checks.json"), json.dumps({"statusCheckRollup": [self.SELF] + rollup}))
-        env = dict(os.environ, PATH=os.path.join(self.dir, "bin") + os.pathsep + os.environ["PATH"],
-                   RUNNER_TEMP=os.path.join(self.dir, "tmp"), GITHUB_REPOSITORY="me/demo",
-                   GITHUB_REPOSITORY_OWNER="me", GITHUB_RUN_ID="111", PR="7", SHA="abc1234")
-        out = subprocess.run(["bash", "-e", os.path.join(self.dir, "step.sh")], capture_output=True, text=True, env=env)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        first = out.stdout.splitlines()[0]
-        return {"merge": "", "Checks still running": "running", "Failing checks": "failing"}.get(
-            first.split(":")[0], first)
-
-    def test_same_answers(self):
-        def run(name, status="COMPLETED", conclusion="SUCCESS", started="2026-01-02T01:00:00Z", **more):
-            return {"__typename": "CheckRun", "workflowName": "Test", "name": name, "status": status,
-                    "conclusion": conclusion if status == "COMPLETED" else "", "startedAt": started, **more}
-
-        def status(context, state):
-            return {"__typename": "StatusContext", "context": context, "state": state}
-
-        rollups = [
-            [], [run("test")], [run("test", conclusion="NEUTRAL"), run("lint", conclusion="SKIPPED")],
-            [run("test", status="QUEUED")], [run("test", status="WAITING")], [run("test", status="PENDING")],
-            [run("test", conclusion="FAILURE")], [run("test", conclusion="STALE")],
-            [run("test", conclusion="ACTION_REQUIRED")], [run("test", conclusion="TIMED_OUT")],
-            [run("test", conclusion="STARTUP_FAILURE")], [run("test", conclusion=None)],
-            [run("test", started=None)], [run("test", conclusion="FAILURE", started=None)],
-            [run("test", conclusion="CANCELLED"), run("test", started="2026-01-02T02:00:00Z")],
-            [run("test"), run("test", conclusion="CANCELLED", started="2026-01-02T02:00:00Z")],
-            [status("ci", "SUCCESS")], [status("ci", "PENDING")], [status("ci", "EXPECTED")],
-            [status("ci", "ERROR")], [status("ci", "FAILURE")],
-            [status("Claude review", "FAILURE"), run("test")], [status("Claude review", "ERROR")],
-            [status("Claude review", "PENDING")],
-        ]
-        for rollup in rollups:
-            self.assertEqual(self.job(rollup), bugflow.checks_state({"statusCheckRollup": rollup}), rollup)
+        for files, why in [
+            ([changed("src/app.py"), changed("tests/test_app.py", "@@ -1,2 +1,4 @@\n def test_a(self):\n+def test_b(self):")],
+             None),
+            ([changed("README.md", "@@ -1 +1 @@\n-skip it\n+skip: it")], None),
+            ([changed(".github/workflows/ci.yml")], "it changes `.github/workflows/ci.yml`"),
+            ([changed(".github/bugflow.md")], "it changes `.github/bugflow.md`"),
+            ([changed("ci.yml", status="renamed", previous_filename=".github/workflows/ci.yml")],
+             "it changes `.github/workflows/ci.yml`"),
+            ([changed("tests/test_app.py", None, "removed")], "it deletes the test file `tests/test_app.py`"),
+            ([changed("App/AppTests.swift", "@@ -3,4 +3,1 @@\n-    func testOne() {\n-    }\n     func testTwo() {")],
+             "it takes tests out of `App/AppTests.swift`"),
+            ([changed("web/a.test.ts", "@@ -1 +1 @@\n-it('a', () => {\n+it.skip('a', () => {")],
+             "it skips or singles out a test in `web/a.test.ts`"),
+            ([changed("src/app.py", "@@ -1 +1 @@\n+    self.skipTest('later')")],
+             "it skips or singles out a test in `src/app.py`"),
+            ([changed("Tests/Big.swift", None)], "GitHub shows no diff of the test file `Tests/Big.swift`"),
+            ([changed("assets/logo.png", None)], None),
+        ]:
+            self.assertEqual(bugflow.guarded(files), why, files)
 
 
 class MergeLaterTests(unittest.TestCase):
@@ -238,12 +186,22 @@ class MergeLaterTests(unittest.TestCase):
         saved = (review.gh_text, review.gh)
         self.addCleanup(lambda: setattr(review, "gh_text", saved[0]) or setattr(review, "gh", saved[1]))
         review.gh_text = lambda *args, input=None: self.calls.append(" ".join(args) + (input or "")) or ""
-        review.gh = lambda *args: ([[]] if args[0] == "api" else {"comments": [fix]} if args[0] == "issue" else self.pr)
+        self.files = []
+        review.gh = lambda *args: (([self.files] if args[1].endswith("/files") else [[]]) if args[0] == "api"
+                                   else {"comments": [fix]} if args[0] == "issue" else self.pr)
 
     def test_merges_the_checked_commit(self):
         self.assertEqual(review.merge_later(self.cfg, 5), "#5: merged PR #9 (abc1234)")
         self.assertIn("pr merge 9 --repo me/demo --merge --match-head-commit abc1234def", self.calls[0])
         self.assertIn(bugflow.REVIEW_MARK, self.calls[1])
+
+    def test_holds_a_fix_that_skips_a_test(self):
+        self.files = [{"filename": "tests/test_app.py", "status": "modified",
+                       "patch": "@@ -1,2 +1,3 @@\n+@unittest.skip('flaky')\n def test_x(self):"}]
+        self.assertEqual(review.merge_later(self.cfg, 5),
+                         "#5: left PR #9: held: it skips or singles out a test in `tests/test_app.py`")
+        self.assertIn("pr edit 9 --repo me/demo --add-label hold", self.calls[0])
+        self.assertFalse(any(c.startswith("pr merge") for c in self.calls))
 
     def test_only_the_owners_fix_ready_names_the_pr(self):
         other = comment("someone", f"### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/66",
@@ -322,11 +280,11 @@ class PostFailureTests(unittest.TestCase):
             {"issue": 5, "pr": "9", "sha": "abc1234", "base": "000", "fixer": True, "rounds": 0}))
         review.write(os.path.join(self.dir, "review", "summary.md"), f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n")
         review.write(os.path.join(self.dir, "risk", "risk.md"), "low\n- wording\n")
-        self.calls, self.refuse, self.checks = [], None, [RUN]
+        self.calls, self.refuse, self.checks, self.files = [], None, [RUN], []
         saved = (review.gh_text, review.gh)
         self.addCleanup(lambda: setattr(review, "gh_text", saved[0]) or setattr(review, "gh", saved[1]))
         review.gh_text = self.gh_text
-        review.gh = lambda *args: [[]] if args[0] == "api" else {
+        review.gh = lambda *args: ([self.files] if args[1].endswith("/files") else [[]]) if args[0] == "api" else {
             "headRefOid": "abc1234", "state": "OPEN", "mergeable": "MERGEABLE", "labels": [],
             "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": [], "reviews": [],
             "statusCheckRollup": self.checks}
@@ -344,6 +302,14 @@ class PostFailureTests(unittest.TestCase):
         self.assertEqual(review.post(self.cfg, self.dir), "merged")
         self.assertTrue(bugflow.locally_reviewed(self.cfg, "abc1234"))
 
+    def test_a_guarded_change_is_held_for_the_owner(self):
+        self.files = [{"filename": ".github/workflows/test.yml", "status": "modified", "patch": "@@ -1 +1 @@\n-a\n+b"}]
+        self.assertEqual(review.post(self.cfg, self.dir), "left held: it changes `.github/workflows/test.yml`")
+        calls = "\n".join(self.calls)
+        self.assertIn("pr edit 9 --repo me/demo --add-label hold", calls)
+        self.assertIn("### ✋ Not merging automatically", calls)
+        self.assertNotIn("pr merge", calls)
+
     def test_not_before_checks_pass(self):
         self.checks.append(RUN | {"name": "lint", "status": "IN_PROGRESS", "conclusion": ""})
         self.assertEqual(review.post(self.cfg, self.dir),
@@ -356,7 +322,7 @@ class PostFailureTests(unittest.TestCase):
         review.post(self.cfg, self.dir)
         calls = "\n".join(self.calls)
         self.assertIn("--add-label risk-low --remove-label risk-high", calls)
-        self.assertIn("merged automatically (add the `hold` label", calls)
+        self.assertIn("merged automatically once its checks pass, unless it changes `.github/`", calls)
 
     def test_another_pr_is_rated_but_never_merged(self):
         import json

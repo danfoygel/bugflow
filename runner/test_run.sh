@@ -168,6 +168,7 @@ case "\$*" in
     \"statusCheckRollup\": [{\"__typename\": \"CheckRun\", \"name\": \"test\", \"status\": \"COMPLETED\",
     \"conclusion\": \"SUCCESS\"}]}" ;;
   "api repos/me/demo/pulls/9/comments --paginate --slurp") echo '[[]]' ;;
+  "api repos/me/demo/pulls/9/files --paginate --slurp") echo '[[{"filename": "app.txt", "status": "modified", "patch": "@@ -1 +1 @@\n-one\n+two"}]]' ;;
   "api repos/me/demo/pulls/9/reviews "*|"pr comment 9 "*) { echo "== \$*"; cat; echo; } >>"$L/posted" ;;
   "issue list "*) echo '[]' ;;
 esac

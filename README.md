@@ -16,7 +16,7 @@ issue filed ──▶ triage (Action):             fixer (launchd, every 5 min):
 | Part | Where | What |
 |---|---|---|
 | [`triage.yml`](.github/workflows/triage.yml) | reusable workflow, called from the bug repository (or the code repo) | Claude reads the report and the code, posts a plan, labels `recommend-fix` / `-investigate` / `-close` and sizes it `size-small` / `size-large`; a 👍 or `/approve` from the owner labels it `approved` and `recommend-fix`. When the answer is on a device, it [hands the report to the fixer](#device-data) for the data first (`needs-device`) |
-| [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs and, separately, rates its risk (`risk-low` / `risk-high`, in a comment that says, for a high one, what the impact is, why, and how to verify and mitigate it); the fixer's PRs merge automatically when low risk, the review looks good and the other checks have passed, your own never do (or, with `review.local`, the fixer's PRs are [reviewed on the Mac](#local-review-of-the-fixers-prs)) |
+| [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs and, separately, rates its risk (`risk-low` / `risk-high`, in a comment that says, for a high one, what the impact is, why, and how to verify and mitigate it); the fixer's PRs are merged by bugflow's runner when low risk, the review looks good and the other checks have passed (never one that changes `.github/` or deletes or skips a test), your own never do (or, with `review.local`, the fixer's PRs are [reviewed on the Mac](#local-review-of-the-fixers-prs)) |
 | [`bin/bugflow`](bin/bugflow) | this Mac, from launchd | checks GitHub for work (no tokens spent) and starts Claude headless with the fixer's instructions, a session per job on its tier's model, one at a time per repo |
 | [`fix-approved-bugs`](plugin/skills/fix-approved-bugs/SKILL.md) | the plugin's skill, and the fixer's instructions | close out merged fixes, address reviews, pull device data for triage, implement approved plans in worktrees |
 | [`bugflow-setup`](plugin/skills/bugflow-setup/SKILL.md) | the plugin's skill | onboards a repo: config, bug repository, labels, workflows, secrets, the fixer |
@@ -160,11 +160,12 @@ or two, and the fixer resumes with everything still in mind.
   nothing: [`runner/review.py`](runner/review.py) posts the inline comments, the summary, the 🛡 risk comment and its
   label and the "Claude review" status, refusing an answer that looks like it holds a token or key.
 - **Through your account:** it posts and merges with `gh`, as you; each of its comments carries
-  `<!-- bugflow-review -->`, so the checks and the fixer tell them from your own words. The merge follows the same
-  rules as the Review workflow's: a low-risk rating, "looks good to merge", no `hold` label, no conflicts, no comment from you since the last commit,
-  every check on the commit finished and passed, and only the commit that was reviewed. A fix whose checks were still
-  running at its review (or that the Review workflow couldn't read: callers grant it no `checks: read`) is merged by
-  the runner's next check once they've passed (`reviews.log` says so); failing ones go to the fixer.
+  `<!-- bugflow-review -->`, so the checks and the fixer tell them from your own words. A merge needs a low-risk
+  rating, "looks good to merge", no `hold` label, no conflicts, no comment from you since the last commit, every check
+  on the commit finished and passed, and only the commit that was reviewed. A fix whose checks were still running at
+  its review (or one the Review workflow reviewed: it no longer merges) is merged by the runner's next check once
+  they've passed (`reviews.log` says so); failing ones go to the fixer. A fix that changes `.github/` or deletes or
+  skips a test is labeled `hold` for you instead, with a comment saying why.
 - **Rounds:** findings go back to the fixer session up to its two rounds; after that the PR is yours, as before. A
   push the review hasn't seen (yours, or a run that stopped before its review) gets a review at the next check. A
   review that fails twice on the same commit is left to you (`check.log` says so): comment `/review` for the

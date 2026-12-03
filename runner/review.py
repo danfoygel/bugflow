@@ -366,9 +366,24 @@ def after_rating(cfg, fixer, rating):
     if not fixer:
         return "For information: only the bug fixer's PRs merge by themselves."
     if rating == "low":
-        return ("If Claude's review says it looks good to merge, it's merged automatically (add the `hold` label to "
-                "stop that).")
+        return ("If Claude's review says it looks good to merge, it's merged automatically once its checks pass, unless "
+                "it changes `.github/` or deletes or skips a test (add the `hold` label to stop that).")
     return f"It waits for {cfg.owner_name} to merge."
+
+
+def held(cfg, number):
+    """Why the fix in PR `number` needs the owner to merge it (bugflow.guarded), after labeling it `hold` and saying so;
+    None when it doesn't. The label keeps every merge path off it, and puts it with the owner's to merge."""
+    files = [f for page in gh("api", f"repos/{cfg.code_repo}/pulls/{number}/files", "--paginate", "--slurp")
+             for f in page]
+    why = bugflow.guarded(files)
+    if not why:
+        return None
+    gh_text("pr", "edit", number, "--repo", cfg.code_repo, "--add-label", "hold")
+    gh_text("pr", "comment", number, "--repo", cfg.code_repo, "--body-file", "-",
+            input=f"{REVIEW_MARK}\n### ✋ Not merging automatically\nThis low-risk fix looks good, but {why}: that's "
+                  f"for {cfg.owner_name} to merge, not bugflow. Labeled `hold`; merge it by hand if it's right.\n")
+    return f"held: {why}"
 
 
 def post(cfg, d):
@@ -430,6 +445,12 @@ def post_review(cfg, d, meta):
         return "left not the fixer's"
     if rating != "low":
         return "left high risk"
+    try:
+        hold = held(cfg, number)
+    except (RuntimeError, subprocess.TimeoutExpired) as error:
+        return f"left couldn't vet its changes: {error}"
+    if hold:
+        return f"left {hold}"
     pr = gh("pr", "view", number, "--repo", repo, "--json",
             "headRefOid,state,mergeable,labels,commits,comments,reviews,statusCheckRollup")
     inline = [c for page in gh("api", f"repos/{repo}/pulls/{number}/comments", "--paginate", "--slurp") for c in page]
@@ -467,6 +488,9 @@ def merge_later(cfg, issue):
     if not bugflow.merge_ready(cfg, pr, inline):
         why = bugflow.merge_blocker(cfg.owner, pr, inline) or "not a low-risk fix whose review of its last commit looks good"
         return f"#{issue}: left PR #{number}: {why}"
+    hold = held(cfg, number)
+    if hold:
+        return f"#{issue}: left PR #{number}: {hold}"
     sha = pr["headRefOid"]
     # Only the commit that was reviewed, rated and checked.
     gh_text("pr", "merge", number, "--repo", cfg.code_repo, "--merge", "--match-head-commit", sha)

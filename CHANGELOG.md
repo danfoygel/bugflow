@@ -13,18 +13,25 @@ once, and says what it did in a **🛠 Checks fixed** comment. When it can't, a 
 the PR to you until something new is pushed, as do 3 tries. Failing checks on your own PRs, or ones the fixer left,
 show as yours: **failing checks**.
 
-A low-risk fix no longer merges by itself before its checks pass (and a commit with no checks on it yet, besides
-"Claude review", counts as too early to tell, not passed). The Review workflow's `merge` job and the local
-review both leave a fix whose other checks are still running (or failing) unmerged; the runner's 5-minute check then
-merges it once they've all passed, with no Claude session, provided it's still the fixer's, labeled `risk-low`, and
-its latest review and risk rating are both of the head commit and say looks good and low (`reviews.log` records it).
-Only reviews posted by the Review workflow (`github-actions`) or by you with the local review's mark count, there and
-wherever bugflow reads a review: the mark alone, which anyone who can comment could type, no longer does.
-The workflow's `merge` job reads the checks without asking for `checks: read` (which callers' `claude-review.yml`
-doesn't grant, so asking would fail their runs): when that read is refused, or doesn't show the job's own run, it
-leaves the merge to the runner rather than failing. Nothing to change in the callers; the workflow's half reaches
-them when `v1` moves (by itself, once main's tests pass). Rebuild the menubar app (`menubar/build.sh --install`) to
-see the new groups by name.
+A low-risk fix no longer merges by itself before its checks pass, and bugflow's runner on your Mac is now what merges
+it. The Review workflow no longer merges at all (its `merge` job is gone: its token can't read check runs without a
+`checks: read` that callers don't grant, and asking for it would fail their runs). The local review merges a fix
+right away only if its checks have already passed; otherwise the runner's 5-minute check merges it once they all have,
+with no Claude session, provided it's still the fixer's (your PR, from a branch in the repo, named by your **Fix
+ready** comment), labeled `risk-low`, and its latest review and then its risk rating are both of the head commit and
+say looks good and low (`reviews.log` records it). A commit with no checks on it yet, besides "Claude review", is too
+early to tell, not passed. Only reviews posted by the Review workflow (`github-actions`) or by you with the local
+review's mark count, there and wherever bugflow reads a review: the mark alone, which anyone who can comment could
+type, no longer does.
+
+A fix never merges by itself when it changes anything under `.github/` (workflows, and `bugflow.json` and
+`bugflow.md`, which steer later reviews), deletes a test file, takes out more test definitions than it adds, or adds a
+skip or focus marker (`@unittest.skip`, `skipTest`, `pytest.mark.skip`, `XCTSkip`, `it.skip`, `.only`, `xit`,
+`t.Skip`, `@Disabled` and the like), however its review and rating went. Checked in code from the PR's files, not
+only asked of the fixer: such a fix gets the `hold` label and a **✋ Not merging automatically** comment saying why,
+and shows as yours to merge. Nothing to change in the callers; the workflow's half reaches them when `v1` moves (by
+itself, once main's tests pass). Rebuild the menubar app (`menubar/build.sh --install`) to see the new groups by
+name.
 
 The Review workflow checks out the PR's head commit by sha, as the local review does, not `refs/pull/N/head`, which
 can still be the previous push for a few seconds after a new one. A `/review` posted right after a push (as the fixer

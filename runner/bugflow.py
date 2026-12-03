@@ -321,8 +321,8 @@ def checks_for_fixer(pr):
 
 
 def merge_blocker(owner, pr, inline):
-    """Why a low-risk fix that looks good shouldn't merge now, or None: as the Review workflow's merge job, for the
-    local review and the runner. `pr` is gh pr view's state,mergeable,labels,commits,comments,reviews,
+    """Why a low-risk fix that looks good shouldn't merge now, or None: for the local review's merge and the runner's
+    (with `guarded`, on its changes). `pr` is gh pr view's state,mergeable,labels,commits,comments,reviews,
     statusCheckRollup; `inline` its inline comments."""
     last = max(when(c["committedDate"]) for c in pr["commits"])
 
@@ -355,13 +355,52 @@ def merge_blocker(owner, pr, inline):
     return None
 
 
+# What a fix mustn't do to merge by itself, however its review and rating went: change .github/ (the workflows, and
+# bugflow.json and bugflow.md, which steer later reviews and ratings), delete a test file, take out more tests than it
+# adds, or skip one. Judged from the PR's files (REST pulls/N/files), so in code, not only in the fixer's prompt; the
+# owner can still merge it by hand.
+GUARDED_DIR = ".github/"
+TEST_FILE = re.compile(r"(^|/)(tests?|Tests|__tests__|specs?|androidTest)/|(^|/)(test_[^/]*|[^/]*_test\.[^/.]+|"
+                       r"[^/]*Tests?\.(swift|kt|java|m)|[^/]*\.(test|spec)\.[^/.]+)$")
+TEST_DEF = re.compile(r"^\s*(async\s+)?(def\s+test|func\s+test|func\s+Test|fun\s+test|@Test\b|"
+                      r"(it|test|describe)\s*\(|void\s+test)")
+TEST_SKIP = re.compile(r"@unittest\.skip|\bskipTest\(|pytest\.mark\.(skip|xfail)|\bpytest\.skip\(|\bXCTSkip|"
+                       r"\b(it|test|describe)\.(skip|only|todo)\b|\bx(it|test|describe)\s*\(|\bf(it|describe)\s*\(|"
+                       r"\bt\.Skip(f|Now)?\(|@(Disabled|Ignore)\b|\bskip:\s*true\b")
+
+
+def guarded(files):
+    """Why a fix's changes need the owner to merge it, or None (GUARDED_DIR and the TEST_ patterns). `files` is
+    REST pulls/N/files: filename, status, previous_filename, patch (missing for a big or binary file)."""
+    for f in files:
+        path, before = f.get("filename") or "", f.get("previous_filename") or ""
+        if path.startswith(GUARDED_DIR) or before.startswith(GUARDED_DIR):
+            return f"it changes `{path if path.startswith(GUARDED_DIR) else before}`"
+        test = bool(TEST_FILE.search(path) or TEST_FILE.search(before))
+        if f.get("status") == "removed" and test:
+            return f"it deletes the test file `{path}`"
+        patch = f.get("patch")
+        if patch is None:
+            if test:
+                return f"GitHub shows no diff of the test file `{path}`"
+            continue
+        lines = patch.splitlines()
+        added = [line[1:] for line in lines if line.startswith("+") and not line.startswith("+++")]
+        removed = [line[1:] for line in lines if line.startswith("-") and not line.startswith("---")]
+        if any(TEST_SKIP.search(line) for line in added):
+            return f"it skips or singles out a test in `{path}`"
+        if test and sum(bool(TEST_DEF.match(line)) for line in removed) > sum(bool(TEST_DEF.match(line)) for line in added):
+            return f"it takes tests out of `{path}`"
+    return None
+
+
 RISK = "### 🛡 Risk (Claude):"
 CHECKED = re.compile(r"\*\*Checked:\*\*\s*`?([0-9a-f]{7,40})")
 
 
 def merge_ready(cfg, pr, inline):
     """Whether the runner should merge an open fix PR now (`pr` as merge_blocker's, with headRefOid): what the Review
-    workflow's merge job or the local review would have merged but for its checks, still running then (`pr` also
+    workflow's review or the local review found ready but for its checks, still running then (`pr` also
     with author,isCrossRepository). The owner's, from a branch in the repo, the fixer's,
     labeled risk-low, and its latest review and risk rating, both of the head commit, say looks good and low."""
     sha = pr.get("headRefOid") or ""

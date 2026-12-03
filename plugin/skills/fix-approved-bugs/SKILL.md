@@ -91,10 +91,11 @@ For each such issue N: find the PR URL in its latest "🛠 Fix ready (Claude, de
 ## 1b. Address reviews, conflicts and failing checks on open PRs
 {{^review.local}}The code repo's Review Action posts a "🤖 Review (Claude)" summary on each PR (verdict: looks good to
 merge / merge after fixes / needs another look) and inline comments; it never pushes. After each review of a fixer PR
-it also rates the risk, and merges a low-risk one whose review looks good once its checks pass, unless the PR conflicts with main.{{/review.local}}{{#review.local}}bugflow's runner reviews each push to a fixer PR on this Mac, as soon as the run that
+it also rates the risk; bugflow's runner merges a low-risk one whose review looks good once its checks pass,
+unless the PR conflicts with main.{{/review.local}}{{#review.local}}bugflow's runner reviews each push to a fixer PR on this Mac, as soon as the run that
 pushed ends: it posts a "🤖 Review (Claude)" summary (verdict: looks good to merge / merge after fixes / needs another
-look), inline comments and a risk rating, and merges a low-risk fix whose review looks good once its checks pass, unless the PR conflicts
-with main. It posts through `gh`, so as {{owner}}, but every one of its comments carries `<!-- bugflow-review -->`:
+look), inline comments and a risk rating, and merges a low-risk fix whose review looks good once its checks pass,
+unless the PR conflicts with main. It posts through `gh`, so as {{owner}}, but every one of its comments carries `<!-- bugflow-review -->`:
 those are the review's, never {{owner_name}}'s words. (A `/review` comment from {{owner_name}} gets the code repo's
 Review Action's review instead, posted by `github-actions`.){{/review.local}} A conflict usually
 means a sibling fix merged first and touched the same lines. For each `pr-open` issue N whose PR is still open:
@@ -273,11 +274,13 @@ Then comment on the issue (first line `<!-- claude-desktop -->`):
 **What changed:** 2–4 sentences.
 **Tests:** what ran and passed.
 **To try it:** what to do, and what you should see. Use only this branch, or a build after it merges.
-_If Claude's review says it looks good and its risk check rates it low, it merges by itself; a high-risk fix waits for you. Once it's merged, the next run checks it and closes this issue._
+_If Claude's review says it looks good and its risk check rates it low, it merges by itself once its checks pass; a high-risk fix, or one that changes `.github/` or deletes or skips a test, waits for you. Once it's merged, the next run checks it and closes this issue._
 ```
 The `fixer` label is what {{^review.local}}the code repo's Review workflow{{/review.local}}{{#review.local}}bugflow's
 runner{{/review.local}} looks for: after each review it rates the fix's risk (high for anything touching security,
-stored or synced data, or privacy) and merges a low-risk fix whose review looks good.{{#review.local}} The runner
+stored or synced data, or privacy), and bugflow's runner merges a low-risk fix whose review looks good once its checks
+pass. A fix that changes `.github/` or deletes or skips a test never merges by itself: it's labeled `hold` for
+{{owner_name}}, so make the fix in the code, not there.{{#review.local}} The runner
 reviews your PR on this Mac as soon as your run ends, and may give its findings straight back to you.{{/review.local}}
 You still never merge.
 Labels: `gh issue edit N --repo {{bugs_repo}} --add-label pr-open --remove-label fixing`.
