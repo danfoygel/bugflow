@@ -939,7 +939,7 @@ def waiting(app, name, target, seen_at):
     """When the updates first found a device unlocked with main due, still waiting for it to be locked, while main is
     still `target` (seconds), else None: waiting-<device>, the first time it was put off and the commit it was for.
     Only while it's been on the network lately (seen_at, devices.seen's): one that's gone away is just behind, as
-    unseen as any other, though the file stays so the wait's start survives the trip."""
+    unseen as any other, and its wait starts over when it's back (update() drops the file)."""
     lines = read_lines(os.path.join(state_dir(app["repo"]), f"waiting-{name}"))
     if not seen_at or now() - seen_at > RECENT:
         return None
@@ -1001,8 +1001,9 @@ def update(app, known, dry, say=print, apps_on=None):
         if since_wait:
             shown, shown_why = "waiting", f"{shown_why} · {waiting_why(since_wait)}"
         say(f"  {name:<10} {shown:<8} {shown_why}{' · on the network' if name in here else ''}{unknown}")
-        if not dry and state != "update":
-            done_waiting(app, name)   # current or held now: nothing to wait for
+        if not dry and (state != "update" or name not in here and now() - last_seen[name] > RECENT):
+            # Current or held now, nothing to wait for; or away a while: time away isn't time waiting to be locked.
+            done_waiting(app, name)
         behind = behind or state == "update"
         if dry or has is None:
             # Not looked at: nothing known of what's on it, so no reminders, and no install until a pass has looked.
