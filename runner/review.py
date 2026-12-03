@@ -20,8 +20,7 @@ Claude sessions; this is everything around them, with no Claude:
 The sessions get only Read, Glob, Grep and Write, confined to head/, in/ and their own answer directory, and Claude
 posts nothing itself: this posts, as the owner through `gh`, with bugflow.REVIEW_MARK on each comment so the checks
 and the fixer don't take it for the owner's own words. Like the Review workflow, it reads the config from main, so a
-PR can't change its own review or rating, and the rating is high, whatever Claude says, when the change touches the
-repo's risk patterns. Python 3.9, no packages.
+PR can't change its own review or rating. Python 3.9, no packages.
 """
 import json
 import os
@@ -286,38 +285,20 @@ def leaks(text):
     return any(len(v) >= 20 and v in text for v in (os.environ.get(k, "") for k in ("CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN")))
 
 
-def rate(cfg, answer, files, changed):
-    """(low or high, the reasons): the risk check's answer, made high, whatever it says, by a changed file matching
-    risk.paths or a changed line naming one of risk.names; as the Review workflow's "Decide the risk" step."""
-    lines = answer.splitlines()
+RISK_LIMIT = 20000  # characters of the risk check's analysis posted; GitHub takes 65536 in a comment
+
+
+def rate(answer):
+    """(low or high, the analysis to post): the risk check's answer, made high when it's missing or unclear; as the
+    Review workflow's "Decide the risk" step."""
+    lines = answer.strip().splitlines()
     word = re.sub(r"[\s*`]", "", lines[0] if lines else "").lower()
-    reasons = [line for line in lines[1:] if re.match(r"^\s*[-*] ", line)][:3]
-    risk = cfg.get("risk") or {}
-    touched = [f"`{f}`" for f in files if risk.get("paths") and re.search(risk["paths"], f)][:5]
-    named = sorted({m.group(0) for line in changed for m in re.finditer(risk["names"], line)})[:5] \
-        if risk.get("names") else []
-    where = ", ".join(touched)
-    if named:
-        where = (where + "; " if where else "") + "changes lines naming " + ", ".join(f"`{n}`" for n in named)
-    rating = "low"
-    if word != "low":
-        rating = "high"
-        reasons = reasons or ["- The risk check didn't give a clear answer."]
-    if where:
-        rating = "high"
-        reasons.append(f"- Touches code where a mistake could affect security, data or privacy: {where}")
-    return rating, reasons
-
-
-def changes(cfg, base, sha):
-    """(the files changed, the lines added or removed outside risk.names_skip), as `rate` wants them."""
-    checkout = cfg.checkout
-    files = git(checkout, "diff", "--no-renames", "--name-only", base, sha).splitlines()
-    skip = [f":!{p}" for p in (cfg.get("risk.names_skip") or [])]
-    patch = git(checkout, "diff", "--no-color", "--no-ext-diff", "--no-renames", "-U0", base, sha, "--", ".", *skip)
-    changed = [line for line in patch.splitlines()
-               if line[:1] in "+-" and not re.match(r"^(\+\+\+|---) ", line)]
-    return files, changed
+    body = "\n".join(lines[1:]).strip()[:RISK_LIMIT]
+    if word == "low":
+        return "low", body
+    if word != "high" or not body:
+        body = ("- The risk check didn't give a clear answer.\n\n" + body).strip()
+    return "high", body
 
 
 def merge_blocker(owner, pr, inline):
@@ -448,7 +429,7 @@ def post_review(cfg, d, meta):
         f"- `{c['path']}:{c['line']}`: {c['body']}" for c in comments) + ("\n" if comments else "(none)\n"))
 
     # Every PR reviewed here is rated, as in the Review workflow; only the fixer's merge on it.
-    rating, reasons = rate(cfg, answer, *changes(cfg, meta["base"], sha))
+    rating, reasons = rate(answer)
     other = "high" if rating == "low" else "low"
     try:
         gh_text("pr", "edit", number, "--repo", repo, "--add-label", f"risk-{rating}", "--remove-label", f"risk-{other}")
@@ -459,7 +440,7 @@ def post_review(cfg, d, meta):
             raise
         print(f"review.py: couldn't label PR #{number} risk-{rating}: {error}", file=sys.stderr)
     gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-",
-            input=f"{REVIEW_MARK}\n### 🛡 Risk (Claude): {rating}\n" + "\n".join(reasons)
+            input=f"{REVIEW_MARK}\n### 🛡 Risk (Claude): {rating}\n{reasons}"
             + f"\n\n{after_rating(cfg, meta['fixer'], rating)}\n**Checked:** `{sha}`\n")
 
     if not looks_good:
