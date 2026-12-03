@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+A phone no longer drops off the updates, as "not installed", on one bad answer: devicectl sometimes answers a phone on
+Wi-Fi with no apps at all and calls it a success. An empty answer that contradicts the last look (which found apps,
+or came before an install from here) now only counts once the phone has answered empty for an hour; until then the
+last look stands and each pass asks again. The log line when a phone says it lacks the app just before an install now
+reads "not installed, asked again next pass" (it always was), not "left alone".
+
 A PR waits on you only once its GitHub checks have finished: while any is still running (the Review workflow's
 two-minute wait included), `bugflow status` and the menubar show it as **Waiting on the checks**, not as yours to
 merge, fix or resolve. The "Claude review" status's own failure is still read as review findings.
