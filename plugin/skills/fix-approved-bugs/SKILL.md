@@ -147,8 +147,9 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    `gh pr checks <number> --repo {{code_repo}}` for the runs, then `gh run view <run id> --repo {{code_repo}}
    --log-failed` (a status's `targetUrl` for anything that isn't an Action). Reproduce it in `$W` where you can, find
    the cause and fix it in the code or tests, as the agreed plan (step 3) wants: never by skipping, weakening or
-   deleting a test or check, and never by editing a workflow. A failure the PR didn't cause (a flaky test, a runner
-   or network outage, a failure main has too: compare `gh run list --repo {{code_repo}} --branch main`) gets one
+   deleting a test or check, and never by editing a workflow. A failure the PR didn't cause (a flaky test, a run
+   GitHub cancelled, a runner or network outage, a failure main has too: compare
+   `gh run list --repo {{code_repo}} --branch main`) gets one
    `gh run rerun <run id> --repo {{code_repo}} --failed` instead of a code change. If you can't find the cause, the
    fix needs a decision, or a rerun already failed the same way: push nothing and comment on the PR (it stops further
    attempts until a new commit):

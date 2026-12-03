@@ -163,8 +163,8 @@ or two, and the fixer resumes with everything still in mind.
   `<!-- bugflow-review -->`, so the checks and the fixer tell them from your own words. The merge follows the same
   rules as the Review workflow's: a low-risk rating, "looks good to merge", no `hold` label, no conflicts, no comment from you since the last commit,
   every check on the commit finished and passed, and only the commit that was reviewed. A fix whose checks were still
-  running at its review is merged by the runner's next check once they've passed (`reviews.log` says so); failing
-  ones go to the fixer.
+  running at its review (or that the Review workflow couldn't read: callers grant it no `checks: read`) is merged by
+  the runner's next check once they've passed (`reviews.log` says so); failing ones go to the fixer.
 - **Rounds:** findings go back to the fixer session up to its two rounds; after that the PR is yours, as before. A
   push the review hasn't seen (yours, or a run that stopped before its review) gets a review at the next check. A
   review that fails twice on the same commit is left to you (`check.log` says so): comment `/review` for the
