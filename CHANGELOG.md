@@ -6,7 +6,7 @@ An approval now relabels the issue `recommend-fix`, whatever triage recommended:
 on a question triage recommended closing used to leave it `recommend-close` while the fixer built it. Not while it's
 `needs-device`, whose `recommend-investigate` the fixer takes off to re-run triage.
 
-The menubar shows **Open all** next to an app's name when two or more of its items are waiting for you: it opens
+The menubar shows **Open all** next to an app's name whenever any of its items are waiting for you: it opens
 each of them (the issues, then the PRs) in its own tab of your default browser. Rebuild the menubar app
 (`menubar/build.sh --install`) to get it.
 
