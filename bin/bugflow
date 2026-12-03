@@ -108,6 +108,8 @@ checkouts() {
 # run stops), 2 for anything else.
 run_session() {
     local tier=$1 job=$2 reasons=$3 settings model effort budget session log prompt issues code summary title
+    # Off run_one's queue just before its start line, so the menubar always finds it in one or the other.
+    dequeue
     settings=$(py fixer "$checkout" "$tier") \
         || { echo "$(stamp) no settings for tier $tier" >>"$state/check.log"; return 2; }
     read -r model effort budget <<<"$settings"
@@ -301,15 +303,14 @@ run_one() {
     done <<<"$others"
     printf '%s' "$queue" >"$lock/queue"
     if [ -n "$housekeeping" ]; then
-        dequeue
         run_session housekeeping "close out (step 1 for every pr-open issue, and step 1b item 3's note where it
 applies; nothing else)." "${housekeeping%$'\n'}" </dev/null
         [ $? -eq 1 ] && return 1
     fi
     while IFS=$'\t' read -r kind issue tier reason; do
         [ -n "$kind" ] || continue
-        dequeue
         if [ "$kind" = localreview ]; then
+            dequeue
             local_review "$issue" </dev/null || return 1
             continue
         fi
@@ -342,7 +343,8 @@ applies; nothing else)." "${housekeeping%$'\n'}" </dev/null
     done <<<"$others"
 }
 
-# Takes the next job off run_one's queue file, as its session starts.
+# Takes the next job off run_one's queue file, as its session starts (run_session's, or a localreview's). A run_session
+# from outside run_one's job loop (none today) would take another job's line.
 dequeue() {
     sed 1d "$lock/queue" >"$lock/queue.tmp" 2>/dev/null && mv "$lock/queue.tmp" "$lock/queue"
 }
