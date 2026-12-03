@@ -94,6 +94,14 @@ final class MenuTextTests: XCTestCase {
         XCTAssertTrue(status.needsAttention)
     }
 
+    func testAppSummaryWhenWaitingForTheLock() {
+        // Waiting for a device to be locked is the updates' own business: no orange dot.
+        let status = app([device("dan", "current", installed: true), device("sam", "waiting", installed: true)])
+        XCTAssertEqual(status.summary, "Installed on 2 of 2 devices · 1 waiting for the device to be locked")
+        XCTAssertFalse(status.needsAttention)
+        XCTAssertTrue(status.details.contains("sam: waiting for device to be locked"), status.details)
+    }
+
     func testAppSummaryWhenAllAreCurrent() {
         XCTAssertEqual(app([device("dan", "current", installed: true), device("sam", "absent", installed: false)]).summary,
                        "Installed on 1 of 2 devices · up to date")
