@@ -50,6 +50,11 @@ runs (the runner, the skills, the reusable workflows, the templates).
   fixer is that checkout's `bin/bugflow`.
 - **To try it** says which command to run from the PR's worktree (with a temporary `BUGFLOW_HOME` if it writes state),
   or for the menubar, `menubar/build.sh` and the `--snapshot` check.
+- Screenshots: for the menubar, `menubar/build.sh` (never `--install`), then
+  `menubar/build/Bugflow.app/Contents/MacOS/BugflowBar --snapshot <tmp dir>`, which draws its PNGs. A change to the
+  runner, a prompt or a workflow has nothing on screen: show its effect in the PR as the command's output (from
+  `runner/test_run.sh`, or `bin/bugflow` with a temporary `BUGFLOW_HOME`), or for a prompt, the changed lines as
+  `runner/bugflow.py render` fills them in.
 
 ## Privacy
 

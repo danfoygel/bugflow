@@ -127,7 +127,10 @@ large one. A fix session that ends with its issue still `fixing` (out of budget,
 and takes `approved` off, so it waits for the owner instead of retrying every five minutes.
 
 Sessions start with `--permission-mode auto` in the repo's main checkout; each fix gets its own worktree under
-`.claude/worktrees/bug-<n>`. `gh` must be logged in as the owner: the fixer's comments
+`.claude/worktrees/bug-<n>`. Every fix PR shows the fix working in screenshots of the app (a box around the part
+that changed where it's easy to miss, a before and after where it only shows next to how it was, and rarely a short
+video), taken as `bugflow.md`'s `Fix` notes say and kept on a `<fix branch>-screenshots` branch of their own so they
+never reach main. `gh` must be logged in as the owner: the fixer's comments
 post as them, marked `<!-- claude-desktop -->` so triage ignores them and the checks can tell them apart.
 
 ### Device data
