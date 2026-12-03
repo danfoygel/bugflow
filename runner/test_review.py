@@ -119,6 +119,7 @@ class MergeTests(unittest.TestCase):
             {"statusCheckRollup": [RUN | {"status": "IN_PROGRESS", "conclusion": ""}]},
             {"statusCheckRollup": [RUN | {"conclusion": "FAILURE"}]},
             {"statusCheckRollup": []},  # none registered yet
+            {"comments": [RATED_LOW | {"createdAt": "2026-01-02T23:00:00Z"}, LOOKS_GOOD]},  # rated before the summary
             {"labels": [{"name": "risk-low"}]},  # not the fixer's
             {"labels": [{"name": "fixer"}, {"name": "risk-high"}]},
             {"labels": [{"name": "fixer"}, {"name": "risk-low"}, {"name": "hold"}]},

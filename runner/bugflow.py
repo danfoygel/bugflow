@@ -375,6 +375,9 @@ def merge_ready(cfg, pr, inline):
         return False
     if not re.search(re.escape(RISK) + r"\s*low\b", body(risks[-1])):
         return False
+    # The same round: both reviews post the summary first, then the rating.
+    if when(risks[-1]["createdAt"]) < when(summaries[-1]["createdAt"]):
+        return False
     return merge_blocker(cfg.owner, pr, inline) is None
 
 
