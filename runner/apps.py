@@ -56,6 +56,7 @@ HOME = os.environ.get("BUGFLOW_HOME") or os.path.expanduser("~/.claude/bugflow")
 DAYS = 3           # held, or behind and unseen, this long: a reminder a day
 WAIT_LOCK = 900    # an install waits this long for another to finish
 RECENT = 1800      # seen this recently, a device waiting to be locked shows as waiting (passes run every 10 minutes)
+EMPTY_GAP = 1800   # empty devicectl answers further apart than this (a pass is 10 minutes) aren't one run: inventory()
 NAME = re.compile(r"^[a-z][a-z0-9-]*$")
 
 
@@ -294,7 +295,14 @@ def inventory(targets, here, dry, max_age=3600):
     """What's on each device, as last seen: {name: {"at": seconds, "apps": {bundle ID: version}}}, from
     $BUGFLOW_HOME/devices.apps; unless dry, asked again first of each target in `here` (names) whose entry is older
     than max_age, so a pass doesn't wake every phone every 10 minutes. An install asks the device itself again
-    anyway (install_due), so an hour-old answer never decides one."""
+    anyway (install_due), so an hour-old answer never decides one.
+
+    devicectl sometimes answers a phone on Wi-Fi with no apps at all, and says it succeeded. An empty answer that
+    contradicts what's known (the last look found some, or an install from here came after it) doesn't count until
+    the device has answered empty, pass after pass, for max_age: until then the last look stands, still old, so the
+    next pass asks again (`empty_since`: the first empty answer of the run, `empty_last`: the latest). A gap of more
+    than EMPTY_GAP between empty answers (the phone away, or a real answer in between) starts the run over, so two
+    flakes hours apart don't add up. A device really emptied of developer builds reads so an hour late."""
     path = os.path.join(HOME, "devices.apps")
     try:
         with open(path) as f:
@@ -304,10 +312,20 @@ def inventory(targets, here, dry, max_age=3600):
     if dry:
         return found
     for name, udid in targets:
-        if name in here and now() - found.get(name, {}).get("at", 0) >= max_age:
+        last = found.get(name, {})
+        if name in here and now() - last.get("at", 0) >= max_age:
             apps = device_apps(udid)
-            if apps is not None:
-                found[name] = {"at": now(), "apps": apps}
+            if apps is None:
+                continue
+            installed = last_install_at(name)
+            if not apps and (last.get("apps") or installed is not None and installed >= int(last.get("at", 0))):
+                since = last.get("empty_since", now())
+                if now() - last.get("empty_last", 0) > EMPTY_GAP:
+                    since = now()
+                if now() - since < max_age:
+                    found[name] = dict(last, empty_since=since, empty_last=now())
+                    continue
+            found[name] = {"at": now(), "apps": apps}
     os.makedirs(HOME, exist_ok=True)
     with open(path + ".tmp", "w") as f:
         json.dump(found, f)
@@ -710,6 +728,16 @@ def cmd_apps_install(args):
 
 # ---------------------------------------------------------------------------------------------------------- the updates
 
+def last_install_at(device):
+    """When anything was last installed on a device from here (seconds, any app), or None."""
+    found = None
+    for line in read_lines(os.path.join(HOME, "installs.log")):
+        parts = line.split()
+        if len(parts) >= 6 and parts[3] == device:
+            found = epoch(f"{parts[0]} {parts[1]}")
+    return found
+
+
 def last_install(repo, device):
     """A device's last line for an app in installs.log: (time, branch, commit, version or None), or None."""
     slug = repo.replace("/", "--")
@@ -898,8 +926,8 @@ def seen(names, here, dry):
 
 def has_app(app, on):
     """Whether a device has a developer build of the app, from its inventory() entry: None when it hasn't been
-    looked at."""
-    return None if on is None else app["bundle_id"] in on.get("apps", {})
+    looked at (an entry with no `at` is only an empty answer not believed yet: inventory())."""
+    return None if not on or "at" not in on else app["bundle_id"] in on.get("apps", {})
 
 
 def known_build(app, name, on):
@@ -1113,8 +1141,10 @@ def install_due(app, src, due, target, main, lock, say):
             say(f"  {name}: didn't say which build it has: next time")
             continue
         if version == "none":
-            # Deleted since the pass looked, or only the App Store's copy: the updates don't put a developer build on.
-            event(f"{app['name']}: no developer build on {name} any more: left alone")
+            # Deleted since the pass looked, or only the App Store's copy (the updates don't put a developer build
+            # on), or devicectl's empty answer (inventory()). Nothing is kept of it: the next pass asks again, and once
+            # the hourly look agrees, the device is left alone.
+            event(f"{app['name']}: {name} says it has no developer build of it: not installed, asked again next pass")
             continue
         if unlogged(app, name, version, why):
             notify_once(f"unlogged {app['repo']} {name} {version}",

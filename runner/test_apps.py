@@ -166,6 +166,64 @@ class DeviceTests(Base):
         finally:
             apps.device_apps = saved
 
+    def test_an_empty_answer_that_contradicts_the_last_look_waits_an_hour(self):
+        # devicectl sometimes answers a phone on Wi-Fi with no apps, as a success. It doesn't count until it's been
+        # empty pass after pass for an hour: till then the last look stands, and every pass asks again.
+        answer, clock = [{"me.demo": "5"}], [apps.epoch("2026-11-20 09:00:00")]
+        saved = (apps.device_apps, apps.now)
+        apps.device_apps = lambda udid: answer[0]
+        apps.now = lambda: clock[0]
+        demo = {"bundle_id": "me.demo", "repo": "me/demo"}
+        sam = [("sam", "00008130-BBBB0000000000000")]
+        try:
+            apps.inventory(sam, {"sam"}, dry=False)
+            answer[0], clock[0] = {}, clock[0] + 3600
+            found = apps.inventory(sam, {"sam"}, dry=False)["sam"]
+            self.assertEqual(found["apps"], {"me.demo": "5"})                  # not believed
+            self.assertEqual(found["empty_since"], clock[0])
+            self.assertTrue(apps.has_app(demo, found))
+            clock[0] += 600
+            found = apps.inventory(sam, {"sam"}, dry=False)["sam"]             # asked again, 10 minutes on
+            self.assertEqual((found["apps"], found["empty_since"]), ({"me.demo": "5"}, clock[0] - 600))
+            answer[0] = {"me.demo": "5"}
+            clock[0] += 600
+            found = apps.inventory(sam, {"sam"}, dry=False)["sam"]             # back: the empty one forgotten
+            self.assertEqual(found, {"at": clock[0], "apps": {"me.demo": "5"}})
+            # Two empty answers an hour or more apart, the phone away in between: not one run, so not believed.
+            answer[0], clock[0] = {}, clock[0] + 3600
+            apps.inventory(sam, {"sam"}, dry=False)
+            clock[0] += 6 * 3600
+            apps.inventory(sam, set(), dry=False)                              # away: not asked
+            found = apps.inventory(sam, {"sam"}, dry=False)["sam"]
+            self.assertEqual((found["apps"], found["empty_since"]), ({"me.demo": "5"}, clock[0]))   # started over
+            # Empty pass after pass for an hour: believed.
+            for _ in range(5):
+                clock[0] += 600
+                self.assertEqual(apps.inventory(sam, {"sam"}, dry=False)["sam"]["apps"], {"me.demo": "5"})
+            clock[0] += 600
+            found = apps.inventory(sam, {"sam"}, dry=False)["sam"]
+            self.assertEqual(found, {"at": clock[0], "apps": {}})
+            self.assertFalse(apps.has_app(demo, found))
+            # Empty again, and nothing since says otherwise: believed at once.
+            clock[0] += 3600
+            self.assertEqual(apps.inventory(sam, {"sam"}, dry=False)["sam"], {"at": clock[0], "apps": {}})
+            # An install from here since the last look says otherwise.
+            self.log("sam", "main", self.a, "30", when=apps.stamp(clock[0] + 60))
+            clock[0] += 3600
+            found = apps.inventory(sam, {"sam"}, dry=False)["sam"]
+            self.assertEqual(found["at"], clock[0] - 3600)
+            self.assertEqual(apps.known_build(demo, "sam", found), (True, "30"))
+            # Never looked at, but installed on: an empty answer isn't a look yet.
+            os.remove(os.path.join(apps.HOME, "devices.apps"))
+            found = apps.inventory(sam, {"sam"}, dry=False)["sam"]
+            self.assertEqual(found, {"empty_since": clock[0], "empty_last": clock[0]})
+            self.assertIsNone(apps.has_app(demo, found))
+            # A device with no install from here and no look: an empty answer is believed.
+            lee = [("lee", "00008110-CCCC0000000000000")]
+            self.assertEqual(apps.inventory(lee, {"lee"}, dry=False)["lee"], {"at": clock[0], "apps": {}})
+        finally:
+            apps.device_apps, apps.now = saved
+
     def test_a_pass_asks_only_devices_an_app_goes_to(self):
         asked, passes = [], []
         saved = (apps.device_apps, apps.update)
@@ -423,8 +481,8 @@ class UpdateTests(Base):
         self.versions["00008130-BBBB0000000000000"] = "none"   # gone by the second look
         self.run_update()
         self.assertEqual((self.installs, self.notes), ([], []))
-        self.assertIn("no developer build on sam any more", "\n".join(apps.read_lines(os.path.join(apps.HOME,
-                                                                                                    "apps.log"))))
+        events = "\n".join(apps.read_lines(os.path.join(apps.HOME, "apps.log")))
+        self.assertIn("sam says it has no developer build of it: not installed, asked again next pass", events)
 
     def test_device_without_the_app_is_left_alone_silently(self):
         # Behind, on hold for days, unseen for days: none of it matters on a device without a developer build.
