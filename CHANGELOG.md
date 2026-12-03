@@ -14,6 +14,10 @@ whose, where it ends up, who could see or change it), why it's risky, how to ver
 risk check is told to trace the change through its callers and data rather than rate from file names, and gets as many
 turns as the review (80) in the Review workflow. The comment carries the whole analysis, not just three bullets.
 
+An approval now relabels the issue `recommend-fix`, whatever triage recommended: a 👍 with a change ("👍 remove it")
+on a question triage recommended closing used to leave it `recommend-close` while the fixer built it. Not while it's
+`needs-device`, whose `recommend-investigate` the fixer takes off to re-run triage.
+
 The menubar shows **Open all** next to an app's name when two or more of its items are waiting for you: it opens
 each of them (the issues, then the PRs) in its own tab of your default browser. Rebuild the menubar app
 (`menubar/build.sh --install`) to get it.

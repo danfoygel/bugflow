@@ -15,7 +15,7 @@ issue filed ──▶ triage (Action):             fixer (launchd, every 5 min):
 
 | Part | Where | What |
 |---|---|---|
-| [`triage.yml`](.github/workflows/triage.yml) | reusable workflow, called from the bug repository (or the code repo) | Claude reads the report and the code, posts a plan, labels `recommend-fix` / `-investigate` / `-close` and sizes it `size-small` / `size-large`; a 👍 or `/approve` from the owner labels it `approved`. When the answer is on a device, it [hands the report to the fixer](#device-data) for the data first (`needs-device`) |
+| [`triage.yml`](.github/workflows/triage.yml) | reusable workflow, called from the bug repository (or the code repo) | Claude reads the report and the code, posts a plan, labels `recommend-fix` / `-investigate` / `-close` and sizes it `size-small` / `size-large`; a 👍 or `/approve` from the owner labels it `approved` and `recommend-fix`. When the answer is on a device, it [hands the report to the fixer](#device-data) for the data first (`needs-device`) |
 | [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs and, separately, rates its risk (`risk-low` / `risk-high`, in a comment that says, for a high one, what the impact is, why, and how to verify and mitigate it); the fixer's PRs merge automatically when low risk and the review looks good, your own never do (or, with `review.local`, the fixer's PRs are [reviewed on the Mac](#local-review-of-the-fixers-prs)) |
 | [`bin/bugflow`](bin/bugflow) | this Mac, from launchd | checks GitHub for work (no tokens spent) and starts Claude headless with the fixer's instructions, a session per job on its tier's model, one at a time per repo |
 | [`fix-approved-bugs`](plugin/skills/fix-approved-bugs/SKILL.md) | the plugin's skill, and the fixer's instructions | close out merged fixes, address reviews, pull device data for triage, implement approved plans in worktrees |
@@ -292,7 +292,7 @@ the menu, the latest run's window and the status item (`menubar.png`, the icon a
 
 | Bug repository (or the code repo) | | Code repo | |
 |---|---|---|---|
-| `recommend-fix` / `-investigate` / `-close` | triage's recommendation; removing it re-runs triage | `fixer` | opened by the fixer |
+| `recommend-fix` / `-investigate` / `-close` | triage's recommendation (an approval makes it `recommend-fix`); removing it re-runs triage | `fixer` | opened by the fixer |
 | `approved` | the owner approved the plan; a changed plan or a reopen takes it off | `risk-low` / `risk-high` | the risk check's rating (every reviewed PR; only the fixer's act on it) |
 | `fixing` | a fixer run has claimed it | `hold` | never merge automatically |
 | `pr-open` | its fix PR is open | | |
