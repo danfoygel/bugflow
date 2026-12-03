@@ -153,11 +153,12 @@ struct RepoSection: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(repo.name).font(.subheadline.weight(.semibold))
-                if repo.error == nil && repo.waitingOnOwner > 1 {
+                if repo.error == nil && repo.waitingOnOwner > 0 {
                     Button("Open all") { open(all: repo.ownerURLs) }
                         .buttonStyle(.link)
                         .font(.caption)
-                        .help("Open the \(repo.waitingOnOwner) items waiting for you, each in its own browser tab")
+                        .help(repo.waitingOnOwner == 1 ? "Open the item waiting for you in your browser"
+                              : "Open the \(repo.waitingOnOwner) items waiting for you, each in its own browser tab")
                 }
                 Spacer()
                 if let url = repo.bugsURL {
