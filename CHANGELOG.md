@@ -17,6 +17,8 @@ A low-risk fix no longer merges by itself before its checks pass. The Review wor
 review both leave a fix whose other checks are still running (or failing) unmerged; the runner's 5-minute check then
 merges it once they've all passed, with no Claude session, provided it's still the fixer's, labeled `risk-low`, and
 its latest review and risk rating are both of the head commit and say looks good and low (`reviews.log` records it).
+Only reviews posted by the Review workflow (`github-actions`) or by you with the local review's mark count, there and
+wherever bugflow reads a review: the mark alone, which anyone who can comment could type, no longer does.
 The workflow's `merge` job reads the checks without asking for `checks: read` (which callers' `claude-review.yml`
 doesn't grant, so asking would fail their runs): when that read is refused, or doesn't show the job's own run, it
 leaves the merge to the runner rather than failing, so nothing changes for callers. Rebuild the menubar app (`menubar/build.sh --install`) to see the new groups by

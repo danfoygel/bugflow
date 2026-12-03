@@ -246,14 +246,20 @@ def from_owner(cfg, item):
     return author(item) == cfg.owner and MARK not in text and REVIEW_MARK not in text and text.strip() != "/review"
 
 
-def is_summary(item):
-    """A review's summary comment: the Review workflow's, or the local review's (posted as the owner, marked)."""
-    return SUMMARY in body(item) and (author(item) == "github-actions" or REVIEW_MARK in body(item))
+def from_review(owner, item):
+    """Posted by a review: the Review workflow (github-actions), or the local review (as the owner, marked). The mark
+    alone proves nothing: anyone who can comment can type it."""
+    return author(item) == "github-actions" or (author(item) == owner and REVIEW_MARK in body(item))
 
 
-def reviewed(comments, sha):
+def is_summary(owner, item):
+    """A review's summary comment (from_review)."""
+    return SUMMARY in body(item) and from_review(owner, item)
+
+
+def reviewed(owner, comments, sha):
     """Whether a review summary among `comments` says it reviewed commit `sha`."""
-    return any(sha.startswith(found) for c in comments if is_summary(c) for found in REVIEWED.findall(body(c)))
+    return any(sha.startswith(found) for c in comments if is_summary(owner, c) for found in REVIEWED.findall(body(c)))
 
 
 def state_dir(cfg):
@@ -356,10 +362,10 @@ def merge_ready(cfg, pr, inline):
     if not sha or "fixer" not in labels or "risk-low" not in labels:
         return False
     comments = pr["comments"]
-    summaries = [c for c in comments if is_summary(c)]
-    if not summaries or not verdict_looks_good(summaries[-1]) or not reviewed(summaries[-1:], sha):
+    summaries = [c for c in comments if is_summary(cfg.owner, c)]
+    if not summaries or not verdict_looks_good(summaries[-1]) or not reviewed(cfg.owner, summaries[-1:], sha):
         return False
-    risks = [c for c in comments if RISK in body(c) and (author(c) == "github-actions" or REVIEW_MARK in body(c))]
+    risks = [c for c in comments if RISK in body(c) and from_review(cfg.owner, c)]
     if not risks or not any(sha.startswith(found) for found in CHECKED.findall(body(risks[-1]))):
         return False
     if not re.search(re.escape(RISK) + r"\s*low\b", body(risks[-1])):
@@ -399,7 +405,7 @@ def open_pr_work(cfg, issue, number):
     # Normally reviewed right after the fixer run that pushed; this catches a push from anyone else, and a run that
     # stopped before its review. Twice failed, it's the owner's: a `/review` has the Review workflow look at it.
     sha = pr.get("headRefOid") or ""
-    if cfg.local_review and sha and not reviewed(comments, sha) and not locally_reviewed(cfg, sha):
+    if cfg.local_review and sha and not reviewed(cfg.owner, comments, sha) and not locally_reviewed(cfg, sha):
         if review_failures(cfg, sha) >= 2:
             return "warning", (f"#{issue}: the local review of PR #{number} failed twice at {sha[:7]}; "
                                "comment /review on it for the Review workflow's")
@@ -408,7 +414,7 @@ def open_pr_work(cfg, issue, number):
     # A low-risk fix that looks good, left unmerged while its checks ran: merged now they've passed.
     if merge_ready(cfg, pr, inline):
         return "merge", f"#{issue}: PR #{number} is ready to merge (low risk, looks good, checks passed)"
-    summaries = [c for c in comments if SUMMARY in body(c)]
+    summaries = [c for c in comments if is_summary(cfg.owner, c)]
     if not summaries or when(summaries[-1]["createdAt"]) <= cutoff or verdict_looks_good(summaries[-1]):
         return None
     rounds = sum(ADDRESSED in body(c) for c in comments)
@@ -550,7 +556,7 @@ def pr_state(cfg, pr, fix_prs):
             return "fixer", f"failing checks, for bugs #{issue}"
         return "failing", ""
     comments = pr["comments"]
-    summaries = [c for c in comments if is_summary(c)]
+    summaries = [c for c in comments if is_summary(cfg.owner, c)]
     last_commit = max(when(c["committedDate"]) for c in pr["commits"])
     if not summaries or when(summaries[-1]["createdAt"]) < last_commit:
         return "review", ""

@@ -134,10 +134,10 @@ def tidy(checkout, root):
     git(checkout, "worktree", "prune", check=False)
 
 
-def earlier(pr, inline, checkout):
+def earlier(cfg, pr, inline, checkout):
     """(the commit the last review looked at or None, earlier.md's text)."""
     last = None
-    summaries = [c for c in pr["comments"] if bugflow.is_summary(c)]
+    summaries = [c for c in pr["comments"] if bugflow.is_summary(cfg.owner, c)]
     found = bugflow.REVIEWED.findall(body(summaries[-1])) if summaries else []
     if found and has_commit(checkout, found[-1]):
         last = found[-1]
@@ -176,7 +176,7 @@ def prepare(cfg, issue, root):
     if pr["isCrossRepository"] or author(pr) != cfg.owner:
         raise Skip(f"PR #{number} isn't the owner's from a branch in {cfg.code_repo}")
     sha = pr["headRefOid"]
-    if bugflow.reviewed(pr["comments"], sha) or bugflow.locally_reviewed(cfg, sha):
+    if bugflow.reviewed(cfg.owner, pr["comments"], sha) or bugflow.locally_reviewed(cfg, sha):
         raise Skip(f"PR #{number} is reviewed at {sha[:7]} already")
     if bugflow.review_failures(cfg, sha) >= 2:
         raise Skip(f"the review of PR #{number} failed twice at {sha[:7]}")
@@ -204,7 +204,7 @@ def prepare(cfg, issue, root):
     diff = ("diff", "--no-color", "--no-ext-diff", "--no-textconv")
     inline = [c for page in gh("api", f"repos/{cfg.code_repo}/pulls/{number}/comments", "--paginate", "--slurp")
               for c in page]
-    last, earlier_text = earlier(pr, inline, checkout)
+    last, earlier_text = earlier(cfg, pr, inline, checkout)
     write(os.path.join(d, "in", "pr.md"), pr_text(pr))
     write(os.path.join(d, "in", "diff.patch"), git(checkout, *diff, base, sha))
     write(os.path.join(d, "in", "earlier.md"), earlier_text)
@@ -213,7 +213,7 @@ def prepare(cfg, issue, root):
 
     which = f"a re-review: the last review looked at {last[:7]}" if last else (
         "a re-review (the commit the last review looked at is unknown)"
-        if any(bugflow.is_summary(c) for c in pr["comments"]) else "the first review of this PR")
+        if any(bugflow.is_summary(cfg.owner, c) for c in pr["comments"]) else "the first review of this PR")
     values = dict(context(cfg), pr=number, sha=sha, which=which, **{"in": os.path.join(d, "in")})
     write(os.path.join(d, "review.prompt"), fill("review", dict(values, out=os.path.join(d, "review"))))
     write(os.path.join(d, "risk.prompt"), fill("risk", dict(values, out=os.path.join(d, "risk"))))

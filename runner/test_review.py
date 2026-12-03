@@ -125,6 +125,92 @@ class MergeTests(unittest.TestCase):
             {"comments": [LOOKS_GOOD, RATED_LOW, comment("me", "wait", "2026-01-03T00:00:03Z")]},
         ]:
             self.assertFalse(bugflow.merge_ready(cfg, ready | change, []), change)
+        # Anyone can type the local review's mark: a "looks good" and "low" from someone else don't count.
+        findings = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Reviewed:** `abc1234`",
+                           "2026-01-03T00:00:00Z")
+        high = comment("github-actions", RATED_LOW["body"].replace(": low", ": high"), "2026-01-03T00:00:01Z")
+        spoofed = [comment("someone", f"{bugflow.REVIEW_MARK}\n{c['body']}", "2026-01-03T00:00:05Z")
+                   for c in (LOOKS_GOOD, RATED_LOW)]
+        for change in [{"comments": [findings, RATED_LOW] + spoofed}, {"comments": [LOOKS_GOOD, high] + spoofed}]:
+            self.assertFalse(bugflow.merge_ready(cfg, ready | change, []), change)
+
+
+class WorkflowChecksTests(unittest.TestCase):
+    """The Review workflow's merge job reads the checks in jq; bugflow.checks_state in Python. The same rollups must
+    get the same answers: run the job's own script (from review.yml) with a fake gh against each."""
+
+    SELF = {"__typename": "CheckRun", "workflowName": "Review", "name": "bugflow / merge", "status": "IN_PROGRESS",
+            "conclusion": "", "startedAt": "2026-01-02T03:00:00Z",
+            "detailsUrl": "https://github.com/me/demo/actions/runs/111/job/5"}
+
+    def setUp(self):
+        import shutil
+        import tempfile
+        if not shutil.which("jq"):
+            self.skipTest("no jq")
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        text = review.read(os.path.join(root, ".github", "workflows", "review.yml"))
+        step = text[text.index("      - name: Merge a low-risk fix"):]
+        step = step[step.index("run: |") + len("run: |\n"):]
+        lines = []
+        for line in step.split("\n"):
+            if line.strip() and not line.startswith(" " * 10):
+                break
+            lines.append(line[10:])
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        os.makedirs(os.path.join(self.dir, "bin"))
+        os.makedirs(os.path.join(self.dir, "tmp"))
+        review.write(os.path.join(self.dir, "step.sh"), "\n".join(lines) + "\n")
+        gh = os.path.join(self.dir, "bin", "gh")
+        review.write(gh, f"""#!/bin/bash
+case "$*" in
+  *"--json statusCheckRollup"*) cat {self.dir}/checks.json ;;
+  "pr view"*) echo '{{"state": "OPEN", "headRefOid": "abc1234", "mergeable": "MERGEABLE", "labels": [],
+    "commits": [{{"committedDate": "2026-01-02T00:00:00Z"}}], "comments": [], "reviews": []}}' ;;
+  "api"*) echo '[[]]' ;;
+  "pr merge"*) echo merge ;;
+esac
+""")
+        os.chmod(gh, 0o755)
+
+    def job(self, rollup):
+        import json
+        import subprocess
+        review.write(os.path.join(self.dir, "checks.json"), json.dumps({"statusCheckRollup": [self.SELF] + rollup}))
+        env = dict(os.environ, PATH=os.path.join(self.dir, "bin") + os.pathsep + os.environ["PATH"],
+                   RUNNER_TEMP=os.path.join(self.dir, "tmp"), GITHUB_REPOSITORY="me/demo",
+                   GITHUB_REPOSITORY_OWNER="me", GITHUB_RUN_ID="111", PR="7", SHA="abc1234")
+        out = subprocess.run(["bash", "-e", os.path.join(self.dir, "step.sh")], capture_output=True, text=True, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        first = out.stdout.splitlines()[0]
+        return {"merge": "", "Checks still running": "running", "Failing checks": "failing"}.get(
+            first.split(":")[0], first)
+
+    def test_same_answers(self):
+        def run(name, status="COMPLETED", conclusion="SUCCESS", started="2026-01-02T01:00:00Z", **more):
+            return {"__typename": "CheckRun", "workflowName": "Test", "name": name, "status": status,
+                    "conclusion": conclusion if status == "COMPLETED" else "", "startedAt": started, **more}
+
+        def status(context, state):
+            return {"__typename": "StatusContext", "context": context, "state": state}
+
+        rollups = [
+            [], [run("test")], [run("test", conclusion="NEUTRAL"), run("lint", conclusion="SKIPPED")],
+            [run("test", status="QUEUED")], [run("test", status="WAITING")], [run("test", status="PENDING")],
+            [run("test", conclusion="FAILURE")], [run("test", conclusion="STALE")],
+            [run("test", conclusion="ACTION_REQUIRED")], [run("test", conclusion="TIMED_OUT")],
+            [run("test", conclusion="STARTUP_FAILURE")], [run("test", conclusion=None)],
+            [run("test", started=None)], [run("test", conclusion="FAILURE", started=None)],
+            [run("test", conclusion="CANCELLED"), run("test", started="2026-01-02T02:00:00Z")],
+            [run("test"), run("test", conclusion="CANCELLED", started="2026-01-02T02:00:00Z")],
+            [status("ci", "SUCCESS")], [status("ci", "PENDING")], [status("ci", "EXPECTED")],
+            [status("ci", "ERROR")], [status("ci", "FAILURE")],
+            [status("Claude review", "FAILURE"), run("test")], [status("Claude review", "ERROR")],
+            [status("Claude review", "PENDING")],
+        ]
+        for rollup in rollups:
+            self.assertEqual(self.job(rollup), bugflow.checks_state({"statusCheckRollup": rollup}), rollup)
 
 
 class MergeLaterTests(unittest.TestCase):
@@ -163,8 +249,11 @@ class PostTests(unittest.TestCase):
         self.assertIn("**On lines outside the diff:**\n- `a.py:9`: off by one", text)
         self.assertIn("**Reviewed:** `abc1234`", text)
         self.assertNotIn("0000000", text)
-        self.assertTrue(bugflow.reviewed([comment("me", text, "2026-01-01T00:00:00Z")], "abc1234"))
-        self.assertTrue(bugflow.is_summary(comment("me", text, "2026-01-01T00:00:00Z")))
+        self.assertTrue(bugflow.reviewed("me", [comment("me", text, "2026-01-01T00:00:00Z")], "abc1234"))
+        self.assertTrue(bugflow.is_summary("me", comment("me", text, "2026-01-01T00:00:00Z")))
+        # The mark from anyone else is just text they typed.
+        self.assertFalse(bugflow.is_summary("me", comment("someone", text, "2026-01-01T00:00:00Z")))
+        self.assertFalse(bugflow.reviewed("me", [comment("someone", text, "2026-01-01T00:00:00Z")], "abc1234"))
 
     def test_verdict(self):
         self.assertEqual(review.verdict("### x\n**Verdict:** looks good to merge\n"), "looks good to merge")
