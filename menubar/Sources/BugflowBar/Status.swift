@@ -54,6 +54,8 @@ struct RepoStatus: Codable, Identifiable {
     var issuesForOwner: [StatusIssue] { allIssues.filter { ownerKeys.issues.contains($0.group) } }
     var prsForOwner: [StatusPR] { allPRs.filter { ownerKeys.prs.contains($0.group) } }
     var waitingOnOwner: Int { issuesForOwner.count + prsForOwner.count }
+    /// The pages of everything waiting on the owner, in the menu's order: issues, then PRs.
+    var ownerURLs: [String] { issuesForOwner.map(\.url) + prsForOwner.map(\.url) }
 
     /// Who the groups that aren't the owner's wait on, by group key (runner/bugflow.py ISSUE_GROUPS / PR_GROUPS), in
     /// the order the summary names them; a key not here counts as "other".

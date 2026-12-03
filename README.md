@@ -266,7 +266,8 @@ launchd job go to `apps-launchd.log`.
 ## The menubar app
 
 [`menubar/`](menubar) is a macOS menubar app (13 or later) over every registered repo: open bug reports and PRs, how
-many wait on you (approve, answer, close, merge, review findings, conflicts) with a link to each, the rest by what
+many wait on you (approve, answer, close, merge, review findings, conflicts) with a link to each (with two or more
+waiting, **Open all** next to the repo's name opens each in its own browser tab, issues then PRs), the rest by what
 they wait for, and each repo's last run. While a fixer run is going the ladybug icon fills in and the menu shows the
 issues it's working on and its latest step; **Watch** opens a window that follows the run's stream live (messages,
 tool calls with their commands and output, and the result). Each repo's **Runs** opens every fixer run it has had,
