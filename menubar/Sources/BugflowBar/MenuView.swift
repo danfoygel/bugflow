@@ -154,7 +154,10 @@ struct RepoSection: View {
             HStack {
                 Text(repo.name).font(.subheadline.weight(.semibold))
                 if repo.error == nil && repo.waitingOnOwner > 0 {
-                    Button("Open all") { open(all: repo.ownerURLs) }
+                    Button("Open all") {
+                        closeMenu()
+                        open(all: repo.ownerURLs)
+                    }
                         .buttonStyle(.link)
                         .font(.caption)
                         .help(repo.waitingOnOwner == 1 ? "Open the item waiting for you in your browser"
