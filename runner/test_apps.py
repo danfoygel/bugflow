@@ -663,6 +663,24 @@ class UpdateTests(Base):
         self.assertEqual(self.installs, [sam])
         self.assertFalse(os.path.exists(path))
 
+    def test_waiting_device_that_leaves_the_network_is_just_behind(self):
+        sam = "00008130-BBBB0000000000000"
+        self.log("sam", "main", self.a)
+        self.unlocked.add(sam)
+        self.run_update()
+        self.assertEqual(apps.status_json()[0]["devices"][0]["state"], "waiting")
+        self.here = set()
+        saved = apps.now
+        apps.now = lambda: saved() + apps.RECENT + 60   # gone since the last pass found it unlocked
+        try:
+            out = self.run_update()
+            self.assertTrue(any(line.startswith("  sam        update") for line in out), out)
+            self.assertEqual(apps.status_json()[0]["devices"][0]["state"], "update")
+        finally:
+            apps.now = saved
+        # The wait's start is kept for when it's back.
+        self.assertTrue(os.path.exists(os.path.join(apps.state_dir("me/demo"), "waiting-sam")))
+
     def test_installs_log_says_how(self):
         self.log("sam", "main", self.a)
         self.run_update()

@@ -239,8 +239,8 @@ bin/bugflow install                                     # the launchd jobs, bugf
   some app goes to it and it wasn't asked in the last hour (an install asks it again first); a device no pass has
   looked at yet waits until one has. **It installs only while the device is locked** (`devicectl device info
   lockState`), since an install quits the app under whoever's using it: a device that's unlocked, or doesn't say,
-  shows as **waiting for the device to be locked** (`bugflow apps`, and the menubar's App installs) and gets it at
-  the first pass that finds it locked. A device with no passcode never says it's locked, so after 3 days of waiting a
+  shows as **waiting for the device to be locked** (`bugflow apps`, and the menubar's App installs) while it's on
+  the network, and gets it at the first pass that finds it locked. A device with no passcode never says it's locked, so after 3 days of waiting a
   daily notification says so; `release --install` (the menubar's **Install main** on a waiting device) installs now
   anyway, as do installs by hand. The app isn't launched. The Mac has to be awake and on the same network.
 - **What it won't overwrite:** a device whose last install came from a branch is **held** while that branch is being

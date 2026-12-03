@@ -55,6 +55,7 @@ from datetime import datetime
 HOME = os.environ.get("BUGFLOW_HOME") or os.path.expanduser("~/.claude/bugflow")
 DAYS = 3           # held, or behind and unseen, this long: a reminder a day
 WAIT_LOCK = 900    # an install waits this long for another to finish
+RECENT = 1800      # seen this recently, a device waiting to be locked shows as waiting (passes run every 10 minutes)
 NAME = re.compile(r"^[a-z][a-z0-9-]*$")
 
 
@@ -934,10 +935,14 @@ def unlogged_hold(app, name, version, state, why):
     return state, why
 
 
-def waiting(app, name, target):
+def waiting(app, name, target, seen_at):
     """When the updates first found a device unlocked with main due, still waiting for it to be locked, while main is
-    still `target` (seconds), else None: waiting-<device>, the first time it was put off and the commit it was for."""
+    still `target` (seconds), else None: waiting-<device>, the first time it was put off and the commit it was for.
+    Only while it's been on the network lately (seen_at, devices.seen's): one that's gone away is just behind, as
+    unseen as any other, though the file stays so the wait's start survives the trip."""
     lines = read_lines(os.path.join(state_dir(app["repo"]), f"waiting-{name}"))
+    if not seen_at or now() - seen_at > RECENT:
+        return None
     return epoch(lines[0]) if len(lines) > 1 and lines[1] == target else None
 
 
@@ -992,7 +997,7 @@ def update(app, known, dry, say=print, apps_on=None):
         # Said as the report says it (a build the log doesn't know is held); what's done below goes by the verdict,
         # and install_due asks the device itself before an install.
         shown, shown_why = unlogged_hold(app, name, known_build(app, name, on)[1], state, why)
-        since_wait = waiting(app, name, target) if shown == "update" else None
+        since_wait = waiting(app, name, target, last_seen.get(name)) if shown == "update" else None
         if since_wait:
             shown, shown_why = "waiting", f"{shown_why} · {waiting_why(since_wait)}"
         say(f"  {name:<10} {shown:<8} {shown_why}{' · on the network' if name in here else ''}{unknown}")
@@ -1229,7 +1234,7 @@ def report(app, apps_on, last_seen):
         else:
             state, why, since = verdict(app, name, target, main)
             state, why = unlogged_hold(app, name, version, state, why)
-            since_wait = waiting(app, name, target) if state == "update" else None
+            since_wait = waiting(app, name, target, last_seen.get(name)) if state == "update" else None
             if since_wait:
                 state, why, since = "waiting", waiting_why(since_wait), since_wait
             device.update(state=state, why=why, since=since or None)
