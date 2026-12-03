@@ -224,7 +224,7 @@ bin/bugflow apps release all --app ~/Dev/MyApp          # once: start updating d
 bin/bugflow apps                                        # each app's devices: current, update, waiting, held or - (not there), and why
 bin/bugflow apps install [<devices>…] [--launch]        # from an app's worktree: this branch's build, by hand
 bin/bugflow apps hold sam | release sam                 # keep the updates off a device, or give it back
-bin/bugflow apps release sam --install --app ~/Dev/MyApp # override the hold: main on it now (Install main, in the app)
+bin/bugflow apps release sam --install --app ~/Dev/MyApp # override the hold: main on it now (Install now, in the app)
 bin/bugflow install                                     # the launchd jobs, bugflow.apps among them
 ```
 
@@ -248,7 +248,7 @@ bin/bugflow install                                     # the launchd jobs, bugf
   shows as **waiting for the device to be locked** (`bugflow apps`, and the menubar's App installs) while it's on
   the network, and gets it at the first pass that finds it locked. A device with no passcode never says it's locked,
   so once it's been found unlocked on 3 different days a daily notification says so (days away don't count, and
-  after 3 days away the wait starts over); `release --install` (the menubar's **Install main** on a waiting device)
+  after 3 days away the wait starts over); `release --install` (the menubar's **Install now** on a waiting device)
   installs now anyway, as do installs by hand. The app isn't launched. The Mac has to be awake and on the same network.
 - **What it won't overwrite:** a device whose last install came from a branch is **held** while that branch is being
   tested: until the branch is in main, its PR merges or closes, the branch is deleted, or `bugflow apps release`. So
@@ -258,7 +258,7 @@ bin/bugflow install                                     # the launchd jobs, bugf
   `release`: it may be testing a build from Xcode or another tool); and, once a device has an install from here, a
   build on it the install log doesn't know, from Xcode's Run button say. Builds from here number `CFBundleVersion` by
   commit count, and the log records it, while Xcode's keep the project's (usually 1). `hold` holds a device by hand.
-  `release --install` (the menubar's **Install main** on a held device, in App installs) overrides any hold at once:
+  `release --install` (the menubar's **Install now** on a held device, in App installs) overrides any hold at once:
   it releases the device and installs the updates' build of main on it now, building it first if need be. It
   refuses a main that didn't build or pass its tests, leaving the hold; a device the install doesn't reach after
   that stays released, and the updates bring it to main when they next see it.

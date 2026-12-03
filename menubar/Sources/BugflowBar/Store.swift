@@ -19,7 +19,7 @@ final class Store: ObservableObject {
     private var refreshAppsAgain = false
     /// Devices getting main now over their hold (`installMain`), as Store.key(app, device).
     @Published private(set) var installing: Set<String> = []
-    /// Why the last Install main failed. Its own value, since a refresh clears appsProblem and an install can take an
+    /// Why the last Install now failed. Its own value, since a refresh clears appsProblem and an install can take an
     /// hour: it stays until dismissed or the next install.
     @Published var installProblem: String?
     /// Sessions `bugflow open` is opening in the desktop app now.
