@@ -2,7 +2,7 @@
 # the bug reports. Claude reads each bug report and the code repo at the latest main, then comments a fix plan or
 # questions, and the issue is labeled with its recommendation: recommend-fix, recommend-investigate or
 # recommend-close. The owner answers in a comment (an email reply works) and Claude revises; a comment containing
-# /approve, or one starting with a 👍, labels the issue `approved`, and the fixer (bin/bugflow, on the owner's Mac)
+# /approve, or one starting with a 👍, labels the issue `approved` (and `recommend-fix`), and the fixer (bin/bugflow, on the owner's Mac)
 # fixes it, taking any notes in that comment as part of the plan, and opens a PR. Triage also sizes each plan,
 # size-small or size-large, and the fixer runs a small one on a lighter model (the owner can swap the label). The
 # fixer's comments carry <!-- claude-desktop --> so they don't wake Claude here.
@@ -186,6 +186,9 @@ jobs:
                   f.write(f"{key}<<{end}\n{value}\n{end}\n")
           EOF
 
+  # An approval sends the issue to the fixer, so its recommendation becomes recommend-fix, whatever triage said: a 👍
+  # on a recommend-close answer with "👍 remove it" turns it into a fix without another triage. Not while it's
+  # `needs-device`: the fixer takes recommend-investigate off after pulling the data, which re-runs triage.
   approve:
     needs: gate
     if: needs.gate.outputs.approve == 'true'
@@ -197,7 +200,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ISSUE: ${{ github.event.issue.number }}
         run: |
-          gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --add-label approved
+          labels=$(gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
+          args=(--add-label approved)
+          if ! grep -qx needs-device <<<"$labels"; then
+            args+=(--add-label recommend-fix)
+            for other in investigate close; do
+              if grep -qx "recommend-$other" <<<"$labels"; then args+=(--remove-label "recommend-$other"); fi
+            done
+          fi
+          gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" "${args[@]}"
           gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body \
             "Approved, with any notes in that comment as part of the plan. The bug fixer checks every 5 minutes, picks it up while its Mac is awake, and links the PR here."
 
