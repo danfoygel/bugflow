@@ -59,7 +59,7 @@ struct InstallsView: View {
                         Text(row.install.howText)
                             .foregroundStyle(row.install.how == "update" ? .primary : .secondary)
                             .help(row.install.how == "update" ? "The updates put main on it"
-                                  : "bugflow apps install from a checkout or worktree, or Install main over a hold")
+                                  : "bugflow apps install from a checkout or worktree, or Install now")
                     }
                     .width(min: 50, ideal: 70, max: 80)
                     TableColumn("Build") { row in Text(row.install.version ?? "–").monospacedDigit() }
@@ -167,9 +167,7 @@ private struct DeviceList: View {
                             Text(device.seen.map { "seen \(Format.when(Date(timeIntervalSince1970: $0)))" } ?? "")
                                 .font(.caption).foregroundStyle(.secondary)
                                 .help("When the updates last saw it on the network")
-                            if device.state == "held" || device.state == "waiting" {
-                                InstallMainButton(app: app, device: device)
-                            }
+                            InstallMainButton(app: app, device: device)
                         }
                     }
                 }
@@ -179,8 +177,9 @@ private struct DeviceList: View {
     }
 }
 
-/// Overrides a held device's hold, or a device's wait for it to be locked: releases it and installs main on it now
-/// (Store.installMain), after asking.
+/// Puts main on a device now (Store.installMain), after asking: whatever's on it, and over a hold or a wait for it to
+/// be locked. On every device, usable when the updates saw it on the network lately; a held one can always be
+/// released this way, since the release counts even if the install doesn't reach it.
 private struct InstallMainButton: View {
     @EnvironmentObject var store: Store
     let app: AppStatus
@@ -189,6 +188,13 @@ private struct InstallMainButton: View {
 
     private var main: String { app.main ?? "main" }
     private var commit: String { app.commit.map { " at \(String($0.prefix(7)))" } ?? "" }
+    private var build: String { device.version.map { "build \($0)" } ?? "what's on it" }
+    /// Current on a build of a branch ahead of main: being tested, so installing main releases it as a hold would.
+    private var testing: String? {
+        guard device.state == "current", let branch = device.branch, branch != main else { return nil }
+        return branch
+    }
+    private var usable: Bool { device.reachable != false || device.state == "held" || device.state == "waiting" }
 
     var body: some View {
         if store.installing.contains(Store.key(app, device)) {
@@ -198,23 +204,54 @@ private struct InstallMainButton: View {
             }
             .help("Building \(main)\(commit) if need be, then installing it on \(device.name)")
         } else {
-            Button("Install \(main)") { asking = true }
+            Button("Install now") { asking = true }
                 .controlSize(.small)
-                .help(device.state == "waiting"
-                      ? "Don't wait for \(device.name) to be locked: install \(main)\(commit) on it now"
-                      : "Override the hold: release \(device.name) and install \(main)\(commit) on it now")
+                .disabled(!usable)
+                .help(help)
                 .confirmationDialog("Install \(main)\(commit) on \(device.name)?", isPresented: $asking) {
                     Button("Install \(main)") { Task { await store.installMain(app, on: device) } }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text((device.state == "waiting"
-                          ? "It's waiting for the device to be locked, so the install doesn't quit the app under "
-                            + "whoever's using it. This replaces "
-                          : "It's held: \(device.why). This releases it and replaces ")
-                         + (device.version.map { "build \($0)" } ?? "what's on it")
-                         + " with \(main)\(commit) now. It has to be on the network; if the install doesn't go "
-                         + "through, it stays released, and the updates bring it to \(main) when they next see it.")
+                    Text(message + " It has to be on the network" + (device.state == "absent" || testing != nil ? "."
+                         : "; if the install doesn't go through, the updates bring it to \(main) when they next see it."))
                 }
+        }
+    }
+
+    private var help: String {
+        guard usable else {
+            let when = device.seen.map { " since \(Format.when(Date(timeIntervalSince1970: $0)))" } ?? " yet"
+            return "\(device.name) hasn't been seen on the network\(when): wake it, on the same Wi-Fi or a cable"
+        }
+        if let testing { return "Release \(device.name) from \(testing) and install \(main)\(commit) on it now" }
+        switch device.state {
+        case "waiting": return "Don't wait for \(device.name) to be locked: install \(main)\(commit) on it now"
+        case "held": return "Override the hold: release \(device.name) and install \(main)\(commit) on it now"
+        default: return "Install \(main)\(commit) on \(device.name) now"
+        }
+    }
+
+    private var message: String {
+        if let testing {
+            return "It has a build of \(testing) (\(build)) that \(main) hasn't caught up to, so it may be testing it. "
+                + "This releases it (for good, even if the install doesn't go through: the updates then replace the "
+                + "\(testing) build once \(main) moves past it) and replaces it with \(main)\(commit) now."
+        }
+        switch device.state {
+        case "waiting":
+            return "It's waiting for the device to be locked, so the install doesn't quit the app under whoever's "
+                + "using it. This replaces \(build) with \(main)\(commit) now."
+        case "held":
+            return "It's held: \(device.why). This releases it (for good, even if the install doesn't go through) "
+                + "and replaces \(build) with \(main)\(commit) now."
+        case "current":
+            return "It's up to date (\(build)). This installs \(main)\(commit) over it again now, quitting the app "
+                + "if it's open."
+        case "absent":
+            return "It has no developer build of \(app.name). This puts \(main)\(commit) on it now, and the updates "
+                + "keep it on \(main) from then on."
+        default:
+            return "This replaces \(build) with \(main)\(commit) now, quitting the app if it's open."
         }
     }
 }

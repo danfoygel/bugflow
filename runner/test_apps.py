@@ -797,6 +797,7 @@ class ReportTests(Base):
         # lee's build is from an install since the last look: the install log's number, not the look's.
         self.assertEqual((lee["name"], lee["state"], lee["installed"], lee["version"]), ("lee", "held", True, "31"))
         self.assertIn("PR #7", lee["why"])
+        self.assertEqual((sam["branch"], lee["branch"]), ("main", "feature"))
         self.assertEqual([(i["device"], i["branch"], i["version"], i["how"]) for i in entry["installs"]],
                          [("sam", "main", "30", "update"), ("lee", "feature", "31", "hand")])
 
@@ -806,7 +807,7 @@ class ReportTests(Base):
             json.dump({"sam": {"at": time.time(), "apps": {"other.app": "1"}}}, f)
         sam, lee = apps.status_json()[0]["devices"]
         self.assertEqual((sam["state"], sam["installed"], sam["version"]), ("absent", False, None))
-        self.assertEqual((lee["state"], lee["installed"]), ("held", None))   # no install from here, never looked at
+        self.assertEqual((lee["state"], lee["installed"], lee["branch"]), ("held", None, None))   # no install from here, never looked at
 
     def test_install_since_the_look_counts_as_there(self):
         # The look found no developer build; a by-hand install since put one on. Until the next look, it's there.
@@ -846,6 +847,15 @@ class ReportTests(Base):
                          (self.target[:7], "build", os.path.join(state, "build.log")))
         apps.write_lines(os.path.join(state, f"failed-{self.target[:7]}"), ["2026-11-25 10:00:00", "signing"])
         self.assertEqual(apps.status_json()[0]["failed_why"], "signing")
+
+    def test_reachable_is_seen_on_the_network_lately(self):
+        # The menubar's Install now is for a device the updates saw lately: sam half an hour ago at most, lee hours ago.
+        with open(os.path.join(apps.HOME, "devices.seen"), "w") as f:
+            json.dump({"sam": time.time() - apps.RECENT + 60, "lee": time.time() - 4 * 3600}, f)
+        sam, lee = apps.status_json()[0]["devices"]
+        self.assertEqual((sam["reachable"], lee["reachable"]), (True, False))
+        os.remove(os.path.join(apps.HOME, "devices.seen"))
+        self.assertEqual([d["reachable"] for d in apps.status_json()[0]["devices"]], [False, False])   # never seen
 
     def test_json_from_the_command_line(self):
         out = quiet_out(apps.main, ["apps.py", "apps", "status", "--json"])

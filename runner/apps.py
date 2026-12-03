@@ -1240,7 +1240,9 @@ def report(app, apps_on, last_seen):
     verdict()'s, or "absent" when the last look found no developer build of the app on it, or "held" when its build
     is one the install log doesn't know (the updates leave it: install_due), or "waiting" when it's due but was
     unlocked when the updates went to install main (`since`: when they first found it so). `installed` and `version` are
-    known_build()'s. `failed`: main's commit (short) when it didn't build or pass its tests, so no device gets it,
+    known_build()'s. `reachable`: the updates saw it on the network within RECENT, so an install by hand (`apps release
+<device> --install`) can likely reach it now. `branch`: its last install's from here (a current one on a branch ahead of
+main is being tested), or None. `failed`: main's commit (short) when it didn't build or pass its tests, so no device gets it,
     with `failed_why` (failure_of()'s "build" or "signing") and `build_log`."""
     checkout = app["checkout"]
     main = default_branch(checkout)
@@ -1263,8 +1265,10 @@ def report(app, apps_on, last_seen):
     for name, _ in targets:
         on = apps_on.get(name)
         has, version = known_build(app, name, on)
+        seen_at, last = last_seen.get(name), last_install(app["repo"], name)
         device = {"name": name, "installed": has, "version": version, "checked": on.get("at") if on else None,
-                  "seen": last_seen.get(name)}
+                  "seen": seen_at, "reachable": bool(seen_at) and now() - seen_at <= RECENT,
+                  "branch": last[1] if last else None}
         if has is False:
             device.update(state="absent", why="no developer build of it", since=None)
         else:

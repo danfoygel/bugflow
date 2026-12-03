@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Every device in the menubar's App installs window has an **Install now** button (it was **Install main**, on held
+and waiting devices only): after asking, it puts main on that device at once, whatever's on it, through `bugflow apps
+release <device> --install`. It's greyed out on a device the updates haven't seen on the network in the last half
+hour (a held one keeps it, since the release counts either way); `apps status --json` gives each device a
+`reachable` for it.
+
 Every fix PR shows the fix working in screenshots of the app, in a **Screenshots** section of its body: cropped to
 what matters, with a red box around the change where it's easy to miss, a before (from main) and after side by side
 where the fix only shows next to how it was, and a short video or GIF only when stills can't show it. They live on a
