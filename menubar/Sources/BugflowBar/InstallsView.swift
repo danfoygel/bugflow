@@ -189,6 +189,11 @@ private struct InstallMainButton: View {
     private var main: String { app.main ?? "main" }
     private var commit: String { app.commit.map { " at \(String($0.prefix(7)))" } ?? "" }
     private var build: String { device.version.map { "build \($0)" } ?? "what's on it" }
+    /// Current on a build of a branch ahead of main: being tested, so installing main releases it as a hold would.
+    private var testing: String? {
+        guard device.state == "current", let branch = device.branch, branch != main else { return nil }
+        return branch
+    }
     private var usable: Bool { device.reachable != false || device.state == "held" || device.state == "waiting" }
 
     var body: some View {
@@ -207,7 +212,7 @@ private struct InstallMainButton: View {
                     Button("Install \(main)") { Task { await store.installMain(app, on: device) } }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text(message + " It has to be on the network" + (device.state == "absent" ? "."
+                    Text(message + " It has to be on the network" + (device.state == "absent" || testing != nil ? "."
                          : "; if the install doesn't go through, the updates bring it to \(main) when they next see it."))
                 }
         }
@@ -218,6 +223,7 @@ private struct InstallMainButton: View {
             let when = device.seen.map { " since \(Format.when(Date(timeIntervalSince1970: $0)))" } ?? " yet"
             return "\(device.name) hasn't been seen on the network\(when): wake it, on the same Wi-Fi or a cable"
         }
+        if let testing { return "Release \(device.name) from \(testing) and install \(main)\(commit) on it now" }
         switch device.state {
         case "waiting": return "Don't wait for \(device.name) to be locked: install \(main)\(commit) on it now"
         case "held": return "Override the hold: release \(device.name) and install \(main)\(commit) on it now"
@@ -226,6 +232,11 @@ private struct InstallMainButton: View {
     }
 
     private var message: String {
+        if let testing {
+            return "It has a build of \(testing) (\(build)) that \(main) hasn't caught up to, so it may be testing it. "
+                + "This releases it (for good, even if the install doesn't go through: the updates then replace the "
+                + "\(testing) build once \(main) moves past it) and replaces it with \(main)\(commit) now."
+        }
         switch device.state {
         case "waiting":
             return "It's waiting for the device to be locked, so the install doesn't quit the app under whoever's "
