@@ -244,7 +244,8 @@ class WorkTests(unittest.TestCase):
             ("pr", "view", "7", "state"): {"state": state},
             ("pr", "view", "7"): {"mergeable": mergeable, "commits": [{"committedDate": "2026-01-02T00:00:00Z"}],
                                   "comments": list(comments), "reviews": [], "headRefOid": head,
-                                  "statusCheckRollup": list(checks), "state": "OPEN", "labels": [{"name": "fixer"}]},
+                                  "statusCheckRollup": list(checks), "state": "OPEN", "labels": [{"name": "fixer"}],
+                                  "author": {"login": "me"}, "isCrossRepository": False},
             ("api",): [list(inline)],
             ("issue", "view", "3"): {"comments": []},
         }

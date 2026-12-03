@@ -113,12 +113,16 @@ class MergeTests(unittest.TestCase):
     def test_ready_once_checks_pass(self):
         cfg = bugflow.load(checkout())
         ready = self.pr(headRefOid="abc1234def", labels=[{"name": "fixer"}, {"name": "risk-low"}],
-                        comments=[LOOKS_GOOD, RATED_LOW], statusCheckRollup=[RUN])
+                        comments=[LOOKS_GOOD, RATED_LOW], statusCheckRollup=[RUN], author={"login": "me"},
+                        isCrossRepository=False)
         self.assertTrue(bugflow.merge_ready(cfg, ready, []))
         for change in [
             {"statusCheckRollup": [RUN | {"status": "IN_PROGRESS", "conclusion": ""}]},
             {"statusCheckRollup": [RUN | {"conclusion": "FAILURE"}]},
             {"statusCheckRollup": []},  # none registered yet
+            {"author": {"login": "someone"}},  # not the owner's
+            {"isCrossRepository": True},  # from a fork
+            {"isCrossRepository": None},  # unknown
             {"comments": [RATED_LOW | {"createdAt": "2026-01-02T23:00:00Z"}, LOOKS_GOOD]},  # rated before the summary
             {"labels": [{"name": "risk-low"}]},  # not the fixer's
             {"labels": [{"name": "fixer"}, {"name": "risk-high"}]},
@@ -228,7 +232,8 @@ class MergeLaterTests(unittest.TestCase):
         self.calls, self.pr = [], {
             "headRefOid": "abc1234def", "state": "OPEN", "mergeable": "MERGEABLE",
             "labels": [{"name": "fixer"}, {"name": "risk-low"}], "commits": [{"committedDate": "2026-01-02T00:00:00Z"}],
-            "comments": [LOOKS_GOOD, RATED_LOW], "reviews": [], "statusCheckRollup": [RUN]}
+            "comments": [LOOKS_GOOD, RATED_LOW], "reviews": [], "statusCheckRollup": [RUN],
+            "author": {"login": "me"}, "isCrossRepository": False}
         fix = comment("me", f"### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/9", "2026-01-01T00:00:00Z")
         saved = (review.gh_text, review.gh)
         self.addCleanup(lambda: setattr(review, "gh_text", saved[0]) or setattr(review, "gh", saved[1]))
@@ -239,6 +244,13 @@ class MergeLaterTests(unittest.TestCase):
         self.assertEqual(review.merge_later(self.cfg, 5), "#5: merged PR #9 (abc1234)")
         self.assertIn("pr merge 9 --repo me/demo --merge --match-head-commit abc1234def", self.calls[0])
         self.assertIn(bugflow.REVIEW_MARK, self.calls[1])
+
+    def test_only_the_owners_fix_ready_names_the_pr(self):
+        other = comment("someone", f"### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/66",
+                        "2026-01-05T00:00:00Z")
+        found = {"comments": [comment("me", f"### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/9",
+                                      "2026-01-01T00:00:00Z"), other]}
+        self.assertEqual(bugflow.fix_pr(self.cfg, found), "9")
 
     def test_leaves_it_while_checks_run(self):
         self.pr["statusCheckRollup"] = [RUN | {"status": "QUEUED", "conclusion": ""}]

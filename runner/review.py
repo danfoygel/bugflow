@@ -461,7 +461,7 @@ def merge_later(cfg, issue):
     if not number:
         return f"#{issue}: no fix PR to merge"
     pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json",
-            "headRefOid,state,mergeable,labels,commits,comments,reviews,statusCheckRollup")
+            "headRefOid,state,mergeable,labels,commits,comments,reviews,statusCheckRollup,author,isCrossRepository")
     inline = [c for page in gh("api", f"repos/{cfg.code_repo}/pulls/{number}/comments", "--paginate", "--slurp")
               for c in page]
     if not bugflow.merge_ready(cfg, pr, inline):

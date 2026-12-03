@@ -114,6 +114,7 @@ case "\$*" in
   "pr view 7 --repo me/demo --json state") echo '{"state": "OPEN"}' ;;
   "pr view 7 "*) echo "{\"headRefOid\": \"abc1234def\", \"state\": \"OPEN\", \"mergeable\": \"MERGEABLE\",
     \"labels\": [{\"name\": \"fixer\"}, {\"name\": \"risk-low\"}], \"reviews\": [],
+    \"author\": {\"login\": \"me\"}, \"isCrossRepository\": false,
     \"commits\": [{\"committedDate\": \"2026-01-02T00:00:00Z\"}], \"comments\": [\$good, \$low],
     \"statusCheckRollup\": [{\"__typename\": \"CheckRun\", \"name\": \"test\", \"status\": \"COMPLETED\",
     \"conclusion\": \"SUCCESS\"}]}" ;;

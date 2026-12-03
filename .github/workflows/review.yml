@@ -551,7 +551,8 @@ jobs:
           gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json statusCheckRollup > "$RUNNER_TEMP/checks.json" \
             || echo '{"statusCheckRollup": null}' > "$RUNNER_TEMP/checks.json"
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR/comments" > "$RUNNER_TEMP/inline.json"
-          # One answer, "merge" or why not. A failure here (a call above, jq) ends the step before the merge.
+          # One answer, "merge" or why not. A failed call above ends the step before the merge; jq failing is a "no"
+          # (a failed step would be a failing check on the PR, for the fixer to chase).
           # The owner's own words since the last commit, in a comment, a review or on a line (not the fixer's or the
           # local review's, which carry their markers, or a bare /review), are for the fixer to act on first.
           # The checks as bugflow's runner reads them (runner/bugflow.py checks_state): each by its latest run,
@@ -593,7 +594,8 @@ jobs:
                 then "Checks still running: bugflow'"'"'s runner merges it once they pass."
               elif ($states | any(. as $s | ["SUCCESS", "NEUTRAL", "SKIPPED"] | index($s) == null))
                 then "Failing checks: the bug fixer fixes them first."
-              else "merge" end')
+              else "merge" end') \
+            || why="Couldn't work out whether to merge (jq failed): bugflow's runner merges it if it should."
           if [ "$why" != merge ]; then echo "$why"; exit 0; fi
           # Only the commit that was reviewed and rated: a newer push gets its own run.
           gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --merge --match-head-commit "$SHA"

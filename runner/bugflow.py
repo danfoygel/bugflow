@@ -283,8 +283,9 @@ def locally_reviewed(cfg, sha):
 
 
 def fix_pr(cfg, issue):
-    """The PR number in an issue's latest "Fix ready" comment, or None."""
-    ready = [c for c in issue["comments"] if FIX_READY in body(c)]
+    """The PR number in an issue's latest "Fix ready" comment, or None: the fixer's, so posted as the owner (anyone
+    else's could point bugflow at another PR)."""
+    ready = [c for c in issue["comments"] if FIX_READY in body(c) and author(c) == cfg.owner]
     link = cfg.pr_url.search(body(ready[-1])) if ready else None
     return link.group(1) if link else None
 
@@ -360,11 +361,15 @@ CHECKED = re.compile(r"\*\*Checked:\*\*\s*`?([0-9a-f]{7,40})")
 
 def merge_ready(cfg, pr, inline):
     """Whether the runner should merge an open fix PR now (`pr` as merge_blocker's, with headRefOid): what the Review
-    workflow's merge job or the local review would have merged but for its checks, still running then. The fixer's,
+    workflow's merge job or the local review would have merged but for its checks, still running then (`pr` also
+    with author,isCrossRepository). The owner's, from a branch in the repo, the fixer's,
     labeled risk-low, and its latest review and risk rating, both of the head commit, say looks good and low."""
     sha = pr.get("headRefOid") or ""
     labels = {label["name"] for label in pr["labels"]}
     if not sha or "fixer" not in labels or "risk-low" not in labels:
+        return False
+    # The fixer's PRs are the owner's, from a branch in the repo (as the local review's prepare wants).
+    if author(pr) != cfg.owner or pr.get("isCrossRepository") is not False:
         return False
     comments = pr["comments"]
     summaries = [c for c in comments if is_summary(cfg.owner, c)]
@@ -387,7 +392,7 @@ def open_pr_work(cfg, issue, number):
     that looks good, its checks passed since its review: the runner merges it, no Claude), localreview (a push the local review hasn't
     looked at), notify (only telling the owner it's theirs now) or warning (only telling the owner, in check.log)."""
     pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json",
-            "headRefOid,state,mergeable,labels,commits,comments,reviews,statusCheckRollup")
+            "headRefOid,state,mergeable,labels,commits,comments,reviews,statusCheckRollup,author,isCrossRepository")
     inline = gh("api", f"repos/{cfg.code_repo}/pulls/{number}/comments", "--paginate", "--slurp")
     inline = [c for page in inline for c in page]
     comments, reviews = pr["comments"], pr["reviews"]
