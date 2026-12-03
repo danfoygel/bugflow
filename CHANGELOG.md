@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+Every fix PR shows the fix working in screenshots of the app, in a **Screenshots** section of its body: cropped to
+what matters, with a red box around the change where it's easy to miss, a before (from main) and after side by side
+where the fix only shows next to how it was, and a short video or GIF only when stills can't show it. They live on a
+branch of their own beside the fix's, `<fix branch>-screenshots` (pushed with `[skip ci]`), so they never reach main,
+and the fixer retakes them when review changes what's on screen. Say in `bugflow.md`'s `Fix` notes how to run your
+app from a worktree and screenshot it, and with which sample data; without that the fixer works it out from the
+project. A change with nothing on screen shows its effect another way (the command's output) and says why.
+
 A phone no longer drops off the updates, as "not installed", on one bad answer: devicectl sometimes answers a phone on
 Wi-Fi with no apps at all and calls it a success. An empty answer that contradicts the last look (which found apps,
 or came before an install from here) now only counts once the phone has answered empty for an hour; until then the
