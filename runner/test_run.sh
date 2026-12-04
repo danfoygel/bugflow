@@ -152,6 +152,16 @@ starts=$(grep -c ' start ' "$state/runs.log")
 [ -e "$T/interrupt-at" ] && fail "the fix wasn't interrupted"
 grep -qx -- --settings "$T/claude-args" || fail "sessions run without the interrupt hook"
 grep -q '"continue": false' "$T/hook-out" || fail "the hook didn't stop the session"
+# The hook itself (the one claude ran): nothing, quietly, unless a stop was asked for.
+hook=$(grep -A1 -x -- --settings "$T/claude-args" | sed -n 2p | python3 -c \
+    'import json, sys; print(json.load(sys.stdin)["hooks"]["PostToolUse"][0]["hooks"][0]["command"])')
+H="$state/run.lock" && mkdir "$H"   # its run is over: a lock of the test's own, at the path the hook names
+out=$(sh -c "$hook") && [ -z "$out" ] && [ ! -e "$H/stopped" ] || fail "the hook did something unasked: $out"
+touch "$H/interrupt"
+out=$(sh -c "$hook") && [ -e "$H/stopped" ] \
+    && [ "$out" = '{"continue": false, "stopReason": "bugflow is updating itself; it resumes this session after"}' ] \
+    || fail "the hook didn't stop once asked: $out"
+rm -rf "$H"
 [ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 2)) ] || fail "started another session once interrupted"
 grep -q "stopped .* for bugflow's update: the next run resumes it" "$state/runs.log" || fail "runs.log stopped line"
 [ -s "$state/resume" ] || fail "nothing saved to resume"
