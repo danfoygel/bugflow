@@ -10,13 +10,13 @@ about a tenth). Three changes:
   runner resets it to a clean, detached `origin/main`, which leaves its git-ignored build folders alone; the fixer
   started by hand uses `bugflow-fixer-hand` instead, so the runner never resets a worktree from under it. What a
   stopped session left there (uncommitted work, or commits on a detached HEAD) is kept under `refs/bugflow-left/`
-  before the reset, and `check.log` says so; if it can't be kept, there's no reset, and no housekeeping, review or
-  fix session starts until it's clean (`check.log` says so, once). With thousands of new files, the top-level folders
-  holding most of them are taken for a build folder the repo doesn't ignore and left out (`check.log` says to ignore
-  them); every other new file is kept. Reviews, conflict merges and the check of main after a merge use it too; an
-  older fix's `bug-<n>` worktree is removed when its branch is next needed, or when its issue closes, and only when
-  nothing on it is uncommitted (or unpushed, for a review); a review leaves a PR whose old worktree holds such work
-  to the owner.
+  before the reset (for 30 days), and `check.log` says so; if it can't be kept, there's no reset, and no
+  housekeeping, review or fix session starts until it's clean (`check.log` says so, once). With thousands of new
+  files, the top-level folders holding most of them are taken for a build folder the repo doesn't ignore and left out
+  (`check.log` says to ignore them); every other new file is kept. Reviews, conflict merges and the check of main
+  after a merge use it too; an older fix's `bug-<n>` worktree is removed when its branch is next needed, or when its
+  issue closes, and only when nothing on it is uncommitted (or unpushed, for a review); a review leaves a PR whose
+  old worktree holds such work to the owner.
 - **`bugflow verify [<dir>]`** runs the repo's `verify` commands (main's, so a fix can't change its own) in one go,
   each command's output to a log, with a line per command, the end of each failing one's log and one exit code, and
   never two at once in a worktree (they'd share its build folder). A `verify` entry can now be an object, `{"run": …,

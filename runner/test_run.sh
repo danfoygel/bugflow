@@ -385,6 +385,15 @@ kept() { grep -o 'kept as refs/bugflow-left/[^ ]*' "$kstate/check.log" | tail -1
 # The runner's render names its own worktree; anything else's, the one for a session by hand.
 grep -qxF "W=$(cd "$K/repo" && pwd -P)/.claude/worktrees/bugflow-fixer" "$T/claude-args" \
     || fail "the runner's sessions aren't told its worktree"
+# Leftovers kept more than 30 days ago go at the next reset; newer ones stay.
+GIT_COMMITTER_DATE="2001-01-01T00:00:00Z" git -C "$K/repo" update-ref refs/bugflow-left/20010101-000000-old \
+    "$(GIT_COMMITTER_DATE="2001-01-01T00:00:00Z" git -C "$K/repo" commit-tree 'HEAD^{tree}' -m old)"
+git -C "$K/repo" update-ref refs/bugflow-left/new "$(git -C "$K/repo" commit-tree 'HEAD^{tree}' -m new)"
+"$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (prune)"
+git -C "$K/repo" rev-parse -q --verify refs/bugflow-left/20010101-000000-old >/dev/null && fail "an old leftover stayed"
+git -C "$K/repo" rev-parse -q --verify refs/bugflow-left/new >/dev/null || fail "a new leftover went"
+grep -q "dropped 1 kept leftovers older than 30 days" "$kstate/check.log" || fail "check.log doesn't say what went"
+git -C "$K/repo" update-ref -d refs/bugflow-left/new
 # More new files than BUGFLOW_KEEP_MAX: the folder holding them (src/gen/, not all of src/) is a build folder the repo
 # doesn't ignore, its new files left out; every tracked change (in it too) and the real new file beside it are kept.
 echo edited >"$kw/app.txt"
