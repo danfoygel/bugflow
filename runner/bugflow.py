@@ -382,19 +382,23 @@ TEST_SKIP = re.compile(r"@unittest\.skip|\bskipTest\(|pytest\.mark\.(skip|xfail)
 # Jasmine/Jest's `fit(`, `xit(`… are also English words, so they count anywhere on a line except one that is only a
 # comment, as in "/// in fewer words when that doesn't fit (…)". A comment after code on the line still counts, and so
 # does code after a block comment closed on the line (`/* focus */ fit(…`). A method of that name isn't one, called
-# (`model.fit(X, y)`) or declared (`static func fit(`, `def fit(`, Go's `func (c Cam) fit(`). Not `void`: in JS
-# `void fit(…)` is a call.
+# (`model.fit(X, y)`) or declared (`static func fit(`, `def fit(`, Go's `func (c Cam) fit(`), with the keyword that
+# declares one in that file's language only: in JS `fn`, `def`… can be variables, and `void fit(…)` is a call.
 TEST_SKIP_CALL = re.compile(r"(?<![\w.$])(x(it|test|describe)|f(it|describe))\s*\(")
-DECLARED = re.compile(r"\b(func|def|fun|fn|function\*?)\s*(\([^()]*\)\s*)?$")  # just before the name
+DECLARED = {ext: re.compile(rf"\b{kw}\s*$") for exts, kw in [  # just before the name
+    (("js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"), r"function\s*\*?"), (("swift",), "func"),
+    (("go",), r"func\s*(\([^()]*\)\s*)?"), (("py", "rb"), "def"), (("kt", "kts"), "fun"), (("rs",), "fn")]
+    for ext in exts}
 COMMENT_LINE = re.compile(r"^\s*(//|/\*|\*|#(?!\[)|--(?![\w$]))")  # not `--i; fit(`
 # Block comments, or the end of one, closed at the start of a line: `/* … */`, ` * … */`, `*/`.
 LEADING_BLOCK_COMMENTS = re.compile(r"^(\s*((/\*|\*).*?)?\*/)+")
 
 
-def skip_call(line):
-    """A Jasmine/Jest `fit(`, `xit(`… call in this line's code (TEST_SKIP_CALL above)."""
+def skip_call(line, path=""):
+    """A Jasmine/Jest `fit(`, `xit(`… call in this line of `path`'s code (TEST_SKIP_CALL above)."""
     code = LEADING_BLOCK_COMMENTS.sub("", line)
-    return not COMMENT_LINE.match(code) and any(not DECLARED.search(code, 0, m.start())
+    declared = DECLARED.get(os.path.splitext(path)[1][1:])
+    return not COMMENT_LINE.match(code) and any(not (declared and declared.search(code, 0, m.start()))
                                                 for m in TEST_SKIP_CALL.finditer(code))
 
 
@@ -419,7 +423,7 @@ def guarded(files):
         removed = [line[1:] for line in lines if line.startswith("-") and not line.startswith("---")]
         if any(GUARDED_LINE.search(line) for line in added + removed):
             return f"it changes how tests run, in `{path}`"
-        if any(TEST_SKIP.search(line) or skip_call(line) for line in added):
+        if any(TEST_SKIP.search(line) or skip_call(line, path) for line in added):
             return f"it skips or singles out a test in `{path}`"
         defs = TEST_DEF if test else TEST_DEF_ANYWHERE
         if sum(bool(defs.match(line)) for line in removed) > sum(bool(defs.match(line)) for line in added):

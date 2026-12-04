@@ -201,6 +201,15 @@ class GuardTests(unittest.TestCase):
              "it skips or singles out a test in `web/c.test.ts`"),  # JS's void operator, not a declaration
             ([changed("web/c.test.ts", "@@ -1 +1 @@\n+  void xdescribe('s', () => {})")],
              "it skips or singles out a test in `web/c.test.ts`"),
+            ([changed("web/c.test.ts", "@@ -1 +1 @@\n+  let fn = 1; fn (a) fit('m', () => {})")],
+             "it skips or singles out a test in `web/c.test.ts`"),  # only `function` declares in JS
+            ([changed("web/c.test.ts", "@@ -1 +1 @@\n+  const def = run.fn (a) xit('n', () => {})")],
+             "it skips or singles out a test in `web/c.test.ts`"),
+            ([changed("src/a.js", "@@ -1 +1 @@\n+function* fit(a) { yield a }")], None),
+            ([changed("Fit.java", "@@ -1 +1 @@\n+    void fit(Region r) {")],
+             "it skips or singles out a test in `Fit.java`"),  # no declaration keyword: still held, the safe way
+            ([changed("lib/fit.rs", "@@ -1 +1 @@\n+pub fn fit(pins: &[Pin]) -> Region {")], None),
+            ([changed("App/Fit.kt", "@@ -1 +1 @@\n+    fun fit(pins: List<Pin>): Region {")], None),
             ([changed("src/app.py", "@@ -1 +1 @@\n+    # the label won't fit (too long)")], None),
             ([changed("src/a.js", "@@ -1,2 +1,2 @@\n+/* if it doesn't fit (say) */\n+ * or won't fit (again)")], None),
             ([changed("src/app.py", "@@ -1 +1 @@\n+    self.skipTest('later')")],
