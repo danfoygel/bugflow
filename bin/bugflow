@@ -30,11 +30,13 @@
 #                                          in one go: a line per command and the end of each failing one's log, exit 0
 #                                          only when all passed (runner/bugflow.py verify). The fixer's way to verify
 #   bugflow open <checkout> <session>      a run's session in the Claude desktop app, to read or continue
-#   bugflow update [--force]               bugflow itself: this checkout to origin's main (a fast-forward only), then
+#   bugflow update [--force | --interrupt] bugflow itself: this checkout to origin's main (a fast-forward only), then
 #                                          the menubar app rebuilt and reopened. The app is quit first, so a step that
 #                                          fails leaves it off rather than running the old code as if all was well.
-#                                          Not while a fixer run is going (--force: anyway). launchd's jobs that the
-#                                          new version writes differently are rewritten and reloaded (install --refresh)
+#                                          Not while a fixer run is going (--force: anyway; --interrupt: its session
+#                                          is stopped at the end of its current step first, and resumed after).
+#                                          launchd's jobs that the new version writes differently are rewritten and
+#                                          reloaded (install --refresh)
 #   bugflow pause | resume [fixer|installs]
 #                                          stop or restart launchd's fixer runs or app updates (both if neither is
 #                                          named; the menubar app's Pause buttons): a session or install going
@@ -64,8 +66,9 @@
 # pause`: when it was paused), and per repo <owner>--<name>/
 # with runs.log (a start and an end line per session), runs/<time>-<session>.jsonl (each run's stream) and
 # .prompt.txt (what it was asked), check.log (warnings and stopped fixes, for the owner), jobs.last (the last run's
-# jobs: the same again wait five minutes, not one) and run.lock (with queue:
-# the sessions the run still has lined up, and launchd when it's launchd's run, which a pause stops), reviews.log (each merge of a fix once its checks passed, and with
+# jobs: the same again wait five minutes, not one), resume (a session `update --interrupt` stopped, which the next run
+# resumes first) and run.lock (with queue: the sessions the run still has lined up; launchd when it's launchd's run,
+# which a pause stops; interrupt, update --interrupt's ask to stop), reviews.log (each merge of a fix once its checks passed, and with
 # review.local each local review's outcome) and with review.local reviews/ (its marks); what each review read and wrote is in ~/Library/Caches/bugflow/reviews (BUGFLOW_REVIEW_DIR).
 # Claude's login: a long-lived token (`claude setup-token`) in the keychain item $BUGFLOW_KEYCHAIN_ITEM (default
 # bugflow-claude), or the CLI's own login if there's none.
@@ -139,8 +142,11 @@ wake_due() {
     [ "$now" -ge $((next - 10)) ] || [ $((next - now)) -gt $WAKE_IDLE ]
 }
 abs() { (cd "$1" 2>/dev/null && pwd -P) || die "no directory $1"; }
-# Whether this run should stop starting sessions: it's launchd's and the owner paused the fixer.
-paused() { [ "$BY_LAUNCHD" = 1 ] && [ -e "$FIXER_PAUSED" ]; }
+# Whether this run should stop starting sessions: it's launchd's and the owner paused the fixer, or `update
+# --interrupt` asked it to stop (any run's).
+paused() { { [ "$BY_LAUNCHD" = 1 ] && [ -e "$FIXER_PAUSED" ]; } || [ -e "${lock:-/nonexistent}/interrupt" ]; }
+# Whether the run with lock $1 is going (its process alive).
+run_going() { local holder; holder=$(cat "$1/pid" 2>/dev/null); [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; }
 state_dir() { echo "$HOME_DIR/$(py config "$1" code_repo | sed 's|/|--|')"; }
 # The checkouts named, or every registered one.
 checkouts() {
@@ -277,11 +283,220 @@ keep_leftovers() {
     echo "$(stamp) the fixer's worktree had $note: kept as $ref (git show $ref) before its reset" >>"$state/check.log"
 }
 
-# One Claude session: run_session <tier> <job> <reasons>. Uses run_one's checkout, state, app, owner_name and
-# instructions; leaves last_session and the rest for address_review. 0 when it ran, 1 when Claude couldn't log in (the
-# run stops), 2 for anything else.
+# Stopping a session for `bugflow update --interrupt`, which leaves an `interrupt` file in the run's lock: each session
+# runs with this hook (--settings), which ends it at the end of the tool call it's on, once that's there, and leaves
+# `stopped` beside it. Between two steps, never inside one, so `--resume` carries on cleanly. The run starts nothing
+# more (paused), and the session is resumed first thing by the next run (resume_session), after the update.
+interrupt_hooks() {
+    python3 -I -c 'import json, shlex, sys
+lock = shlex.quote(sys.argv[1])
+stop = json.dumps({"continue": False, "stopReason": "bugflow is updating itself; it resumes this session after"})
+command = f"[ -e {lock}/interrupt ] || exit 0; touch {lock}/stopped; echo {shlex.quote(stop)}"
+print(json.dumps({"hooks": {"PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": command}]}]}}))
+' "$1"
+}
+# What resume_session needs, in $state/resume: save_resume <session> <log> <tier> <model> <effort> <budget> <kind>
+# <issue> <reasons> <started> <spent> (kind: run_one's, which says what follows the session once it's done; started:
+# the start of its name, for its rename, if any; spent: what it has cost since it started its job, in dollars). A
+# `<key>=<value>` line each, read back by load_resume as data, never run; with the checkout, and when it was stopped
+# (epoch seconds: now, unless RESUME_STOPPED keeps an earlier one).
+RESUME_KEYS="session log tier model effort budget kind issue reasons started spent checkout stopped"
+save_resume() {
+    local names i=0 value
+    read -ra names <<<"$RESUME_KEYS"
+    {
+        for value in "$@" "$checkout" "${RESUME_STOPPED:-$(date +%s)}"; do
+            printf '%s=%s\n' "${names[$i]}" "${value//$'\n'/ }"
+            i=$((i + 1))
+        done
+    } >"$state/resume.tmp" && mv "$state/resume.tmp" "$state/resume"
+}
+# Sets r_<key> for each of RESUME_KEYS that file $1 has (save_resume's), and nothing else.
+load_resume() {
+    local line key value
+    [ -s "$1" ] || return 1
+    while IFS= read -r line; do
+        key=${line%%=*} value=${line#*=}
+        case " $RESUME_KEYS " in *" $key "*) printf -v "r_$key" '%s' "$value" ;; esac
+    done <"$1"
+}
+# A session stopped for the update and never resumed for this long (the fixer paused, the update failed) is given
+# up: its issue goes back to the owner, as a fix or device data run that stopped does.
+RESUME_MAX=86400
+# And past this, it's dropped even when GitHub can't take the issue back (an issue deleted, access lost), so one
+# issue can't hold up the repo's runs for good; check.log says its claim may be left.
+RESUME_DROP=$((3 * RESUME_MAX))
+# Whether the session that just ended was stopped for the update (its hook left `stopped`): then it's saved to resume
+# (save_resume's arguments up to started, then what it had spent before this go, if it's been resumed), with what this
+# go cost added to its spending, and the jobs left count as new work for the next run. A cost the log doesn't give
+# counts as the whole budget. 0 when it was.
+stopped_for_update() {
+    [ -e "$lock/stopped" ] || return 1
+    rm -f "$lock/stopped" "$state/jobs.last"
+    local cost; cost=$(py result summary "$2"); cost=${cost%% *}
+    if [[ $cost =~ ^\$[0-9]+(\.[0-9]+)?$ ]]; then cost=${cost#\$}; else cost=$6; fi
+    save_resume "${@:1:10}" "$(awk -v a="${11:-0}" -v b="$cost" 'BEGIN { printf "%.2f", a + b }')"
+    echo "$(stamp) stopped $1 for bugflow's update: the next run resumes it" >>"$state/runs.log"
+}
+# Who's running Claude: its token, and the config sessions use. Sets run_one's locals.
+session_env() {
+    token=$(security find-generic-password -a "$USER" -s "$KEYCHAIN_ITEM" -w 2>/dev/null) \
+        && export CLAUDE_CODE_OAUTH_TOKEN="$token"
+    app=$(py config "$checkout" app)
+    owner_name=$(py config "$checkout" owner_name)
+    bugs=$(py config "$checkout" bugs_repo)
+    local_reviews=$(py config "$checkout" review.local)
+    # Sessions belong to the directory they ran in: the checkout, for --resume and the desktop app.
+    cd "$checkout" || return 1
+}
+
+# Whether the issue of a stopped session's job still wants it, as the check that started it would say: still_wanted
+# <kind> <issue> <reasons>. A fix: open, approved and claimed (fixing), with no PR yet (pr-open: the check never starts
+# a fix then); device data: open and labeled needs-device; a review: open, with its PR (pr-open), and that PR (the one
+# its reasons name) still open. Housekeeping always. 0 it does, 1 it doesn't, 2 GitHub couldn't say.
+still_wanted() {
+    local kind=$1 issue=$2 reasons=$3 found need pr
+    case $kind in
+        fix) need="approved fixing" ;;
+        device) need="needs-device" ;;
+        review) need="pr-open" ;;
+        *) return 0 ;;
+    esac
+    found=$(gh issue view "$issue" --repo "$bugs" --json state,labels --jq '.state, .labels[].name' </dev/null         2>/dev/null) || return 2
+    [ "$(head -1 <<<"$found")" = OPEN ] || return 1
+    for need in $need; do grep -qx "$need" <<<"$found" || return 1; done
+    [ "$kind" = fix ] && grep -qx pr-open <<<"$found" && return 1
+    [ "$kind" = review ] || return 0
+    pr=$(grep -oE 'PR #[0-9]+' <<<"$reasons" | head -1)
+    [ -n "$pr" ] || return 1
+    found=$(gh pr view "${pr#PR #}" --repo "$(py config "$checkout" code_repo)" --json state --jq .state </dev/null \
+        2>/dev/null) || return 2
+    [ "$found" = OPEN ]
+}
+
+# In check.log, once while it lasts (it's tried again every run, and nothing else in the repo runs meanwhile): GitHub
+# couldn't say about resume_session's issue, so its resume is kept for the next run.
+github_down() {
+    local why="couldn't ask GitHub about #$r_issue to resume the session bugflow's update stopped ($r_session):"
+    why+=" trying again next run"
+    [ "$(tail -1 "$state/check.log" 2>/dev/null | cut -d' ' -f3-)" = "$why" ] || echo "$(stamp) $why" >>"$state/check.log"
+}
+
+# The session in $state/resume (load_resume's r_*), given up rather than resumed: give_up_resume <why> (as in "stopped
+# for bugflow's update <why>"). Its issue goes back to the owner, as a stopped fix or device data run's does. Kept
+# until GitHub has taken it back (the likeliest way to get here is GitHub failing every run), so a claim is never
+# left with nothing to clear it; but not past RESUME_DROP. 0, or 1 when it's kept for the next run.
+give_up_resume() {
+    local why=$1
+    case $r_kind in
+        fix) unstick "$r_issue" "stopped for bugflow's update $why, and not resumed" ;;
+        device) unstick_device "$r_issue" ;;
+    esac
+    if [ $? -eq 2 ]; then
+        if [ $(($(date +%s) - r_stopped)) -le $RESUME_DROP ]; then github_down; return 1; fi
+        echo "$(stamp) #$r_issue: dropped the session bugflow's update stopped ($r_session) three days ago:" \
+            "GitHub couldn't take the issue back all that time, so it may still be labeled fixing" >>"$state/check.log"
+    fi
+    rm -f "$state/resume"
+    echo "$(stamp) $r_session: not resumed, stopped for bugflow's update $why" >>"$state/runs.log"
+}
+
+# Another checkout's session in $state/resume (the state is the repo's, shared by its checkouts): only that checkout
+# resumes it, but one that never runs again would leave it, and its issue's claim, for good. So any checkout gives it
+# up once it's over a day old, or over an hour old with its checkout gone (not at once: a volume unmounted for a
+# while, a folder being moved). 0 when it did (or tried: GitHub down), 1 when it's left be.
+RESUME_GONE=3600
+other_resume() {
+    local r_session r_log r_tier r_model r_effort r_budget r_kind r_issue r_reasons r_started r_checkout r_spent=0
+    local r_stopped=0 age
+    load_resume "$state/resume" || return 1
+    age=$(($(date +%s) - r_stopped))
+    if [ ! -d "$r_checkout" ] && [ $age -gt $RESUME_GONE ]; then give_up_resume "in $r_checkout, which is gone"
+    elif [ $age -gt $RESUME_MAX ]; then give_up_resume "in $r_checkout over a day ago"
+    else return 1
+    fi
+    return 0
+}
+
+# The session `update --interrupt` stopped ($state/resume), resumed in its log, then whatever follows its kind of job
+# (as run_one does after a session). Only while its issue still wants it (still_wanted: one closed or unapproved
+# meanwhile drops it, and a fix's claim with it), and only on what's left of its budget (none: it ends there, as a
+# session out of budget would). 0, or 1 when Claude couldn't log in or GitHub couldn't say (it's saved to resume again).
+resume_session() {
+    local r_session r_log r_tier r_model r_effort r_budget r_kind r_issue r_reasons r_started r_checkout r_spent=0
+    local r_stopped=0 prompt code summary title left why
+    load_resume "$state/resume" || return 0
+    local saved=("$r_session" "$r_log" "$r_tier" "$r_model" "$r_effort" "$r_budget" "$r_kind" "$r_issue" "$r_reasons"
+                 "$r_started")
+    # Never resumed for too long: given up.
+    if [ $(($(date +%s) - r_stopped)) -gt $RESUME_MAX ]; then give_up_resume "over a day ago"; return; fi
+    still_wanted "$r_kind" "$r_issue" "$r_reasons"
+    case $? in
+        2) github_down; return 1 ;;
+        1)
+            rm -f "$state/resume"
+            [ "$r_kind" = fix ] && gh issue edit "$r_issue" --repo "$bugs" --remove-label fixing </dev/null >/dev/null 2>&1
+            # Its labels may have moved on because the session finished its job just before it was stopped (a fix
+            # that opened its PR): a push of its own is still reviewed by a later run's localreview job.
+            why="#$r_issue: didn't resume the $r_kind session bugflow's update stopped ($r_session): the issue no"
+            why+=" longer wants it (closed, its labels changed, or the session had finished its job)"
+            # A fix stopped just after a push leaves that push, with no session to follow it up.
+            [ "$r_kind" = fix ] && why+="; anything it pushed is on a claude/bug-$r_issue-… branch, maybe with a PR"
+            echo "$(stamp) $why" >>"$state/check.log"
+            return 0 ;;
+    esac
+    # Spending that isn't a number counts as the whole budget (and a budget that isn't, as none).
+    [[ $r_spent =~ ^[0-9]+(\.[0-9]+)?$ ]] || r_spent=$r_budget
+    left=$(awk -v b="$r_budget" -v s="$r_spent" 'BEGIN { printf "%.2f", b - s }')
+    if awk -v l="$left" 'BEGIN { exit !(l < 0.01) }'; then
+        echo "$(stamp) $r_session: not resumed after bugflow's update, its budget spent (\$$r_spent of \$$r_budget)" \
+            >>"$state/runs.log"
+        last_status="out of budget when it was stopped for bugflow's update"
+        rm -f "$state/resume"
+    else
+        prompt="bugflow stopped this session to update itself, at the end of a tool call (between two of your steps, never
+inside one), and it's updated now. Carry on with your job from where you left off: first check where things stand (the
+worktree, the branch, anything you'd pushed or posted), then finish as your instructions say, and end the way you were
+asked to end."
+        echo "$(stamp) start $r_session ($r_tier: $r_model, $r_effort): $r_reasons (resumed after bugflow's update)" \
+            >>"$state/runs.log"
+        "$CLAUDE" -p "$prompt" --resume "$r_session" --model "$r_model" --effort "$r_effort" --settings "$hooks" \
+            --permission-mode auto --max-budget-usd "$left" --output-format stream-json --verbose \
+            </dev/null >>"$r_log" 2>&1
+        code=$?
+        # Kept until now, so a resume cut short (the Mac asleep, the process killed) is tried again, and its issue
+        # isn't left labeled fixing with nothing to resume it.
+        rm -f "$state/resume"
+        summary=$(py result summary "$r_log")
+        echo "$(stamp) end   $r_session (exit $code): $summary" >>"$state/runs.log"
+        stopped_for_update "${saved[@]}" "$r_spent" && return 0
+        if login_failed $code "$summary" "$r_log"; then
+            RESUME_STOPPED=$r_stopped save_resume "${saved[@]}" "$r_spent"
+            notify "Claude couldn't log in: run claude setup-token (see bugflow's README)" \
+                "https://github.com/danfoygel/bugflow#the-fixer-on-the-mac"
+            return 1
+        fi
+        title=$(py result title "$r_log")
+        [ -n "$title" ] && [ -n "$r_started" ] \
+            && "$CLAUDE" -p --resume "$r_session" "/rename $r_started · $title" </dev/null >/dev/null 2>&1
+        last_status=$(py result status "$r_log")
+    fi
+    last_session=$r_session last_log=$r_log last_tier=$r_tier last_model=$r_model last_effort=$r_effort
+    last_budget=$r_budget
+    case $r_kind in
+        fix) unstick "$r_issue" "${last_status:-no result}"; local_review "$r_issue" resume ;;
+        review) local_review "$r_issue" resume ;;
+        device) unstick_device "$r_issue" ;;
+    esac
+}
+
+# One Claude session: run_session <tier> <job> <reasons> <kind> [<issue>] (kind and issue: run_one's job, for
+# resume_session). Uses run_one's checkout, state, app, owner_name and instructions; leaves last_session and the rest
+# for address_review. 0 when it ran, 1 when Claude couldn't log in (the run stops), 3 when it was stopped for bugflow's
+# update (the run stops; the next resumes it), 2 for anything else.
 run_session() {
-    local tier=$1 job=$2 reasons=$3 settings model effort budget session log prompt issues code summary title
+    local tier=$1 job=$2 reasons=$3 kind=$4 issue=${5:-} settings model effort budget session log prompt issues code
+    local summary title
     # Off run_one's queue just before its start line, so the menubar always finds it in one or the other.
     dequeue
     settings=$(py fixer "$checkout" "$tier") \
@@ -306,11 +521,13 @@ $instructions"
     issues=$(grep -oE '^#[0-9]+' <<<"$reasons" | sort -u | paste -sd ' ' -)
     local started; started="$app · $(date '+%b %-d · %H:%M')"
     "$CLAUDE" -p "$prompt" --model "$model" --effort "$effort" --session-id "$session" \
-        --name "$started · ${issues:-test}" --permission-mode auto --max-budget-usd "$budget" \
+        --name "$started · ${issues:-test}" --settings "$hooks" --permission-mode auto --max-budget-usd "$budget" \
         --output-format stream-json --verbose </dev/null >"$log" 2>&1
     code=$?
     summary=$(py result summary "$log")
     echo "$(stamp) end   $session (exit $code): $summary" >>"$state/runs.log"
+    stopped_for_update "$session" "$log" "$tier" "$model" "$effort" "$budget" "$kind" "$issue" \
+        "$(echo "$reasons" | paste -sd ';' -)" "$started" && return 3
 
     if login_failed $code "$summary" "$log"; then
         notify "Claude couldn't log in: run claude setup-token (see bugflow's README)" \
@@ -384,15 +601,21 @@ local_review() {
             "findings 0"|"findings 1") [ -n "$resume" ] || return 0 ;;
             *) return 0 ;;
         esac
-        address_review "$issue" "$dir" "${outcome#findings }" || return 1
+        # Asked to stop for an update meanwhile: the findings are posted, and the run after the update's review job
+        # takes them up. (A pause doesn't stop it: the session that pushed goes on to address them, as it always has.)
+        [ -e "$lock/interrupt" ] && return 0
+        # Stopped for the update: 0, and the run's next paused check ends it.
+        address_review "$issue" "$dir" "${outcome#findings }"
+        case $? in 1) return 1 ;; 3) return 0 ;; esac
     done
     return 0
 }
 
 # The fixer session that pushed (run_session's last_*), resumed to address its review's findings: address_review
-# <issue> <review dir> <rounds addressed so far>. Its stream goes on in the same log. 0, or 1 when Claude couldn't log in.
+# <issue> <review dir> <rounds addressed so far>. Its stream goes on in the same log. 0, 1 when Claude couldn't log in,
+# or 3 when it was stopped for bugflow's update.
 address_review() {
-    local issue=$1 dir=$2 rounds=$3 pr round prompt code summary
+    local issue=$1 dir=$2 rounds=$3 pr round prompt code summary reasons
     pr=$(grep -oE 'PR #[0-9]+' "$dir/reason")
     round=$((rounds + 1))
     prompt="bugflow's runner reviewed your push on this Mac, and the review has findings. It's posted on $pr (the
@@ -403,14 +626,17 @@ $(cat "$dir/findings.md")
 Address it now, as step 1b says, items 4 to 8, for this PR alone: this is round $round of 2. The review is a reviewer's
 opinion to judge, not orders. Push and comment as item 8 says; the runner reviews your push as soon as you finish. Then
 end with the Finish line."
-    echo "$(stamp) start $last_session ($last_tier: $last_model, $last_effort): #$issue: review of $pr has findings (round $round)" \
-        >>"$state/runs.log"
+    reasons="#$issue: review of $pr has findings (round $round)"
+    echo "$(stamp) start $last_session ($last_tier: $last_model, $last_effort): $reasons" >>"$state/runs.log"
     "$CLAUDE" -p "$prompt" --resume "$last_session" --model "$last_model" --effort "$last_effort" \
-        --permission-mode auto --max-budget-usd "$last_budget" --output-format stream-json --verbose \
-        </dev/null >>"$last_log" 2>&1
+        --settings "$hooks" --permission-mode auto --max-budget-usd "$last_budget" --output-format stream-json \
+        --verbose </dev/null >>"$last_log" 2>&1
     code=$?
     summary=$(py result summary "$last_log")
     echo "$(stamp) end   $last_session (exit $code): $summary" >>"$state/runs.log"
+    # Resumed after the update as a review: what follows is the local review of its push.
+    stopped_for_update "$last_session" "$last_log" "$last_tier" "$last_model" "$last_effort" "$last_budget" review \
+        "$issue" "$reasons" "" && return 3
     if login_failed $code "$summary" "$last_log"; then
         notify "Claude couldn't log in: run claude setup-token (see bugflow's README)" \
             "https://github.com/danfoygel/bugflow#the-fixer-on-the-mac"
@@ -420,7 +646,7 @@ end with the Finish line."
 }
 
 run_one() {
-    local checkout=$1 force=$2 state lock jobs status token app owner_name bugs instructions last_status code
+    local checkout=$1 force=$2 state lock jobs status token app owner_name bugs instructions last_status code hooks
     local local_reviews last_session last_log last_tier last_model last_effort last_budget
     state=$(state_dir "$checkout") || return 1
     lock="$state/run.lock"
@@ -431,6 +657,9 @@ run_one() {
         if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then return 0; fi
         rm -rf "$lock"; mkdir "$lock" || return 0
     fi
+    # Its sessions can be stopped for an update (interrupt_hooks): `update --interrupt` asks only a run that says so.
+    # Before its pid, so a run update finds going always says.
+    if hooks=$(interrupt_hooks "$lock"); then : >"$lock/interruptible"; else hooks='{}'; fi
     # This repo's process, not `bugflow run`'s, which may have exited (macOS's bash 3.2 has no $BASHPID).
     sh -c 'echo $PPID' >"$lock/pid"
     # launchd's run, which a pause stops; the menubar says so on it, and not on a run by hand.
@@ -443,6 +672,20 @@ run_one() {
 
     # The config, the checks and the fixer's worktrees all work from origin/main.
     git -C "$checkout" fetch origin --quiet 2>/dev/null || true
+    # A session stopped for bugflow's update: resumed before anything else (the fixer's worktree has its work, so no
+    # reset first), and that's this run; the next, a minute on, finds what's left from a fresh check. Only from the
+    # checkout it ran in (sessions belong to their directory): another checkout of the same repo leaves it be, unless
+    # it's to be given up (other_resume).
+    if [ -s "$state/resume" ]; then
+        if grep -qxF "checkout=$checkout" "$state/resume"; then
+            worked=1
+            session_env || return 1
+            resume_session </dev/null
+            return
+        fi
+        session_env || return 1
+        other_resume </dev/null && { worked=1; return 0; }
+    fi
     jobs=$(py jobs "$checkout" 2>"$state/check.err"); status=$?
     # Warnings once each, not every check.
     if [ -s "$state/check.err" ] && ! cmp -s "$state/check.err" "$state/check.last"; then
@@ -462,17 +705,10 @@ run_one() {
         printf '%s\n' "$jobs" >"$state/jobs.last"
     fi
 
-    token=$(security find-generic-password -a "$USER" -s "$KEYCHAIN_ITEM" -w 2>/dev/null) \
-        && export CLAUDE_CODE_OAUTH_TOKEN="$token"
-    app=$(py config "$checkout" app)
-    owner_name=$(py config "$checkout" owner_name)
-    bugs=$(py config "$checkout" bugs_repo)
-    local_reviews=$(py config "$checkout" review.local)
     # The runner's render: its sessions work in bugflow-fixer (a session by hand, in bugflow-fixer-hand).
     instructions=$(BUGFLOW_RUNNER=1 py render "$checkout" "$SKILL") \
         || { echo "$(stamp) couldn't fill in $SKILL" >>"$state/check.log"; return 1; }
-    # Sessions belong to the directory they ran in: the checkout, for --resume and the desktop app.
-    cd "$checkout" || return 1
+    session_env || return 1
 
     # A session per job, each on its tier's model: first one housekeeping run for every merged or closed fix (and
     # the owner notes), then each open PR's review feedback, conflicts or failing checks, then each issue that needs
@@ -512,8 +748,8 @@ run_one() {
     if [ -n "$housekeeping" ]; then
         if fixer_worktree; then
             run_session housekeeping "close out (step 1 for every pr-open issue, and step 1b item 3's note where it
-applies; nothing else)." "${housekeeping%$'\n'}" </dev/null
-            [ $? -eq 1 ] && return 1
+applies; nothing else)." "${housekeeping%$'\n'}" housekeeping </dev/null
+            case $? in 1) return 1 ;; 3) return 0 ;; esac
         else
             dequeue
         fi
@@ -531,15 +767,17 @@ applies; nothing else)." "${housekeeping%$'\n'}" </dev/null
         fi
         if [ "$kind" = review ]; then
             fixer_worktree || { dequeue; continue; }
-            run_session "$tier" "review #$issue (step 1b for its PR alone; a $tier run)." "$reason" </dev/null
+            run_session "$tier" "review #$issue (step 1b for its PR alone; a $tier run)." "$reason" review "$issue" \
+                </dev/null
             code=$?
-            [ $code -eq 1 ] && return 1
+            case $code in 1) return 1 ;; 3) return 0 ;; esac
             if [ $code -eq 0 ]; then local_review "$issue" resume </dev/null || return 1; fi
             continue
         fi
         if [ "$kind" = device ]; then
-            run_session "$tier" "device data for #$issue (step 7 for it alone; a $tier run)." "$reason" </dev/null
-            [ $? -eq 1 ] && return 1
+            run_session "$tier" "device data for #$issue (step 7 for it alone; a $tier run)." "$reason" device \
+                "$issue" </dev/null
+            case $? in 1) return 1 ;; 3) return 0 ;; esac
             unstick_device "$issue"
             continue
         fi
@@ -549,12 +787,14 @@ applies; nothing else)." "${housekeeping%$'\n'}" </dev/null
             || echo "$(stamp) couldn't label #$issue fixing" >>"$state/check.log"
         last_status=""
         run_session "$tier" "fix #$issue (steps 3 to 6 for it alone; it's labeled fixing already; a $tier run)." \
-            "$reason" </dev/null
+            "$reason" fix "$issue" </dev/null
         code=$?
         if [ $code -eq 1 ]; then
             gh issue edit "$issue" --repo "$bugs" --remove-label fixing </dev/null >/dev/null 2>&1
             return 1
         fi
+        # Stopped for the update: still labeled fixing, so no other run takes it, until it's resumed.
+        [ $code -eq 3 ] && return 0
         unstick "$issue" "${last_status:-no result}"
         if [ $code -eq 0 ]; then local_review "$issue" resume </dev/null || return 1; fi
     done <<<"$others"
@@ -567,10 +807,11 @@ dequeue() {
 }
 
 # A fix run that ended with its issue still labeled fixing (out of budget, say) didn't finish: say so on the issue and
-# take it off the fixer's list until the owner approves it again, rather than retrying it every run.
+# take it off the fixer's list until the owner approves it again, rather than retrying it every run. 2 when GitHub
+# couldn't say what the issue's labels are (so nothing was done).
 unstick() {
     local issue=$1 how=$2 labels
-    labels=$(gh issue view "$issue" --repo "$bugs" --json labels --jq '.labels[].name' </dev/null 2>/dev/null) || return 0
+    labels=$(gh issue view "$issue" --repo "$bugs" --json labels --jq '.labels[].name' </dev/null 2>/dev/null) || return 2
     grep -qx fixing <<<"$labels" || return 0
     gh issue comment "$issue" --repo "$bugs" --body "<!-- claude-desktop -->
 ### 🛠 Fix stopped (Claude, desktop)
@@ -581,10 +822,10 @@ The fixer's run for this issue ended before it finished ($how), so it's off the 
 }
 
 # A device-data run that left its issue labeled needs-device didn't finish (out of budget, say): say so and take the
-# label off, leaving recommend-investigate (the owner's to steer), rather than pulling again every run.
+# label off, leaving recommend-investigate (the owner's to steer), rather than pulling again every run. 2 as unstick.
 unstick_device() {
     local issue=$1 labels
-    labels=$(gh issue view "$issue" --repo "$bugs" --json labels --jq '.labels[].name' </dev/null 2>/dev/null) || return 0
+    labels=$(gh issue view "$issue" --repo "$bugs" --json labels --jq '.labels[].name' </dev/null 2>/dev/null) || return 2
     grep -qx needs-device <<<"$labels" || return 0
     gh issue comment "$issue" --repo "$bugs" --body "<!-- claude-desktop -->
 ### 📱 Device data not reached (Claude, desktop)
@@ -657,6 +898,16 @@ cmd_status() {
 
 # pause|resume [fixer|installs]…: launchd's fixer runs, or app updates (both when neither is named). Paused, a run or
 # pass going finishes the session or app it's on and starts nothing more.
+# unpause_update: lifts the pauses `bugflow update` made, each marked by a <pause>.update beside it (one the owner
+# paused as well has lost its mark, and stays). update's EXIT trap, so they go however it ends.
+unpause_update() {
+    local pause
+    for pause in "$FIXER_PAUSED" "$APPS_PAUSED"; do
+        [ -e "$pause.update" ] && rm -f "$pause" "$pause.update"
+    done
+    return 0
+}
+
 cmd_pause() {
     local action=$1 what files=() names=() i
     shift
@@ -669,11 +920,13 @@ cmd_pause() {
         esac
     done
     for i in "${!files[@]}"; do
+        # A pause `bugflow update` made (its .update beside it) is the owner's once they pause too: the update leaves it.
         if [ "$action" = pause ]; then
             [ -e "${files[$i]}" ] || stamp >"${files[$i]}"
+            rm -f "${files[$i]}.update"
             echo "${names[$i]}: paused."
         else
-            rm -f "${files[$i]}"
+            rm -f "${files[$i]}" "${files[$i]}.update"
             echo "${names[$i]}: resumed."
         fi
     done
@@ -854,6 +1107,13 @@ installed_bugflow() { sed -n 's|.*<string>\(.*/bin/bugflow\)</string>.*|\1|p' "$
 cmd_install() {
     local label plist text home item runs state
     if [ "${1:-}" = --refresh ]; then
+        # A job launchd doesn't know is one the owner unloaded only if launchd's gui domain can be reached at all (it
+        # can't from a session not logged in at the Mac): otherwise that's an error, not every job unloaded.
+        if { [ -e "$PLIST" ] || [ -e "$APPS_PLIST" ]; } && ! launchctl print "gui/$(id -u)" >/dev/null 2>&1; then
+            echo "bugflow: couldn't reach launchd's gui/$(id -u) domain (not logged in at the Mac?), so its jobs weren't" \
+                "checked: bugflow update or bugflow install there" >&2
+            return 1
+        fi
         for label in "$LABEL" "$APPS_LABEL"; do
             if [ "$label" = "$LABEL" ]; then plist=$PLIST; else plist=$APPS_PLIST; fi
             [ -e "$plist" ] || continue
@@ -970,29 +1230,40 @@ cmd_open() {
 # than rewriting this one), but calls runner/*.py and renders the skill afresh all through a fix that can take hours,
 # so it would mix old and new. It says which repo and leaves everything as it was; --force goes ahead anyway. For the
 # update itself, launchd's fixer runs and app updates are paused (fixer.paused and apps.paused, unless you'd paused
-# them already), so none starts between the check and the pull, or under the reload of its launchd job. The menubar app is quit before the pull, so a pull or build that fails leaves it
-# off, which you notice, rather than the old one running as if all was well. Only a fast-forward: the checkout
+# them already), so none starts between the check and the pull, or under the reload of its launchd job. The menubar
+# app is quit before the pull, so a pull or build that fails leaves it off, which you notice, rather than the old one
+# running as if all was well. Only a fast-forward: the checkout
 # launchd runs should have no commits of its own, and one that has some stops here, merging nothing. The app updates
-# need no restart: each pass is a new process, with its code read at its start.
+# need no restart: each pass is a new process, with its code read at its start. With --interrupt, the runs going are
+# asked to stop first (interrupt_runs), and once updated, launchd's next run resumes their sessions.
 cmd_update() {
-    local force=0 before after lock holder busy="" ours="" pause
-    case "${1:-}" in --force) force=1; shift ;; esac
-    [ $# -eq 0 ] || die "usage: bugflow update [--force]"
+    local force=0 interrupt=0 before after lock repo busy="" old="" pause locks=()
+    case "${1:-}" in
+        --force) force=1; shift ;;
+        --interrupt) interrupt=1; shift ;;
+    esac
+    [ $# -eq 0 ] || die "usage: bugflow update [--force | --interrupt]"
     if [ -d "$HOME_DIR" ]; then
         for pause in "$FIXER_PAUSED" "$APPS_PAUSED"; do
-            [ -e "$pause" ] || { stamp >"$pause" && ours+=" $(printf %q "$pause")"; }
+            [ -e "$pause" ] || { : >"$pause.update" && stamp >"$pause"; }
         done
-        # shellcheck disable=SC2064 # expanded now: the pauses this update made, and only those
-        [ -n "$ours" ] && trap "rm -f$ours" EXIT
+        trap unpause_update EXIT
     fi
     for lock in "$HOME_DIR"/*/run.lock; do
-        [ -d "$lock" ] || continue
-        holder=$(cat "$lock/pid" 2>/dev/null)
-        [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null && busy+=" $(basename "$(dirname "$lock")" | sed 's|--|/|')"
+        { [ -d "$lock" ] && run_going "$lock"; } || continue
+        repo=$(basename "$(dirname "$lock")" | sed 's|--|/|')
+        busy+=" $repo"
+        locks+=("$lock")
+        [ -e "$lock/interruptible" ] || old+=" $repo"
     done
     if [ -n "$busy" ] && [ $force = 0 ]; then
-        die "a fixer run is going (${busy# }), and updating under it would mix its old code with the new: try again" \
-            "once it ends (bugflow pause fixer stops more sessions starting), or bugflow update --force. Nothing changed."
+        [ $interrupt = 1 ] || die "a fixer run is going (${busy# }), and updating under it would mix its old code with" \
+            "the new: try again once it ends (bugflow pause fixer stops more sessions starting), stop its session" \
+            "now and resume it after the update with bugflow update --interrupt, or bugflow update --force." \
+            "Nothing changed."
+        [ -z "$old" ] || die "the fixer run going in ${old# } started before bugflow could stop one for an update:" \
+            "try again once it ends, or bugflow update --force. Nothing changed."
+        interrupt_runs "${busy# }" "${locks[@]}"
     fi
     pkill -x BugflowBar 2>/dev/null || true
     before=$(git -C "$ROOT" rev-parse --short HEAD) || die "$ROOT isn't a git checkout"
@@ -1005,12 +1276,62 @@ cmd_update() {
     "$ROOT/bin/bugflow" install --refresh \
         || die "couldn't bring launchd's jobs up to date (bugflow install); the menubar app is left off"
     # Updated: launchd's runs can go again (the build below doesn't touch what they run).
-    [ -n "$ours" ] && eval "rm -f$ours"
+    unpause_update
     after=$(git -C "$ROOT" rev-parse --short HEAD)
     if [ "$before" = "$after" ]; then echo "bugflow: already up to date at $after"
     else echo "bugflow: $before -> $after"; git -C "$ROOT" log --oneline --no-decorate "$before..$after"
     fi
+    [ ${#locks[@]} -gt 0 ] && [ $interrupt = 1 ] && resume_after_update
     "$ROOT/menubar/build.sh" --install || die "the menubar app didn't build, so it's left off"
+}
+
+# `update --interrupt`: asks each run going to stop, interrupt_runs <repos> <lock>…: its session ends at the end of
+# the tool call it's on (interrupt_hooks) and the run starts nothing more, so a run that's between sessions or in a
+# local review stops once that's done. Waits until every one has ended; Ctrl-C takes the ask back, and nothing changes
+# (a session stopped already is resumed by the fixer's next run).
+interrupt_runs() {
+    local repos=$1 lock undo="" going why
+    shift
+    for lock in "$@"; do
+        : >"$lock/interrupt"
+        undo+="rm -f $(printf %q "$lock/interrupt"); "
+    done
+    why="stopped waiting, and took back the ask to stop. Nothing changed (a session that had stopped already goes on"
+    why+=" with the fixer's next run)."
+    # shellcheck disable=SC2064 # expanded now: these runs' asks
+    trap "$undo echo >&2; die $(printf %q "$why")" INT TERM
+    echo "bugflow: asked the fixer run in $repos to stop its session at the end of the step it's on, to resume it" \
+        "after the update; waiting for it to stop (Ctrl-C to give up)…"
+    while :; do
+        going=""
+        for lock in "$@"; do run_going "$lock" && going=1; done
+        [ -z "$going" ] && break
+        sleep 2
+    done
+    trap - INT TERM
+    echo "bugflow: stopped."
+}
+
+# After `update --interrupt`: the next `run --wake` goes ahead at once (it resumes each stopped session first), and
+# says what will resume them.
+resume_after_update() {
+    local resume r_checkout=""
+    wake_in 0
+    if [ -e "$FIXER_PAUSED" ]; then
+        echo "bugflow: the fixer is paused, so the stopped sessions resume once you bugflow resume fixer (or with" \
+            "bugflow run <checkout> by hand)."
+    elif [ -f "$PLIST" ]; then
+        echo "bugflow: launchd's next fixer run, within a minute, resumes the stopped sessions."
+    else
+        echo "bugflow: launchd's fixer runs aren't installed: bugflow run <checkout> resumes the stopped sessions."
+    fi
+    # A run by hand in a checkout that isn't registered: launchd's runs don't go there.
+    for resume in "$HOME_DIR"/*/resume; do
+        [ -s "$resume" ] || continue
+        load_resume "$resume"
+        grep -qxF "$r_checkout" "$REPOS" || echo "bugflow: $r_checkout isn't registered: bugflow run $r_checkout" \
+            "resumes its session."
+    done
 }
 
 command=${1:-}
