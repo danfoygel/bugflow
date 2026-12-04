@@ -339,4 +339,70 @@ touch "$L/pr-open"
 "$ROOT/bin/bugflow" check "$L/repo" | grep -qF "#5: PR #9 has a push to review (${third:0:7})" \
     || fail "the next check doesn't find the paused push to review"
 [ -n "${BUGFLOW_TEST_KEEP:-}" ] && cp -R "$L" "$BUGFLOW_TEST_KEEP"
+
+# bugflow update: a copy of bugflow with an origin of its own, a stand-in menubar build and pkill, and a post-merge hook
+# saying whether launchd's fixer runs were paused while it pulled. The app is quit first, main fast-forwards, then the
+# build installs; a pull or build that fails leaves the app off; a fixer run going stops it before anything changes.
+U="$T/update"
+mkdir -p "$U/bin" "$U/seed/bin" "$U/seed/menubar" "$U/home"
+g() { git -c user.name=T -c user.email=t@example.com -c commit.gpgsign=false "$@"; }
+up() { BUGFLOW_HOME="$U/home" BUGFLOW_PATH="$U/bin" "$U/bugflow/bin/bugflow" update "$@" 2>&1; }
+cp "$ROOT/bin/bugflow" "$U/seed/bin/"
+# shellcheck disable=SC2016 # expanded by the stand-ins, not here
+printf '#!/bin/bash\necho "build $*" >>"%s/calls"\nexit "${UPDATE_BUILD_EXIT:-0}"\n' "$U" >"$U/seed/menubar/build.sh"
+printf '#!/bin/bash\necho "pkill $*" >>"%s/calls"\nexit 1\n' "$U" >"$U/bin/pkill"   # 1: nothing was running
+chmod +x "$U/seed/menubar/build.sh" "$U/bin/pkill"
+git init -q -b main "$U/seed" && g -C "$U/seed" add -A && g -C "$U/seed" commit -qm one
+git init -q --bare -b main "$U/origin.git" && git -C "$U/seed" push -q "$U/origin.git" main
+git clone -q "$U/origin.git" "$U/bugflow"
+printf '#!/bin/bash\n[ -e "%s/home/fixer.paused" ] && echo "pulled, fixer paused" >>"%s/calls"\n' "$U" "$U" \
+    >"$U/bugflow/.git/hooks/post-merge"
+chmod +x "$U/bugflow/.git/hooks/post-merge"
+push() { echo "$1" >"$U/seed/$1" && g -C "$U/seed" add "$1" && g -C "$U/seed" commit -qm "$1" && git -C "$U/seed" push -q "$U/origin.git" main; }
+push two
+git -C "$U/bugflow" switch -q -c elsewhere   # left on another branch: update goes back to main
+out=$(up) || fail "update: $out"
+[ "$(git -C "$U/bugflow" rev-parse HEAD)" = "$(git -C "$U/seed" rev-parse HEAD)" ] || fail "update didn't fast-forward"
+[ "$(git -C "$U/bugflow" branch --show-current)" = main ] || fail "update isn't on main"
+grep -q -- '-> ' <<<"$out" || fail "update doesn't say where it moved: $out"
+grep -q ' two$' <<<"$out" || fail "update doesn't list what came in: $out"
+[ "$(cat "$U/calls")" = "$(printf 'pkill -x BugflowBar\npulled, fixer paused\nbuild --install')" ] \
+    || fail "update's order, and the pause while it pulls: $(cat "$U/calls")"
+[ -e "$U/home/fixer.paused" ] && fail "update left the fixer paused"
+: >"$U/calls"
+out=$(up) || fail "update when current: $out"
+grep -q 'already up to date' <<<"$out" || fail "update when current says: $out"
+# A pause of the owner's stays.
+: >"$U/calls"; echo "2026-01-01 00:00:00" >"$U/home/fixer.paused"; push paused
+out=$(up) || fail "update while paused: $out"
+[ "$(cat "$U/home/fixer.paused" 2>/dev/null)" = "2026-01-01 00:00:00" ] || fail "update lifted the owner's pause"
+rm "$U/home/fixer.paused"
+# A fixer run going (its process alive): nothing changes, the app included, unless --force. A lock whose process is
+# gone doesn't count.
+: >"$U/calls"; push busy
+mkdir -p "$U/home/me--demo/run.lock" "$U/home/me--gone/run.lock"
+echo $$ >"$U/home/me--demo/run.lock/pid"
+(exit 0) & gone=$!; wait "$gone"; echo "$gone" >"$U/home/me--gone/run.lock/pid"
+head=$(git -C "$U/bugflow" rev-parse HEAD)
+out=$(up) && fail "update went ahead under a fixer run"
+grep -q 'a fixer run is going (me/demo).*Nothing changed' <<<"$out" || fail "update's refusal under a run says: $out"
+[ "$(git -C "$U/bugflow" rev-parse HEAD)" = "$head" ] || fail "update pulled under a fixer run"
+[ -s "$U/calls" ] && fail "update touched the app under a fixer run: $(cat "$U/calls")"
+[ -e "$U/home/fixer.paused" ] && fail "update's refusal left the fixer paused"
+out=$(up --force) || fail "update --force: $out"
+grep -q ' busy$' <<<"$out" || fail "update --force didn't pull: $out"
+rm -rf "$U/home/me--demo" "$U/home/me--gone"
+# Commits of its own: no merge, no build, and the app is left off.
+: >"$U/calls"; push three
+echo mine >"$U/bugflow/mine" && g -C "$U/bugflow" add mine && g -C "$U/bugflow" commit -qm mine
+head=$(git -C "$U/bugflow" rev-parse HEAD)
+out=$(up) && fail "update merged a checkout with its own commits"
+grep -q "couldn't fast-forward .*the menubar app is left off" <<<"$out" || fail "update's refusal says: $out"
+[ "$(git -C "$U/bugflow" rev-parse HEAD)" = "$head" ] || fail "update moved a checkout it refused"
+[ "$(cat "$U/calls")" = "pkill -x BugflowBar" ] || fail "update built after a failed pull: $(cat "$U/calls")"
+[ -e "$U/home/fixer.paused" ] && fail "update's failed pull left the fixer paused"
+# A build that fails says the app is left off.
+g -C "$U/bugflow" reset -q --hard origin/main
+out=$(UPDATE_BUILD_EXIT=1 up) && fail "update ignored a failed build"
+grep -q "didn't build, so it's left off" <<<"$out" || fail "update's failed build says: $out"
 echo "test_run.sh: ok"
