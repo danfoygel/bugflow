@@ -674,6 +674,14 @@ out=$(up) || fail "update with the owner pausing meanwhile: $out"
 [ -e "$U/home/apps.paused" ] || fail "update lifted a pause the owner made while it ran"
 [ -e "$U/home/fixer.paused" ] && fail "update left its own pause of the fixer"
 rm "$U/owner-pauses" "$U/home/apps.paused"; : >"$U/calls"
+# A killed update's mark: its pause is kept, and said so; the mark goes.
+echo "2026-01-01 00:00:00" >"$U/home/apps.paused"; : >"$U/home/apps.paused.update"; push killed
+out=$(up) || fail "update after a killed one: $out"
+grep -q "kept apps.paused, left by an update that didn't finish" <<<"$out" || fail "update doesn't say it kept a killed update's pause: $out"
+[ "$(cat "$U/home/apps.paused" 2>/dev/null)" = "2026-01-01 00:00:00" ] || fail "update lifted a killed update's pause"
+[ -e "$U/home/apps.paused.update" ] && fail "update kept a killed update's mark"
+[ -e "$U/home/fixer.paused" ] && fail "update left its own pause of the fixer"
+rm "$U/home/apps.paused"; : >"$U/calls"
 : >"$U/calls"
 out=$(up) || fail "update when current: $out"
 grep -q 'already up to date' <<<"$out" || fail "update when current says: $out"
@@ -750,8 +758,13 @@ agents="$U/me/Library/LaunchAgents"; mkdir -p "$agents"
 # plist with --wake in it fails, and with $U/no-load every bootstrap does; with $U/no-gui the gui domain can't be reached.
 cat >"$U/bin/launchctl" <<EOF
 #!/bin/bash
+if [ "\$1" = list ]; then   # the legacy view: a PID only for a job in $U/going-list
+    grep -qx "\$2" "$U/going-list" 2>/dev/null && printf '\t"PID" = 123;\n'
+    exit 0
+fi
 if [ "\$1" = print ]; then
     [ -e "$U/no-gui" ] && exit 113
+    case "\$2" in gui/*/*) [ -e "$U/print-fails" ] && exit 5 ;; esac
     grep -qx "\${2##*/}" "$U/unloaded" 2>/dev/null && exit 113
     printf 'gui/501/%s = {\n\tstate = not running\n' "\${2##*/}"
     grep -qx "\${2##*/}" "$U/going" 2>/dev/null && printf '\tpid = 123\n'
@@ -788,6 +801,12 @@ grep -q 'bugflow.runner is going' <<<"$out" || fail "update doesn't say it left 
 grep -q launchctl "$U/calls" && fail "update reloaded a job that was going: $(cat "$U/calls")"
 grep -q '<string>--wake</string>' "$agents/bugflow.runner.plist" && fail "update rewrote a job that was going"
 rm "$U/going"
+# Going by `launchctl list` alone: left too.
+echo bugflow.runner >"$U/going-list"
+out=$(up) || fail "update with a job going by launchctl list: $out"
+grep -q 'bugflow.runner is going' <<<"$out" || fail "update doesn't take launchctl list's PID for a job going: $out"
+grep -q launchctl "$U/calls" && fail "update reloaded a job launchctl list had going: $(cat "$U/calls")"
+rm "$U/going-list"
 # launchd's gui domain out of reach (not logged in at the Mac): an error, not every job taken for unloaded.
 touch "$U/no-gui"
 out=$(up) && fail "update went on without launchd's gui domain: $out"
@@ -795,6 +814,12 @@ grep -q "couldn't reach launchd's gui/" <<<"$out" || fail "update doesn't say it
 grep -q launchctl "$U/calls" && fail "update reloaded a job without launchd's gui domain: $(cat "$U/calls")"
 [ -e "$U/home/fixer.paused" ] || [ -e "$U/home/apps.paused" ] && fail "update left launchd's jobs paused"
 rm "$U/no-gui"; : >"$U/calls"
+# launchd failing otherwise on a job (not 113, "no such service"): an error, not the job taken for unloaded.
+touch "$U/print-fails"
+out=$(up) && fail "update went on when launchd couldn't say about a job: $out"
+grep -q "couldn't ask launchd about bugflow.runner (launchctl print: 5)" <<<"$out" || fail "update doesn't say launchd failed: $out"
+grep -q launchctl "$U/calls" && fail "update reloaded a job launchd couldn't say about: $(cat "$U/calls")"
+rm "$U/print-fails"; : >"$U/calls"
 # Unloaded by the owner: stays unloaded.
 echo bugflow.runner >"$U/unloaded"
 out=$(up) || fail "update with an unloaded job: $out"
