@@ -389,7 +389,11 @@ origin's (merging nothing: a checkout with commits of its own stops there), says
 reopens the app. A pull or build that fails leaves the app off, so you notice. Not while a fixer run is going: its
 bash would go on with the new Python and skill, so `update` says which repo's run and changes nothing (`--force` goes
 ahead anyway); for the pull, launchd's fixer runs are paused, so none starts under it. The launchd jobs need no
-restart. `bugflow update --interrupt` stops the run instead: it asks the run's session to stop, and a hook ends it at
+restart, but a version that starts them differently gets them rewritten: each installed plist that differs from what
+the new version's `bugflow install` would write is rewritten and reloaded, keeping its `BUGFLOW_HOME` and keychain
+item (a plist from before `run --wake` started every run as one by hand, which Pause fixer and Pause installs don't
+stop). A job that's going is left for the next update (reloading it would stop it partway), and one that runs
+another checkout's bugflow is left as it is. `bugflow update --interrupt` stops the run instead: it asks the run's session to stop, and a hook ends it at
 the end of the tool call it's on (between two steps, never inside one); the run starts nothing more, leaving the
 issue labeled `fixing`, and `update` waits until it has ended (Ctrl-C takes the ask back), then updates. launchd's
 next run, brought forward to within a minute, resumes that session (`claude --resume`, in the same log) before
