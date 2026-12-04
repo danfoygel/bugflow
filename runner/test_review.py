@@ -218,8 +218,9 @@ class GuardTests(unittest.TestCase):
              "it skips or singles out a test in `web/c.test.ts`"),  # shadows Jest's fit in a test file
             ([changed("web/C.TEST.TS", "@@ -1 +1 @@\n+function xit(name, f) {}")],
              "it skips or singles out a test in `web/C.TEST.TS`"),
-            ([changed("tests/test_model.py", "@@ -1 +1 @@\n+    def fit(self, X):")],
-             "it skips or singles out a test in `tests/test_model.py`"),
+            ([changed("tests/test_model.py", "@@ -1 +1 @@\n+    def fit(self, X):")], None),  # no Jest to shadow
+            ([changed("App/CamTests.swift", "@@ -1 +1 @@\n+    func fit(_ pins: [Pin]) {")], None),
+            ([changed("cam/cam_test.go", "@@ -1 +1 @@\n+func (c *Cam) fit(pins []Pin) {")], None),
             ([changed("web/c.test.ts", "@@ -1 +1 @@\n+  fn fit('o', () => {})")],
              "it skips or singles out a test in `web/c.test.ts`"),  # Rust's keyword, not JS's
             ([changed("Fit.java", "@@ -1 +1 @@\n+    void fit(Region r) {")],
