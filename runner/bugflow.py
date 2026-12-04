@@ -376,11 +376,13 @@ TEST_DEF_ANYWHERE = re.compile(r"^\s*(#\[(tokio::)?test\]|@Test\b|(async\s+)?def
                                r"func\s+Test[A-Z_]|@pytest\.fixture)")
 TEST_DEF = re.compile(r"^\s*(async\s+)?(def\s+test|func\s+test|func\s+Test|fun\s+test|@Test\b|#\[(tokio::)?test\]|"
                       r"(it|test|describe)\s*\(|void\s+test)")
-# Jasmine/Jest's `fit(`, `xit(`… count only at the start of a line, where the call goes: anywhere else they're words,
-# as in a comment's "doesn't fit (…)".
 TEST_SKIP = re.compile(r"@unittest\.skip|\bskipTest\(|pytest\.mark\.(skip|xfail)|\bpytest\.skip\(|\bXCTSkip|"
-                       r"\b(it|test|describe)\.(skip|only|todo)\b|^\s*(x(it|test|describe)|f(it|describe))\s*\(|"
+                       r"\b(it|test|describe)\.(skip|only|todo)\b|"
                        r"\bt\.Skip(f|Now)?\(|@(Disabled|Ignore)\b|\bskip:\s*true\b|#\[ignore\b|\.skipped\(")
+# Jasmine/Jest's `fit(`, `xit(`… are also English words, so they count anywhere on a line except one that is only a
+# comment, as in "/// in fewer words when that doesn't fit (…)". A comment after code on the line still counts.
+TEST_SKIP_CALL = re.compile(r"\b(x(it|test|describe)|f(it|describe))\s*\(")
+COMMENT_LINE = re.compile(r"^\s*(//|/\*|\*|#(?!\[)|--)")
 
 
 def guarded(files):
@@ -404,7 +406,8 @@ def guarded(files):
         removed = [line[1:] for line in lines if line.startswith("-") and not line.startswith("---")]
         if any(GUARDED_LINE.search(line) for line in added + removed):
             return f"it changes how tests run, in `{path}`"
-        if any(TEST_SKIP.search(line) for line in added):
+        if any(TEST_SKIP.search(line) or (TEST_SKIP_CALL.search(line) and not COMMENT_LINE.match(line))
+               for line in added):
             return f"it skips or singles out a test in `{path}`"
         defs = TEST_DEF if test else TEST_DEF_ANYWHERE
         if sum(bool(defs.match(line)) for line in removed) > sum(bool(defs.match(line)) for line in added):
