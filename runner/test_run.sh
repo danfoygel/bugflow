@@ -399,14 +399,21 @@ git -C "$K/repo" for-each-ref --format='%(objectname)' refs/bugflow-left/ | grep
     || fail "the detached commit wasn't kept"
 grep -q "had commits on a detached HEAD, on no branch: kept as refs/bugflow-left/" "$kstate/check.log" \
     || fail "check.log doesn't name the detached commit"
-# Keeping fails (git can't write objects): no reset, and check.log says so.
+# Keeping fails (git can't write objects): no reset, and no session starts in the worktree, run after run, with one
+# line in check.log; once it can be kept, the next run resets it and its session goes.
 echo again >"$kw/app.txt"
 chmod -R a-w "$K/repo/.git/objects"
+starts=$(grep -c ' start ' "$kstate/runs.log")
+"$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null
 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null
 chmod -R u+w "$K/repo/.git/objects"
 [ "$(cat "$kw/app.txt")" = again ] || fail "reset what it couldn't keep"
-grep -q "couldn't keep what the last session left in .*, so it's left as it is" "$kstate/check.log" \
-    || fail "check.log doesn't say the worktree wasn't reset"
+[ "$(grep -c ' start ' "$kstate/runs.log")" = "$starts" ] || fail "a session started in a worktree it couldn't reset"
+[ "$(grep -c "couldn't keep what the last session left in .*, so it's left as it is" "$kstate/check.log")" = 1 ] \
+    || fail "check.log doesn't say once that the worktree wasn't reset"
+"$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (kept at last)"
+[ "$(grep -c ' start ' "$kstate/runs.log")" = $((starts + 1)) ] || fail "no session once the worktree was reset"
+[ -z "$(git -C "$kw" status --short)" ] || fail "not reset once the work could be kept"
 ) || exit 1
 
 # bugflow update: a copy of bugflow with an origin of its own, a stand-in menubar build and pkill, and a post-merge hook

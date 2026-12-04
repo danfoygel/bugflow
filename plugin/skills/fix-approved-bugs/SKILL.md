@@ -274,7 +274,7 @@ git -C "$W" switch -c claude/bug-N-<short-slug> origin/main
 build only redoes what the fix changes, not the whole app. bugflow's runner hands it to each of its sessions clean and
 detached at `origin/main`. A session started by hand has one of its own, apart from the runner's, which the runner
 resets: if it's missing, `git -C {{checkout}} worktree add --detach "$W" origin/main` first. If `$W` has changes of its
-own when you start (another session's, or ones the runner couldn't keep and so didn't reset: its check.log says), touch
+own when you start (another session's: the runner starts none of its sessions in a `$W` it couldn't reset), touch
 nothing there: end saying so, for {{owner_name}}. Never `git clean -x` it
 (that deletes the warm build folders) or remove it.
 Work only in `$W`, with absolute paths. Other sessions use `{{checkout}}` and its other worktrees: never switch their
