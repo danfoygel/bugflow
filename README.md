@@ -406,7 +406,9 @@ plist that differs from what the new version's `bugflow install` would write is 
 `BUGFLOW_HOME` and keychain item (a plist from before `run --wake` started every run as one by hand, which Pause fixer
 and Pause installs don't stop). A job that's going is left for the next update (reloading it would stop it partway); one
 that runs another checkout's bugflow, or that you unloaded, is left as it is; and if a new plist won't load, the old one
-goes back so the next update tries again.
+goes back so the next update tries again. Only launchd's "no such service" counts as unloaded: any other failure to ask
+launchd about a job stops the update. A pause you make while it runs stays, as does one an update left when it was
+killed (it says so: `bugflow resume` lifts it).
 
 ## Tests
 

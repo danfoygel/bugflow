@@ -682,6 +682,14 @@ grep -q "kept apps.paused, left by an update that didn't finish" <<<"$out" || fa
 [ -e "$U/home/apps.paused.update" ] && fail "update kept a killed update's mark"
 [ -e "$U/home/fixer.paused" ] && fail "update left its own pause of the fixer"
 rm "$U/home/apps.paused"; : >"$U/calls"
+# Another update still going (its mark's pid alive): its pause and mark are left to it, said nothing of.
+echo "2026-01-01 00:00:00" >"$U/home/apps.paused"; echo $$ >"$U/home/apps.paused.update"; push overlap
+out=$(up) || fail "update beside another one going: $out"
+grep -q "kept apps.paused" <<<"$out" && fail "update took a going update's mark for a killed one's: $out"
+[ "$(cat "$U/home/apps.paused.update" 2>/dev/null)" = $$ ] || fail "update dropped a going update's mark"
+[ -e "$U/home/apps.paused" ] || fail "update lifted a going update's pause"
+[ -e "$U/home/fixer.paused" ] && fail "update left its own pause of the fixer beside another update"
+rm "$U/home/apps.paused" "$U/home/apps.paused.update"; : >"$U/calls"
 : >"$U/calls"
 out=$(up) || fail "update when current: $out"
 grep -q 'already up to date' <<<"$out" || fail "update when current says: $out"

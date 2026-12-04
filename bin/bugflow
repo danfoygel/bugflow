@@ -898,13 +898,14 @@ cmd_status() {
 
 # pause|resume [fixer|installs]…: launchd's fixer runs, or app updates (both when neither is named). Paused, a run or
 # pass going finishes the session or app it's on and starts nothing more.
-# unpause_update: lifts the pauses `bugflow update` made, each marked by a <pause>.update beside it (one the owner
-# paused as well has lost its mark, and stays). update's EXIT trap, so they go however it ends. A mark there when an
-# update starts is a killed update's: its pause is kept (resuming unattended is the owner's call), the mark dropped.
+# unpause_update: lifts the pauses this `bugflow update` made, each marked by a <pause>.update beside it holding its
+# pid (one the owner paused as well has lost its mark, and stays; another update's is that one's to lift). update's
+# EXIT trap, so they go however it ends. A mark there when an update starts whose pid is gone is a killed update's:
+# its pause is kept (resuming unattended is the owner's call), the mark dropped.
 unpause_update() {
     local pause
     for pause in "$FIXER_PAUSED" "$APPS_PAUSED"; do
-        [ -e "$pause.update" ] && rm -f "$pause" "$pause.update"
+        [ "$(cat "$pause.update" 2>/dev/null)" = "$$" ] && rm -f "$pause" "$pause.update"
     done
     return 0
 }
@@ -1256,7 +1257,7 @@ cmd_open() {
 # need no restart: each pass is a new process, with its code read at its start. With --interrupt, the runs going are
 # asked to stop first (interrupt_runs), and once updated, launchd's next run resumes their sessions.
 cmd_update() {
-    local force=0 interrupt=0 before after lock repo busy="" old="" pause locks=()
+    local force=0 interrupt=0 before after lock repo busy="" old="" pause holder locks=()
     case "${1:-}" in
         --force) force=1; shift ;;
         --interrupt) interrupt=1; shift ;;
@@ -1265,12 +1266,15 @@ cmd_update() {
     if [ -d "$HOME_DIR" ]; then
         for pause in "$FIXER_PAUSED" "$APPS_PAUSED"; do
             if [ -e "$pause.update" ]; then
+                # Another update still going (waiting under --interrupt, say): its pause and mark are its own.
+                holder=$(cat "$pause.update" 2>/dev/null)
+                [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null && continue
                 rm -f "$pause.update"
                 [ -e "$pause" ] && echo "bugflow: kept $(basename "$pause"), left by an update that didn't finish:" \
                     "bugflow resume once you want it gone" >&2
             fi
             # Made only if it isn't there (noclobber: a pause the owner makes at the same moment wins), then marked.
-            ( set -o noclobber; stamp >"$pause" ) 2>/dev/null && : >"$pause.update"
+            ( set -o noclobber; stamp >"$pause" ) 2>/dev/null && echo $$ >"$pause.update"
         done
         trap unpause_update EXIT
     fi
