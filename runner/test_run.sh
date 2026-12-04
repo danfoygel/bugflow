@@ -156,8 +156,8 @@ grep -q '"continue": false' "$T/hook-out" || fail "the hook didn't stop the sess
 hook=$(grep -A1 -x -- --settings "$T/claude-args" | sed -n 2p | python3 -c \
     'import json, sys; print(json.load(sys.stdin)["hooks"]["PostToolUse"][0]["hooks"][0]["command"])')
 H="$state/run.lock" && mkdir "$H"   # its run is over: a lock of the test's own, at the path the hook names
-out=$(sh -c "$hook")
-{ [ -z "$out" ] && [ ! -e "$H/stopped" ]; } || fail "the hook did something unasked: $out"
+out=$(sh -c "$hook"); code=$?
+{ [ $code = 0 ] && [ -z "$out" ] && [ ! -e "$H/stopped" ]; } || fail "the hook did something unasked ($code): $out"
 touch "$H/interrupt"
 out=$(sh -c "$hook")
 { [ -e "$H/stopped" ] \
@@ -228,10 +228,16 @@ grep -q '^issue view 5 ' "$T/gh-calls" || fail "#5's fix not checked once its bu
 # Saved by hand (resume <key>=<value> lines): read as data, never run.
 resume() {
     printf 'session=s-1\nlog=%s\ntier=small\nmodel=haiku\neffort=low\nbudget=2\nkind=%s\nissue=5\n' "$T/s-1.jsonl" "$1"
-    printf 'reasons=#5: PR #9 has failing checks\nstarted=\nspent=0\ncheckout=%s\nstopped=%s\n' "$T/repo" "$2"
+    printf 'reasons=#5: PR #9 has failing checks\nstarted=\nspent=0\ncheckout=%s\nstopped=%s\n' \
+        "$(cd "$T/repo" && pwd -P)" "$2"
     # shellcheck disable=SC2016 # kept as it is: what a sourced file would run
     printf 'x=$(touch %s/ran)\nr_session=$(touch %s/ran)\n' "$T" "$T"
 } >"$state/resume"
+# Another checkout's (of the same repo): left for that checkout's run.
+resume review "$(date +%s)"; sed -i.bak "s|^checkout=.*|checkout=$T/elsewhere|" "$state/resume"; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with another checkout's resume"
+grep -A1 -x -- --resume "$T/claude-args" | grep -qx s-1 && fail "resumed another checkout's session"
+[ -s "$state/resume" ] || fail "dropped another checkout's resume"
 # A review whose PR closed meanwhile (its issue still pr-open): not resumed.
 resume review "$(date +%s)"; printf 'OPEN\npr-open\n' >"$T/issue-state"; echo CLOSED >"$T/pr-state"
 : >"$T/claude-args"
@@ -251,7 +257,16 @@ cp "$T/bin/gh-down" "$T/bin/gh"
 cp "$T/bin/gh-up" "$T/bin/gh"
 [ -s "$state/resume" ] || fail "gave up a day-old fix GitHub couldn't take back"
 [ -s "$T/claude-args" ] && fail "resumed a day-old stop with GitHub down"
-# Then GitHub's back: given up, the fix back to the owner.
+# Three days on, GitHub still down (an issue deleted, say): dropped anyway, so the repo's runs go on.
+sed -i.bak "s/^stopped=.*/stopped=$(($(date +%s) - 300000))/" "$state/resume"
+cp "$T/bin/gh-down" "$T/bin/gh"
+"$ROOT/bin/bugflow" run "$T/repo"
+cp "$T/bin/gh-up" "$T/bin/gh"
+[ -e "$state/resume" ] && fail "kept a resume GitHub couldn't take back for three days"
+grep -q "#5: dropped the session bugflow's update stopped (s-1) three days ago" "$state/check.log" \
+    || fail "check.log three-day line"
+# A day-old one with GitHub back: given up, the fix back to the owner.
+resume fix $(($(date +%s) - 90000))
 : >"$T/gh-calls"
 printf '#!/bin/bash\necho "$*" >>%q\ncase "$*" in "issue view 5 "*"--jq"*) echo fixing ;; esac\n' "$T/gh-calls" >"$T/bin/gh"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run with a day-old resume"

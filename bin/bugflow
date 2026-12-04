@@ -323,6 +323,9 @@ load_resume() {
 # A session stopped for the update and never resumed for this long (the fixer paused, the update failed) is given
 # up: its issue goes back to the owner, as a fix or device data run that stopped does.
 RESUME_MAX=86400
+# And past this, it's dropped even when GitHub can't take the issue back (an issue deleted, access lost), so one
+# issue can't hold up the repo's runs for good; check.log says its claim may be left.
+RESUME_DROP=$((3 * RESUME_MAX))
 # Whether the session that just ended was stopped for the update (its hook left `stopped`): then it's saved to resume
 # (save_resume's arguments up to started, then what it had spent before this go, if it's been resumed), with what this
 # go cost added to its spending, and the jobs left count as new work for the next run. A cost the log doesn't give
@@ -396,7 +399,12 @@ resume_session() {
             fix) unstick "$r_issue" "stopped for bugflow's update over a day ago, and not resumed" ;;
             device) unstick_device "$r_issue" ;;
         esac
-        [ $? -eq 2 ] && { github_down; return 1; }
+        if [ $? -eq 2 ]; then
+            if [ $(($(date +%s) - r_stopped)) -le $RESUME_DROP ]; then github_down; return 1; fi
+            echo "$(stamp) #$r_issue: dropped the session bugflow's update stopped ($r_session) three days ago:" \
+                "GitHub couldn't take the issue back all that time, so it may still be labeled fixing" \
+                >>"$state/check.log"
+        fi
         rm -f "$state/resume"
         echo "$(stamp) $r_session: not resumed, stopped for bugflow's update over a day ago" >>"$state/runs.log"
         return 0
@@ -642,8 +650,9 @@ run_one() {
     # The config, the checks and the fixer's worktrees all work from origin/main.
     git -C "$checkout" fetch origin --quiet 2>/dev/null || true
     # A session stopped for bugflow's update: resumed before anything else (the fixer's worktree has its work, so no
-    # reset first), and that's this run; the next, a minute on, finds what's left from a fresh check.
-    if [ -s "$state/resume" ]; then
+    # reset first), and that's this run; the next, a minute on, finds what's left from a fresh check. Only from the
+    # checkout it ran in (sessions belong to their directory): another checkout of the same repo leaves it be.
+    if [ -s "$state/resume" ] && grep -qxF "checkout=$checkout" "$state/resume"; then
         worked=1
         session_env || return 1
         resume_session </dev/null
