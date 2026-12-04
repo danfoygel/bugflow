@@ -4,8 +4,9 @@
 
 A fix whose code says "doesn't fit (…)" in a comment merges by itself again. The check for a skipped or singled-out
 test read the words "fit (" as Jasmine/Jest's `fit(` and held the PR for the owner; `fit(`, `xit(`, `xtest(`,
-`fdescribe(` and `xdescribe(` no longer count on a line that is only a comment. Anywhere else on a line, including
-after other code, they still hold the PR.
+`fdescribe(` and `xdescribe(` no longer count on a line that is only a comment, or as a method (`model.fit(X, y)`).
+Anywhere else on a line, including after other code or after a block comment that closes on it, they still hold the
+PR.
 
 A fix PR with screenshots of the fix in its body is labeled `screenshots`, so you can find or filter the ones to look
 at. The fixer adds it when it opens the PR, or when a review round adds the first screenshots, and creates the label

@@ -184,6 +184,9 @@ class GuardTests(unittest.TestCase):
              "it skips or singles out a test in `web/c.test.ts`"),
             ([changed("web/c.test.ts", "@@ -1,2 +1,2 @@\n+ * end of a note */ fit('h', () => {})\n+*/ xit('i', () => {})")],
              "it skips or singles out a test in `web/c.test.ts`"),
+            ([changed("web/c.test.ts", "@@ -1 +1 @@\n+--i; xit('j', () => {})")],
+             "it skips or singles out a test in `web/c.test.ts`"),
+            ([changed("db/q.sql", "@@ -1 +1 @@\n+-- rows that don't fit (wide)")], None),
             ([changed("src/a.js", "@@ -1 +1 @@\n+  /* doesn't fit (yet) */")], None),
             ([changed("src/a.js", "@@ -1 +1 @@\n+ * that won't fit (here) */")], None),
             ([changed("src/train.py", "@@ -1 +1 @@\n+    model.fit(X, y)")], None),  # a method, not Jasmine's fit(
