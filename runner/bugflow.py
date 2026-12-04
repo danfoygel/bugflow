@@ -907,7 +907,7 @@ def changed_paths(directory, base="origin/main"):
 
 
 def verify(directory, out=None, timeout=VERIFY_TIMEOUT):
-    """Runs the `verify` commands of origin/main's bugflow.json (the working tree's only when main has none) in
+    """Runs the `verify` commands of origin/main's bugflow.json (never the working tree's: none on main is an error) in
     `directory` (a fix's worktree), as the fixer would one by one, but in one go: each command's output to a log of its
     own; the `parallel` ones started at once and run alongside the rest; an `if` one only when the change touches a path
     it matches; a string whose `# note` says when it applies left to the session, which can read the note. After a
@@ -931,7 +931,11 @@ def verify(directory, out=None, timeout=VERIFY_TIMEOUT):
         run = re.split(r"\s+#\s", run, maxsplit=1)[0].strip()
         return run if len(run) <= 110 else run[:107] + "…"
 
-    # Main's, as everywhere else in bugflow: a fix can't change what checks it (drop a command, narrow an `if`).
+    # Main's, as everywhere else in bugflow: a fix can't change what checks it (drop a command, narrow an `if`). Only
+    # main's: with none there, a branch's own config would be the one checking it.
+    on_main = subprocess.run(["git", "-C", directory, "cat-file", "-e", f"origin/main:{CONFIG}"], capture_output=True)
+    if on_main.returncode != 0:
+        raise ConfigError(f"origin/main in {directory} has no {CONFIG}: verify only runs main's commands")
     cfg = load(directory)
     commands = cfg.values.get("verify") or []
     if not commands:

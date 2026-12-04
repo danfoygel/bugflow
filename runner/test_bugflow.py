@@ -348,6 +348,14 @@ class VerifyTests(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(path, "main-check")))
         self.assertFalse(os.path.exists(os.path.join(path, "branch-check")))
 
+    def test_no_config_on_main_is_an_error(self):
+        import subprocess
+        path = self.repo(["touch ran"])
+        subprocess.run(["git", "-C", path, "update-ref", "-d", "refs/remotes/origin/main"], check=True)
+        with self.assertRaises(bugflow.ConfigError):
+            self.run_verify(path)
+        self.assertFalse(os.path.exists(os.path.join(path, "ran")))
+
     def test_nothing_to_verify(self):
         path = self.repo([])
         self.assertEqual(self.run_verify(path), (0, f"{bugflow.CONFIG} has no verify commands: nothing to run.\n"))
