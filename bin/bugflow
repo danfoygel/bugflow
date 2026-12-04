@@ -403,13 +403,16 @@ give_up_resume() {
 
 # Another checkout's session in $state/resume (the state is the repo's, shared by its checkouts): only that checkout
 # resumes it, but one that never runs again would leave it, and its issue's claim, for good. So any checkout gives it
-# up once it's over a day old or its checkout is gone. 0 when it did (or tried: GitHub down), 1 when it's left be.
+# up once it's over a day old, or its checkout has been gone an hour (not at once: a volume unmounted for a while, a
+# folder being moved). 0 when it did (or tried: GitHub down), 1 when it's left be.
+RESUME_GONE=3600
 other_resume() {
     local r_session r_log r_tier r_model r_effort r_budget r_kind r_issue r_reasons r_started r_checkout r_spent=0
-    local r_stopped=0
+    local r_stopped=0 age
     load_resume "$state/resume" || return 1
-    if [ ! -d "$r_checkout" ]; then give_up_resume "in $r_checkout, which is gone"
-    elif [ $(($(date +%s) - r_stopped)) -gt $RESUME_MAX ]; then give_up_resume "in $r_checkout over a day ago"
+    age=$(($(date +%s) - r_stopped))
+    if [ ! -d "$r_checkout" ] && [ $age -gt $RESUME_GONE ]; then give_up_resume "in $r_checkout, which is gone"
+    elif [ $age -gt $RESUME_MAX ]; then give_up_resume "in $r_checkout over a day ago"
     else return 1
     fi
     return 0

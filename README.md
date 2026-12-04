@@ -396,14 +396,16 @@ ask back), then updates. launchd's next run, brought forward to within a minute,
 its issue still wants it (a fix's still open, approved and claimed, with no `pr-open` yet; device data's still labeled
 `needs-device`; a review's PR still open): one that changed meanwhile is dropped, a fix's `fixing` with it, and
 `check.log` says so. One not resumed within a day (the fixer paused, the update failed) is given up, and its issue goes
-back to you as a stopped fix does. And only on what's left of its budget: a session that has spent it isn't resumed, and
-ends as one out of budget does. The session goes on with the instructions it started with, which the update may have
-changed. A local review going, which can't be resumed, is waited for. Only a run started by a bugflow that has
-`--interrupt` can be stopped this way. The launchd jobs need no restart, but a version that starts them differently gets
-them rewritten: each installed plist that differs from what the new version's `bugflow install` would write is rewritten
-and reloaded, keeping its `BUGFLOW_HOME` and keychain item (a plist from before `run --wake` started every run as one by
-hand, which Pause fixer and Pause installs don't stop). A job that's going is left for the next update (reloading it
-would stop it partway), and one that runs another checkout's bugflow is left as it is.
+back to you as a stopped fix does. Only the checkout it ran in resumes it (a session belongs to its folder); another
+checkout of the same repo gives it up once it's a day old, or once its own checkout has been gone an hour. And only on
+what's left of its budget: a session that has spent it isn't resumed, and ends as one out of budget does. The session
+goes on with the instructions it started with, which the update may have changed. A local review going, which can't be
+resumed, is waited for. Only a run started by a bugflow that has `--interrupt` can be stopped this way. The launchd jobs
+need no restart, but a version that starts them differently gets them rewritten: each installed plist that differs from
+what the new version's `bugflow install` would write is rewritten and reloaded, keeping its `BUGFLOW_HOME` and keychain
+item (a plist from before `run --wake` started every run as one by hand, which Pause fixer and Pause installs don't
+stop). A job that's going is left for the next update (reloading it would stop it partway), and one that runs another
+checkout's bugflow is left as it is.
 
 ## Tests
 

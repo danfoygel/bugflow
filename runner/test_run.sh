@@ -239,9 +239,13 @@ resume review "$(date +%s)"; sed -i.bak "s|^checkout=.*|checkout=$T/elsewhere|" 
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run with another checkout's resume"
 grep -A1 -x -- --resume "$T/claude-args" | grep -qx s-1 && fail "resumed another checkout's session"
 [ -s "$state/resume" ] || fail "dropped another checkout's resume"
-# That checkout gone: given up from here, the fix back to the owner.
-rmdir "$T/elsewhere"; : >"$T/gh-calls"; : >"$T/claude-args"
-sed -i.bak 's/^kind=.*/kind=fix/' "$state/resume"
+# That checkout gone a moment (a volume unmounted, say): still left be.
+rmdir "$T/elsewhere"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with a just-gone checkout's resume"
+[ -s "$state/resume" ] || fail "gave up a resume whose checkout went a moment ago"
+# Gone over an hour: given up from here, the fix back to the owner.
+: >"$T/gh-calls"; : >"$T/claude-args"
+sed -i.bak -e 's/^kind=.*/kind=fix/' -e "s/^stopped=.*/stopped=$(($(date +%s) - 4000))/" "$state/resume"
 printf '#!/bin/bash\necho "$*" >>%q\ncase "$*" in "issue view 5 "*"--jq"*) echo fixing ;; esac\n' "$T/gh-calls" >"$T/bin/gh"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run with a gone checkout's resume"
 cp "$T/bin/gh-up" "$T/bin/gh"

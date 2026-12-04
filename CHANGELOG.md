@@ -48,12 +48,14 @@ checkout's bugflow is left as it is. A Mac installed before `run --wake` still s
 one by hand, so Pause fixer and Pause installs didn't stop them: run `bugflow install` once (an update from an older
 version can't do it for you), and from then on `bugflow update` keeps the jobs current.
 `bugflow update --interrupt` doesn't wait for the run to end on its own: it asks the session going to stop, and a hook
-ends it at the end of its current tool call; once it has, `update` goes ahead, and launchd's next run (within a
-minute) resumes the session where it left off before anything else. The issue stays labeled `fixing` meanwhile, so
-nothing else picks it up. A session whose issue was closed or unapproved meanwhile isn't resumed (`check.log` says
-so), nor is a fix whose issue got its PR (`pr-open`), and a resumed session gets only what's left of its budget. A
-session not resumed within a day (the fixer paused, the update failed) is given up: its issue goes back to you with
-the usual "Fix stopped" comment, once GitHub can be reached. It works on runs started after this change, not on one already going.
+ends it at the end of its current tool call; once it has, `update` goes ahead, and launchd's next run (within a minute)
+resumes the session where it left off before anything else. The issue stays labeled `fixing` meanwhile, so nothing else
+picks it up. A session whose issue was closed or unapproved meanwhile isn't resumed (`check.log` says so), nor is a fix
+whose issue got its PR (`pr-open`), and a resumed session gets only what's left of its budget. A session not resumed
+within a day (the fixer paused, the update failed) is given up: its issue goes back to you with the usual "Fix stopped"
+comment, once GitHub can be reached. Only the checkout it ran in resumes it; another checkout of the same repo gives it
+up once it's a day old, or once that checkout has been gone an hour. It works on runs started after this change, not on
+one already going.
 
 The menubar app has **Pause fixer** and **Pause installs** buttons, under its title, and `bugflow pause | resume
 [fixer|installs]` does the same from the command line (both when neither is named). Paused, launchd's fixer runs or
