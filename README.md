@@ -111,8 +111,8 @@ bin/bugflow install | uninstall   # the launchd job, bugflow.runner
 bin/bugflow open <checkout> <session>  # a run's session in the Claude desktop app, to read or continue
 ```
 
-launchd starts `bugflow run --wake` every minute, and it checks GitHub a minute after a check that had work (once
-that work is done) and five minutes after one that didn't, so a busy stretch (a fix, its review, the merge) moves
+launchd starts `bugflow run --wake` every minute, and it checks GitHub a minute after a check that had new work
+(once that work is done) and five minutes after one that didn't, or that found the very jobs the last run had, so a busy stretch (a fix, its review, the merge) moves
 along quickly and a quiet one costs a GitHub query every five minutes. `bugflow run` on its own checks right away.
 
 Each run that finds work starts one Claude session per job, one after another: a housekeeping session that closes
@@ -242,7 +242,7 @@ bin/bugflow install                                     # the launchd jobs, bugf
   again hourly: build it once in Xcode or from Terminal (`xcodebuild … -allowProvisioningUpdates`), which makes the
   profile, and the next try installs it.
 - **When it installs:** `bugflow.apps` makes a pass a minute after one that built or installed, and five minutes
-  after one that didn't (`bugflow install`; launchd starts it every minute, and it's its own job, so a long fix
+  after one that didn't (a failed install included) (`bugflow install`; launchd starts it every minute, and it's its own job, so a long fix
   session doesn't hold it up). A device that's behind gets the build when `devicectl` sees it on the network, **only
   if a developer build of the app is on it already**: like an App Store update, it updates what's there and never
   adds an app. A device without the app, or with the App Store's or TestFlight's copy, is left alone without a word,

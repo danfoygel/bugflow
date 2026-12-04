@@ -50,7 +50,8 @@
 # State: $BUGFLOW_HOME (default ~/.claude/bugflow): `repos` (one checkout per line), runner.next (when the next
 # `run --wake` goes ahead, in epoch seconds; apps.next is the updates'), and per repo <owner>--<name>/
 # with runs.log (a start and an end line per session), runs/<time>-<session>.jsonl (each run's stream) and
-# .prompt.txt (what it was asked), check.log (warnings and stopped fixes, for the owner) and run.lock (with queue:
+# .prompt.txt (what it was asked), check.log (warnings and stopped fixes, for the owner), jobs.last (the last run's
+# jobs: the same again wait five minutes, not one) and run.lock (with queue:
 # the sessions the run still has lined up), reviews.log (each merge of a fix once its checks passed, and with
 # review.local each local review's outcome) and with review.local reviews/ (its marks); what each review read and wrote is in ~/Library/Caches/bugflow/reviews (BUGFLOW_REVIEW_DIR).
 # Claude's login: a long-lived token (`claude setup-token`) in the keychain item $BUGFLOW_KEYCHAIN_ITEM (default
@@ -276,8 +277,8 @@ run_one() {
     fi
     # This repo's process, not `bugflow run`'s, which may have exited (macOS's bash 3.2 has no $BASHPID).
     sh -c 'echo $PPID' >"$lock/pid"
-    # A run that had work brings the next wake to a minute after it ends, to pick up what it left (its PR's review, a
-    # merge) and whatever came in meanwhile. `worked` isn't local: the trap reads it once run_one has returned.
+    # A run that had new work brings the next wake to a minute after it ends, to pick up what it left (its PR's review,
+    # a merge) and whatever came in meanwhile. `worked` isn't local: the trap reads it once run_one has returned.
     worked=""
     # shellcheck disable=SC2064 # expanded now: $lock is gone by the time the subshell exits
     trap "rm -rf $(printf %q "$lock"); [ -z \"\${worked:-}\" ] || wake_in $WAKE_BUSY" EXIT
@@ -291,9 +292,17 @@ run_one() {
         cp "$state/check.err" "$state/check.last"
     fi
     if [ "$force" = 1 ] && [ -z "$jobs" ]; then jobs=$(printf 'close\t0\thousekeeping\tforced test run')
-    elif [ $status -ne 0 ]; then return 0
+    elif [ $status -ne 0 ]; then
+        [ $status -eq 1 ] && rm -f "$state/jobs.last"   # nothing to do: whatever comes next is new
+        return 0
     fi
-    worked=1
+    # Work brings the next check to a minute after it, unless it's the very jobs the last run had: they didn't clear
+    # (a session that can't finish one, a gh call that keeps failing), so they come round every five minutes, not
+    # every minute.
+    if [ "$jobs" != "$(cat "$state/jobs.last" 2>/dev/null)" ]; then
+        worked=1
+        printf '%s\n' "$jobs" >"$state/jobs.last"
+    fi
 
     token=$(security find-generic-password -a "$USER" -s "$KEYCHAIN_ITEM" -w 2>/dev/null) \
         && export CLAUDE_CODE_OAUTH_TOKEN="$token"

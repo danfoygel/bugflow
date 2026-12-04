@@ -99,7 +99,9 @@ for _ in $(seq 50); do [ "$(grep -c ' end ' "$state/runs.log")" -ge 6 ] && break
 [ "$(grep -c ' end ' "$state/runs.log")" -ge 6 ] || fail "background run didn't finish"
 for _ in $(seq 25); do [ -d "$state/run.lock" ] || break; sleep 0.2; done
 [ -d "$state/run.lock" ] && fail "background lock left behind"
-next_in 50 60 || fail "the next wake isn't a minute after the background run's work"
+# The very jobs the last run had (they didn't clear): five minutes, not one, so a job that keeps coming back doesn't
+# start a session every minute.
+next_in 290 300 || fail "the next wake isn't five minutes after a run with the same jobs again"
 : >"$T/claude-args"
 # Nothing to do: no run, and the next wake five minutes on.
 printf '#!/bin/bash\necho "[]"\n' >"$T/bin/gh"

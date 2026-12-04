@@ -445,6 +445,14 @@ class UpdateTests(Base):
                                      apps_on={"sam": {"at": time.time(), "apps": {"me.demo": "42"}}}))
         self.assertEqual(self.builds, [self.b])
 
+    def test_a_failed_install_is_not_counted_as_doing_something(self):
+        self.log("sam", "main", self.a)
+        apps.attempt = lambda args, deadline: (False, "not answering")
+        on = {"sam": {"at": time.time(), "apps": {"me.demo": "1"}}}
+        say = [].append
+        self.assertTrue(apps.update(self.app, self.known(), False, say=say, apps_on=on))    # built main
+        self.assertFalse(apps.update(self.app, self.known(), False, say=say, apps_on=on))   # only the install, failed
+
     def test_dry_run_does_nothing(self):
         self.log("sam", "main", self.a)
         out = self.run_update(dry=True)
