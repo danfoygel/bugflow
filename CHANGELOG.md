@@ -12,6 +12,19 @@ PRs as it does yours, and the runner and the checks count its comments as the fi
 permission, so nothing posting as it can change `.github/workflows/`. Without an App, or when the bot can't post, it
 all goes as you, as before (`check.log` says why). See the README's "Posting as a bot".
 
+`bugflow update` brings the Mac's bugflow up to date: it quits the menubar app, fast-forwards the checkout to
+origin's main (never merging: a checkout with commits of its own stops, and says so), lists what came in, and rebuilds
+and reopens the menubar app. If the pull or the build fails, the app stays off, so the failure is visible rather than
+the old app carrying on. It won't update under a fixer run that's going (that run would mix old and new code): it
+says which repo's and changes nothing, unless `--force`. While it pulls, launchd's fixer runs are paused.
+
+The menubar app has **Pause fixer** and **Pause installs** buttons, under its title, and `bugflow pause | resume
+[fixer|installs]` does the same from the command line (both when neither is named). Paused, launchd's fixer runs or
+app updates don't go: a session or install that's going finishes, and nothing new starts (a run with more jobs lined
+up leaves them for the next one, merges of low-risk fixes and local reviews included) until you resume. Running the
+fixer or installing by hand still works. A pause is a file in `$BUGFLOW_HOME`, `fixer.paused` or `apps.paused`;
+`bugflow status` and `bugflow apps` say when one is there.
+
 A main that doesn't build goes to the fixer straight away. When the app updates can't build main (or its tests fail),
 and the repo has the fixer on this Mac, they file an issue in the bug repo labeled `broken-main`, already approved and
 `size-small` (and with the repo's `bug_label`), with the end of the build log, or in a public bug repo only where
@@ -26,9 +39,9 @@ A fix whose code says "doesn't fit (…)" in a comment merges by itself again. T
 test read the words "fit (" as Jasmine/Jest's `fit(` and held the PR for the owner; `fit(`, `xit(`, `xtest(`,
 `fdescribe(` and `xdescribe(` no longer count on a line that is only a comment, or as a method, called
 (`model.fit(X, y)`) or declared with the file's own language's keyword (`func fit(` in Swift or Go, `def fit(` in
-Python or Ruby, `fun` in Kotlin, `fn` in Rust, `function` in JS/TS).
-Anywhere else on a line, including after other code or after a block comment that closes on it, they still hold the
-PR.
+Python or Ruby, `fun` in Kotlin, `fn` in Rust, `function` in JS/TS). Anywhere else on a line, including after other
+code or after a block comment that closes on it, they still hold the PR, and so does declaring one in a JS/TS test
+file, where it would shadow Jest's own.
 
 A fix PR with screenshots of the fix in its body is labeled `screenshots`, so you can find or filter the ones to look
 at. The fixer adds it when it opens the PR, or when a review round adds the first screenshots, and creates the label

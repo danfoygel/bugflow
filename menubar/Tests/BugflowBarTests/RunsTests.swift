@@ -91,6 +91,21 @@ final class RunsTests: XCTestCase {
         XCTAssertEqual(runs.queued, [])
     }
 
+    /// launchd's run (run.lock/launchd), which a pause stops, told apart from one by hand, which goes on; only while
+    /// its lock is held.
+    func testByLaunchd() throws {
+        try FileManager.default.createDirectory(atPath: stateDir + "/run.lock", withIntermediateDirectories: true)
+        try "\(getpid())\n".write(toFile: stateDir + "/run.lock/pid", atomically: true, encoding: .utf8)
+        var runs = try read(["2026-12-01 21:37:00 start 57541f6c (large: opus, high): #11: approved"])
+        XCTAssertFalse(runs.byLaunchd)
+        FileManager.default.createFile(atPath: stateDir + "/run.lock/launchd", contents: Data())
+        runs = Runs.read(app: "App", stateDir: stateDir)
+        XCTAssertTrue(runs.byLaunchd)
+        try "999999\n".write(toFile: stateDir + "/run.lock/pid", atomically: true, encoding: .utf8)
+        runs = Runs.read(app: "App", stateDir: stateDir)
+        XCTAssertFalse(runs.byLaunchd)
+    }
+
     /// Every run, oldest first, however long the log: not only the last one.
     func testFullHistory() throws {
         var lines: [String] = []

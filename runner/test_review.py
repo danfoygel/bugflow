@@ -227,8 +227,19 @@ class GuardTests(unittest.TestCase):
             ([changed("src/a.js", "@@ -1 +1 @@\n+function* fit(a) { yield a }")], None),
             ([changed("src/a.ts", "@@ -1 +1 @@\n+  x = function * fit(a) { yield a }")], None),  # still a generator
             ([changed("src/A.JS", "@@ -1 +1 @@\n+export function fit(a) { return a }")], None),
-            ([changed("web/c.TEST.JS", "@@ -1,2 +1,2 @@\n+  x = fit('p', () => {})\n+function f() {}; fit('q', () => {})")],
+            ([changed("web/c.TEST.JS", "@@ -1 +1 @@\n+  x = fit('p', () => {})")],
              "it skips or singles out a test in `web/c.TEST.JS`"),  # upper case still holds a call
+            ([changed("web/c.TEST.JS", "@@ -1 +1 @@\n+function f() {}; fit('q', () => {})")],
+             "it skips or singles out a test in `web/c.TEST.JS`"),
+            ([changed("src/A.PY", "@@ -1 +1 @@\n+    def fit(self, X):")], None),
+            ([changed("src/A.PY", "@@ -1 +1 @@\n+    x = fit(X)")], "it skips or singles out a test in `src/A.PY`"),
+            ([changed("web/c.test.ts", "@@ -1 +1 @@\n+function fit(name, f) { return f() }")],
+             "it skips or singles out a test in `web/c.test.ts`"),  # shadows Jest's fit in a test file
+            ([changed("web/C.TEST.TS", "@@ -1 +1 @@\n+function xit(name, f) {}")],
+             "it skips or singles out a test in `web/C.TEST.TS`"),
+            ([changed("tests/test_model.py", "@@ -1 +1 @@\n+    def fit(self, X):")], None),  # no Jest to shadow
+            ([changed("App/CamTests.swift", "@@ -1 +1 @@\n+    func fit(_ pins: [Pin]) {")], None),
+            ([changed("cam/cam_test.go", "@@ -1 +1 @@\n+func (c *Cam) fit(pins []Pin) {")], None),
             ([changed("web/c.test.ts", "@@ -1 +1 @@\n+  fn fit('o', () => {})")],
              "it skips or singles out a test in `web/c.test.ts`"),  # Rust's keyword, not JS's
             ([changed("Fit.java", "@@ -1 +1 @@\n+    void fit(Region r) {")],

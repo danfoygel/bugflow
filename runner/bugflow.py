@@ -402,10 +402,12 @@ TEST_SKIP = re.compile(r"@unittest\.skip|\bskipTest\(|pytest\.mark\.(skip|xfail)
 # comment, as in "/// in fewer words when that doesn't fit (…)". A comment after code on the line still counts, and so
 # does code after a block comment closed on the line (`/* focus */ fit(…`). A method of that name isn't one, called
 # (`model.fit(X, y)`) or declared (`static func fit(`, `def fit(`, Go's `func (c Cam) fit(`), with the keyword that
-# declares one in that file's language only: in JS `fn`, `def`… can be variables, and `void fit(…)` is a call.
+# declares one in that file's language only: in JS `fn`, `def`… can be variables, and `void fit(…)` is a call. In a
+# JS/TS test file a declared `fit(` still counts: it would shadow Jest's global and change how the file's tests run.
 TEST_SKIP_CALL = re.compile(r"(?<![\w.$])(x(it|test|describe)|f(it|describe))\s*\(")
+JS_EXTS = ("js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts")
 DECLARED = {ext: re.compile(rf"\b{kw}\s*$") for exts, kw in [  # just before the name
-    (("js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"), r"function\s*\*?"), (("swift",), "func"),
+    (JS_EXTS, r"function\s*\*?"), (("swift",), "func"),
     (("go",), r"func\s*(\([^()]*\)\s*)?"), (("py", "rb"), "def"), (("kt", "kts"), "fun"), (("rs",), "fn")]
     for ext in exts}
 COMMENT_LINE = re.compile(r"^\s*(//|/\*|\*|#(?!\[)|--(?![\w$]))")  # not `--i; fit(`
@@ -414,7 +416,8 @@ LEADING_BLOCK_COMMENTS = re.compile(r"^(\s*((/\*|\*).*?)?\*/)+")
 
 
 def skip_call(line, path=""):
-    """A Jasmine/Jest `fit(`, `xit(`… call in this line of `path`'s code (TEST_SKIP_CALL above)."""
+    """A Jasmine/Jest `fit(`, `xit(`… in this line of `path`'s code (TEST_SKIP_CALL above). Declaring one is exempt
+    only with `path`'s language keyword (DECLARED), so with no `path` (a JS/TS test file's line) it counts too."""
     code = LEADING_BLOCK_COMMENTS.sub("", line)
     declared = DECLARED.get(os.path.splitext(path)[1][1:].lower())
     return not COMMENT_LINE.match(code) and any(not (declared and declared.search(code, 0, m.start()))
@@ -442,7 +445,9 @@ def guarded(files):
         removed = [line[1:] for line in lines if line.startswith("-") and not line.startswith("---")]
         if any(GUARDED_LINE.search(line) for line in added + removed):
             return f"it changes how tests run, in `{path}`"
-        if any(TEST_SKIP.search(line) or skip_call(line, path) for line in added):
+        js_test = os.path.splitext(path)[1][1:].lower() in JS_EXTS and (test or TEST_FILE.search(path.lower()))
+        declares = "" if js_test else path  # `C.TEST.TS` is a test file here too
+        if any(TEST_SKIP.search(line) or skip_call(line, declares) for line in added):
             return f"it skips or singles out a test in `{path}`"
         defs = TEST_DEF if test else TEST_DEF_ANYWHERE
         if sum(bool(defs.match(line)) for line in removed) > sum(bool(defs.match(line)) for line in added):

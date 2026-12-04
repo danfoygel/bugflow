@@ -24,6 +24,12 @@ final class Store: ObservableObject {
     @Published var installProblem: String?
     /// Sessions `bugflow open` is opening in the desktop app now.
     @Published private(set) var opening: Set<String> = []
+    /// When the owner paused launchd's fixer runs, or the app updates (`bugflow pause`: fixer.paused, apps.paused in
+    /// the state directory), read with the runs. Set by pollRuns; Snapshot sets them to draw the paused menu.
+    @Published var fixerPaused: Date?
+    @Published var installsPaused: Date?
+    /// What `bugflow pause|resume` is changing now.
+    @Published private(set) var pausing: Set<Pausable> = []
 
     static let githubEvery: UInt64 = 180
     private var started = false
@@ -136,7 +142,30 @@ final class Store: ObservableObject {
         }
     }
 
+    func paused(_ what: Pausable) -> Date? { what == .fixer ? fixerPaused : installsPaused }
+
+    /// Pauses or resumes launchd's fixer runs or app updates: `bugflow pause|resume <fixer|installs>`. A session or
+    /// install going finishes either way.
+    func setPaused(_ what: Pausable, _ on: Bool) async {
+        guard let bin = Setup.bugflowBin else {
+            problem = "Can't find bin/bugflow: run `bin/bugflow install`, or rebuild the app with menubar/build.sh."
+            return
+        }
+        guard !pausing.contains(what) else { return }
+        pausing.insert(what)
+        defer { pausing.remove(what) }
+        let (status, _, err) = await Shell.run("/bin/bash", [bin, on ? "pause" : "resume", what.rawValue],
+                                               env: ["BUGFLOW_HOME": Setup.home])
+        if status != 0 {
+            problem = err.split(separator: "\n").last.map(String.init) ?? "bugflow \(on ? "pause" : "resume") failed (exit \(status))"
+        }
+        pollRuns()
+    }
+
     func pollRuns() {
+        let fixer = Pausable.fixer.since(home: Setup.home), installs = Pausable.installs.since(home: Setup.home)
+        if fixer != fixerPaused { fixerPaused = fixer }
+        if installs != installsPaused { installsPaused = installs }
         var found: [String: RepoRuns] = [:]
         var doing: [String: String] = [:]
         for repo in repos {
@@ -176,5 +205,18 @@ final class Store: ObservableObject {
 
     func title(of issue: Int, in checkout: String) -> String? {
         repos.first { $0.checkout == checkout }?.allIssues.first { $0.number == issue }?.title
+    }
+}
+
+/// What `bugflow pause` stops: launchd's fixer runs, or the app updates. The raw value is the argument it takes.
+enum Pausable: String, CaseIterable {
+    case fixer, installs
+
+    /// Its file in the state directory (bin/bugflow FIXER_PAUSED, APPS_PAUSED).
+    var file: String { self == .fixer ? "fixer.paused" : "apps.paused" }
+
+    /// When it was paused (the file's time), or nil while it isn't.
+    func since(home: String) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: home + "/" + file))?[.modificationDate] as? Date
     }
 }

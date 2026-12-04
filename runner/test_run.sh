@@ -30,6 +30,9 @@ cat >"$T/bin/claude" <<SH
 #!/bin/bash
 [ "\$1" = "--desktop" ] && { echo "\$PWD \$*" >>"$T/desktop"; exit 0; }
 printf '%s\n' "\$@" >>"$T/claude-args"
+# The owner pausing the fixer while this session goes; and whether its run is launchd's.
+[ -e "$T/pause-during" ] && touch "$T/home/fixer.paused"
+[ -e "$T/home/me--demo/run.lock/launchd" ] && echo launchd >>"$T/launchd-marks"
 # What the run still had lined up as each session started (not the /rename after it).
 [ "\$2" != --resume ] && [ -f "$T/home/me--demo/run.lock/queue" ] && { cat "$T/home/me--demo/run.lock/queue"; echo ---; } >>"$T/queues"
 echo '{"type": "result", "total_cost_usd": 0.25, "result": "Opened a PR.\nTitle: PR #9 for #5"}'
@@ -102,6 +105,38 @@ for _ in $(seq 25); do [ -d "$state/run.lock" ] || break; sleep 0.2; done
 # The very jobs the last run had (they didn't clear): five minutes, not one, so a job that keeps coming back doesn't
 # start a session every minute.
 next_in 290 300 || fail "the next wake isn't five minutes after a run with the same jobs again"
+# Paused (bugflow pause, the menubar's Pause fixer): launchd's runs don't go, and don't move the next wake.
+"$ROOT/bin/bugflow" pause fixer >/dev/null || fail "pause fixer"
+[ -e "$T/home/fixer.paused" ] || fail "fixer.paused"
+[ -e "$T/home/apps.paused" ] && fail "pausing the fixer paused the installs"
+: >"$T/claude-args"; echo 0 >"$T/home/runner.next"
+"$ROOT/bin/bugflow" run --wake "$T/repo" || fail "paused wake"
+[ -s "$T/claude-args" ] && fail "ran while paused"
+[ "$(cat "$T/home/runner.next")" = 0 ] || fail "a paused wake moved the next one"
+# A run by hand still goes.
+starts=$(grep -c ' start ' "$state/runs.log")
+rm -f "$T/launchd-marks"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run by hand while paused"
+[ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 3)) ] || fail "a run by hand didn't go while paused"
+[ -e "$T/launchd-marks" ] && fail "a run by hand marked as launchd's"
+"$ROOT/bin/bugflow" resume fixer >/dev/null || fail "resume fixer"
+[ -e "$T/home/fixer.paused" ] && fail "resume left fixer.paused"
+# Paused while launchd's run goes: the session going finishes and no other starts; the jobs left count as new work.
+touch "$T/pause-during"; echo 0 >"$T/home/runner.next"
+starts=$(grep -c ' start ' "$state/runs.log")
+"$ROOT/bin/bugflow" run --wake "$T/repo" || fail "wake paused during its run"
+[ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 1)) ] || fail "started another session once paused"
+[ -e "$state/jobs.last" ] && fail "jobs.last kept after a pause"
+[ -d "$state/run.lock" ] && fail "lock left behind after a pause"
+[ -s "$T/launchd-marks" ] || fail "launchd's run not marked in its lock"
+rm "$T/pause-during"
+# Neither named: both; a name it doesn't know: nothing.
+"$ROOT/bin/bugflow" pause >/dev/null || fail "pause both"
+[ -e "$T/home/apps.paused" ] || fail "apps.paused"
+"$ROOT/bin/bugflow" resume fixer bogus 2>/dev/null && fail "resumed something unknown"
+[ -e "$T/home/fixer.paused" ] || fail "a bad resume resumed the fixer"
+"$ROOT/bin/bugflow" resume >/dev/null || fail "resume both"
+[ -e "$T/home/fixer.paused" ] || [ -e "$T/home/apps.paused" ] && fail "resume left a pause"
 : >"$T/claude-args"
 # Nothing to do: no run, and the next wake five minutes on.
 printf '#!/bin/bash\necho "[]"\n' >"$T/bin/gh"
@@ -117,6 +152,8 @@ grep -q 'Your job this run: close out' "$T/claude-args" || fail "forced job"
 cat >"$T/bin/gh" <<SH
 #!/bin/bash
 echo "\$*" >>"$T/gh-calls"
+# The owner pausing the fixer while launchd's run checks.
+[ -e "$T/pause-during" ] && touch "$T/home/fixer.paused"
 fix='{"author": {"login": "me"}, "body": "### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/7", "createdAt": "2026-01-01T00:00:00Z"}'
 good='{"author": {"login": "github-actions"}, "body": "### 🤖 Review (Claude)\\n**Verdict:** looks good to merge\\n**Reviewed:** \`abc1234\`", "createdAt": "2026-01-03T00:00:00Z"}'
 low='{"author": {"login": "github-actions"}, "body": "### 🛡 Risk (Claude): low\\n**Checked:** \`abc1234\`", "createdAt": "2026-01-03T00:00:01Z"}'
@@ -136,6 +173,12 @@ case "\$*" in
   *) echo '[]' ;;
 esac
 SH
+# Paused as launchd's run checks: it merges nothing.
+touch "$T/pause-during"; echo 0 >"$T/home/runner.next"
+"$ROOT/bin/bugflow" run --wake "$T/repo" || fail "merge run paused"
+grep -q '^pr view 7 ' "$T/gh-calls" || fail "the paused merge run didn't check"
+grep -q '^pr merge ' "$T/gh-calls" && fail "merged after a pause"
+rm "$T/pause-during" "$T/home/fixer.paused"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "merge run"
 grep -qx 'pr merge 7 --repo me/demo --merge --match-head-commit abc1234def' "$T/gh-calls" || fail "merged once checks passed"
 grep -q '#3: PR #7 is ready to merge .*: #3: merged PR #7 (abc1234)' "$state/reviews.log" || fail "reviews.log merge"
@@ -172,6 +215,7 @@ echo "\$*" >>"$L/gh-calls"
 fix='{"author": {"login": "me"}, "body": "<!-- claude-desktop -->\\n### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/9", "createdAt": "2026-01-01T00:00:00Z"}'
 case "\$*" in
   *"--label approved"*) echo '[{"number": 5, "labels": [{"name": "size-small"}]}]' ;;
+  *"--label pr-open"*) if [ -e "$L/pr-open" ]; then echo "[{\"number\": 5, \"labels\": [], \"comments\": [\$fix]}]"; else echo '[]'; fi ;;
   "issue view 5 --repo me/demo-bugs --json labels --jq"*) echo pr-open ;;
   "issue view 5 --repo me/demo-bugs --json labels") echo '{"labels": [{"name": "pr-open"}]}' ;;
   "issue view 5 "*) echo "{\"comments\": [\$fix]}" ;;
@@ -219,7 +263,16 @@ case " \$* " in
       && git -C "\$w" checkout -q FETCH_HEAD && echo three >"\$w/app.txt" && git -C "\$w" commit -qam review \\
       && git -C "\$w" push -q origin HEAD:refs/pull/9/head && git -C "\$w" rev-parse HEAD >"$L/head"
     echo '{"type": "result", "total_cost_usd": 0.1, "result": "Addressed the review."}' ;;
-  *) echo '{"type": "result", "total_cost_usd": 0.25, "result": "Opened PR #9.\\nTitle: PR #9 for #5"}' ;;
+  *)
+    # The owner pausing the fixer as a fix session pushes.
+    if [ -e "$L/pause-during" ]; then
+      w="$L/push"; rm -rf "\$w"
+      git clone -q "$L/origin.git" "\$w" 2>/dev/null && git -C "\$w" fetch -q origin refs/pull/9/head \\
+        && git -C "\$w" checkout -q FETCH_HEAD && echo four >"\$w/app.txt" && git -C "\$w" commit -qam again \\
+        && git -C "\$w" push -q origin HEAD:refs/pull/9/head && git -C "\$w" rev-parse HEAD >"$L/head"
+      touch "$L/home/fixer.paused"
+    fi
+    echo '{"type": "result", "total_cost_usd": 0.25, "result": "Opened PR #9.\\nTitle: PR #9 for #5"}' ;;
 esac
 SH
 chmod +x "$L/bin/gh" "$L/bin/claude"
@@ -272,7 +325,86 @@ grep -q "#5: review of PR #9 at ${first:0:7}: findings 0" "$state/reviews.log" |
 grep -q "#5: review of PR #9 at ${second:0:7}: merged" "$state/reviews.log" || fail "reviews.log merged"
 [ -e "$state/reviews/done-$second" ] || fail "done mark"
 [ "$(git -C "$L/repo" worktree list | wc -l | tr -d ' ')" = 1 ] || fail "review checkouts left behind"
+# Paused between a fix session's push and its local review (launchd's run): no review starts, and once resumed the
+# next check finds the push to review.
+touch "$L/pause-during"; echo 0 >"$L/home/runner.next"
+starts=$(grep -c ' start ' "$state/runs.log")
+"$ROOT/bin/bugflow" run --wake "$L/repo" || fail "local run paused after its push"
+third=$(cat "$L/head")
+[ "$third" != "$second" ] || fail "the paused fix session didn't push"
+[ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 1)) ] || fail "a review started after the pause"
+rm "$L/pause-during"
+"$ROOT/bin/bugflow" resume fixer >/dev/null
+touch "$L/pr-open"
+"$ROOT/bin/bugflow" check "$L/repo" | grep -qF "#5: PR #9 has a push to review (${third:0:7})" \
+    || fail "the next check doesn't find the paused push to review"
 [ -n "${BUGFLOW_TEST_KEEP:-}" ] && cp -R "$L" "$BUGFLOW_TEST_KEEP"
+
+# bugflow update: a copy of bugflow with an origin of its own, a stand-in menubar build and pkill, and a post-merge hook
+# saying whether launchd's fixer runs were paused while it pulled. The app is quit first, main fast-forwards, then the
+# build installs; a pull or build that fails leaves the app off; a fixer run going stops it before anything changes.
+U="$T/update"
+mkdir -p "$U/bin" "$U/seed/bin" "$U/seed/menubar" "$U/home"
+g() { git -c user.name=T -c user.email=t@example.com -c commit.gpgsign=false "$@"; }
+up() { BUGFLOW_HOME="$U/home" BUGFLOW_PATH="$U/bin" "$U/bugflow/bin/bugflow" update "$@" 2>&1; }
+cp "$ROOT/bin/bugflow" "$U/seed/bin/"
+# shellcheck disable=SC2016 # expanded by the stand-ins, not here
+printf '#!/bin/bash\necho "build $*" >>"%s/calls"\nexit "${UPDATE_BUILD_EXIT:-0}"\n' "$U" >"$U/seed/menubar/build.sh"
+printf '#!/bin/bash\necho "pkill $*" >>"%s/calls"\nexit 1\n' "$U" >"$U/bin/pkill"   # 1: nothing was running
+chmod +x "$U/seed/menubar/build.sh" "$U/bin/pkill"
+git init -q -b main "$U/seed" && g -C "$U/seed" add -A && g -C "$U/seed" commit -qm one
+git init -q --bare -b main "$U/origin.git" && git -C "$U/seed" push -q "$U/origin.git" main
+git clone -q "$U/origin.git" "$U/bugflow"
+printf '#!/bin/bash\n[ -e "%s/home/fixer.paused" ] && echo "pulled, fixer paused" >>"%s/calls"\n' "$U" "$U" \
+    >"$U/bugflow/.git/hooks/post-merge"
+chmod +x "$U/bugflow/.git/hooks/post-merge"
+push() { echo "$1" >"$U/seed/$1" && g -C "$U/seed" add "$1" && g -C "$U/seed" commit -qm "$1" && git -C "$U/seed" push -q "$U/origin.git" main; }
+push two
+git -C "$U/bugflow" switch -q -c elsewhere   # left on another branch: update goes back to main
+out=$(up) || fail "update: $out"
+[ "$(git -C "$U/bugflow" rev-parse HEAD)" = "$(git -C "$U/seed" rev-parse HEAD)" ] || fail "update didn't fast-forward"
+[ "$(git -C "$U/bugflow" branch --show-current)" = main ] || fail "update isn't on main"
+grep -q -- '-> ' <<<"$out" || fail "update doesn't say where it moved: $out"
+grep -q ' two$' <<<"$out" || fail "update doesn't list what came in: $out"
+[ "$(cat "$U/calls")" = "$(printf 'pkill -x BugflowBar\npulled, fixer paused\nbuild --install')" ] \
+    || fail "update's order, and the pause while it pulls: $(cat "$U/calls")"
+[ -e "$U/home/fixer.paused" ] && fail "update left the fixer paused"
+: >"$U/calls"
+out=$(up) || fail "update when current: $out"
+grep -q 'already up to date' <<<"$out" || fail "update when current says: $out"
+# A pause of the owner's stays.
+: >"$U/calls"; echo "2026-01-01 00:00:00" >"$U/home/fixer.paused"; push paused
+out=$(up) || fail "update while paused: $out"
+[ "$(cat "$U/home/fixer.paused" 2>/dev/null)" = "2026-01-01 00:00:00" ] || fail "update lifted the owner's pause"
+rm "$U/home/fixer.paused"
+# A fixer run going (its process alive): nothing changes, the app included, unless --force. A lock whose process is
+# gone doesn't count.
+: >"$U/calls"; push busy
+mkdir -p "$U/home/me--demo/run.lock" "$U/home/me--gone/run.lock"
+echo $$ >"$U/home/me--demo/run.lock/pid"
+(exit 0) & gone=$!; wait "$gone"; echo "$gone" >"$U/home/me--gone/run.lock/pid"
+head=$(git -C "$U/bugflow" rev-parse HEAD)
+out=$(up) && fail "update went ahead under a fixer run"
+grep -q 'a fixer run is going (me/demo).*Nothing changed' <<<"$out" || fail "update's refusal under a run says: $out"
+[ "$(git -C "$U/bugflow" rev-parse HEAD)" = "$head" ] || fail "update pulled under a fixer run"
+[ -s "$U/calls" ] && fail "update touched the app under a fixer run: $(cat "$U/calls")"
+[ -e "$U/home/fixer.paused" ] && fail "update's refusal left the fixer paused"
+out=$(up --force) || fail "update --force: $out"
+grep -q ' busy$' <<<"$out" || fail "update --force didn't pull: $out"
+rm -rf "$U/home/me--demo" "$U/home/me--gone"
+# Commits of its own: no merge, no build, and the app is left off.
+: >"$U/calls"; push three
+echo mine >"$U/bugflow/mine" && g -C "$U/bugflow" add mine && g -C "$U/bugflow" commit -qm mine
+head=$(git -C "$U/bugflow" rev-parse HEAD)
+out=$(up) && fail "update merged a checkout with its own commits"
+grep -q "couldn't fast-forward .*the menubar app is left off" <<<"$out" || fail "update's refusal says: $out"
+[ "$(git -C "$U/bugflow" rev-parse HEAD)" = "$head" ] || fail "update moved a checkout it refused"
+[ "$(cat "$U/calls")" = "pkill -x BugflowBar" ] || fail "update built after a failed pull: $(cat "$U/calls")"
+[ -e "$U/home/fixer.paused" ] && fail "update's failed pull left the fixer paused"
+# A build that fails says the app is left off.
+g -C "$U/bugflow" reset -q --hard origin/main
+out=$(UPDATE_BUILD_EXIT=1 up) && fail "update ignored a failed build"
+grep -q "didn't build, so it's left off" <<<"$out" || fail "update's failed build says: $out"
 
 # As the bot: with `bot` in bugflow.json and its App set up here (a cached token, so no GitHub), the check reads
 # GitHub as the owner, and everything after it (the claim, the session's gh and git) goes as the bot. Without the App,

@@ -111,11 +111,17 @@ bin/bugflow unregister <checkout> # take a checkout out of the runs
 bin/bugflow config <checkout>     # check a repo's config and print what it says
 bin/bugflow install | uninstall   # the launchd job, bugflow.runner
 bin/bugflow open <checkout> <session>  # a run's session in the Claude desktop app, to read or continue
+bin/bugflow pause | resume [fixer]     # stop or restart launchd's runs (the menubar's Pause fixer)
 ```
 
 launchd starts `bugflow run --wake` every minute, and it checks GitHub a minute after a check that had new work
 (once that work is done) and five minutes after one that didn't, or that found the very jobs the last run had, so a busy stretch (a fix, its review, the merge) moves
 along quickly and a quiet one costs a GitHub query every five minutes. `bugflow run` on its own checks right away.
+
+**Pause fixer** in the [menubar app](#the-menubar-app) (or `bugflow pause fixer`) stops launchd's runs: a session
+going finishes, and no other starts, so a run with more jobs lined up leaves them for later: merges of low-risk fixes
+and [local reviews](#local-review-of-the-fixers-prs) wait for the resume too. `bugflow run` by hand
+still goes. **Resume fixer** (`bugflow resume fixer`) lets the next check go ahead within a minute.
 
 Each run that finds work starts one Claude session per job, one after another: a housekeeping session that closes
 out every merged or closed fix, then a session for each open PR with review feedback, merge conflicts or failing checks, then one
@@ -266,6 +272,7 @@ bin/bugflow apps                                        # each app's devices: cu
 bin/bugflow apps install [<devices>…] [--launch]        # from an app's worktree: this branch's build, by hand
 bin/bugflow apps hold sam | release sam                 # keep the updates off a device, or give it back
 bin/bugflow apps release sam --install --app ~/Dev/MyApp # override the hold: main on it now (Install now, in the app)
+bin/bugflow pause | resume installs                     # stop or restart the updates (the menubar's Pause installs)
 bin/bugflow install                                     # the launchd jobs, bugflow.apps among them
 ```
 
@@ -343,6 +350,9 @@ open there on their own). For a repo whose app is registered for [app
 updates](#apps-on-the-familys-devices), a line says how many of its devices have the app and how many need an update
 (its tooltip says where each device stands; while any device needs one, the ladybug icon has an orange dot), and **Installs** opens every install of it from this Mac, newest first:
 when, which device, by the updates or by hand, the build number, commit and branch, with each device's state above.
+**Pause fixer** and **Pause installs**, under the menu's title, stop launchd's fixer runs and app updates (`bugflow
+pause`): a session or install going finishes, and nothing new starts until you click **Resume** (each says, in orange,
+that it's paused; so does each app's line). Running the fixer or installing by hand still works.
 
 ```bash
 menubar/build.sh --install   # builds Bugflow.app into ~/Applications and opens it ("Open at login" is in its menu)
@@ -353,7 +363,7 @@ through `bin/bugflow apps status --json` (local: the last fetch of main, and wha
 device), and reads the runs from
 `~/.claude/bugflow` every few seconds. It runs the `bin/bugflow` of the checkout it was built from, so build it from
 the one you keep (it falls back to the launchd job's). `Bugflow.app/Contents/MacOS/BugflowBar --snapshot <dir>` draws
-the menu, the latest run's window and the status item (`menubar.png`, the icon as the menubar draws it) to PNGs, then opens the real menu for a moment and draws that too
+the menu (and `menu-paused.png`, as it shows a pause, without pausing anything), the latest run's window and the status item (`menubar.png`, the icon as the menubar draws it) to PNGs, then opens the real menu for a moment and draws that too
 (`menu-live.png`, the size the menubar gives it), and quits: a way to check the layout without clicking.
 
 ## Labels
@@ -375,6 +385,14 @@ a merged change reaches every code repo within minutes. It only moves forward, a
 callers must adapt to) freezes it, however many merges follow: tag `v2`, move the callers by hand, and point
 `release.yml` at it. The plugin's version is in [`plugin/.claude-plugin/plugin.json`](plugin/.claude-plugin/plugin.json).
 See [CHANGELOG.md](CHANGELOG.md).
+
+The Mac runs the fixer, the app updates and the menubar app from its bugflow checkout, which nothing updates by
+itself. `bugflow update` does: it quits the menubar app, switches the checkout to main and fast-forwards it to
+origin's (merging nothing: a checkout with commits of its own stops there), says what came in, then rebuilds and
+reopens the app. A pull or build that fails leaves the app off, so you notice. Not while a fixer run is going: its
+bash would go on with the new Python and skill, so `update` says which repo's run and changes nothing (`--force` goes
+ahead anyway); for the pull, launchd's fixer runs are paused, so none starts under it. The launchd jobs need no
+restart.
 
 ## Tests
 

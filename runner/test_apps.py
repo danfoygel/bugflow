@@ -274,6 +274,35 @@ class DeviceTests(Base):
         finally:
             apps.device_apps, apps.update, apps.now = saved
 
+    def test_a_pause_skips_launchds_passes_and_stops_one_going_before_its_next_app(self):
+        passes = []
+        saved = (apps.device_apps, apps.update, apps.all_apps)
+        demo = apps.all_apps()[0]
+        apps.all_apps = lambda: [demo, dict(demo, name="Other")]
+        apps.device_apps = lambda udid: {}
+        apps.paired = lambda: {}
+        paused = os.path.join(apps.HOME, "apps.paused")
+        wake = apps.argparse.Namespace(dry_run=False, wake=True)
+        try:
+            apps.write_lines(paused, ["2026-12-04 10:00:00"])
+            self.assertEqual(apps.paused(), "2026-12-04 10:00:00")
+            apps.update = lambda app, known, dry, say, apps_on: passes.append(app["name"])
+            quiet(apps.cmd_apps_run, wake)
+            self.assertEqual(passes, [])
+            self.assertFalse(os.path.exists(os.path.join(apps.HOME, "apps.next")))   # resumed, it goes at once
+            quiet(apps.cmd_apps_run, apps.argparse.Namespace(dry_run=False))   # by hand: still goes
+            self.assertEqual(passes, ["Demo", "Other"])
+            os.remove(paused)
+            self.assertIsNone(apps.paused())
+            # Paused as the pass goes: the app it's on finishes, the next doesn't start.
+            passes.clear()
+            os.remove(os.path.join(apps.HOME, "apps.next"))   # due
+            apps.update = lambda app, known, dry, say, apps_on: passes.append(app["name"]) or apps.write_lines(paused, ["x"])
+            quiet(apps.cmd_apps_run, wake)
+            self.assertEqual(passes, ["Demo"])
+        finally:
+            apps.device_apps, apps.update, apps.all_apps = saved
+
     def test_reasons(self):
         self.assertEqual(apps.reason("ERROR: The device is locked (10003)"), "locked: unlock it")
         self.assertEqual(apps.reason("error 4016"), "not answering: wake it, same Wi-Fi, or a cable")
