@@ -28,6 +28,9 @@ about a tenth). Three changes:
   the app's sign that the screen is up where the `Fix` notes give one, not a fixed `sleep`, and `bugflow-setup` asks
   for that sign along with the launch argument that opens a screen.
 
+In the Fixer runs window, a run that's going shows how long it's been at it in the Took column, ticking each
+second ("6m 12s"), instead of "–".
+
 `bugflow update` brings the Mac's bugflow up to date: it quits the menubar app, fast-forwards the checkout to
 origin's main (never merging: a checkout with commits of its own stops, and says so), lists what came in, and rebuilds
 and reopens the menubar app. If the pull or the build fails, the app stays off, so the failure is visible rather than
@@ -85,7 +88,9 @@ The menubar's **Install now** no longer stays greyed out on a phone that's back 
 asks devicectl which devices are on the network as it reads (a quick list that wakes no phone), instead of going only
 by the last pass of the updates, up to 10 minutes old, and a device on the network now shows as seen now. A device
 whose connection is still coming up ("connecting", as it does when DeviceSquad or anything else asks it something)
-counts as on the network for Install now too (not for the updates, which wait for it to be up).
+counts as on the network for Install now too (not for the updates, which wait for it to be up). devicectl's answer
+also turns Install now off: a phone it doesn't list has left (a locked one on the same Wi-Fi is still listed), even
+if the updates saw it within the half hour, which now counts only when devicectl can't say.
 
 Every device in the menubar's App installs window has an **Install now** button (it was **Install main**, on held
 and waiting devices only): after asking, it puts main on that device at once, whatever's on it, through `bugflow apps

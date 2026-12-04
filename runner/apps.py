@@ -1383,9 +1383,9 @@ def report(app, apps_on, last_seen, known=None):
     look found no developer build of the app on it, or "held" when its build is one the install log doesn't know (the
     updates leave it: install_due), or "waiting" when it's due but was unlocked when the updates went to install
     main (`since`: when they first found it so). `installed` and `version` are known_build()'s. `reachable`: on the
-    network now (`known`, paired()'s, asked as the report is made: a pass's view is up to 5 minutes old), or the
-    updates saw it there within RECENT, so an install by hand (`apps release <device> --install`) can likely reach
-    it now; `seen` is now when it's on the network now. `branch`: its last install's from here (a current one on a
+    network now (`known`, paired()'s, asked as the report is made: a pass's view is up to 5 minutes old), so an
+    install by hand (`apps release <device> --install`) can likely reach it now; only when devicectl can't say
+    (`known` None), whether the updates saw it there within RECENT. `seen` is now when it's on the network now. `branch`: its last install's from here (a current one on a
     branch ahead of main is being tested), or None. `failed`: main's commit (short) when it didn't build or pass its
     tests, so no device gets it, with `failed_why` (failure_of()'s "build" or "signing") and `build_log`."""
     checkout = app["checkout"]
@@ -1411,9 +1411,12 @@ def report(app, apps_on, last_seen, known=None):
         has, version = known_build(app, name, on)
         here = bool(known) and known.get(udid, ("", False))[1]
         seen_at, last = now() if here else last_seen.get(name), last_install(app["repo"], name)
+        # devicectl's answer, when it gives one, is the word: a phone that's locked in a pocket on this Mac's Wi-Fi is
+        # still listed ("disconnected": no tunnel up, but there), so one it doesn't list has gone, or is too deeply
+        # asleep for an install to reach. Only when it can't say does a pass's sighting within RECENT stand in.
+        reachable = here if known is not None else bool(seen_at) and now() - seen_at <= RECENT
         device = {"name": name, "installed": has, "version": version, "checked": on.get("at") if on else None,
-                  "seen": seen_at, "reachable": bool(seen_at) and now() - seen_at <= RECENT,
-                  "branch": last[1] if last else None}
+                  "seen": seen_at, "reachable": reachable, "branch": last[1] if last else None}
         if has is False:
             device.update(state="absent", why="no developer build of it", since=None)
         else:
@@ -1430,7 +1433,7 @@ def report(app, apps_on, last_seen, known=None):
 def status_json():
     """Every app's report(), each with an `error` instead if it can't be read. devicectl's list of devices is asked
     once for all of them (it wakes no device, and answers in well under a second; 10 seconds at most, so the menubar's
-    refresh never waits long): when it can't say, `reachable` goes by the last pass alone."""
+    refresh never waits long): it decides `reachable`, and only when it can't say does that go by the last pass."""
     apps_on = inventory([], set(), True)
     known = paired(connecting=True, timeout=10)
     try:

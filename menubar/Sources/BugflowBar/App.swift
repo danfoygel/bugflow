@@ -224,6 +224,12 @@ enum Format {
         return s < 60 ? "\(s)s" : s < 3600 ? "\(s / 60)m" : "\(s / 3600)h \(s % 3600 / 60)m"
     }
 
+    /// How long a run going now has been at it, to the second so it ticks: "45s", "6m 12s", "1h 5m 3s".
+    static func running(since start: Date, now: Date = Date()) -> String {
+        let s = max(0, Int(now.timeIntervalSince(start)))
+        return s < 60 ? "\(s)s" : s < 3600 ? "\(s / 60)m \(s % 60)s" : "\(s / 3600)h \(s % 3600 / 60)m \(s % 60)s"
+    }
+
     static func ago(_ date: Date?) -> String {
         guard let date else { return "never" }
         let seconds = Int(Date().timeIntervalSince(date))

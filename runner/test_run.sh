@@ -349,7 +349,7 @@ git -C "$fw" symbolic-ref -q HEAD >/dev/null && fail "the fixer worktree was lef
 # commits stay on it.
 left=$(git -C "$L/repo" for-each-ref --format='%(refname)' refs/bugflow-left/)
 [ -n "$left" ] || fail "the uncommitted work wasn't kept"
-[ "$(git -C "$L/repo" show "$left:app.txt")" = edited ] && [ "$(git -C "$L/repo" show "$left:new.txt")" = new ] \
+{ [ "$(git -C "$L/repo" show "$left:app.txt")" = edited ] && [ "$(git -C "$L/repo" show "$left:new.txt")" = new ]; } \
     || fail "what was kept isn't what was left"
 git -C "$L/repo" show "$left:build/cache" >/dev/null 2>&1 && fail "kept the ignored build folder too"
 grep -q "uncommitted work on claude/bug-7-left: kept as $left" "$state/check.log" || fail "check.log doesn't say where"

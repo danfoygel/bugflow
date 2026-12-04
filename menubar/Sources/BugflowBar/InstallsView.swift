@@ -178,8 +178,9 @@ private struct DeviceList: View {
 }
 
 /// Puts main on a device now (Store.installMain), after asking: whatever's on it, and over a hold or a wait for it to
-/// be locked. On every device, usable when the updates saw it on the network lately; a held one can always be
-/// released this way, since the release counts even if the install doesn't reach it.
+/// be locked. On every device, usable when it's on the network now (or, when devicectl can't say, the updates saw it
+/// there lately); a held one can always be released this way, since the release counts even if the install doesn't
+/// reach it.
 private struct InstallMainButton: View {
     @EnvironmentObject var store: Store
     let app: AppStatus
@@ -220,8 +221,9 @@ private struct InstallMainButton: View {
 
     private var help: String {
         guard usable else {
-            let when = device.seen.map { " since \(Format.when(Date(timeIntervalSince1970: $0)))" } ?? " yet"
-            return "\(device.name) hasn't been seen on the network\(when): wake it, on the same Wi-Fi or a cable"
+            let when = device.seen.map { " (last seen \(Format.when(Date(timeIntervalSince1970: $0))))" } ?? ""
+            return "Xcode can't reach \(device.name)\(when): wake it and unlock it, check it's on this Mac's Wi-Fi, "
+                + "or plug it in"
         }
         if let testing { return "Release \(device.name) from \(testing) and install \(main)\(commit) on it now" }
         switch device.state {
