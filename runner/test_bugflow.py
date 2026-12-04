@@ -291,7 +291,8 @@ class VerifyTests(unittest.TestCase):
                           "touch never-either"])
         code, out = self.run_verify(path)
         self.assertEqual(code, 1, out)
-        self.assertFalse(os.path.exists(os.path.join(path, "never")) or os.path.exists(os.path.join(path, "never-either")))
+        for name in ("never", "never-either"):
+            self.assertFalse(os.path.exists(os.path.join(path, name)), name)
         self.assertIn("not run         touch never  (an earlier command failed)", out)
 
     def test_a_command_past_its_time_is_stopped(self):
