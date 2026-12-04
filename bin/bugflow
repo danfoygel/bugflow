@@ -103,6 +103,8 @@ WAKE_IDLE=300
 # launchd's going starts no more sessions. It holds when it was paused. apps.paused is the updates' (runner/apps.py).
 FIXER_PAUSED="$HOME_DIR/fixer.paused"
 APPS_PAUSED="$HOME_DIR/apps.paused"
+# `bugflow update`'s: one at a time (its pid inside, like a run.lock), whatever it has paused.
+UPDATE_LOCK="$HOME_DIR/update.lock"
 # Whether this is launchd's run (`run --wake`), which a pause stops; one by hand goes ahead.
 BY_LAUNCHD=0
 export PATH="${BUGFLOW_PATH:+$BUGFLOW_PATH:}$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -910,6 +912,13 @@ unpause_update() {
     return 0
 }
 
+# end_update: update's EXIT trap: its pauses lifted, its lock let go.
+end_update() {
+    unpause_update
+    [ "$(cat "$UPDATE_LOCK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$UPDATE_LOCK"
+    return 0
+}
+
 cmd_pause() {
     local action=$1 what files=() names=() i
     shift
@@ -1264,15 +1273,18 @@ cmd_update() {
     esac
     [ $# -eq 0 ] || die "usage: bugflow update [--force | --interrupt]"
     if [ -d "$HOME_DIR" ]; then
-        for pause in "$FIXER_PAUSED" "$APPS_PAUSED"; do
-            if [ -e "$pause.update" ]; then
-                # Another update still going (waiting under --interrupt, say): one at a time, so neither lifts the
-                # other's pause under its pull.
-                holder=$(cat "$pause.update" 2>/dev/null)
-                [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null \
-                    && die "another bugflow update is going (pid $holder): try again once it ends. Nothing changed."
-            fi
-        done
+        # One update at a time (one may wait a long while under --interrupt): two would pull, refresh launchd's jobs
+        # and lift each other's pauses at once. A lock whose process is gone is a killed update's.
+        if ! mkdir "$UPDATE_LOCK" 2>/dev/null; then
+            holder=$(cat "$UPDATE_LOCK/pid" 2>/dev/null)
+            [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null \
+                && die "another bugflow update is going (pid $holder): try again once it ends. Nothing changed."
+            rm -rf "$UPDATE_LOCK"
+            mkdir "$UPDATE_LOCK" || die "couldn't take $UPDATE_LOCK (another update starting?): try again"
+        fi
+        echo $$ >"$UPDATE_LOCK/pid"
+        trap end_update EXIT
+        # A mark there now is a killed update's (the lock says no other is going).
         for pause in "$FIXER_PAUSED" "$APPS_PAUSED"; do
             if [ -e "$pause.update" ]; then
                 rm -f "$pause.update"
@@ -1284,7 +1296,6 @@ cmd_update() {
             echo $$ >"$pause.update"
             ( set -o noclobber; stamp >"$pause" ) 2>/dev/null || rm -f "$pause.update"
         done
-        trap unpause_update EXIT
     fi
     for lock in "$HOME_DIR"/*/run.lock; do
         { [ -d "$lock" ] && run_going "$lock"; } || continue

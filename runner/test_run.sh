@@ -668,6 +668,7 @@ grep -q ' two$' <<<"$out" || fail "update doesn't list what came in: $out"
 [ -e "$U/home/fixer.paused" ] && fail "update left the fixer paused"
 [ -e "$U/home/apps.paused" ] && fail "update left the app updates paused"
 ls "$U/home"/*.update >/dev/null 2>&1 && fail "update left its pause marks"
+[ -e "$U/home/update.lock" ] && fail "update left its lock"
 # The owner pausing the app updates while it pulls: that pause stays, the fixer's (the update's alone) goes.
 touch "$U/owner-pauses"; push owner
 out=$(up) || fail "update with the owner pausing meanwhile: $out"
@@ -682,17 +683,22 @@ grep -q "kept apps.paused, left by an update that didn't finish" <<<"$out" || fa
 [ -e "$U/home/apps.paused.update" ] && fail "update kept a killed update's mark"
 [ -e "$U/home/fixer.paused" ] && fail "update left its own pause of the fixer"
 rm "$U/home/apps.paused"; : >"$U/calls"
-# Another update still going (its mark's pid alive): this one stops, changing nothing, that one's pause and mark left.
-echo "2026-01-01 00:00:00" >"$U/home/apps.paused"; echo $$ >"$U/home/apps.paused.update"; push overlap
+# Another update still going (its lock's pid alive), whatever it has paused (here: nothing of its own, the owner's
+# pauses there already): this one stops, changing nothing.
+mkdir "$U/home/update.lock"; echo $$ >"$U/home/update.lock/pid"
+echo "2026-01-01 00:00:00" >"$U/home/apps.paused"; echo "2026-01-01 00:00:00" >"$U/home/fixer.paused"; push overlap
 head=$(git -C "$U/bugflow" rev-parse HEAD)
 out=$(up) && fail "update went ahead beside another one going: $out"
 grep -q "another bugflow update is going (pid $$).*Nothing changed" <<<"$out" || fail "update beside another says: $out"
 [ "$(git -C "$U/bugflow" rev-parse HEAD)" = "$head" ] || fail "update pulled beside another one going"
-[ "$(cat "$U/home/apps.paused.update" 2>/dev/null)" = $$ ] || fail "update dropped a going update's mark"
-[ -e "$U/home/apps.paused" ] || fail "update lifted a going update's pause"
-[ -e "$U/home/fixer.paused" ] || [ -e "$U/home/fixer.paused.update" ] && fail "a refused update left its own pause"
-rm "$U/home/apps.paused" "$U/home/apps.paused.update"
-out=$(up) || fail "update after the other one ended: $out"; : >"$U/calls"
+[ "$(cat "$U/home/update.lock/pid" 2>/dev/null)" = $$ ] || fail "update took a going update's lock"
+ls "$U/home"/*.update >/dev/null 2>&1 && fail "a refused update left pause marks"
+rm "$U/home/apps.paused" "$U/home/fixer.paused"
+# A killed update's lock (its process gone): taken over, and let go at the end.
+(exit 0) & gone=$!; wait "$gone"; echo "$gone" >"$U/home/update.lock/pid"
+out=$(up) || fail "update after a killed one's lock: $out"
+[ -e "$U/home/update.lock" ] && fail "update left its lock"
+: >"$U/calls"
 : >"$U/calls"
 out=$(up) || fail "update when current: $out"
 grep -q 'already up to date' <<<"$out" || fail "update when current says: $out"
