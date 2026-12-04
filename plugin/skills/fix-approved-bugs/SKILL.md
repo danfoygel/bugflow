@@ -174,7 +174,8 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    gone, `git -C {{checkout}} worktree add "$S" <fix branch>-screenshots`, or step 5's `--orphan -b` if the PR has
    none), and replace the PR body's **Screenshots** section to match (`gh pr edit <url> --body-file`, the rest of the
    body kept); if the PR had none before, also `--add-label screenshots` (creating the label first as step 5 says).
-   Check the PR is still open (`gh pr view <url> --json state`), then commit and `git -C "$W" push`. After a merge,
+   Check the PR is still open (`gh pr view <url> --json state`), then commit, check no added line holds
+   `BUGFLOW-SHOT` and the tree is clean on the fix branch (as step 5 says), and `git -C "$W" push`. After a merge,
    `git -C "$W" add` the resolved files and commit the merge on its own,
    `git -C "$W" commit -m "Merge main: conflicts in <files>"`; check fixes and review fixes go in their own commits
    after it.
@@ -260,8 +261,39 @@ Verify, in `$W`, as each command's note says (run long commands in the backgroun
 
 **Screenshots.** Every fix PR shows the fix working: screenshots of the app built from `$W`, on the screen the report
 was about, now right. Take them as the Fix notes above say; where they don't, the way the project runs (a simulator's
-`xcrun simctl io booted screenshot`, `screencapture -l <window id>` for a Mac window, a headless browser for a web
-page). Save them in a temporary directory, Read each one back, and keep only shots that show the fix clearly:
+`xcrun simctl io <device> screenshot`, `screencapture -l <window id>` for a Mac window, a headless browser for a web
+page). Keep it quick, since builds are most of a fix's time:
+- Reach the screen the way the Fix notes give (a launch argument that opens it with sample data, a preview, a story).
+  Write your own way in (a temporary launch switch, made-up data, a scroll to the part that matters) only where they
+  give none, and then say in your issue comment what would have saved you the trouble.
+- Take the after shots from `$W` itself, with the build the verify step already made (same build folder or derived
+  data), so only what you change rebuilds; never from a copy of `$W`, which builds from nothing. Shot-only code must
+  never reach the branch:
+  1. Commit all of the fix first, `git -C "$W" add -A && git -C "$W" commit` (step 5 pushes it), and check
+     `git -C "$W" status --short` is empty: anything left out now is lost in step 3. Then note the fix commit `$F`
+     (`git -C "$W" rev-parse HEAD`) and branch `$B` (`git -C "$W" branch --show-current`) and leave the branch, so
+     nothing made for the shots can land on it: `git -C "$W" switch --detach`. Each command runs in a new shell, so
+     write `$W`, `$F` and `$B` into the later commands as literal values, never variables set earlier.
+  2. Mark every line you then add just for the shots with a `BUGFLOW-SHOT` comment (new files too, where they can
+     hold one), and commit nothing while it's in.
+  3. Once the shots are taken, and only with `$W` the fix's own worktree (ending `.claude/worktrees/bug-N`),
+     `git -C "$W" reset --hard "$F" && git -C "$W" clean -fd && git -C "$W" switch "$B"`,
+     which also drops staged edits, new files and any commit made in between; then check `git -C "$W" status --short`
+     is empty and `git -C "$W" rev-parse HEAD` is still `$F`.
+  To change the fix while shot code is in, do step 3 first, then change and commit the fix, and start again at step 1:
+  any edit made with shot code in is thrown away with it.
+- A before shot's worktree builds from nothing, so as soon as you know you'll want one, start its build in the
+  background and carry on with the fix.
+- For a simulator, use this app's own, `"bugflow-{{app}}"` (quoted: an app name can have spaces), even where the Fix
+  notes name a device to screenshot on; their rules on what not to touch still hold. If
+  `xcrun simctl list devices` doesn't have it, create it as that device (the newest iPhone where they name none), on
+  the newest iOS runtime installed. Boot it if it's shut down; if it's already booted, an earlier fix of this app
+  left it so (only one runs at a time): use it. Start each fix's shots clean, since an earlier fix's app and data are
+  still on it: `xcrun simctl uninstall "bugflow-{{app}}" <bundle id>` and `xcrun simctl keychain "bugflow-{{app}}" reset`
+  before installing your build. When you're done, shut it down but never delete it, so the next fix starts in
+  seconds. Never use any other simulator: other sessions use those.
+
+Save the shots in a temporary directory, Read each one back, and keep only shots that show the fix clearly:
 - Crop to the part that matters, at a size that reads in the PR. Where the change is still easy to miss (a label, one
   row of many, a badge), draw a box around it: a red rectangle 4–6 px wide, a little outside the area, with whatever
   the Mac has (ImageMagick, Python's Pillow, or a short Swift script with AppKit, which is always there).
@@ -269,14 +301,18 @@ page). Save them in a temporary directory, Read each one back, and keep only sho
   a before shot too, from `origin/main` in a temporary detached worktree (removed after), with the same screen, data,
   size and box.
 - Only when stills can't show it (an animation, a transition, timing, a gesture) record a video instead: this should
-  be rare. Keep it under 15 seconds and to the part that matters (`xcrun simctl io booted recordVideo`,
+  be rare. Keep it under 15 seconds and to the part that matters (`xcrun simctl io <device> recordVideo`,
   `screencapture -v`); a GIF plays in the PR, so make one where the Mac can, otherwise keep the `.mp4`.
 - Use test or sample data on screen, never the reporter's own screenshots or data.
 Only a change with nothing anywhere on screen (a build script, a job with no output you can see) has no screenshot:
 show its effect another way in the PR (the command's output, a log line) and say why there's no screenshot.
 
 ## 5. Open the PR and report back
-Commit, `git -C "$W" push -u origin HEAD`. The screenshots go on a branch of their own, never in the fix's (they'd
+Commit anything left. Before pushing, no line the branch adds may hold the marker:
+`git -C "$W" diff origin/main...HEAD | grep -n '^+.*BUGFLOW-SHOT'` must find nothing (if it does, take that code out
+and commit again; only a file that documents the marker, as bugflow's own skill does, may mention it), and
+`git -C "$W" status --short` must be empty, on the fix branch (`git -C "$W" branch --show-current`). Then
+`git -C "$W" push -u origin HEAD`. The screenshots go on a branch of their own, never in the fix's (they'd
 reach main), named for the fix branch, with nothing else on it:
 ```
 S={{checkout}}/.claude/worktrees/bug-N-screenshots

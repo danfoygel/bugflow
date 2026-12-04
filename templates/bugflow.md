@@ -32,7 +32,9 @@ parts that guard a rule, the parts that run unattended, named by path.
 - Anything the fixer must or must not do beyond CLAUDE.md: devices it mustn't touch, slow builds to run in the
   background, what the "Fix ready" comment's **To try it** should say.
 - How to run the app from a worktree and screenshot it for the PR (a simulator and its device, a dev server and
-  browser, a snapshot command), and which sample data to show.
+  browser, a snapshot command), and which sample data to show. Best is a quick way to open any screen with sample
+  data, past sign-in and onboarding (a debug-only launch argument, a preview, a story), so a fix doesn't have to
+  write its own.
 
 ## Devices
 

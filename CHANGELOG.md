@@ -6,6 +6,15 @@ A fix PR with screenshots of the fix in its body is labeled `screenshots`, so yo
 at. The fixer adds it when it opens the PR, or when a review round adds the first screenshots, and creates the label
 if the code repo doesn't have it yet; `bugflow labels` creates it too.
 
+Fix screenshots take less time. The fixer takes the after shots from the fix's own worktree, reusing the build its
+checks just made, instead of from a copy that builds from nothing; it starts a before shot's build in the background
+as soon as it knows it needs one; and it keeps a simulator of its own per app, `bugflow-<app>`, shut down between
+fixes rather than created and deleted each time. `bugflow-setup` now asks for a quick way to open any screen with
+sample data (a debug-only launch argument, say) in `bugflow.md`'s `Fix` notes, and offers to add one where the app
+has none; a fix that has to work out its own says in its issue comment what would have saved it the trouble. The
+shots are taken on a detached HEAD after the whole fix is committed, so code added only for them (marked
+`BUGFLOW-SHOT`, reset away after them, and checked for before every push) can't reach a fix branch; and the simulator gets a clean install of the app for each fix.
+
 The fixer and the app updates pace themselves: each checks again a minute after a check that did something, and five
 minutes after one that didn't (they were every 5 and every 10 minutes). For the fixer, doing something is a repo
 having work, and its minute counts from when that work ends, so a fix's review and merge follow it closely (the very

@@ -42,7 +42,10 @@ Copy `BUGFLOW/templates/bugflow.json` and `BUGFLOW/templates/bugflow.md` to the 
 - `bugflow.md`: keep it short, and point at CLAUDE.md rather than repeating it. `Risk` is all the risk check goes on
   beyond security, data and privacy in general: name the app's sensitive parts (its stored formats, auth, the code that
   guards a rule or runs unattended) by path. `Fix` says how to run the app from a worktree and screenshot it (every
-  fix PR shows the fix in screenshots), with which sample data. `Privacy` only matters for a public
+  fix PR shows the fix in screenshots), with which sample data. If the app can't reach its screens there with sample
+  data (a simulator that stops at sign-in or onboarding, say), offer to add a debug-only way in (a launch argument that
+  opens a named screen with sample data) and name it in `Fix`: without one, each fix works out its own, which costs
+  minutes of builds every time. `Privacy` only matters for a public
   code repo. `Ship` is optional: notes for the `shipit` skill (`/bugflow:shipit`, which finishes a session's change:
   merge main, run `verify`, commit, push, open the PR), such as how to resolve the repo's usual merge conflicts.
 Check it: `BUGFLOW/bin/bugflow config <checkout>`.
