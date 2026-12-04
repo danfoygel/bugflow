@@ -260,8 +260,22 @@ Verify, in `$W`, as each command's note says (run long commands in the backgroun
 
 **Screenshots.** Every fix PR shows the fix working: screenshots of the app built from `$W`, on the screen the report
 was about, now right. Take them as the Fix notes above say; where they don't, the way the project runs (a simulator's
-`xcrun simctl io booted screenshot`, `screencapture -l <window id>` for a Mac window, a headless browser for a web
-page). Save them in a temporary directory, Read each one back, and keep only shots that show the fix clearly:
+`xcrun simctl io <device> screenshot`, `screencapture -l <window id>` for a Mac window, a headless browser for a web
+page). Keep it quick, since builds are most of a fix's time:
+- Reach the screen the way the Fix notes give (a launch argument that opens it with sample data, a preview, a story).
+  Write your own way in (a temporary launch switch, made-up data, a scroll to the part that matters) only where they
+  give none, and then say in your issue comment what would have saved you the trouble.
+- Take the after shots from `$W` itself, with the build the verify step already made (same build folder or derived
+  data), so only what you change rebuilds; never from a copy of `$W`, which builds from nothing. Anything you add only
+  for the shots goes in after the fix is committed and comes out before anything else is: `git -C "$W" checkout -- .`,
+  delete the files you added, and check `git -C "$W" status --short` is empty.
+- A before shot's worktree builds from nothing, so as soon as you know you'll want one, start its build in the
+  background and carry on with the fix.
+- For a simulator, use this app's own, `bugflow-{{app}}`: create it only if `xcrun simctl list devices` doesn't have
+  it, boot it if it's shut down, and when you're done shut it down but never delete it, so the next fix starts in
+  seconds. Never use a simulator another session booted.
+
+Save the shots in a temporary directory, Read each one back, and keep only shots that show the fix clearly:
 - Crop to the part that matters, at a size that reads in the PR. Where the change is still easy to miss (a label, one
   row of many, a badge), draw a box around it: a red rectangle 4–6 px wide, a little outside the area, with whatever
   the Mac has (ImageMagick, Python's Pillow, or a short Swift script with AppKit, which is always there).
@@ -269,7 +283,7 @@ page). Save them in a temporary directory, Read each one back, and keep only sho
   a before shot too, from `origin/main` in a temporary detached worktree (removed after), with the same screen, data,
   size and box.
 - Only when stills can't show it (an animation, a transition, timing, a gesture) record a video instead: this should
-  be rare. Keep it under 15 seconds and to the part that matters (`xcrun simctl io booted recordVideo`,
+  be rare. Keep it under 15 seconds and to the part that matters (`xcrun simctl io <device> recordVideo`,
   `screencapture -v`); a GIF plays in the PR, so make one where the Mac can, otherwise keep the `.mp4`.
 - Use test or sample data on screen, never the reporter's own screenshots or data.
 Only a change with nothing anywhere on screen (a build script, a job with no output you can see) has no screenshot:
