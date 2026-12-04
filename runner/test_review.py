@@ -168,6 +168,12 @@ class GuardTests(unittest.TestCase):
              "it takes tests out of `App/AppTests.swift`"),
             ([changed("web/a.test.ts", "@@ -1 +1 @@\n-it('a', () => {\n+it.skip('a', () => {")],
              "it skips or singles out a test in `web/a.test.ts`"),
+            ([changed("web/a.test.ts", "@@ -1 +1 @@\n-  it('a', () => {\n+  fit('a', () => {")],
+             "it skips or singles out a test in `web/a.test.ts`"),
+            ([changed("web/b.spec.js", "@@ -1 +1 @@\n-describe('b', () => {\n+xdescribe ('b', () => {")],
+             "it skips or singles out a test in `web/b.spec.js`"),
+            ([changed("App/Row.swift", "@@ -1 +1 @@\n+    /// in fewer words when that doesn't fit (\"short\" at the least)")],
+             None),  # "fit (" in prose
             ([changed("src/app.py", "@@ -1 +1 @@\n+    self.skipTest('later')")],
              "it skips or singles out a test in `src/app.py`"),
             ([changed("Tests/Big.swift", None)], "GitHub shows no diff of the test file `Tests/Big.swift`"),
