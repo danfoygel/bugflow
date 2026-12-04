@@ -1165,7 +1165,7 @@ cmd_install() {
                 return 1
             fi
             # Going: its own pid a tab in (nested ones are deeper), or `launchctl list` says so; either keeps it.
-            if grep -q $'^\tpid = ' <<<"$state" || launchctl list "$label" 2>/dev/null | grep -q '"PID" = '; then
+            if grep -q $'^\tpid = ' <<<"$state" || launchctl list "$label" 2>/dev/null | grep -q $'^\t"PID" = '; then
                 echo "bugflow: $label is going, so it's left as it is: bugflow install once it's done (or the next" \
                     "update) brings it up to date" >&2
                 continue
@@ -1266,15 +1266,23 @@ cmd_update() {
     if [ -d "$HOME_DIR" ]; then
         for pause in "$FIXER_PAUSED" "$APPS_PAUSED"; do
             if [ -e "$pause.update" ]; then
-                # Another update still going (waiting under --interrupt, say): its pause and mark are its own.
+                # Another update still going (waiting under --interrupt, say): one at a time, so neither lifts the
+                # other's pause under its pull.
                 holder=$(cat "$pause.update" 2>/dev/null)
-                [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null && continue
+                [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null \
+                    && die "another bugflow update is going (pid $holder): try again once it ends. Nothing changed."
+            fi
+        done
+        for pause in "$FIXER_PAUSED" "$APPS_PAUSED"; do
+            if [ -e "$pause.update" ]; then
                 rm -f "$pause.update"
                 [ -e "$pause" ] && echo "bugflow: kept $(basename "$pause"), left by an update that didn't finish:" \
                     "bugflow resume once you want it gone" >&2
             fi
-            # Made only if it isn't there (noclobber: a pause the owner makes at the same moment wins), then marked.
-            ( set -o noclobber; stamp >"$pause" ) 2>/dev/null && echo $$ >"$pause.update"
+            # Marked first, then made only if it isn't there (noclobber), so a pause the owner makes meanwhile (which
+            # drops the mark) is never taken for this update's; one there already loses the mark again.
+            echo $$ >"$pause.update"
+            ( set -o noclobber; stamp >"$pause" ) 2>/dev/null || rm -f "$pause.update"
         done
         trap unpause_update EXIT
     fi

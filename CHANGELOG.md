@@ -46,11 +46,11 @@ rewrites and reloads each launchd job whose plist differs from what the new vers
 and keychain item; a job that's going is left for the next update, one that runs another checkout's bugflow or that you
 unloaded is left as it is, and a plist that won't load is put back so the next update tries again. Only launchd's "no
 such service" counts as unloaded: any other failure to ask launchd about a job stops the update. A pause you make while
-it runs stays, as does one an update left when it was killed (it says so: `bugflow resume` lifts it); two updates at
-once each lift only their own. `bugflow install` now says what a job that won't load was left as: the old one back, not
-loaded (a first install), or off. A Mac installed before `run --wake` still started every fixer run and app update as
-one by hand, so Pause fixer and Pause installs didn't stop them: run `bugflow install` once (an update from an older
-version can't do it for you), and from then on `bugflow update` keeps the jobs current.
+it runs stays, as does one an update left when it was killed (it says so: `bugflow resume` lifts it); a second update
+while one is going stops and changes nothing. `bugflow install` now says what a job that won't load was left as: the old
+one back, not loaded (a first install), or off. A Mac installed before `run --wake` still started every fixer run and
+app update as one by hand, so Pause fixer and Pause installs didn't stop them: run `bugflow install` once (an update
+from an older version can't do it for you), and from then on `bugflow update` keeps the jobs current.
 `bugflow update --interrupt` doesn't wait for the run to end on its own: it asks the session going to stop, and a hook
 ends it at the end of its current tool call; once it has, `update` goes ahead, and launchd's next run (within a minute)
 resumes the session where it left off before anything else. The issue stays labeled `fixing` meanwhile, so nothing else

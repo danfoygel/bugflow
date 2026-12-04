@@ -682,14 +682,17 @@ grep -q "kept apps.paused, left by an update that didn't finish" <<<"$out" || fa
 [ -e "$U/home/apps.paused.update" ] && fail "update kept a killed update's mark"
 [ -e "$U/home/fixer.paused" ] && fail "update left its own pause of the fixer"
 rm "$U/home/apps.paused"; : >"$U/calls"
-# Another update still going (its mark's pid alive): its pause and mark are left to it, said nothing of.
+# Another update still going (its mark's pid alive): this one stops, changing nothing, that one's pause and mark left.
 echo "2026-01-01 00:00:00" >"$U/home/apps.paused"; echo $$ >"$U/home/apps.paused.update"; push overlap
-out=$(up) || fail "update beside another one going: $out"
-grep -q "kept apps.paused" <<<"$out" && fail "update took a going update's mark for a killed one's: $out"
+head=$(git -C "$U/bugflow" rev-parse HEAD)
+out=$(up) && fail "update went ahead beside another one going: $out"
+grep -q "another bugflow update is going (pid $$).*Nothing changed" <<<"$out" || fail "update beside another says: $out"
+[ "$(git -C "$U/bugflow" rev-parse HEAD)" = "$head" ] || fail "update pulled beside another one going"
 [ "$(cat "$U/home/apps.paused.update" 2>/dev/null)" = $$ ] || fail "update dropped a going update's mark"
 [ -e "$U/home/apps.paused" ] || fail "update lifted a going update's pause"
-[ -e "$U/home/fixer.paused" ] && fail "update left its own pause of the fixer beside another update"
-rm "$U/home/apps.paused" "$U/home/apps.paused.update"; : >"$U/calls"
+[ -e "$U/home/fixer.paused" ] || [ -e "$U/home/fixer.paused.update" ] && fail "a refused update left its own pause"
+rm "$U/home/apps.paused" "$U/home/apps.paused.update"
+out=$(up) || fail "update after the other one ended: $out"; : >"$U/calls"
 : >"$U/calls"
 out=$(up) || fail "update when current: $out"
 grep -q 'already up to date' <<<"$out" || fail "update when current says: $out"
@@ -768,6 +771,7 @@ cat >"$U/bin/launchctl" <<EOF
 #!/bin/bash
 if [ "\$1" = list ]; then   # the legacy view: a PID only for a job in $U/going-list
     grep -qx "\$2" "$U/going-list" 2>/dev/null && printf '\t"PID" = 123;\n'
+    printf '\t"Socket" = {\n\t\t"PID" = 9;\n\t};\n'   # a nested one isn't the job's
     exit 0
 fi
 if [ "\$1" = print ]; then
