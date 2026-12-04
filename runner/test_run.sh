@@ -477,7 +477,8 @@ chmod 755 "$kw/stuck"
 U="$T/update"
 mkdir -p "$U/bin" "$U/seed/bin" "$U/seed/menubar" "$U/home"
 g() { git -c user.name=T -c user.email=t@example.com -c commit.gpgsign=false "$@"; }
-up() { BUGFLOW_HOME="$U/home" BUGFLOW_PATH="$U/bin" "$U/bugflow/bin/bugflow" update "$@" 2>&1; }
+# HOME a stand-in too: an update rewrites launchd's plists under it that differ from what the new version writes.
+up() { HOME="$U/me" BUGFLOW_HOME="$U/home" BUGFLOW_PATH="$U/bin" "$U/bugflow/bin/bugflow" update "$@" 2>&1; }
 cp "$ROOT/bin/bugflow" "$U/seed/bin/"
 # shellcheck disable=SC2016 # expanded by the stand-ins, not here
 printf '#!/bin/bash\necho "build $*" >>"%s/calls"\nexit "${UPDATE_BUILD_EXIT:-0}"\n' "$U" >"$U/seed/menubar/build.sh"
@@ -536,4 +537,39 @@ grep -q "couldn't fast-forward .*the menubar app is left off" <<<"$out" || fail 
 g -C "$U/bugflow" reset -q --hard origin/main
 out=$(UPDATE_BUILD_EXIT=1 up) && fail "update ignored a failed build"
 grep -q "didn't build, so it's left off" <<<"$out" || fail "update's failed build says: $out"
+# launchd's jobs: the new version rewrites each installed plist that differs from what it writes (one from before
+# `run --wake`, which every pause let through), keeping the BUGFLOW_HOME and keychain item it was installed with, and
+# reloads it while the fixer's still paused. One that isn't installed stays that way; one that's current isn't touched.
+agents="$U/me/Library/LaunchAgents"; mkdir -p "$agents"
+# shellcheck disable=SC2016 # expanded by the stand-in, not here
+printf '#!/bin/bash\n[ -e "%s/home/fixer.paused" ] && p=", fixer paused"\necho "launchctl $1 $(basename "${3:-$2}")${p:-}" >>"%s/calls"\n' \
+    "$U" "$U" >"$U/bin/launchctl"
+chmod +x "$U/bin/launchctl"
+cat >"$agents/bugflow.runner.plist" <<EOF
+<plist version="1.0"><dict>
+    <key>ProgramArguments</key><array><string>run</string></array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>BUGFLOW_HOME</key>
+        <string>$U/home</string>
+        <key>BUGFLOW_KEYCHAIN_ITEM</key>
+        <string>my-item</string>
+    </dict>
+</dict></plist>
+EOF
+: >"$U/calls"
+out=$(up) || fail "update with an old plist: $out"
+grep -q 'reinstalled bugflow.runner' <<<"$out" || fail "update doesn't say it reinstalled the fixer's job: $out"
+grep -q '<string>--wake</string>' "$agents/bugflow.runner.plist" || fail "update didn't rewrite the old plist"
+grep -q "<string>$(cd "$U/bugflow" && pwd -P)/bin/bugflow</string>" "$agents/bugflow.runner.plist" \
+    || fail "the rewritten plist's bugflow"
+grep -q '<string>my-item</string>' "$agents/bugflow.runner.plist" || fail "the rewrite lost the keychain item"
+grep -q "<string>$U/home</string>" "$agents/bugflow.runner.plist" || fail "the rewrite lost BUGFLOW_HOME"
+[ -e "$agents/bugflow.apps.plist" ] && fail "update installed a job that wasn't"
+[ "$(cat "$U/calls")" = "$(printf '%s\n' "pkill -x BugflowBar" "launchctl bootout bugflow.runner, fixer paused" \
+    "launchctl bootstrap bugflow.runner.plist, fixer paused" "build --install")" ] \
+    || fail "update didn't reload the job while the fixer was paused: $(cat "$U/calls")"
+: >"$U/calls"
+out=$(up) || fail "update with a current plist: $out"
+grep -q launchctl "$U/calls" && fail "update reloaded a current job: $(cat "$U/calls")"
 echo "test_run.sh: ok"

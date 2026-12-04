@@ -33,7 +33,8 @@
 #   bugflow update [--force]               bugflow itself: this checkout to origin's main (a fast-forward only), then
 #                                          the menubar app rebuilt and reopened. The app is quit first, so a step that
 #                                          fails leaves it off rather than running the old code as if all was well.
-#                                          Not while a fixer run is going (--force: anyway)
+#                                          Not while a fixer run is going (--force: anyway). launchd's jobs that the
+#                                          new version writes differently are rewritten and reloaded (install --refresh)
 #   bugflow pause | resume [fixer|installs]
 #                                          stop or restart launchd's fixer runs or app updates (both if neither is
 #                                          named; the menubar app's Pause buttons): a session or install going
@@ -723,9 +724,11 @@ cmd_labels() {
     return 0
 }
 
-cmd_install() {
-    mkdir -p "$(dirname "$PLIST")"
-    cat >"$PLIST" <<EOF
+# launchd's jobs as this version of bugflow writes them. `bugflow install` writes both; `bugflow update` has the new
+# version rewrite each that's installed and differs (install --refresh), so launchd starts what the new code expects
+# (a plist from before `run --wake` started every run as one by hand, which a pause doesn't stop).
+runner_plist() {
+    cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- bugflow's fixer: started every minute, $ROOT/bin/bugflow run --wake checks each registered repo, a minute after a
@@ -764,12 +767,12 @@ cmd_install() {
 </dict>
 </plist>
 EOF
-    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-    launchctl bootstrap "gui/$(id -u)" "$PLIST" && echo "Installed $PLIST (token from keychain item $KEYCHAIN_ITEM)."
+}
 
-    # The app updates: their own job, so a fix session that runs for an hour doesn't hold up an install. Not
-    # ProcessType Background, which slows the builds to a crawl; a lower priority instead.
-    cat >"$APPS_PLIST" <<EOF
+# The app updates: their own job, so a fix session that runs for an hour doesn't hold up an install. Not ProcessType
+# Background, which slows the builds to a crawl; a lower priority instead.
+apps_plist() {
+    cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- bugflow's app updates: started every minute, $ROOT/bin/bugflow apps run --wake builds each app's new main once and
@@ -805,8 +808,47 @@ EOF
 </dict>
 </plist>
 EOF
-    launchctl bootout "gui/$(id -u)/$APPS_LABEL" 2>/dev/null || true
-    launchctl bootstrap "gui/$(id -u)" "$APPS_PLIST" && echo "Installed $APPS_PLIST."
+}
+
+# load_job <label> <plist> <text>: writes the plist and loads it into launchd in place of what was there. A fixer run
+# going is left to finish (the plist's AbandonProcessGroup).
+load_job() {
+    mkdir -p "$(dirname "$2")"
+    printf '%s\n' "$3" >"$2" || return 1
+    launchctl bootout "gui/$(id -u)/$1" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$2"
+}
+
+# installed_env <plist> <name>: an EnvironmentVariables value of a plist written above (empty if it has none).
+installed_env() { sed -n "/<key>$2<\/key>/{n;s|.*<string>\(.*\)</string>.*|\1|p;q;}" "$1"; }
+
+# install [--refresh]: the launchd jobs and the notifier. --refresh (`bugflow update`'s, run by the new version): only
+# the jobs that are installed and differ from this version's, and nothing else. They keep the BUGFLOW_HOME and
+# keychain item they were installed with, which the update's own environment may not have.
+cmd_install() {
+    local label plist text home item
+    if [ "${1:-}" = --refresh ]; then
+        for label in "$LABEL" "$APPS_LABEL"; do
+            if [ "$label" = "$LABEL" ]; then plist=$PLIST; else plist=$APPS_PLIST; fi
+            [ -e "$plist" ] || continue
+            home=$(installed_env "$plist" BUGFLOW_HOME); item=$(installed_env "$plist" BUGFLOW_KEYCHAIN_ITEM)
+            if [ "$label" = "$LABEL" ]; then
+                text=$(HOME_DIR=${home:-$HOME_DIR} KEYCHAIN_ITEM=${item:-$KEYCHAIN_ITEM} runner_plist)
+            else
+                text=$(HOME_DIR=${home:-$HOME_DIR} apps_plist)
+            fi
+            [ "$text" = "$(cat "$plist")" ] && continue
+            if ! load_job "$label" "$plist" "$text"; then
+                echo "bugflow: couldn't reinstall $label: bugflow install" >&2; return 1
+            fi
+            echo "bugflow: reinstalled $label (this version runs it differently)"
+        done
+        return 0
+    fi
+    [ $# -eq 0 ] || die "usage: bugflow install"
+    load_job "$LABEL" "$PLIST" "$(runner_plist)" \
+        && echo "Installed $PLIST (token from keychain item $KEYCHAIN_ITEM)."
+    load_job "$APPS_LABEL" "$APPS_PLIST" "$(apps_plist)" && echo "Installed $APPS_PLIST."
 
     # The notifier, so a click on a notification opens what it's about (osascript's open Script Editor).
     # It posts one now, while the owner is here: the first asks whether Bugflow may post at all.
@@ -900,6 +942,10 @@ cmd_update() {
         || die "couldn't switch $ROOT to main (uncommitted changes in the way?); the menubar app is left off"
     git -C "$ROOT" pull -q --ff-only \
         || die "couldn't fast-forward $ROOT to origin/main (commits of its own?); the menubar app is left off"
+    # launchd's jobs as the new version writes them, by the new version (this process is still the old one's code),
+    # while the fixer's still paused: reloaded, its job starts at once.
+    "$ROOT/bin/bugflow" install --refresh \
+        || die "couldn't bring launchd's jobs up to date (bugflow install); the menubar app is left off"
     # Updated: launchd's runs can go again (the build below doesn't touch what they run).
     [ -n "$ours" ] && rm -f "$FIXER_PAUSED"
     after=$(git -C "$ROOT" rev-parse --short HEAD)
@@ -920,7 +966,7 @@ case "$command" in
     list) cat "$REPOS" ;;
     labels) cmd_labels "$@" ;;
     config) [ $# -eq 1 ] || die "usage: bugflow config <checkout>"; py config "$(abs "$1")" ;;
-    install) cmd_install ;;
+    install) cmd_install "$@" ;;
     uninstall) cmd_uninstall ;;
     logs) cmd_logs "$@" ;;
     open) cmd_open "$@" ;;
