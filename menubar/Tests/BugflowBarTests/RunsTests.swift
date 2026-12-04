@@ -123,6 +123,58 @@ final class RunsTests: XCTestCase {
         XCTAssertEqual(runs.run("00000005-0000-4000-8000-000000000000")?.summaryText, "Fixed #5.")
     }
 
+    /// A fix whose local review has findings: bin/bugflow's address_review resumes the fix's session, so runs.log
+    /// starts that session again. Each start is its own run with its own id; the round that's going shows as going,
+    /// and the fix keeps its own end, cost and summary.
+    func testResumedSession() throws {
+        let fix = "c83dc034-db8f-46c2-833a-14d23b20f82b"
+        let review = "4f719efa-7853-4fad-825b-7cce2dc8d262", risk = "9a0e1b6c-1d2e-4f3a-8b4c-5d6e7f8a9b0c"
+        try FileManager.default.createDirectory(atPath: stateDir + "/runs", withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: stateDir + "/runs/20261204-101500-\(fix).jsonl", contents: nil)
+        try FileManager.default.createDirectory(atPath: stateDir + "/run.lock", withIntermediateDirectories: true)
+        try "\(getpid())\n".write(toFile: stateDir + "/run.lock/pid", atomically: true, encoding: .utf8)
+        let lines = [
+            "2026-12-04 10:15:00 start \(fix) (small: sonnet, medium): #90: approved",
+            "2026-12-04 10:31:12 end   \(fix) (exit 0): $1.20 Opened PR #200 for #90.",
+            "2026-12-04 10:31:20 start \(review) (review: opus, high): #90: PR #200",
+            "2026-12-04 10:31:20 start \(risk) (review: opus, high): #90: PR #200",
+            "2026-12-04 10:36:02 end   \(review) (exit 0): $0.40 Two findings.",
+            "2026-12-04 10:36:40 end   \(risk) (exit 0): $0.10 Low risk.",
+            "2026-12-04 10:36:45 start \(fix) (small: sonnet, medium): #90: review of PR #200 has findings (round 1)",
+        ]
+        var runs = try read(lines)
+        XCTAssertEqual(runs.all.count, 4)
+        XCTAssertEqual(Set(runs.all.map(\.id)).count, 4)
+        let first = runs.all[0], resumed = runs.all[3]
+        XCTAssertEqual(first.session, fix)
+        XCTAssertEqual(resumed.session, fix)
+        XCTAssertEqual([first.round, resumed.round], [0, 1])
+        XCTAssertNotEqual(first.id, resumed.id)
+        XCTAssertEqual(first.state, .finished)
+        XCTAssertEqual(first.duration, 16 * 60 + 12)
+        XCTAssertEqual(first.cost, "$1.20")
+        XCTAssertEqual(first.summaryText, "Opened PR #200 for #90.")
+        XCTAssertEqual(resumed.state, .running)
+        XCTAssertEqual(resumed.started, runs.all[0].started?.addingTimeInterval(21 * 60 + 45))
+        XCTAssertNil(resumed.ended)
+        XCTAssertNil(resumed.cost)
+        XCTAssertEqual(resumed.reasons, ["#90: review of PR #200 has findings (round 1)"])
+        // Both rounds' streams are the one file.
+        XCTAssertEqual(resumed.logPath, first.logPath)
+        XCTAssertEqual(runs.current?.id, resumed.id)
+        XCTAssertEqual(runs.run(fix)?.id, resumed.id)
+        XCTAssertEqual(runs.run(fix, round: 0)?.id, first.id)
+
+        runs = try read(lines + ["2026-12-04 10:44:00 end   \(fix) (exit 0): $0.65 Addressed the review on PR #200."])
+        XCTAssertEqual(runs.all[0].summaryText, "Opened PR #200 for #90.")
+        XCTAssertEqual(runs.all[0].cost, "$1.20")
+        XCTAssertEqual(runs.all[3].state, .finished)
+        XCTAssertEqual(runs.all[3].cost, "$0.65")
+        XCTAssertEqual(runs.all[3].duration, 7 * 60 + 15)
+        XCTAssertEqual(runs.all[3].summaryText, "Addressed the review on PR #200.")
+        XCTAssertNil(runs.current)
+    }
+
     /// Streams are runs/<yyyymmdd>-<hhmmss>-<session>.jsonl, and sessions are UUIDs with dashes of their own; one
     /// that shows up after the log was read is still found for a run that's going.
     func testLogPaths() throws {

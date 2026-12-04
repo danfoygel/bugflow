@@ -2,12 +2,16 @@ import Foundation
 
 /// A fixer run, from a repo's state directory (bin/bugflow run_one): runs.log has a start and an end line per run,
 /// runs/<time>-<session>.jsonl its stream (and .prompt.txt its prompt), and run.lock/pid the process holding the repo
-/// while it's going.
+/// while it's going. A session can run more than once: a fix whose local review has findings is resumed
+/// (address_review), with a start and end line of its own and its stream going on in the same file.
 struct FixerRun: Identifiable, Hashable, Codable {
     enum State: String, Codable { case running, finished, stopped }
 
     let app: String
     let session: String
+    /// How many times runs.log started this session before this run: 0 for its first, 1 for the round that resumed it
+    /// to address its review, and so on.
+    var round = 0
     let started: Date?
     /// The session's tier (housekeeping, small or large); nil in logs from before bin/bugflow wrote it.
     var tier: String? = nil
@@ -22,7 +26,7 @@ struct FixerRun: Identifiable, Hashable, Codable {
     var summary: String?
     var state: State
 
-    var id: String { session }
+    var id: String { round == 0 ? session : "\(session)/\(round)" }
     var cost: String? { summary.flatMap { $0.hasPrefix("$") ? String($0.split(separator: " ").first ?? "") : nil } }
     /// The cost as a number, for totals.
     var costValue: Double? { cost.flatMap { Double($0.dropFirst()) } }
@@ -55,7 +59,10 @@ struct RepoRuns: Equatable {
     var latest: FixerRun? { all.last }
     var lastFinished: FixerRun? { all.last { $0.state == .finished } }
     var current: FixerRun? { latest?.state == .running ? latest : nil }
-    func run(_ session: String) -> FixerRun? { all.last { $0.session == session } }
+    /// A session's run in that round, or its latest when the round is nil.
+    func run(_ session: String, round: Int? = nil) -> FixerRun? {
+        all.last { $0.session == session && (round == nil || $0.round == round) }
+    }
 }
 
 enum Runs {
@@ -138,12 +145,14 @@ enum Runs {
                 let (tier, model, effort) = settings(Range(m.range(at: 3), in: line).map { String(line[$0]) })
                 let reasons = reasonList(group(4))
                 let issues = issues(in: reasons)
-                runs.append(FixerRun(app: app, session: session, started: stamp.date(from: group(1)), tier: tier,
-                                     model: model, effort: effort, reasons: reasons, issues: issues,
+                let round = runs.filter { $0.session == session }.count
+                runs.append(FixerRun(app: app, session: session, round: round, started: stamp.date(from: group(1)),
+                                     tier: tier, model: model, effort: effort, reasons: reasons, issues: issues,
                                      logPath: logs[session], state: .stopped))
             } else if let m = endLine.firstMatch(in: line, range: whole) {
                 let group = { (i: Int) in String(line[Range(m.range(at: i), in: line)!]) }
-                if let i = runs.lastIndex(where: { $0.session == group(2) }) {
+                // The session's latest run with no end yet: an earlier round keeps the end it had.
+                if let i = runs.lastIndex(where: { $0.session == group(2) && $0.ended == nil }) {
                     runs[i].ended = stamp.date(from: group(1))
                     runs[i].exitCode = Int(group(3))
                     runs[i].summary = group(4)
@@ -169,7 +178,7 @@ enum Runs {
         return kill(pid, 0) == 0 || errno == EPERM
     }
 
-    /// Each run's stream, runs/<time>-<session>.jsonl, by session.
+    /// Each session's stream, runs/<time>-<session>.jsonl, by session: a resumed round goes on in the same file.
     static func logPaths(stateDir: String) -> [String: String] {
         let dir = stateDir + "/runs"
         var found: [String: String] = [:]

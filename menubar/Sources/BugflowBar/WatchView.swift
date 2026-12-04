@@ -14,7 +14,30 @@ struct WatchView: View {
     }
 
     private var run: FixerRun? {
-        store.runs[target.checkout]?.run(target.session)
+        store.runs[target.checkout]?.run(target.session, round: target.round)
+    }
+    /// The session's runs, its first round first: a resumed round's stream goes on in the same file, each round
+    /// beginning with a `Started` line.
+    private var rounds: [FixerRun] {
+        store.runs[target.checkout]?.all.filter { $0.session == target.session } ?? []
+    }
+
+    /// Under each `Started` line after the first, why that round started (runs.log's reasons): bin/bugflow doesn't
+    /// save a resumed round's prompt.
+    private func roundStarts(_ entries: [StreamEntry]) -> [Int: StreamEntry] {
+        let rounds = self.rounds
+        var marks: [Int: StreamEntry] = [:]
+        var round = 0
+        for entry in entries where entry.kind == .info && !entry.nested {
+            if round > 0, round < rounds.count {
+                let run = rounds[round]
+                marks[entry.id] = StreamEntry(kind: .prompt, time: run.started, title: run.reasons.joined(separator: "; "),
+                                              detail: "Resumed: " + run.reasons.joined(separator: "\n"),
+                                              toolName: "Round \(round + 1)")
+            }
+            round += 1
+        }
+        return marks
     }
     private var isRunning: Bool { run?.state == .running && !tail.finished }
 
@@ -29,10 +52,14 @@ struct WatchView: View {
                         if tail.entries.isEmpty, let prompt {
                             EntryRow(entry: prompt)
                         }
+                        let marks = roundStarts(tail.entries)
                         ForEach(tail.entries) { entry in
                             EntryRow(entry: entry).id(entry.id)
                             if entry.id == 0, let prompt {
                                 EntryRow(entry: prompt)
+                            }
+                            if let mark = marks[entry.id] {
+                                EntryRow(entry: mark)
                             }
                         }
                         if isRunning {
@@ -61,7 +88,9 @@ struct WatchView: View {
         .navigationTitle("\(target.app) fixer · \(Format.when(target.started))")
         .onAppear { tail.start() }
         .task {
-            let (log, session, started) = (target.logPath, target.session, target.started)
+            // The saved prompt is the session's first round's, whichever round this window is for.
+            let started = rounds.first?.started ?? target.started
+            let (log, session) = (target.logPath, target.session)
             let text = await Task.detached { Runs.prompt(logPath: log, session: session) }.value
             guard let text else { return }
             let first = text.split(separator: "\n").first.map(String.init) ?? ""

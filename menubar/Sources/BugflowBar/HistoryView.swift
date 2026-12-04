@@ -161,7 +161,7 @@ struct HistoryRow: Identifiable {
 
     var id: String {
         switch item {
-        case .run(let run): return checkout + "\n" + run.session
+        case .run(let run): return checkout + "\n" + run.id
         case .queued(let queued): return checkout + "\nqueued\n" + queued.reasons.joined(separator: ";")
         }
     }

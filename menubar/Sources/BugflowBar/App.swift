@@ -12,13 +12,15 @@ struct WatchTarget: Codable, Hashable {
     let started: Date?
     var model: String? = nil
     var effort: String? = nil
+    /// The run's round of its session (FixerRun.round); nil in a window restored from before there were rounds.
+    var round: Int? = nil
 }
 
 extension WatchTarget {
     init?(run: FixerRun, checkout: String) {
         guard let log = run.logPath else { return nil }
         self.init(session: run.session, app: run.app, checkout: checkout, logPath: log, issues: run.issues,
-                  started: run.started, model: run.model, effort: run.effort)
+                  started: run.started, model: run.model, effort: run.effort, round: run.round)
     }
 }
 
