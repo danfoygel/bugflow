@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+In the Fixer runs window, a run that's going shows how long it's been at it in the Took column, ticking each
+second ("6m 12s"), instead of "–".
+
 `bugflow update` brings the Mac's bugflow up to date: it quits the menubar app, fast-forwards the checkout to
 origin's main (never merging: a checkout with commits of its own stops, and says so), lists what came in, and rebuilds
 and reopens the menubar app. If the pull or the build fails, the app stays off, so the failure is visible rather than
