@@ -97,7 +97,11 @@ struct HistoryView: View {
                 switch row.item {
                 case .run(let run): Detail(run: run, checkout: row.checkout)
                 case .queued(let queued):
-                    QueuedDetail(queued: queued, runGoing: store.runs[row.checkout]?.current != nil)
+                    // The next check is launchd's, which a pause holds; so is a lined-up session of launchd's run,
+                    // but not of a run by hand.
+                    QueuedDetail(queued: queued, runGoing: store.runs[row.checkout]?.current != nil,
+                                 paused: store.fixerPaused != nil
+                                     && (queued.state == .nextCheck || store.runs[row.checkout]?.byLaunchd == true))
                 }
             }
         }
@@ -194,6 +198,8 @@ private struct QueuedDetail: View {
     let queued: QueuedRun
     /// Whether a run is going in its repo now.
     let runGoing: Bool
+    /// Whether the owner paused the fixer.
+    let paused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -213,6 +219,9 @@ private struct QueuedDetail: View {
     }
 
     private var when: String {
+        if paused {
+            return "The fixer is paused: it starts once you resume it (Resume fixer in the menu)."
+        }
         switch queued.state {
         case .linedUp: return "The run going now starts it once the sessions ahead of it are done."
         case .nextCheck where runGoing:

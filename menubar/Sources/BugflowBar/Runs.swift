@@ -50,6 +50,8 @@ struct QueuedRun: Hashable {
 struct RepoRuns: Equatable {
     var all: [FixerRun] = []
     var queued: [QueuedRun] = []
+    /// Whether the run going now is launchd's (run.lock/launchd), which a pause stops; one by hand goes on.
+    var byLaunchd = false
     var latest: FixerRun? { all.last }
     var lastFinished: FixerRun? { all.last { $0.state == .finished } }
     var current: FixerRun? { latest?.state == .running ? latest : nil }
@@ -87,13 +89,16 @@ enum Runs {
         }
         let held = lockHeld(stateDir: stateDir)
         let queued = held ? queue(app: app, stateDir: stateDir) : []
-        guard var last = runs.last, last.ended == nil else { return RepoRuns(all: runs, queued: queued) }
+        let byLaunchd = held && FileManager.default.fileExists(atPath: stateDir + "/run.lock/launchd")
+        guard var last = runs.last, last.ended == nil else {
+            return RepoRuns(all: runs, queued: queued, byLaunchd: byLaunchd)
+        }
         // The stream file may show up after the start line does.
         if last.logPath == nil { last.logPath = logPaths(stateDir: stateDir)[last.session] }
         // A start with no end is going if the repo's lock is held by a live process; otherwise it was cut short.
         last.state = held ? .running : .stopped
         runs[runs.count - 1] = last
-        return RepoRuns(all: runs, queued: queued)
+        return RepoRuns(all: runs, queued: queued, byLaunchd: byLaunchd)
     }
 
     /// The sessions the run going now has yet to start: run.lock/queue, a `<tier>\t<reasons>` line each (bin/bugflow

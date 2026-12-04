@@ -30,6 +30,9 @@ cat >"$T/bin/claude" <<SH
 #!/bin/bash
 [ "\$1" = "--desktop" ] && { echo "\$PWD \$*" >>"$T/desktop"; exit 0; }
 printf '%s\n' "\$@" >>"$T/claude-args"
+# The owner pausing the fixer while this session goes; and whether its run is launchd's.
+[ -e "$T/pause-during" ] && touch "$T/home/fixer.paused"
+[ -e "$T/home/me--demo/run.lock/launchd" ] && echo launchd >>"$T/launchd-marks"
 # What the run still had lined up as each session started (not the /rename after it).
 [ "\$2" != --resume ] && [ -f "$T/home/me--demo/run.lock/queue" ] && { cat "$T/home/me--demo/run.lock/queue"; echo ---; } >>"$T/queues"
 echo '{"type": "result", "total_cost_usd": 0.25, "result": "Opened a PR.\nTitle: PR #9 for #5"}'
@@ -102,6 +105,38 @@ for _ in $(seq 25); do [ -d "$state/run.lock" ] || break; sleep 0.2; done
 # The very jobs the last run had (they didn't clear): five minutes, not one, so a job that keeps coming back doesn't
 # start a session every minute.
 next_in 290 300 || fail "the next wake isn't five minutes after a run with the same jobs again"
+# Paused (bugflow pause, the menubar's Pause fixer): launchd's runs don't go, and don't move the next wake.
+"$ROOT/bin/bugflow" pause fixer >/dev/null || fail "pause fixer"
+[ -e "$T/home/fixer.paused" ] || fail "fixer.paused"
+[ -e "$T/home/apps.paused" ] && fail "pausing the fixer paused the installs"
+: >"$T/claude-args"; echo 0 >"$T/home/runner.next"
+"$ROOT/bin/bugflow" run --wake "$T/repo" || fail "paused wake"
+[ -s "$T/claude-args" ] && fail "ran while paused"
+[ "$(cat "$T/home/runner.next")" = 0 ] || fail "a paused wake moved the next one"
+# A run by hand still goes.
+starts=$(grep -c ' start ' "$state/runs.log")
+rm -f "$T/launchd-marks"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run by hand while paused"
+[ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 3)) ] || fail "a run by hand didn't go while paused"
+[ -e "$T/launchd-marks" ] && fail "a run by hand marked as launchd's"
+"$ROOT/bin/bugflow" resume fixer >/dev/null || fail "resume fixer"
+[ -e "$T/home/fixer.paused" ] && fail "resume left fixer.paused"
+# Paused while launchd's run goes: the session going finishes and no other starts; the jobs left count as new work.
+touch "$T/pause-during"; echo 0 >"$T/home/runner.next"
+starts=$(grep -c ' start ' "$state/runs.log")
+"$ROOT/bin/bugflow" run --wake "$T/repo" || fail "wake paused during its run"
+[ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 1)) ] || fail "started another session once paused"
+[ -e "$state/jobs.last" ] && fail "jobs.last kept after a pause"
+[ -d "$state/run.lock" ] && fail "lock left behind after a pause"
+[ -s "$T/launchd-marks" ] || fail "launchd's run not marked in its lock"
+rm "$T/pause-during"
+# Neither named: both; a name it doesn't know: nothing.
+"$ROOT/bin/bugflow" pause >/dev/null || fail "pause both"
+[ -e "$T/home/apps.paused" ] || fail "apps.paused"
+"$ROOT/bin/bugflow" resume fixer bogus 2>/dev/null && fail "resumed something unknown"
+[ -e "$T/home/fixer.paused" ] || fail "a bad resume resumed the fixer"
+"$ROOT/bin/bugflow" resume >/dev/null || fail "resume both"
+[ -e "$T/home/fixer.paused" ] || [ -e "$T/home/apps.paused" ] && fail "resume left a pause"
 : >"$T/claude-args"
 # Nothing to do: no run, and the next wake five minutes on.
 printf '#!/bin/bash\necho "[]"\n' >"$T/bin/gh"
@@ -117,6 +152,8 @@ grep -q 'Your job this run: close out' "$T/claude-args" || fail "forced job"
 cat >"$T/bin/gh" <<SH
 #!/bin/bash
 echo "\$*" >>"$T/gh-calls"
+# The owner pausing the fixer while launchd's run checks.
+[ -e "$T/pause-during" ] && touch "$T/home/fixer.paused"
 fix='{"author": {"login": "me"}, "body": "### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/7", "createdAt": "2026-01-01T00:00:00Z"}'
 good='{"author": {"login": "github-actions"}, "body": "### 🤖 Review (Claude)\\n**Verdict:** looks good to merge\\n**Reviewed:** \`abc1234\`", "createdAt": "2026-01-03T00:00:00Z"}'
 low='{"author": {"login": "github-actions"}, "body": "### 🛡 Risk (Claude): low\\n**Checked:** \`abc1234\`", "createdAt": "2026-01-03T00:00:01Z"}'
@@ -136,6 +173,12 @@ case "\$*" in
   *) echo '[]' ;;
 esac
 SH
+# Paused as launchd's run checks: it merges nothing.
+touch "$T/pause-during"; echo 0 >"$T/home/runner.next"
+"$ROOT/bin/bugflow" run --wake "$T/repo" || fail "merge run paused"
+grep -q '^pr view 7 ' "$T/gh-calls" || fail "the paused merge run didn't check"
+grep -q '^pr merge ' "$T/gh-calls" && fail "merged after a pause"
+rm "$T/pause-during" "$T/home/fixer.paused"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "merge run"
 grep -qx 'pr merge 7 --repo me/demo --merge --match-head-commit abc1234def' "$T/gh-calls" || fail "merged once checks passed"
 grep -q '#3: PR #7 is ready to merge .*: #3: merged PR #7 (abc1234)' "$state/reviews.log" || fail "reviews.log merge"
@@ -172,6 +215,7 @@ echo "\$*" >>"$L/gh-calls"
 fix='{"author": {"login": "me"}, "body": "<!-- claude-desktop -->\\n### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/9", "createdAt": "2026-01-01T00:00:00Z"}'
 case "\$*" in
   *"--label approved"*) echo '[{"number": 5, "labels": [{"name": "size-small"}]}]' ;;
+  *"--label pr-open"*) if [ -e "$L/pr-open" ]; then echo "[{\"number\": 5, \"labels\": [], \"comments\": [\$fix]}]"; else echo '[]'; fi ;;
   "issue view 5 --repo me/demo-bugs --json labels --jq"*) echo pr-open ;;
   "issue view 5 --repo me/demo-bugs --json labels") echo '{"labels": [{"name": "pr-open"}]}' ;;
   "issue view 5 "*) echo "{\"comments\": [\$fix]}" ;;
@@ -219,7 +263,16 @@ case " \$* " in
       && git -C "\$w" checkout -q FETCH_HEAD && echo three >"\$w/app.txt" && git -C "\$w" commit -qam review \\
       && git -C "\$w" push -q origin HEAD:refs/pull/9/head && git -C "\$w" rev-parse HEAD >"$L/head"
     echo '{"type": "result", "total_cost_usd": 0.1, "result": "Addressed the review."}' ;;
-  *) echo '{"type": "result", "total_cost_usd": 0.25, "result": "Opened PR #9.\\nTitle: PR #9 for #5"}' ;;
+  *)
+    # The owner pausing the fixer as a fix session pushes.
+    if [ -e "$L/pause-during" ]; then
+      w="$L/push"; rm -rf "\$w"
+      git clone -q "$L/origin.git" "\$w" 2>/dev/null && git -C "\$w" fetch -q origin refs/pull/9/head \\
+        && git -C "\$w" checkout -q FETCH_HEAD && echo four >"\$w/app.txt" && git -C "\$w" commit -qam again \\
+        && git -C "\$w" push -q origin HEAD:refs/pull/9/head && git -C "\$w" rev-parse HEAD >"$L/head"
+      touch "$L/home/fixer.paused"
+    fi
+    echo '{"type": "result", "total_cost_usd": 0.25, "result": "Opened PR #9.\\nTitle: PR #9 for #5"}' ;;
 esac
 SH
 chmod +x "$L/bin/gh" "$L/bin/claude"
@@ -272,5 +325,18 @@ grep -q "#5: review of PR #9 at ${first:0:7}: findings 0" "$state/reviews.log" |
 grep -q "#5: review of PR #9 at ${second:0:7}: merged" "$state/reviews.log" || fail "reviews.log merged"
 [ -e "$state/reviews/done-$second" ] || fail "done mark"
 [ "$(git -C "$L/repo" worktree list | wc -l | tr -d ' ')" = 1 ] || fail "review checkouts left behind"
+# Paused between a fix session's push and its local review (launchd's run): no review starts, and once resumed the
+# next check finds the push to review.
+touch "$L/pause-during"; echo 0 >"$L/home/runner.next"
+starts=$(grep -c ' start ' "$state/runs.log")
+"$ROOT/bin/bugflow" run --wake "$L/repo" || fail "local run paused after its push"
+third=$(cat "$L/head")
+[ "$third" != "$second" ] || fail "the paused fix session didn't push"
+[ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 1)) ] || fail "a review started after the pause"
+rm "$L/pause-during"
+"$ROOT/bin/bugflow" resume fixer >/dev/null
+touch "$L/pr-open"
+"$ROOT/bin/bugflow" check "$L/repo" | grep -qF "#5: PR #9 has a push to review (${third:0:7})" \
+    || fail "the next check doesn't find the paused push to review"
 [ -n "${BUGFLOW_TEST_KEEP:-}" ] && cp -R "$L" "$BUGFLOW_TEST_KEEP"
 echo "test_run.sh: ok"
