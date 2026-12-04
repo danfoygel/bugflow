@@ -385,7 +385,8 @@ TEST_SKIP = re.compile(r"@unittest\.skip|\bskipTest\(|pytest\.mark\.(skip|xfail)
 # (`model.fit(X, y)`).
 TEST_SKIP_CALL = re.compile(r"(?<![\w.$])(x(it|test|describe)|f(it|describe))\s*\(")
 COMMENT_LINE = re.compile(r"^\s*(//|/\*|\*|#(?!\[)|--)")
-LEADING_BLOCK_COMMENTS = re.compile(r"^(\s*/\*.*?\*/)+")
+# Block comments, or the end of one, closed at the start of a line: `/* … */`, ` * … */`, `*/`.
+LEADING_BLOCK_COMMENTS = re.compile(r"^(\s*((/\*|\*).*?)?\*/)+")
 
 
 def skip_call(line):
