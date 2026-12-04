@@ -184,6 +184,14 @@ rm "$T/issue-state"
 grep -qx 'issue edit 5 --repo me/demo-bugs --remove-label fixing' "$T/gh-calls" || fail "kept the unapproved claim"
 grep -q "#5: didn't resume the fix session bugflow's update stopped .*on a claude/bug-5-… branch" "$state/check.log" \
     || fail "check.log dropped line"
+# Its PR open meanwhile (pr-open, claim and all): not resumed, as the check would never start a fix there.
+echo 'fix #5' >"$T/interrupt-at"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "interrupted run (to open a PR)"
+printf 'OPEN\napproved\nfixing\npr-open\n' >"$T/issue-state"; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run after a PR opened"
+rm "$T/issue-state"
+[ -s "$T/claude-args" ] && fail "resumed a fix whose issue has its PR"
+[ -e "$state/resume" ] && fail "kept a fix whose issue has its PR"
 # GitHub can't say: kept, tried again, and said once.
 echo 'fix #5' >"$T/interrupt-at"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "interrupted run (GitHub down)"

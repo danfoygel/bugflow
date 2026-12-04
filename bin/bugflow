@@ -346,9 +346,9 @@ session_env() {
 }
 
 # Whether the issue of a stopped session's job still wants it, as the check that started it would say: still_wanted
-# <kind> <issue> <reasons>. A fix: open, approved and claimed (fixing); device data: open and labeled needs-device; a
-# review: open, with its PR (pr-open), and that PR (the one its reasons name) still open. Housekeeping always. 0 it
-# does, 1 it doesn't, 2 GitHub couldn't say.
+# <kind> <issue> <reasons>. A fix: open, approved and claimed (fixing), with no PR yet (pr-open: the check never starts
+# a fix then); device data: open and labeled needs-device; a review: open, with its PR (pr-open), and that PR (the one
+# its reasons name) still open. Housekeeping always. 0 it does, 1 it doesn't, 2 GitHub couldn't say.
 still_wanted() {
     local kind=$1 issue=$2 reasons=$3 found need pr
     case $kind in
@@ -360,6 +360,7 @@ still_wanted() {
     found=$(gh issue view "$issue" --repo "$bugs" --json state,labels --jq '.state, .labels[].name' </dev/null         2>/dev/null) || return 2
     [ "$(head -1 <<<"$found")" = OPEN ] || return 1
     for need in $need; do grep -qx "$need" <<<"$found" || return 1; done
+    [ "$kind" = fix ] && grep -qx pr-open <<<"$found" && return 1
     [ "$kind" = review ] || return 0
     pr=$(grep -oE 'PR #[0-9]+' <<<"$reasons" | head -1)
     [ -n "$pr" ] || return 1
