@@ -812,17 +812,31 @@ EOF
 
 # load_job <label> <plist> <text>: writes the plist and loads it into launchd in place of what was there. The bootout
 # stops the job's own process if it's going (a run a pass started for a repo is left, by AbandonProcessGroup). If the
-# new one won't load, the old plist goes back (and is loaded again, if it will), so a later update still sees the
-# difference and tries again rather than finding the file current and the job off.
+# new one won't load, the old plist goes back and is loaded again, so a later update still sees the difference and
+# tries again rather than finding the file current and the job off. If the old one won't load either, the job is off
+# (a later update takes it for one the owner unloaded and leaves it): it says so, and returns 2.
 load_job() {
     local old=""
     mkdir -p "$(dirname "$2")"
     [ -e "$2" ] && old=$(cat "$2")
     printf '%s\n' "$3" >"$2" || return 1
     launchctl bootout "gui/$(id -u)/$1" 2>/dev/null || true
-    launchctl bootstrap "gui/$(id -u)" "$2" && return 0
-    [ -n "$old" ] && printf '%s\n' "$old" >"$2" && launchctl bootstrap "gui/$(id -u)" "$2" 2>/dev/null
-    return 1
+    load_plist "$2" && return 0
+    [ -n "$old" ] || return 1
+    printf '%s\n' "$old" >"$2" && load_plist "$2" && return 1
+    echo "bugflow: $1 is off now: its old plist wouldn't load again either (bugflow install loads it)" >&2
+    return 2
+}
+
+# load_plist <plist>: loads it into launchd, three tries a second apart, since a bootstrap right after a bootout can
+# fail while launchd is still unloading the job (errors 5 and 37). The last try's error is shown.
+load_plist() {
+    local _
+    for _ in 1 2; do
+        launchctl bootstrap "gui/$(id -u)" "$1" 2>/dev/null && return 0
+        sleep 1
+    done
+    launchctl bootstrap "gui/$(id -u)" "$1"
 }
 
 # installed_env <plist> <name>: an EnvironmentVariables value of a plist written above (empty if it has none).

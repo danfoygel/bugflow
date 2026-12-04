@@ -543,8 +543,8 @@ grep -q "didn't build, so it's left off" <<<"$out" || fail "update's failed buil
 # reloads it while the fixer's still paused. One that isn't installed stays that way; one that's current isn't touched.
 agents="$U/me/Library/LaunchAgents"; mkdir -p "$agents"
 # The stand-in launchctl: a job named in $U/unloaded isn't loaded, one in $U/going has a process (list shows its PID);
-# bootout and bootstrap are recorded, with whether both of launchd's jobs were paused, and with $U/no-wake a bootstrap
-# of a plist with --wake in it fails.
+# bootout and bootstrap are recorded, with whether both of launchd's jobs were paused; with $U/no-wake a bootstrap of a
+# plist with --wake in it fails, and with $U/no-load every bootstrap does.
 cat >"$U/bin/launchctl" <<EOF
 #!/bin/bash
 if [ "\$1" = list ]; then
@@ -554,6 +554,7 @@ if [ "\$1" = list ]; then
 fi
 [ -e "$U/home/fixer.paused" ] && [ -e "$U/home/apps.paused" ] && p=", paused"
 echo "launchctl \$1 \$(basename "\${3:-\$2}")\${p:-}" >>"$U/calls"
+[ "\$1" = bootstrap ] && [ -e "$U/no-load" ] && exit 37
 [ "\$1" = bootstrap ] && [ -e "$U/no-wake" ] && grep -q -- --wake "\$3" && exit 5
 exit 0
 EOF
@@ -592,9 +593,17 @@ touch "$U/no-wake"; : >"$U/calls"
 out=$(up) && fail "update went on after a job wouldn't load: $out"
 grep -q "couldn't reinstall bugflow.runner" <<<"$out" || fail "update doesn't say a job wouldn't load: $out"
 [ "$(old_plist "$mine")" = "$(cat "$agents/bugflow.runner.plist")" ] || fail "a plist that wouldn't load wasn't put back"
-[ "$(grep -c '^launchctl bootstrap bugflow.runner.plist' "$U/calls")" = 2 ] || fail "the old job wasn't loaded again: $(cat "$U/calls")"
+# Three tries of the new one (a bootstrap right after a bootout can fail for a moment), then the old one.
+[ "$(grep -c '^launchctl bootstrap bugflow.runner.plist' "$U/calls")" = 4 ] || fail "the old job wasn't loaded again: $(cat "$U/calls")"
+grep -q "is off now" <<<"$out" && fail "update says a job is off when its old plist loaded: $out"
 [ -e "$U/home/fixer.paused" ] || [ -e "$U/home/apps.paused" ] && fail "a failed reload left launchd's jobs paused"
 rm "$U/no-wake"
+# Neither loads: the job is off, and update says so (a later update would take it for one the owner unloaded).
+touch "$U/no-load"
+out=$(up) && fail "update went on after a job was left off: $out"
+grep -q "bugflow.runner is off now.*bugflow install loads it" <<<"$out" || fail "update doesn't say a job is off: $out"
+[ "$(old_plist "$mine")" = "$(cat "$agents/bugflow.runner.plist")" ] || fail "a job left off doesn't keep its old plist"
+rm "$U/no-load"
 # Another checkout's: left to it.
 old_plist /elsewhere/bin/bugflow >"$agents/bugflow.runner.plist"
 : >"$U/calls"
