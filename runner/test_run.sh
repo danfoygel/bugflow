@@ -30,6 +30,8 @@ cat >"$T/bin/claude" <<SH
 #!/bin/bash
 [ "\$1" = "--desktop" ] && { echo "\$PWD \$*" >>"$T/desktop"; exit 0; }
 printf '%s\n' "\$@" >>"$T/claude-args"
+# The owner pausing the fixer while this session goes.
+[ -e "$T/pause-during" ] && touch "$T/home/fixer.paused"
 # What the run still had lined up as each session started (not the /rename after it).
 [ "\$2" != --resume ] && [ -f "$T/home/me--demo/run.lock/queue" ] && { cat "$T/home/me--demo/run.lock/queue"; echo ---; } >>"$T/queues"
 echo '{"type": "result", "total_cost_usd": 0.25, "result": "Opened a PR.\nTitle: PR #9 for #5"}'
@@ -102,6 +104,35 @@ for _ in $(seq 25); do [ -d "$state/run.lock" ] || break; sleep 0.2; done
 # The very jobs the last run had (they didn't clear): five minutes, not one, so a job that keeps coming back doesn't
 # start a session every minute.
 next_in 290 300 || fail "the next wake isn't five minutes after a run with the same jobs again"
+# Paused (bugflow pause, the menubar's Pause fixer): launchd's runs don't go, and don't move the next wake.
+"$ROOT/bin/bugflow" pause fixer >/dev/null || fail "pause fixer"
+[ -e "$T/home/fixer.paused" ] || fail "fixer.paused"
+[ -e "$T/home/apps.paused" ] && fail "pausing the fixer paused the installs"
+: >"$T/claude-args"; echo 0 >"$T/home/runner.next"
+"$ROOT/bin/bugflow" run --wake "$T/repo" || fail "paused wake"
+[ -s "$T/claude-args" ] && fail "ran while paused"
+[ "$(cat "$T/home/runner.next")" = 0 ] || fail "a paused wake moved the next one"
+# A run by hand still goes.
+starts=$(grep -c ' start ' "$state/runs.log")
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run by hand while paused"
+[ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 3)) ] || fail "a run by hand didn't go while paused"
+"$ROOT/bin/bugflow" resume fixer >/dev/null || fail "resume fixer"
+[ -e "$T/home/fixer.paused" ] && fail "resume left fixer.paused"
+# Paused while launchd's run goes: the session going finishes and no other starts; the jobs left count as new work.
+touch "$T/pause-during"; echo 0 >"$T/home/runner.next"
+starts=$(grep -c ' start ' "$state/runs.log")
+"$ROOT/bin/bugflow" run --wake "$T/repo" || fail "wake paused during its run"
+[ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 1)) ] || fail "started another session once paused"
+[ -e "$state/jobs.last" ] && fail "jobs.last kept after a pause"
+[ -d "$state/run.lock" ] && fail "lock left behind after a pause"
+rm "$T/pause-during"
+# Neither named: both; a name it doesn't know: nothing.
+"$ROOT/bin/bugflow" pause >/dev/null || fail "pause both"
+[ -e "$T/home/apps.paused" ] || fail "apps.paused"
+"$ROOT/bin/bugflow" resume fixer bogus 2>/dev/null && fail "resumed something unknown"
+[ -e "$T/home/fixer.paused" ] || fail "a bad resume resumed the fixer"
+"$ROOT/bin/bugflow" resume >/dev/null || fail "resume both"
+[ -e "$T/home/fixer.paused" ] || [ -e "$T/home/apps.paused" ] && fail "resume left a pause"
 : >"$T/claude-args"
 # Nothing to do: no run, and the next wake five minutes on.
 printf '#!/bin/bash\necho "[]"\n' >"$T/bin/gh"

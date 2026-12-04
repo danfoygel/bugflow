@@ -16,6 +16,7 @@ struct MenuView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
+            pauses
             if let problem = store.problem {
                 Text(problem)
                     .font(.callout)
@@ -75,6 +76,19 @@ struct MenuView: View {
         .padding(.horizontal, 14).padding(.vertical, 10)
     }
 
+    /// Pause or resume the fixer and the app updates: a row of their own, so a pause shows at the top.
+    private var pauses: some View {
+        HStack(spacing: 8) {
+            PauseButton(what: .fixer)
+            // Only with an app whose main goes to its devices by itself (or still paused from when there was one).
+            if store.apps.contains(where: \.updates) || store.installsPaused != nil {
+                PauseButton(what: .installs)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 14).padding(.bottom, 10)
+    }
+
     private var footer: some View {
         HStack {
             LoginToggle()
@@ -84,6 +98,40 @@ struct MenuView: View {
         }
         .font(.callout)
         .padding(.horizontal, 14).padding(.vertical, 8)
+    }
+}
+
+/// Pauses or resumes launchd's fixer runs or the app updates (`bugflow pause|resume`); paused, it offers Resume, in
+/// orange. A session or install going finishes either way, and running or installing by hand still works.
+struct PauseButton: View {
+    @EnvironmentObject var store: Store
+    let what: Pausable
+
+    var body: some View {
+        let since = store.paused(what)
+        Button {
+            Task { await store.setPaused(what, since == nil) }
+        } label: {
+            Label(since == nil ? "Pause \(what.rawValue)" : "Resume \(what.rawValue)",
+                  systemImage: since == nil ? "pause.fill" : "play.fill")
+                .foregroundStyle(since == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(.orange))
+        }
+        .controlSize(.small)
+        .disabled(store.pausing.contains(what))
+        .help(Self.help(what, since: since))
+    }
+
+    static func help(_ what: Pausable, since: Date?) -> String {
+        switch (what, since) {
+        case (.fixer, nil):
+            return "Stop the fixer: a session going finishes, and no new one starts until you resume"
+        case (.fixer, let since?):
+            return "The fixer is paused (since \(Format.when(since))): no session starts. Resume, and the next check goes ahead"
+        case (.installs, nil):
+            return "Stop the app updates: an install going finishes, and main goes to no device until you resume (Install now still works)"
+        case (.installs, let since?):
+            return "The app updates are paused (since \(Format.when(since))): main goes to no device by itself. Resume, and the next pass goes ahead"
+        }
     }
 }
 
@@ -120,6 +168,11 @@ struct RunningCard: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+            }
+            if store.fixerPaused != nil {
+                Label("Paused: this session finishes, and no other starts", systemImage: "pause.circle")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
@@ -218,7 +271,7 @@ struct RepoSection: View {
                 }
             }
             if let app {
-                AppLine(app: app)
+                AppLine(app: app, paused: store.installsPaused != nil)
             }
             if let runs = store.runs[repo.checkout] {
                 LastRun(runs: runs, checkout: repo.checkout)
@@ -309,13 +362,15 @@ private struct ItemRow: View {
 /// How many of an app's devices have it and how many need main: its tooltip says where each device stands.
 private struct AppLine: View {
     let app: AppStatus
+    /// Whether the owner paused the app updates.
+    let paused: Bool
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: "iphone")
                 .font(.caption)
                 .foregroundStyle(app.error != nil ? .red : app.needsAttention ? .orange : .secondary)
-            Text(app.summary)
+            (Text(app.summary) + (paused && app.updates && app.error == nil ? Text(" · updates paused").foregroundColor(.orange) : Text("")))
                 .font(.caption)
                 .foregroundStyle(app.error != nil ? .red : .secondary)
                 .lineLimit(2)

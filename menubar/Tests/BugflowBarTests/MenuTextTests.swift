@@ -117,4 +117,18 @@ final class MenuTextTests: XCTestCase {
         XCTAssertEqual(repo.app(in: [app([])])?.repo, "me/app")
         XCTAssertNil(repo.app(in: []))
     }
+
+    /// The pause files bin/bugflow writes: there while paused, the time it was paused their own.
+    func testPausedReadsTheStateDirectorysPauseFiles() throws {
+        let home = NSTemporaryDirectory() + "bugflow-pause-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        XCTAssertNil(Pausable.fixer.since(home: home))
+        FileManager.default.createFile(atPath: home + "/fixer.paused", contents: Data("2026-12-04 10:00:00\n".utf8))
+        XCTAssertNotNil(Pausable.fixer.since(home: home))
+        XCTAssertNil(Pausable.installs.since(home: home))
+        FileManager.default.createFile(atPath: home + "/apps.paused", contents: Data())
+        XCTAssertNotNil(Pausable.installs.since(home: home))
+        XCTAssertEqual(Pausable.allCases.map(\.rawValue), ["fixer", "installs"])   // bugflow pause's arguments
+    }
 }

@@ -21,7 +21,8 @@ worktree, and from main by themselves, the way the App Store updates an app. bin
                                               build of it, built first if need be), whatever build it has
   apps.py apps run [--dry-run] [--wake]       one pass of the updates; --wake: bugflow's launchd job bugflow.apps,
                                               started every minute, which goes ahead a minute after a pass that built
-                                              or installed and five after one that didn't (apps.next)
+                                              or installed and five after one that didn't (apps.next); skipped
+                                              while apps.paused is there (`bugflow pause installs`)
 
 The updates: for each app with devices, its own checkout ($BUGFLOW_HOME/<owner>--<name>/checkout) follows origin's
 default branch; each new commit is built once, after the app's --test command passes, and installed on each of its
@@ -37,7 +38,8 @@ own stay at the project's (usually 1). Notifies at each install, and
 once a day about a device held, or behind and unseen, for 3 days.
 
 State in $BUGFLOW_HOME (default ~/.claude/bugflow): devices (private: never in a repo), installs.log (every install
-from here: time, app, device, branch, commit, build number, and `update` or `hand`), apps.log (the updates' events), and per app
+from here: time, app, device, branch, commit, build number, and `update` or `hand`), apps.log (the updates' events),
+apps.paused (`bugflow pause installs`, or the menubar app's Pause installs: when it was paused), and per app
 <owner>--<name>/ with app.json, checkout/, hold-<device>, release-<device>, waiting-<device>, built and build.log.
 Python 3.9, no packages; macOS's xcrun devicectl, xcodebuild and xcodegen, and `gh` for a branch's PR.
 """
@@ -1190,6 +1192,13 @@ def install_due(app, src, due, target, main, lock, say):
     return any(results.get(name, "").startswith("installed") for name, _ in go)
 
 
+def paused():
+    """When the owner paused the updates (`bugflow pause installs`), or None: launchd's passes are skipped meanwhile,
+    and one going stops before its next app. Installs by hand still go."""
+    path = os.path.join(HOME, "apps.paused")
+    return (read_file(path) or "?") if os.path.exists(path) else None
+
+
 def wake_in(seconds):
     """When the next `apps run --wake` goes ahead."""
     os.makedirs(HOME, exist_ok=True)
@@ -1208,8 +1217,8 @@ def wake_due():
 
 def cmd_apps_run(args, say=print):
     wake = getattr(args, "wake", False)
-    if wake and not wake_due():
-        return 0
+    if wake and (paused() or not wake_due()):
+        return 0   # resumed, a pass goes ahead at once if its time came meanwhile
     apps = [a for a in all_apps() if a.get("to")]
     if not apps:
         say("No app has devices to update: bugflow apps add <checkout> --to <devices>")
@@ -1236,6 +1245,8 @@ def cmd_apps_run(args, say=print):
         here = {name for name, udid in reached.items() if known and known.get(udid, ("", False))[1]}
         apps_on = inventory(sorted(reached.items()), here, args.dry_run)
         for app in apps:
+            if wake and paused():
+                break   # paused meanwhile: the app it was on finished, nothing more starts
             try:
                 acted = update(app, known, args.dry_run, say, apps_on) or acted
             except Failure as failure:
@@ -1352,6 +1363,9 @@ def cmd_apps_status(args):
     if not apps:
         print("No apps yet: bugflow apps add <checkout> [--to <devices>]")
         return 0
+    since = paused()
+    if since:
+        print(f"The updates are paused (since {since}): bugflow resume installs")
     manual = [a for a in apps if not a.get("to")]
     for app in manual:
         print(f"{app['name']}: installed by hand only (bugflow apps add {app['checkout']} --to <devices>)")
