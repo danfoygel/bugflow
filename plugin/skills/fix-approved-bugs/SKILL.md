@@ -174,7 +174,8 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    gone, `git -C {{checkout}} worktree add "$S" <fix branch>-screenshots`, or step 5's `--orphan -b` if the PR has
    none), and replace the PR body's **Screenshots** section to match (`gh pr edit <url> --body-file`, the rest of the
    body kept); if the PR had none before, also `--add-label screenshots` (creating the label first as step 5 says).
-   Check the PR is still open (`gh pr view <url> --json state`), then commit and `git -C "$W" push`. After a merge,
+   Check the PR is still open (`gh pr view <url> --json state`), then commit, check no added line holds
+   `BUGFLOW-SHOT` (as step 5 says), and `git -C "$W" push`. After a merge,
    `git -C "$W" add` the resolved files and commit the merge on its own,
    `git -C "$W" commit -m "Merge main: conflicts in <files>"`; check fixes and review fixes go in their own commits
    after it.
@@ -266,17 +267,23 @@ page). Keep it quick, since builds are most of a fix's time:
   Write your own way in (a temporary launch switch, made-up data, a scroll to the part that matters) only where they
   give none, and then say in your issue comment what would have saved you the trouble.
 - Take the after shots from `$W` itself, with the build the verify step already made (same build folder or derived
-  data), so only what you change rebuilds; never from a copy of `$W`, which builds from nothing. Commit the fix first
-  (`git -C "$W" add` and `commit`; step 5 pushes it), and only then add anything just for the shots; take it out
-  before anything else is committed: `git -C "$W" checkout -- .`, delete the files you added, and check
-  `git -C "$W" status --short` is empty.
+  data), so only what you change rebuilds; never from a copy of `$W`, which builds from nothing. Shot-only code must
+  never reach the branch:
+  1. Commit the fix first (`git -C "$W" add` and `commit`; step 5 pushes it) and note it:
+     `F=$(git -C "$W" rev-parse HEAD)`.
+  2. Mark every line you then add just for the shots with a `BUGFLOW-SHOT` comment (new files too), and commit
+     nothing while it's in.
+  3. Once the shots are taken, `git -C "$W" reset --hard "$F" && git -C "$W" clean -fd`, which also drops staged edits
+     and new files, and check `git -C "$W" status --short` is empty.
 - A before shot's worktree builds from nothing, so as soon as you know you'll want one, start its build in the
   background and carry on with the fix.
 - For a simulator, use this app's own, `bugflow-{{app}}`, even where the Fix notes name a device to screenshot on. If
   `xcrun simctl list devices` doesn't have it, create it as that device (the newest iPhone where they name none), on
   the newest iOS runtime installed. Boot it if it's shut down; if it's already booted, an earlier fix of this app
-  left it so (only one runs at a time): use it. When you're done, shut it down but never delete it, so the next fix
-  starts in seconds. Never use any other simulator: other sessions use those.
+  left it so (only one runs at a time): use it. Start each fix's shots clean, since an earlier fix's app and data are
+  still on it: `xcrun simctl uninstall bugflow-{{app}} <bundle id>` and `xcrun simctl keychain bugflow-{{app}} reset`
+  before installing your build. When you're done, shut it down but never delete it, so the next fix starts in
+  seconds. Never use any other simulator: other sessions use those.
 
 Save the shots in a temporary directory, Read each one back, and keep only shots that show the fix clearly:
 - Crop to the part that matters, at a size that reads in the PR. Where the change is still easy to miss (a label, one
@@ -293,7 +300,10 @@ Only a change with nothing anywhere on screen (a build script, a job with no out
 show its effect another way in the PR (the command's output, a log line) and say why there's no screenshot.
 
 ## 5. Open the PR and report back
-Commit anything left, `git -C "$W" push -u origin HEAD`. The screenshots go on a branch of their own, never in the fix's (they'd
+Commit anything left. Before pushing, no line the branch adds may hold the marker:
+`git -C "$W" diff origin/main...HEAD | grep -n '^+.*BUGFLOW-SHOT'` must find nothing (if it does, take that code out
+and commit again; a line that only talks about the marker, as in bugflow's own docs, is fine). Then
+`git -C "$W" push -u origin HEAD`. The screenshots go on a branch of their own, never in the fix's (they'd
 reach main), named for the fix branch, with nothing else on it:
 ```
 S={{checkout}}/.claude/worktrees/bug-N-screenshots
