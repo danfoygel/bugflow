@@ -15,8 +15,8 @@
                                          that can't be read has an `error`
   bugflow.py render <checkout> <file>    a template (the fixer's SKILL.md) with the repo's values filled in
   bugflow.py verify <dir>                run origin/main's `verify` commands in <dir> (a fix's worktree) in one
-                                         go: a line per command, the end of each failing one's log; exit 0 all passed,
-                                         1 one failed (see verify())
+                                         go: a line per command, the end of each failing one's log; exit 0 all ran and
+                                         passed, 1 one failed, 2 passed but some left to the session (see verify())
   bugflow.py result summary|title|status <log>
                                          a run's stream (claude -p --output-format stream-json): "$cost last
                                          words", its "Title: …" line, or how it ended (success, an error kind)
@@ -888,18 +888,19 @@ VERIFY_TIMEOUT = 45 * 60   # seconds: a command that runs longer is stopped (a h
 
 
 def changed_paths(directory, base="origin/main"):
-    """The paths the change in `directory` touches against `base` (committed, staged, unstaged and new files), or None
-    when there's no telling (no `base`)."""
+    """The paths the change in `directory` touches against `base` (committed, staged, unstaged and new files; a moved
+    file's old path as well as its new one), or None when there's no telling (no `base`, or git failed): then every
+    `if` command runs."""
     def git(*args):
         out = subprocess.run(["git", "-C", directory, *args], capture_output=True, text=True)
         return out.stdout if out.returncode == 0 else None
 
     fork = (git("merge-base", base, "HEAD") or "").strip()
-    if not fork:
+    diff = git("diff", "--name-only", "--no-renames", fork) if fork else None
+    new = git("ls-files", "--others", "--exclude-standard")
+    if diff is None or new is None:
         return None
-    paths = set((git("diff", "--name-only", fork) or "").splitlines())
-    paths.update((git("ls-files", "--others", "--exclude-standard") or "").splitlines())
-    return sorted(p for p in paths if p)
+    return sorted(p for p in set(diff.splitlines()) | set(new.splitlines()) if p)
 
 
 def verify(directory, out=None, timeout=VERIFY_TIMEOUT):
@@ -909,7 +910,8 @@ def verify(directory, out=None, timeout=VERIFY_TIMEOUT):
     it matches; a string whose `# note` says when it applies left to the session, which can read the note. After a
     command fails, none after it starts (those already going finish). One line per command as it ends, then the end of
     each failing one's log. Never two at once in one directory: a second waits for the first, as they'd share a build
-    folder. 0 when every command it ran passed, 1 when one failed or ran past `timeout` seconds."""
+    folder. 0 when every command ran and passed, 1 when one failed or ran past `timeout` seconds, 2 when every command
+    it ran passed but some were left to the session (so it can't pass for a full pass)."""
     import fcntl
     import signal
     import tempfile
@@ -1050,7 +1052,7 @@ def verify(directory, out=None, timeout=VERIFY_TIMEOUT):
     yours = sum(e["state"] == "yours" for e in entries)
     say(f"\nverify: {'FAILED' if bad else 'passed'} ({len(ran) - len(bad)} of {len(ran)} passed"
         f"{f'; {yours} left to you' if yours else ''})")
-    return 1 if bad else 0
+    return 1 if bad else 2 if yours else 0
 
 
 def strip_front_matter(text):

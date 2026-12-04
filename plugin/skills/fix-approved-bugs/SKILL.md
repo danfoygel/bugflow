@@ -290,7 +290,9 @@ conflict with that PR's URL.
 {{section:Fix}}
 
 Verify with `"{{bugflow}}" verify "$W"`. It runs these in `$W` in one go, each command's output to a log of its own,
-and prints a line per command and the end of each failing one's log; it exits 0 only when every command it ran passed:
+and prints a line per command and the end of each failing one's log. It exits 0 only when every command ran and
+passed, 1 when one failed, and 2 when those it ran passed but some were left to you (below): not done until you've
+run them:
 {{list:verify}}
 One with a path pattern runs only when the change touches a matching path, and one marked "alongside" runs beside the
 rest. One whose `# note` says when it applies is left to you (it says so): run it yourself where the note applies,

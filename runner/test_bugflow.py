@@ -266,7 +266,7 @@ class VerifyTests(unittest.TestCase):
             "test -e gen-done && test ! -e parallel-done",
         ])
         code, out = self.run_verify(path)
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, 2, out)  # passed, but one left to the session: not a full pass
         done = lambda name: os.path.exists(os.path.join(path, name))
         self.assertTrue(done("parallel-done") and done("gen-done") and done("app-done"))
         self.assertFalse(done("relay-done") or done("spikes-done"))
@@ -313,6 +313,25 @@ class VerifyTests(unittest.TestCase):
         first_out = first.communicate()[0]
         self.assertEqual((first.returncode, second.returncode), (0, 0), (first_out, second.stdout))
         self.assertIn("waiting for it", second.stdout)
+
+    def test_a_file_moved_out_counts_for_where_it_was(self):
+        import subprocess
+        path = self.repo([{"run": "touch menubar-tests", "if": "^menubar/"}], change="menubar/a.swift")
+        git = lambda *a: subprocess.run(["git", "-C", path, *a], check=True, capture_output=True)
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "add")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        git("mv", "menubar/a.swift", "a.swift")
+        self.assertEqual(self.run_verify(path)[0], 0)
+        self.assertTrue(os.path.exists(os.path.join(path, "menubar-tests")))
+
+    def test_no_telling_what_changed_runs_every_if_command(self):
+        path = self.repo([{"run": "touch relay-tests", "if": "^relay/"}])
+        with open(os.path.join(path, ".git", "index"), "w") as f:
+            f.write("not an index")
+        self.assertIsNone(bugflow.changed_paths(path))
+        self.assertEqual(self.run_verify(path)[0], 0)
+        self.assertTrue(os.path.exists(os.path.join(path, "relay-tests")))
 
     def test_a_branch_cant_change_its_own_checks(self):
         path = self.repo(["touch main-check"])

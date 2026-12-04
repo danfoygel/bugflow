@@ -151,13 +151,14 @@ their own so they never reach main. `gh` must be logged in as the owner: the fix
 
 ### Verify
 
-`bugflow verify [<dir>]` runs `bugflow.json`'s `verify` commands in a worktree (the current directory by default), and
-is how the fixer checks each fix. It reads them from `origin/main`, as every part of bugflow reads its config, so a fix
-can't change what checks it (the working tree's only when main has none). Each command's output goes to a log of its
-own; it prints a line per command as it ends, then the end of each failing one's log, and exits 0 only when every
-command it ran passed. After a failure nothing more starts (commands already going finish), a command that runs past 45
-minutes is stopped, and a second `verify` in the same worktree waits for the first, since they'd share its build folder.
-A command is a string, or an object:
+`bugflow verify [<dir>]` runs `bugflow.json`'s `verify` commands in a worktree (the current directory by default),
+and is how the fixer checks each fix. It reads them from `origin/main`, as every part of bugflow reads its config, so
+a fix can't change what checks it (the working tree's only when main has none). Each command's output goes to a log
+of its own; it prints a line per command as it ends, then the end of each failing one's log, and exits 0 only when
+every command ran and passed (1: one failed; 2: those it ran passed, but some were left to the session, below). After
+a failure nothing more starts (commands already going finish), a command that runs past 45 minutes is stopped, and a
+second `verify` in the same worktree waits for the first, since they'd share its build folder. A command is a string,
+or an object:
 
 ```json
 "verify": [
@@ -169,9 +170,10 @@ A command is a string, or an object:
 ```
 
 `parallel` starts it at once, alongside the commands after it (tests beside the app's build); `if` runs it only when
-the change touches a path matching that regex (against `origin/main`, including uncommitted and new files); `note` is
-for the fixer. A string runs as it is, in order, unless its `# note` says when it applies (`# if the change touched
-relay/`, `# when menubar/ changes`): `verify` can't judge that, so it leaves that command to the session, and says so.
+the change touches a path matching that regex (against `origin/main`, including uncommitted and new files, and a
+moved file's old path; when git can't tell what changed, it runs); `note` is for the fixer. A string runs as it is,
+in order, unless its `# note` says when it applies (`# if the change touched relay/`, `# when menubar/ changes`):
+`verify` can't judge that, so it leaves that command to the session, and says so.
 
 ### Device data
 
