@@ -182,7 +182,8 @@ rm "$T/issue-state"
 [ -s "$T/claude-args" ] && fail "resumed a session whose issue was unapproved"
 [ -e "$state/resume" ] && fail "kept a session whose issue was unapproved"
 grep -qx 'issue edit 5 --repo me/demo-bugs --remove-label fixing' "$T/gh-calls" || fail "kept the unapproved claim"
-grep -q "#5: didn't resume the fix session bugflow's update stopped" "$state/check.log" || fail "check.log dropped line"
+grep -q "#5: didn't resume the fix session bugflow's update stopped .*on a claude/bug-5-… branch" "$state/check.log" \
+    || fail "check.log dropped line"
 # GitHub can't say: kept, tried again, and said once.
 echo 'fix #5' >"$T/interrupt-at"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "interrupted run (GitHub down)"

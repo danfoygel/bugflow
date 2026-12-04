@@ -402,9 +402,11 @@ resume_session() {
             [ "$r_kind" = fix ] && gh issue edit "$r_issue" --repo "$bugs" --remove-label fixing </dev/null >/dev/null 2>&1
             # Its labels may have moved on because the session finished its job just before it was stopped (a fix
             # that opened its PR): a push of its own is still reviewed by a later run's localreview job.
-            echo "$(stamp) #$r_issue: didn't resume the $r_kind session bugflow's update stopped ($r_session): the" \
-                "issue no longer wants it (closed, its labels changed, or the session had finished its job)" \
-                >>"$state/check.log"
+            why="#$r_issue: didn't resume the $r_kind session bugflow's update stopped ($r_session): the issue no"
+            why+=" longer wants it (closed, its labels changed, or the session had finished its job)"
+            # A fix stopped just after a push leaves that push, with no session to follow it up.
+            [ "$r_kind" = fix ] && why+="; anything it pushed is on a claude/bug-$r_issue-… branch, maybe with a PR"
+            echo "$(stamp) $why" >>"$state/check.log"
             return 0 ;;
     esac
     left=$(awk -v b="$r_budget" -v s="$r_spent" 'BEGIN { printf "%.2f", b - s }')
