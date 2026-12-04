@@ -1291,12 +1291,22 @@ cmd_update() {
         local me
         me=$(update_id $$) || die "couldn't read this process's start time (ps). Nothing changed."
         if ! ln -s "$me" "$UPDATE_LOCK" 2>/dev/null; then
+            # Taken over only under update.lock.takeover (mkdir), with the holder read again inside it, so two updates
+            # finding a killed one's lock can't both remove and remake it. One a killed takeover left goes after a
+            # minute.
+            [ -n "$(find "$UPDATE_LOCK.takeover" -maxdepth 0 -mmin +1 2>/dev/null)" ] \
+                && rmdir "$UPDATE_LOCK.takeover" 2>/dev/null
+            mkdir "$UPDATE_LOCK.takeover" 2>/dev/null \
+                || die "another bugflow update is starting: try again in a moment. Nothing changed."
             holder=$(readlink "$UPDATE_LOCK" 2>/dev/null)
-            [ -n "$holder" ] && [ "$(update_id "${holder%%@*}")" = "$holder" ] \
-                && die "another bugflow update is going (pid ${holder%%@*}): try again once it ends. Nothing changed."
+            if [ -n "$holder" ] && [ "$(update_id "${holder%%@*}")" = "$holder" ]; then
+                rmdir "$UPDATE_LOCK.takeover"
+                die "another bugflow update is going (pid ${holder%%@*}): try again once it ends. Nothing changed."
+            fi
             rm -f "$UPDATE_LOCK"
-            ln -s "$me" "$UPDATE_LOCK" 2>/dev/null \
-                || die "couldn't take $UPDATE_LOCK (another update starting?): try again. Nothing changed."
+            ln -s "$me" "$UPDATE_LOCK" 2>/dev/null; holder=$?
+            rmdir "$UPDATE_LOCK.takeover"
+            [ "$holder" = 0 ] || die "couldn't take $UPDATE_LOCK (another update starting?): try again. Nothing changed."
         fi
         UPDATE_ID=$me
         trap end_update EXIT
