@@ -241,7 +241,9 @@ def devicectl_json(args, timeout):
 
 
 def paired():
-    """{udid: (name, on the network or a cable now)} for the physical devices devicectl knows; None if it can't say."""
+    """{udid: (name, on the network or a cable now)} for the physical devices devicectl knows; None if it can't say.
+    Connecting counts: the tunnel comes up so whenever a device is asked something after a while (DeviceSquad's
+    menu, say), and a pass that lands then would otherwise miss it."""
     code, _, data = devicectl_json(["list", "devices"], 60)
     if code != 0 or not data:
         return None
@@ -251,7 +253,8 @@ def paired():
         if hardware.get("reality") == "simulated" or not hardware.get("udid"):
             continue
         state = d.get("connectionProperties", {}).get("tunnelState")
-        found[hardware["udid"]] = (d.get("deviceProperties", {}).get("name", "?"), state in ("connected", "disconnected"))
+        found[hardware["udid"]] = (d.get("deviceProperties", {}).get("name", "?"),
+                                   state in ("connected", "disconnected", "connecting"))
     return found
 
 
@@ -1234,16 +1237,18 @@ def installs(app):
     return found
 
 
-def report(app, apps_on, last_seen):
+def report(app, apps_on, last_seen, known=None):
     """An app's status as data (`apps status --json`): where each of its devices stands against the last fetch of
-    main (no fetching, no devicectl: the updates do both every 10 minutes), and its installs. A device's state is
-    verdict()'s, or "absent" when the last look found no developer build of the app on it, or "held" when its build
-    is one the install log doesn't know (the updates leave it: install_due), or "waiting" when it's due but was
-    unlocked when the updates went to install main (`since`: when they first found it so). `installed` and `version` are
-    known_build()'s. `reachable`: the updates saw it on the network within RECENT, so an install by hand (`apps release
-<device> --install`) can likely reach it now. `branch`: its last install's from here (a current one on a branch ahead of
-main is being tested), or None. `failed`: main's commit (short) when it didn't build or pass its tests, so no device gets it,
-    with `failed_why` (failure_of()'s "build" or "signing") and `build_log`."""
+    main (no fetching, and devicectl only for which devices are on the network: the updates fetch, and look at what's
+    on each device, every 10 minutes), and its installs. A device's state is verdict()'s, or "absent" when the last look
+    found no developer build of the app on it, or "held" when its build is one the install log doesn't know (the
+    updates leave it: install_due), or "waiting" when it's due but was unlocked when the updates went to install
+    main (`since`: when they first found it so). `installed` and `version` are known_build()'s. `reachable`: on the
+    network now (`known`, paired()'s, asked as the report is made: a pass's view is up to 10 minutes old), or the
+    updates saw it there within RECENT, so an install by hand (`apps release <device> --install`) can likely reach
+    it now; `seen` is now when it's on the network now. `branch`: its last install's from here (a current one on a
+    branch ahead of main is being tested), or None. `failed`: main's commit (short) when it didn't build or pass its
+    tests, so no device gets it, with `failed_why` (failure_of()'s "build" or "signing") and `build_log`."""
     checkout = app["checkout"]
     main = default_branch(checkout)
     entry = {"name": app["name"], "repo": app["repo"], "checkout": checkout, "bundle_id": app["bundle_id"],
@@ -1262,10 +1267,11 @@ main is being tested), or None. `failed`: main's commit (short) when it didn't b
     except Failure as failure:
         entry["error"] = str(failure)
         return entry
-    for name, _ in targets:
+    for name, udid in targets:
         on = apps_on.get(name)
         has, version = known_build(app, name, on)
-        seen_at, last = last_seen.get(name), last_install(app["repo"], name)
+        here = bool(known) and known.get(udid, ("", False))[1]
+        seen_at, last = now() if here else last_seen.get(name), last_install(app["repo"], name)
         device = {"name": name, "installed": has, "version": version, "checked": on.get("at") if on else None,
                   "seen": seen_at, "reachable": bool(seen_at) and now() - seen_at <= RECENT,
                   "branch": last[1] if last else None}
@@ -1274,7 +1280,7 @@ main is being tested), or None. `failed`: main's commit (short) when it didn't b
         else:
             state, why, since = verdict(app, name, target, main)
             state, why = unlogged_hold(app, name, version, state, why)
-            since_wait = waiting(app, name, target, last_seen.get(name)) if state == "update" else None
+            since_wait = waiting(app, name, target, seen_at) if state == "update" else None
             if since_wait:
                 state, why, since = "waiting", waiting_why(since_wait), since_wait
             device.update(state=state, why=why, since=since or None)
@@ -1283,8 +1289,10 @@ main is being tested), or None. `failed`: main's commit (short) when it didn't b
 
 
 def status_json():
-    """Every app's report(), each with an `error` instead if it can't be read."""
+    """Every app's report(), each with an `error` instead if it can't be read. devicectl's list of devices is asked
+    once for all of them (it wakes no device): when it can't say, `reachable` goes by the last pass alone."""
     apps_on = inventory([], set(), True)
+    known = paired()
     try:
         with open(os.path.join(HOME, "devices.seen")) as f:
             last_seen = json.load(f)
@@ -1293,7 +1301,7 @@ def status_json():
     out = []
     for app in all_apps():
         try:
-            out.append(report(app, apps_on, last_seen))
+            out.append(report(app, apps_on, last_seen, known))
         except Failure as failure:
             out.append({"name": app.get("name", "?"), "repo": app.get("repo", "?"),
                         "checkout": app.get("checkout", ""), "updates": bool(app.get("to")), "devices": [],

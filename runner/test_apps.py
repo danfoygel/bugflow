@@ -123,12 +123,14 @@ class DeviceTests(Base):
              "connectionProperties": {"tunnelState": "disconnected"}},
             {"hardwareProperties": {"udid": "U2", "reality": "physical"}, "deviceProperties": {"name": "Away"},
              "connectionProperties": {"tunnelState": "unavailable"}},
+            {"hardwareProperties": {"udid": "U3", "reality": "physical"}, "deviceProperties": {"name": "Waking"},
+             "connectionProperties": {"tunnelState": "connecting"}},
             {"hardwareProperties": {"udid": "S1", "reality": "simulated"}, "connectionProperties": {}},
         ]}}
         saved = apps.devicectl_json
         apps.devicectl_json = lambda args, timeout: (0, "", listing)
         try:
-            self.assertEqual(apps.paired(), {"U1": ("Phone", True), "U2": ("Away", False)})
+            self.assertEqual(apps.paired(), {"U1": ("Phone", True), "U2": ("Away", False), "U3": ("Waking", True)})
         finally:
             apps.devicectl_json = saved
 
@@ -780,6 +782,10 @@ class UpdateTests(Base):
 class ReportTests(Base):
     """apps status --json."""
 
+    def setUp(self):
+        super().setUp()
+        apps.paired = lambda: None   # devicectl can't say: reachable goes by the last pass (devices.seen) alone
+
     def test_devices_and_installs(self):
         self.log("sam", "main", self.a, "30", when="2026-11-20 10:00:00")
         self.log("lee", "feature", self.f, "31", when="2026-11-21 10:00:00")
@@ -856,6 +862,18 @@ class ReportTests(Base):
         self.assertEqual((sam["reachable"], lee["reachable"]), (True, False))
         os.remove(os.path.join(apps.HOME, "devices.seen"))
         self.assertEqual([d["reachable"] for d in apps.status_json()[0]["devices"]], [False, False])   # never seen
+
+    def test_reachable_when_on_the_network_now(self):
+        # The last pass hasn't seen lee for hours, but devicectl lists it on the network as the report is made (it came
+        # back since that pass): reachable, seen now. sam, listed away and seen lately by a pass, stays reachable.
+        with open(os.path.join(apps.HOME, "devices.seen"), "w") as f:
+            json.dump({"sam": time.time() - 600, "lee": time.time() - 4 * 3600}, f)
+        apps.paired = lambda: {"00008130-BBBB0000000000000": ("Sam", False),
+                               "00008110-CCCC0000000000000": ("Lee", True)}
+        sam, lee = apps.status_json()[0]["devices"]
+        self.assertEqual((sam["reachable"], lee["reachable"]), (True, True))
+        self.assertLess(time.time() - lee["seen"], 60)
+        self.assertLess(sam["seen"], time.time() - 500)
 
     def test_json_from_the_command_line(self):
         out = quiet_out(apps.main, ["apps.py", "apps", "status", "--json"])
