@@ -197,6 +197,10 @@ class GuardTests(unittest.TestCase):
             ([changed("src/a.js", "@@ -1 +1 @@\n+export function xit (a) { return a }")], None),
             ([changed("web/c.test.ts", "@@ -1 +1 @@\n+function helper() { fit('k', () => {}) }")],
              "it skips or singles out a test in `web/c.test.ts`"),
+            ([changed("web/c.test.ts", "@@ -1 +1 @@\n+  void fit('l', () => {})")],
+             "it skips or singles out a test in `web/c.test.ts`"),  # JS's void operator, not a declaration
+            ([changed("web/c.test.ts", "@@ -1 +1 @@\n+  void xdescribe('s', () => {})")],
+             "it skips or singles out a test in `web/c.test.ts`"),
             ([changed("src/app.py", "@@ -1 +1 @@\n+    # the label won't fit (too long)")], None),
             ([changed("src/a.js", "@@ -1,2 +1,2 @@\n+/* if it doesn't fit (say) */\n+ * or won't fit (again)")], None),
             ([changed("src/app.py", "@@ -1 +1 @@\n+    self.skipTest('later')")],

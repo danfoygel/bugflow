@@ -382,9 +382,10 @@ TEST_SKIP = re.compile(r"@unittest\.skip|\bskipTest\(|pytest\.mark\.(skip|xfail)
 # Jasmine/Jest's `fit(`, `xit(`… are also English words, so they count anywhere on a line except one that is only a
 # comment, as in "/// in fewer words when that doesn't fit (…)". A comment after code on the line still counts, and so
 # does code after a block comment closed on the line (`/* focus */ fit(…`). A method of that name isn't one, called
-# (`model.fit(X, y)`) or declared (`static func fit(`, `def fit(`, Go's `func (c Cam) fit(`).
+# (`model.fit(X, y)`) or declared (`static func fit(`, `def fit(`, Go's `func (c Cam) fit(`). Not `void`: in JS
+# `void fit(…)` is a call.
 TEST_SKIP_CALL = re.compile(r"(?<![\w.$])(x(it|test|describe)|f(it|describe))\s*\(")
-DECLARED = re.compile(r"\b(func|def|fun|fn|function\*?|void)\s*(\([^()]*\)\s*)?$")  # just before the name
+DECLARED = re.compile(r"\b(func|def|fun|fn|function\*?)\s*(\([^()]*\)\s*)?$")  # just before the name
 COMMENT_LINE = re.compile(r"^\s*(//|/\*|\*|#(?!\[)|--(?![\w$]))")  # not `--i; fit(`
 # Block comments, or the end of one, closed at the start of a line: `/* … */`, ` * … */`, `*/`.
 LEADING_BLOCK_COMMENTS = re.compile(r"^(\s*((/\*|\*).*?)?\*/)+")
