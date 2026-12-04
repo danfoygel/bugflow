@@ -31,8 +31,8 @@ Each code repo has two files, read from `main` by every part (a PR can't change 
   bug reports are the code repo's own issues: see below), `bug_label` (optional: only issues with this label are bug
   reports), `owner` (the GitHub login whose comments count) and `owner_name`, `bot` (optional: your GitHub App's
   name, which the fixer and `shipit` post as: [see below](#posting-as-a-bot)), `public`, `verify` (the commands a fix
-  must pass), `checks_after_merge`, `fixer.large` / `fixer.small` / `fixer.housekeeping`, each a `model`, `effort` and
-  `budget_usd` (see [the fixer](#the-fixer-on-the-mac)), and `review`: `local` (the fixer's PRs reviewed on the Mac:
+  must pass: see [verify](#verify)), `checks_after_merge`, `fixer.large` / `fixer.small` / `fixer.housekeeping`,
+  each a `model`, `effort` and `budget_usd` (see [the fixer](#the-fixer-on-the-mac)), and `review`: `local` (the fixer's PRs reviewed on the Mac:
   [see below](#local-review-of-the-fixers-prs)) and each of its sessions' `model`, `effort` and `budget_usd`
   (`claude-opus-5-5`, `high`, $10). Start from
   [`templates/bugflow.json`](templates/bugflow.json).
@@ -109,6 +109,7 @@ bin/bugflow logs                  # the last runs and warnings
 bin/bugflow list                  # the registered checkouts
 bin/bugflow unregister <checkout> # take a checkout out of the runs
 bin/bugflow config <checkout>     # check a repo's config and print what it says
+bin/bugflow verify [<dir>]        # run the repo's verify commands in a worktree, as the fixer does
 bin/bugflow install | uninstall   # the launchd job, bugflow.runner
 bin/bugflow open <checkout> <session>  # a run's session in the Claude desktop app, to read or continue
 bin/bugflow pause | resume [fixer]     # stop or restart launchd's runs (the menubar's Pause fixer)
@@ -138,9 +139,15 @@ A small run that finds the fix bigger than sized relabels it `size-large` and st
 large one. A fix session that ends with its issue still `fixing` (out of budget, say) leaves a "Fix stopped" comment
 and takes `approved` off, so it waits for the owner instead of retrying at every check.
 
-Sessions start with `--permission-mode auto` in the repo's main checkout; each fix gets its own worktree under
-`.claude/worktrees/bug-<n>`. Every fix PR shows the fix working in screenshots of the app (a box around the part
-that changed where it's easy to miss, a before and after where it only shows next to how it was, and rarely a short
+Sessions start with `--permission-mode auto` in the repo's main checkout, and work in the fixer's own worktree,
+`.claude/worktrees/bugflow-fixer`: one per repo, kept from run to run, each fix on a branch of its own in it (the
+fixer started by hand uses `bugflow-fixer-hand` beside it, which the runner never touches). Before each session the
+runner resets it to a clean, detached `origin/main`, which leaves its git-ignored build folders alone, so a fix's
+build only redoes what the fix changed instead of the whole app (a new worktree per fix built from nothing: a couple
+of minutes per fix, more on a busy Mac). What a stopped session left there is kept first, for 30 days, under
+`refs/bugflow-left/`, and `check.log` names it (if it can't be kept, the worktree isn't reset, and no session starts
+there until it's clean). Every fix PR shows the fix working in screenshots of the app (a box around the part that
+changed where it's easy to miss, a before and after where it only shows next to how it was, and rarely a short
 video), taken as `bugflow.md`'s `Fix` notes say and kept on a `<fix branch>-screenshots` branch of their own so they
 never reach main. `gh` must be logged in as the owner. The fixer posts as the repo's [bot](#posting-as-a-bot) when
 it has one, else as the owner; either way its comments are marked `<!-- claude-desktop -->` so triage ignores them
@@ -182,6 +189,33 @@ To set it up, once:
 4. **In each repo**, add `"bot": "<name>"` to `.github/bugflow.json`, and merge it: the Review workflow reviews the
    bot's PRs only once main names it. `bin/bugflow bot status` says, per registered repo, whether its runs post as the
    bot.
+
+### Verify
+
+`bugflow verify [<dir>]` runs `bugflow.json`'s `verify` commands in a worktree (the current directory by default),
+and is how the fixer checks each fix. It reads them from `origin/main`, as every part of bugflow reads its config, so
+a fix can't change what checks it (never the working tree's: with none on main, it refuses). Each command's output
+goes to a log of its own; it prints a line per command as it ends, then the end of each failing one's log, and exits
+0 only when every command ran and passed (1: one failed; 2: those it ran passed, but some were left to the session,
+below). Its last line counts what passed, was skipped and was left to the session; the fixer quotes it in its PR
+comments. After a failure nothing more starts (commands already going finish), a command that runs past 45 minutes is
+stopped, and a second `verify` in the same worktree waits for the first, since they'd share its build folder. A
+command is a string, or an object:
+
+```json
+"verify": [
+  { "run": "(cd Kit && swift test)", "parallel": true },
+  "xcodegen generate",
+  "xcodebuild -project App.xcodeproj -scheme App -destination 'generic/platform=iOS Simulator' -derivedDataPath build build",
+  { "run": "(cd relay && npm ci && npm test)", "if": "^relay/", "note": "the relay's own checks" }
+]
+```
+
+`parallel` starts it at once, alongside the commands after it (tests beside the app's build); `if` runs it only when
+the change touches a path matching that regex (against `origin/main`, including uncommitted and new files, and a
+moved file's old path; when git can't tell what changed, it runs); `note` is for the fixer. A string runs as it is,
+in order, unless its `# note` says when it applies (`# if the change touched relay/`, `# when menubar/ changes`):
+`verify` can't judge that, so it leaves that command to the session, and says so.
 
 ### Device data
 

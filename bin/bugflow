@@ -26,6 +26,9 @@
 #                                          at install names Claude's token); and the notifier (notifier/), whose
 #                                          notifications open what they're about when clicked
 #   bugflow logs [<checkout>]              where the logs are, and the last runs
+#   bugflow verify [<dir>]                 run the repo's `verify` commands in <dir> (default: here), a fix's worktree,
+#                                          in one go: a line per command and the end of each failing one's log, exit 0
+#                                          only when all passed (runner/bugflow.py verify). The fixer's way to verify
 #   bugflow open <checkout> <session>      a run's session in the Claude desktop app, to read or continue
 #   bugflow bot setup <app-id> <key.pem>   the owner's GitHub App, which runs post as (runner/bot.py: their PRs,
 #                                          comments and merges are the bot's, so GitHub doesn't email the owner about
@@ -73,7 +76,11 @@
 # Claude's login: a long-lived token (`claude setup-token`) in the keychain item $BUGFLOW_KEYCHAIN_ITEM (default
 # bugflow-claude), or the CLI's own login if there's none.
 # GitHub's: the repo's bot (bugflow.json's `bot`) when this Mac can act as it (as_bot), else the owner's own `gh`.
+# The fixer's worktree: one per repo, <checkout>/.claude/worktrees/bugflow-fixer, kept between runs so its build
+# folders stay warm (a fix rebuilds only what it changes, not the whole app); see fixer_worktree.
 set -uo pipefail
+# The PATH bugflow was started with: `verify` runs the repo's commands on it, not on the one below.
+CALLER_PATH=$PATH
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 PY="$ROOT/runner/bugflow.py"
 REVIEW_PY="$ROOT/runner/review.py"
@@ -149,6 +156,134 @@ checkouts() {
     if [ $# -gt 0 ]; then for c in "$@"; do abs "$c"; done
     else grep -v '^\s*$' "$REPOS" || true
     fi
+}
+
+# The fixer's worktree, ready for the next session: clean and detached at origin/main (made the first time). One per
+# repo, kept from run to run: its build folders are git-ignored, so `reset --hard` and `clean -fd` leave them, and the
+# next fix's build only redoes what changed, where a new worktree per fix built everything from nothing (minutes of an
+# app's build every fix). Only the runner's sessions use it, one at a time (run.lock): a fixer session started by hand
+# works in bugflow-fixer-hand beside it (the skill says so wherever the runner didn't render it), so what a session
+# left here (shot-only code, a stopped fix's edits, a merge it didn't finish) is always one of the runner's own.
+# Nothing is lost: commits on a branch stay there (the reset moves none), and the rest is kept first (keep_leftovers);
+# if that fails, there's no reset. 0 when it's ready (or there's none yet, or no origin/main: the session makes it as
+# its instructions say); 1 when it isn't clean and detached at origin/main: then no session that works there starts
+# (housekeeping, reviews and fixes; device data does) until it is, and check.log says why, once (worktree.stuck).
+fixer_worktree() {
+    local w="$checkout/.claude/worktrees/bugflow-fixer" stuck="$state/worktree.stuck" why kind
+    git -C "$checkout" rev-parse -q --verify origin/main >/dev/null 2>&1 || return 0
+    # Stuck on the reset, what's there was kept already: only the reset is tried again (keeping it again would add a
+    # ref and a check.log line every call).
+    if [ -e "$w/.git" ] && [ "$(cat "$stuck" 2>/dev/null)" != reset ] && ! keep_leftovers "$w"; then
+        why="couldn't keep what the last session left in $w, so it's left as it is (not reset)" kind=keep
+    elif {
+        if [ -e "$w/.git" ]; then
+            git -C "$w" merge --abort 2>/dev/null
+            git -C "$w" reset -q --hard && git -C "$w" clean -qfd && git -C "$w" switch -q --detach origin/main
+        else
+            git -C "$checkout" worktree prune && git -C "$checkout" worktree add -q --detach "$w" origin/main
+        fi
+    } >/dev/null 2>"$state/worktree.err"; then
+        rm -f "$stuck"
+        prune_leftovers
+        return 0
+    else
+        why="couldn't reset $w: $(tr '\n' ' ' <"$state/worktree.err")" kind=reset
+    fi
+    # Said once for each way it's stuck (worktree.stuck holds which).
+    if [ "$(cat "$stuck" 2>/dev/null)" != "$kind" ]; then
+        echo "$(stamp) the fixer's worktree: $why. No housekeeping, review or fix session starts until it's clean:" \
+            "look at it, then git -C $w reset --hard; git -C $w clean -fd" >>"$state/check.log"
+        echo "$kind" >"$stuck"
+    fi
+    return 1
+}
+
+# What a session left in worktree $1, kept before fixer_worktree's reset, under refs/bugflow-left/<time>-<commit> (not
+# a branch, and not the stash, which every worktree of the repo shares), and said in check.log: uncommitted work (new
+# files too, not ignored ones) as a commit on HEAD; or, with none, a detached HEAD with commits on no branch or remote
+# (shot code or a merge committed detached). More new files than KEEP_MAX: the folders holding most of them are build
+# output the repo doesn't ignore, their new files left out (check.log says to ignore them); every tracked change and
+# every other new file is kept. 0 when there was nothing to keep or it's kept; 1 when it couldn't be (fixer_worktree
+# doesn't reset then).
+KEEP_MAX=${BUGFLOW_KEEP_MAX:-2000}
+# What keep_leftovers kept goes KEEP_DAYS after it was kept (the <time> its ref is named for: a detached commit it kept
+# can be older), said in check.log: it was for the owner to look at, and they've had a month.
+KEEP_DAYS=30
+prune_leftovers() {
+    local ref sha kept old=0 gone="" cutoff
+    cutoff=$(python3 -c "import time; print(time.strftime('%Y%m%d-%H%M%S',
+        time.localtime(time.time() - $KEEP_DAYS * 86400)))")
+    while read -r ref sha; do
+        kept=${ref#refs/bugflow-left/}
+        kept=${kept:0:15}
+        [[ $kept =~ ^[0-9]{8}-[0-9]{6}$ ]] || continue
+        if [[ $kept < $cutoff ]] && git -C "$checkout" update-ref -d "$ref"; then
+            old=$((old + 1)) gone+=" ${ref#refs/bugflow-left/}=$sha"
+        fi
+    done < <(git -C "$checkout" for-each-ref --format='%(refname) %(objectname)' refs/bugflow-left/)
+    # Each with its commit, which git keeps until its next gc: still to be had by its sha meanwhile.
+    [ "$old" = 0 ] || echo "$(stamp) the fixer's worktree: dropped $old kept leftovers older than $KEEP_DAYS" \
+        "days:$gone" >>"$state/check.log"
+}
+# The folders of worktree $1 holding more than a tenth of KEEP_MAX new files each, with $2 `deepest` the ones with no
+# such folder inside them, or `topmost` the ones in no such folder; one per line, ending in /.
+big_folders() {
+    git -C "$1" ls-files --others --exclude-standard | awk -F/ -v most=$((KEEP_MAX / 10)) -v pick="$2" '
+        { dir = ""; for (i = 1; i < NF; i++) { dir = dir $i "/"; count[dir]++ } }
+        END {
+            for (d in count) if (count[d] > most) big[d] = 1
+            for (d in big) {
+                keep = 1
+                for (e in big) {
+                    if (e == d) continue
+                    if ((pick == "deepest" && index(e, d) == 1) || (pick == "topmost" && index(d, e) == 1)) {
+                        keep = 0
+                        break
+                    }
+                }
+                if (keep) print d
+            }
+        }'
+}
+keep_leftovers() {
+    local w=$1 where ref tree commit new bulky dir pick note="" leave=()
+    where=$(git -C "$w" branch --show-current 2>/dev/null)
+    if [ -n "$(git -C "$w" status --porcelain 2>/dev/null)" ]; then
+        new=$(git -C "$w" ls-files --others --exclude-standard | wc -l | tr -d ' ')
+        if [ "$new" -gt "$KEEP_MAX" ]; then
+            # The folders with more than a tenth of KEEP_MAX new files each are taken for build output, and their new
+            # files are left out: the deepest of them (App/Generated/, not all of App/), or where that still leaves
+            # too many (an unignored node_modules/ with one big package among many small ones), the top-most. Still
+            # too many: nothing's kept, and there's no reset.
+            for pick in deepest topmost; do
+                bulky=$(big_folders "$w" "$pick")
+                [ -n "$bulky" ] || return 1
+                leave=()
+                while IFS= read -r dir; do leave+=(":(exclude)$dir"); done <<<"$bulky"
+                new=$(git -C "$w" ls-files --others --exclude-standard -- . ${leave[@]+"${leave[@]}"} | wc -l)
+                [ "$new" -le "$KEEP_MAX" ] && break
+            done
+            [ "$new" -le "$KEEP_MAX" ] || return 1
+            note=" (but not the new files in $(paste -sd, - <<<"$bulky"): a build folder for the repo's"
+            note+=" .gitignore, so it isn't thrown away each session?)"
+        fi
+        # Every tracked change, build folders or not; then the new files, but those in build folders.
+        git -C "$w" add -u >/dev/null 2>&1 || return 1
+        git -C "$w" add -A -- . ${leave[@]+"${leave[@]}"} >/dev/null 2>&1 || return 1
+        tree=$(git -C "$w" write-tree 2>/dev/null) || return 1
+        commit=$(GIT_AUTHOR_NAME=bugflow GIT_AUTHOR_EMAIL=bugflow@localhost GIT_COMMITTER_NAME=bugflow \
+            GIT_COMMITTER_EMAIL=bugflow@localhost git -C "$w" commit-tree "$tree" -p HEAD \
+            -m "Left uncommitted in the fixer's worktree on ${where:-a detached HEAD}" 2>/dev/null) || return 1
+        note="uncommitted work on ${where:-a detached HEAD}$note"
+    elif [ -z "$where" ] && [ -n "$(git -C "$w" rev-list -1 HEAD --not --branches --remotes 2>/dev/null)" ]; then
+        commit=$(git -C "$w" rev-parse HEAD) || return 1
+        note="commits on a detached HEAD, on no branch"
+    else
+        return 0
+    fi
+    ref="refs/bugflow-left/$(date +%Y%m%d-%H%M%S)-${commit:0:7}"
+    git -C "$w" update-ref "$ref" "$commit" 2>/dev/null || return 1
+    echo "$(stamp) the fixer's worktree had $note: kept as $ref (git show $ref) before its reset" >>"$state/check.log"
 }
 
 # One Claude session: run_session <tier> <job> <reasons>. Uses run_one's checkout, state, app, owner_name and
@@ -374,7 +509,9 @@ run_one() {
     bugs=$(py config "$checkout" bugs_repo)
     local_reviews=$(py config "$checkout" review.local)
     as_bot
-    instructions=$(py render "$checkout" "$SKILL") || { echo "$(stamp) couldn't fill in $SKILL" >>"$state/check.log"; return 1; }
+    # The runner's render: its sessions work in bugflow-fixer (a session by hand, in bugflow-fixer-hand).
+    instructions=$(BUGFLOW_RUNNER=1 py render "$checkout" "$SKILL") \
+        || { echo "$(stamp) couldn't fill in $SKILL" >>"$state/check.log"; return 1; }
     # Sessions belong to the directory they ran in: the checkout, for --resume and the desktop app.
     cd "$checkout" || return 1
 
@@ -411,10 +548,16 @@ run_one() {
         rm -f "$state/jobs.last"
         return 0
     fi
+    # Each session that works in the fixer's worktree only once it's ready (fixer_worktree): otherwise its job is left
+    # for a later run, off the queue.
     if [ -n "$housekeeping" ]; then
-        run_session housekeeping "close out (step 1 for every pr-open issue, and step 1b item 3's note where it
+        if fixer_worktree; then
+            run_session housekeeping "close out (step 1 for every pr-open issue, and step 1b item 3's note where it
 applies; nothing else)." "${housekeeping%$'\n'}" </dev/null
-        [ $? -eq 1 ] && return 1
+            [ $? -eq 1 ] && return 1
+        else
+            dequeue
+        fi
     fi
     while IFS=$'\t' read -r kind issue tier reason; do
         [ -n "$kind" ] || continue
@@ -428,6 +571,7 @@ applies; nothing else)." "${housekeeping%$'\n'}" </dev/null
             continue
         fi
         if [ "$kind" = review ]; then
+            fixer_worktree || { dequeue; continue; }
             run_session "$tier" "review #$issue (step 1b for its PR alone; a $tier run)." "$reason" </dev/null
             code=$?
             [ $code -eq 1 ] && return 1
@@ -440,6 +584,7 @@ applies; nothing else)." "${housekeeping%$'\n'}" </dev/null
             unstick_device "$issue"
             continue
         fi
+        fixer_worktree || { dequeue; continue; }
         # Claimed now, so a run started by hand skips it.
         gh issue edit "$issue" --repo "$bugs" --add-label fixing </dev/null >/dev/null 2>&1 \
             || echo "$(stamp) couldn't label #$issue fixing" >>"$state/check.log"
@@ -821,6 +966,9 @@ case "$command" in
     uninstall) cmd_uninstall ;;
     logs) cmd_logs "$@" ;;
     open) cmd_open "$@" ;;
+    verify) [ $# -le 1 ] || die "usage: bugflow verify [<dir>]"
+        dir=$(abs "${1:-.}") || exit 1
+        PATH=$CALLER_PATH python3 -I "$PY" verify "$dir" ;;
     update) cmd_update "$@" ;;
     pause|resume) cmd_pause "$command" "$@" ;;
     devices|apps) BUGFLOW_HOME="$HOME_DIR" python3 -I "$ROOT/runner/apps.py" "$command" "$@" ;;
