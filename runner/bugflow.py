@@ -397,7 +397,7 @@ LEADING_BLOCK_COMMENTS = re.compile(r"^(\s*((/\*|\*).*?)?\*/)+")
 def skip_call(line, path=""):
     """A Jasmine/Jest `fit(`, `xit(`… call in this line of `path`'s code (TEST_SKIP_CALL above)."""
     code = LEADING_BLOCK_COMMENTS.sub("", line)
-    declared = DECLARED.get(os.path.splitext(path)[1][1:])
+    declared = DECLARED.get(os.path.splitext(path)[1][1:].lower())
     return not COMMENT_LINE.match(code) and any(not (declared and declared.search(code, 0, m.start()))
                                                 for m in TEST_SKIP_CALL.finditer(code))
 
