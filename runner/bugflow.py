@@ -49,6 +49,7 @@ CHECKS_LEFT = "Checks not fixed (Claude, desktop)"
 CHECKS_ROUNDS = 3  # "Checks fixed" comments on a PR before its failing checks are the owner's
 # Triage's handoff: an issue whose answer is on a device, for the fixer to pull (step 7).
 NEEDS_DEVICE = "needs-device"
+BROKEN = "broken-main"   # an issue the app updates filed, approved, when main didn't build (runner/apps.py)
 SUMMARY = "### 🤖 Review (Claude)"
 # What the local review's comments carry (runner/review.py posts them as the owner, through `gh`), so they don't count
 # as the owner's own words. The same string is in the fixer's SKILL.md and the Review workflow.

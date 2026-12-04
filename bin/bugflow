@@ -501,6 +501,7 @@ cmd_labels() {
     label "$bugs" size-small c2e0c6 "Triage: a contained fix; the fixer uses its small model"
     label "$bugs" size-large bfd4f2 "Triage: a bigger fix; the fixer uses its large model"
     label "$bugs" needs-device c5def5 "Triage: the answer is on a device; the fixer pulls it, then triage plans"
+    label "$bugs" broken-main b60205 "main doesn't build: filed by bugflow's app updates, approved for the fixer"
     label "$code" fixer 1d76db "Opened by the bug fixer: risk-checked, merged automatically when low risk"
     label "$code" risk-high d93f0b "Risk check: high (security, data or privacy); a fixer PR waits for $who"
     label "$code" risk-low 0e8a16 "Risk check: low; a fixer PR merges automatically once the review looks good"

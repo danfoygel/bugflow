@@ -371,12 +371,18 @@ def after_rating(cfg, fixer, rating):
     return f"It waits for {cfg.owner_name} to merge."
 
 
-def held(cfg, number):
-    """Why the fix in PR `number` needs the owner to merge it (bugflow.guarded), after labeling it `hold` and saying so;
-    None when it doesn't. The label keeps every merge path off it, and puts it with the owner's to merge."""
-    files = [f for page in gh("api", f"repos/{cfg.code_repo}/pulls/{number}/files", "--paginate", "--slurp")
-             for f in page]
-    why = bugflow.guarded(files)
+def held(cfg, number, issue):
+    """Why the fix in PR `number`, for issue `issue`, needs the owner to merge it (a fix of a main that didn't build,
+    or bugflow.guarded), after labeling it `hold` and saying so; None when it doesn't. The label keeps every merge path
+    off it, and puts it with the owner's to merge."""
+    found = gh("issue", "view", str(issue), "--repo", cfg.bugs_repo, "--json", "labels")
+    if bugflow.BROKEN in {label["name"] for label in found.get("labels") or []}:
+        # Filed approved by the app updates, not by the owner: nobody has said yes to this work, so a person merges it.
+        why = f"it fixes a main that didn't build (`{bugflow.BROKEN}`), work no person approved"
+    else:
+        files = [f for page in gh("api", f"repos/{cfg.code_repo}/pulls/{number}/files", "--paginate", "--slurp")
+                 for f in page]
+        why = bugflow.guarded(files)
     if not why:
         return None
     gh_text("pr", "edit", number, "--repo", cfg.code_repo, "--add-label", "hold")
@@ -446,7 +452,7 @@ def post_review(cfg, d, meta):
     if rating != "low":
         return "left high risk"
     try:
-        hold = held(cfg, number)
+        hold = held(cfg, number, meta["issue"])
     except (RuntimeError, subprocess.TimeoutExpired) as error:
         return f"left couldn't vet its changes: {error}"
     if hold:
@@ -488,7 +494,7 @@ def merge_later(cfg, issue):
     if not bugflow.merge_ready(cfg, pr, inline):
         why = bugflow.merge_blocker(cfg.owner, pr, inline) or "not a low-risk fix whose review of its last commit looks good"
         return f"#{issue}: left PR #{number}: {why}"
-    hold = held(cfg, number)
+    hold = held(cfg, number, issue)
     if hold:
         return f"#{issue}: left PR #{number}: {hold}"
     sha = pr["headRefOid"]
