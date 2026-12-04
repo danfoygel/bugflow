@@ -200,17 +200,20 @@ KEEP_MAX=${BUGFLOW_KEEP_MAX:-2000}
 # can be older), said in check.log: it was for the owner to look at, and they've had a month.
 KEEP_DAYS=30
 prune_leftovers() {
-    local ref kept old=0 cutoff
+    local ref sha kept old=0 gone="" cutoff
     cutoff=$(python3 -c "import time; print(time.strftime('%Y%m%d-%H%M%S',
         time.localtime(time.time() - $KEEP_DAYS * 86400)))")
-    while read -r ref; do
+    while read -r ref sha; do
         kept=${ref#refs/bugflow-left/}
         kept=${kept:0:15}
         [[ $kept =~ ^[0-9]{8}-[0-9]{6}$ ]] || continue
-        if [[ $kept < $cutoff ]]; then git -C "$checkout" update-ref -d "$ref" && old=$((old + 1)); fi
-    done < <(git -C "$checkout" for-each-ref --format='%(refname)' refs/bugflow-left/)
-    [ "$old" = 0 ] || echo "$(stamp) the fixer's worktree: dropped $old kept leftovers older than $KEEP_DAYS days" \
-        >>"$state/check.log"
+        if [[ $kept < $cutoff ]] && git -C "$checkout" update-ref -d "$ref"; then
+            old=$((old + 1)) gone+=" ${ref#refs/bugflow-left/}=$sha"
+        fi
+    done < <(git -C "$checkout" for-each-ref --format='%(refname) %(objectname)' refs/bugflow-left/)
+    # Each with its commit, which git keeps until its next gc: still to be had by its sha meanwhile.
+    [ "$old" = 0 ] || echo "$(stamp) the fixer's worktree: dropped $old kept leftovers older than $KEEP_DAYS" \
+        "days:$gone" >>"$state/check.log"
 }
 # The folders of worktree $1 holding more than a tenth of KEEP_MAX new files each, with $2 `deepest` the ones with no
 # such folder inside them, or `topmost` the ones in no such folder; one per line, ending in /.

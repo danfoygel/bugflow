@@ -339,6 +339,13 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(self.run_verify(path)[0], 0)
         self.assertTrue(os.path.exists(os.path.join(path, "relay-tests")))
 
+    def test_an_if_command_runs_when_nothing_changed(self):
+        path = self.repo([{"run": "touch relay-tests", "if": "^relay/"}])
+        os.remove(os.path.join(path, "b.txt"))
+        self.assertEqual(bugflow.changed_paths(path), [])
+        self.assertEqual(self.run_verify(path)[0], 0)
+        self.assertTrue(os.path.exists(os.path.join(path, "relay-tests")))
+
     def test_a_branch_cant_change_its_own_checks(self):
         path = self.repo(["touch main-check"])
         with open(os.path.join(path, bugflow.CONFIG), "w") as f:

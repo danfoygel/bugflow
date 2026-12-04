@@ -964,7 +964,8 @@ def verify(directory, out=None, timeout=VERIFY_TIMEOUT):
         else:
             entry["run"], entry["parallel"] = command["run"], bool(command.get("parallel"))
             pattern = command.get("if")
-            if pattern and changed is not None and not any(re.search(pattern, p) for p in changed):
+            # Skipped only when some change is known and none matches: with no telling, or none, it runs.
+            if pattern and changed and not any(re.search(pattern, p) for p in changed):
                 entry["state"], entry["why"] = "skipped", f"the change touches no path matching `{pattern}`"
         entries.append(entry)
 

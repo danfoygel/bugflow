@@ -392,7 +392,8 @@ git -C "$K/repo" update-ref "$recent" "$(git -C "$K/repo" commit-tree 'HEAD^{tre
 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (prune)"
 git -C "$K/repo" rev-parse -q --verify refs/bugflow-left/20010101-000000-old >/dev/null && fail "an old leftover stayed"
 git -C "$K/repo" rev-parse -q --verify "$recent" >/dev/null || fail "a recent leftover went"
-grep -q "dropped 1 kept leftovers older than 30 days" "$kstate/check.log" || fail "check.log doesn't say what went"
+grep -qE "dropped 1 kept leftovers older than 30 days: 20010101-000000-old=[0-9a-f]{40}$" "$kstate/check.log" \
+    || fail "check.log doesn't say what went, with its commit"
 git -C "$K/repo" update-ref -d "$recent"
 # More new files than BUGFLOW_KEEP_MAX: the folder holding them (src/gen/, not all of src/) is a build folder the repo
 # doesn't ignore, its new files left out; every tracked change (in it too) and the real new file beside it are kept.
