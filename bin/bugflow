@@ -1274,10 +1274,11 @@ cmd_update() {
     [ $# -eq 0 ] || die "usage: bugflow update [--force | --interrupt]"
     if [ -d "$HOME_DIR" ]; then
         # One update at a time (one may wait a long while under --interrupt): two would pull, refresh launchd's jobs
-        # and lift each other's pauses at once. A lock whose process is gone is a killed update's.
+        # and lift each other's pauses at once. A lock whose process is gone, or is no `bugflow update` (its pid
+        # reused), is a killed update's.
         if ! mkdir "$UPDATE_LOCK" 2>/dev/null; then
             holder=$(cat "$UPDATE_LOCK/pid" 2>/dev/null)
-            [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null \
+            [ -n "$holder" ] && ps -p "$holder" -o command= 2>/dev/null | grep -q 'bugflow update' \
                 && die "another bugflow update is going (pid $holder): try again once it ends. Nothing changed."
             rm -rf "$UPDATE_LOCK"
             mkdir "$UPDATE_LOCK" || die "couldn't take $UPDATE_LOCK (another update starting?): try again"

@@ -685,15 +685,22 @@ grep -q "kept apps.paused, left by an update that didn't finish" <<<"$out" || fa
 rm "$U/home/apps.paused"; : >"$U/calls"
 # Another update still going (its lock's pid alive), whatever it has paused (here: nothing of its own, the owner's
 # pauses there already): this one stops, changing nothing.
-mkdir "$U/home/update.lock"; echo $$ >"$U/home/update.lock/pid"
+bash -c 'sleep 60; :' "$U/bugflow/bin/bugflow" update & other=$!   # stands in for the other update's bugflow
+mkdir "$U/home/update.lock"; echo "$other" >"$U/home/update.lock/pid"
 echo "2026-01-01 00:00:00" >"$U/home/apps.paused"; echo "2026-01-01 00:00:00" >"$U/home/fixer.paused"; push overlap
 head=$(git -C "$U/bugflow" rev-parse HEAD)
 out=$(up) && fail "update went ahead beside another one going: $out"
-grep -q "another bugflow update is going (pid $$).*Nothing changed" <<<"$out" || fail "update beside another says: $out"
+grep -q "another bugflow update is going (pid $other).*Nothing changed" <<<"$out" || fail "update beside another says: $out"
 [ "$(git -C "$U/bugflow" rev-parse HEAD)" = "$head" ] || fail "update pulled beside another one going"
-[ "$(cat "$U/home/update.lock/pid" 2>/dev/null)" = $$ ] || fail "update took a going update's lock"
+[ "$(cat "$U/home/update.lock/pid" 2>/dev/null)" = "$other" ] || fail "update took a going update's lock"
+kill "$other"; wait "$other" 2>/dev/null
 ls "$U/home"/*.update >/dev/null 2>&1 && fail "a refused update left pause marks"
 rm "$U/home/apps.paused" "$U/home/fixer.paused"
+# A killed update's lock whose pid is now some other process (no bugflow): taken over.
+echo $$ >"$U/home/update.lock/pid"
+out=$(up) || fail "update after a killed one's lock, its pid reused: $out"
+[ -e "$U/home/update.lock" ] && fail "update left its lock"
+mkdir "$U/home/update.lock"
 # A killed update's lock (its process gone): taken over, and let go at the end.
 (exit 0) & gone=$!; wait "$gone"; echo "$gone" >"$U/home/update.lock/pid"
 out=$(up) || fail "update after a killed one's lock: $out"
