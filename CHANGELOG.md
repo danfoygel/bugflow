@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+A fix PR with screenshots of the fix in its body is labeled `screenshots`, so you can find or filter the ones to look
+at. The fixer adds it when it opens the PR, or when a review round adds the first screenshots, and creates the label
+if the code repo doesn't have it yet; `bugflow labels` creates it too.
+
 Fix screenshots take less time. The fixer takes the after shots from the fix's own worktree, reusing the build its
 checks just made, instead of from a copy that builds from nothing; it starts a before shot's build in the background
 as soon as it knows it needs one; and it keeps a simulator of its own per app, `bugflow-<app>`, shut down between
