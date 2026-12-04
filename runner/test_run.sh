@@ -435,7 +435,8 @@ starts=$(grep -c ' start ' "$kstate/runs.log")
 chmod 755 "$kw/stuck"
 [ "$(git -C "$K/repo" for-each-ref refs/bugflow-left/ | wc -l | tr -d ' ')" = $((refs + 1)) ] \
     || fail "kept the same leftovers again"
-[ "$(grep -c "couldn't reset .*/keep/repo/.claude/worktrees/bugflow-fixer:" "$kstate/check.log")" = 1 ] || fail "check.log doesn't say once that it couldn't reset"
+[ "$(grep -c "couldn't reset .*/keep/repo/.claude/worktrees/bugflow-fixer:" "$kstate/check.log")" = 1 ] \
+    || fail "check.log doesn't say once that it couldn't reset"
 [ "$(grep -c ' start ' "$kstate/runs.log")" = "$starts" ] || fail "a session started in a worktree it couldn't reset"
 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (reset at last)"
 [ "$(grep -c ' start ' "$kstate/runs.log")" = $((starts + 1)) ] || fail "no session once the reset worked"
