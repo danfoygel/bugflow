@@ -266,14 +266,17 @@ page). Keep it quick, since builds are most of a fix's time:
   Write your own way in (a temporary launch switch, made-up data, a scroll to the part that matters) only where they
   give none, and then say in your issue comment what would have saved you the trouble.
 - Take the after shots from `$W` itself, with the build the verify step already made (same build folder or derived
-  data), so only what you change rebuilds; never from a copy of `$W`, which builds from nothing. Anything you add only
-  for the shots goes in after the fix is committed and comes out before anything else is: `git -C "$W" checkout -- .`,
-  delete the files you added, and check `git -C "$W" status --short` is empty.
+  data), so only what you change rebuilds; never from a copy of `$W`, which builds from nothing. Commit the fix first
+  (`git -C "$W" add` and `commit`; step 5 pushes it), and only then add anything just for the shots; take it out
+  before anything else is committed: `git -C "$W" checkout -- .`, delete the files you added, and check
+  `git -C "$W" status --short` is empty.
 - A before shot's worktree builds from nothing, so as soon as you know you'll want one, start its build in the
   background and carry on with the fix.
-- For a simulator, use this app's own, `bugflow-{{app}}`: create it only if `xcrun simctl list devices` doesn't have
-  it, boot it if it's shut down, and when you're done shut it down but never delete it, so the next fix starts in
-  seconds. Never use a simulator another session booted.
+- For a simulator, use this app's own, `bugflow-{{app}}`, even where the Fix notes name a device to screenshot on. If
+  `xcrun simctl list devices` doesn't have it, create it as that device (the newest iPhone where they name none), on
+  the newest iOS runtime installed. Boot it if it's shut down; if it's already booted, an earlier fix of this app
+  left it so (only one runs at a time): use it. When you're done, shut it down but never delete it, so the next fix
+  starts in seconds. Never use any other simulator: other sessions use those.
 
 Save the shots in a temporary directory, Read each one back, and keep only shots that show the fix clearly:
 - Crop to the part that matters, at a size that reads in the PR. Where the change is still easy to miss (a label, one
@@ -290,7 +293,7 @@ Only a change with nothing anywhere on screen (a build script, a job with no out
 show its effect another way in the PR (the command's output, a log line) and say why there's no screenshot.
 
 ## 5. Open the PR and report back
-Commit, `git -C "$W" push -u origin HEAD`. The screenshots go on a branch of their own, never in the fix's (they'd
+Commit anything left, `git -C "$W" push -u origin HEAD`. The screenshots go on a branch of their own, never in the fix's (they'd
 reach main), named for the fix branch, with nothing else on it:
 ```
 S={{checkout}}/.claude/worktrees/bug-N-screenshots
