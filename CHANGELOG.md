@@ -8,9 +8,9 @@ fixes made hundreds of those. With a GitHub App of your own (`bugflow bot setup`
 `bugflow.json`), a fixer run does everything after its check as the App's bot: its sessions' `gh` and `git push`, the
 runner's comments and labels, the local review and the merges, with a token for that repo's code and bug repos alone,
 renewed while the run lasts. `shipit` opens and updates its PRs as the bot too. The Review workflow reviews the bot's
-PRs as it does yours, and the runner and the checks count its comments as the fixer's. The App has no `workflows`
-permission, so nothing posting as it can change `.github/workflows/`. Without an App, or when the bot can't post, it
-all goes as you, as before (`check.log` says why). See the README's "Posting as a bot".
+PRs as it does yours, and the runner and the checks count its comments as the fixer's; a fix that changes
+`.github/` still waits for you. Without an App, or when the bot can't post, it all goes as you, as before (`check.log`
+says why). See the README's "Posting as a bot".
 
 `bugflow update` brings the Mac's bugflow up to date: it quits the menubar app, fast-forwards the checkout to
 origin's main (never merging: a checkout with commits of its own stops, and says so), lists what came in, and rebuilds

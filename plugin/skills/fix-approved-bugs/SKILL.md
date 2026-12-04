@@ -46,8 +46,9 @@ the triage Action from replying.
 bugflow's runner logs `gh` and `git push` in as bugflow's bot, `{{bot}}[bot]` (a GitHub App: `gh` shows it as
 `{{bot}}`, or `app/{{bot}}` as a PR's author), so your issues, PRs and comments are its, and GitHub doesn't email
 {{owner_name}} about each; when it can't, they're {{owner}}'s, as before. Either way they're yours. Use the `gh` and
-`git` you're given: never log in, switch accounts or use another token. The bot can't change `.github/workflows/`: a
-push that touches it is refused, and the fix is {{owner_name}}'s ("Fix blocked").
+`git` you're given: never log in, switch accounts or use another token. If a push is refused for a permission (the
+App lacks one), don't work around it: say so in a "Fix blocked" comment, quoting GitHub's message, for
+{{owner_name}}.
 {{/bot}}
 
 ## 1. Close out merged fixes

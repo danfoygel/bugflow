@@ -162,16 +162,19 @@ config), the Review and triage Actions (`github-actions`, as before), and bug re
 
 The runner gets the bot an installation token for the repo's code and bug repositories alone (an hour long; renewed
 every ten minutes while a run lasts, since a fix can take two) and gives the sessions a `gh` config directory logged
-in with it, and git the same token, never your keychain's login. The App has no `workflows` permission, so nothing
-posting as the bot can change `.github/workflows/`. If the bot can't post (no App on this Mac, not installed on the
+in with it, and git the same token, never your keychain's login. A fix that changes `.github/` (its workflows
+included) is held for you, as before. If the bot can't post (no App on this Mac, not installed on the
 repo, GitHub unreachable), the run posts as you, as before, and `check.log` says why, once.
 
 To set it up, once:
 
 1. **Make the App** at [github.com/settings/apps/new](https://github.com/settings/apps/new): any name not taken on
    GitHub (its URL name, `github.com/apps/<name>`, is the bot's), any homepage URL, **Webhook** off (untick Active),
-   and these repository permissions: **Contents**, **Issues**, **Pull requests** and **Commit statuses** read and
-   write; **Checks** read-only. Leave the rest (Workflows included) at no access, and install it only on your account.
+   and these repository permissions: **Contents**, **Issues**, **Pull requests**, **Commit statuses** and
+   **Workflows** read and write; **Checks** read-only. Leave the rest at no access, and install it only on your
+   account. Workflows is there because GitHub refuses an App's push of any commit that brings in a workflow change,
+   and a fixer that merges main into its branch (to resolve a conflict) brings in whatever workflows main changed; your
+   own `gh` login has that scope already.
    Then **Generate a private key** (a `.pem` downloads) and note the **App ID**.
 2. **Install it** (the App's page › Install App) on each code and bug repository bugflow works in.
 3. **On the Mac:** `bin/bugflow bot setup <App ID> <the .pem>` checks both with GitHub and keeps the key in the

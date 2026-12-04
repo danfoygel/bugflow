@@ -145,6 +145,16 @@ class BotTests(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.home, "none")))
         self.assertEqual(self.main("login", directory, checkout(dict(VALUES, bot="other-bot")))[0], 2)
 
+    def test_an_unexpected_error_isnt_no_bot(self):
+        self.set_up_app()
+        bot.api = lambda *args, **kwargs: {}  # an answer with no installation id: a KeyError in mint
+        repo = checkout(dict(VALUES, bot="demo-bot"))
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = bot.main(["bot.py", "login", os.path.join(self.home, "gh"), repo])
+        self.assertEqual(code, 2)
+        self.assertIn("KeyError", err.getvalue())
+
     def main(self, *argv):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):

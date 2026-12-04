@@ -21,8 +21,7 @@ about every comment, review and merge on it). bin/bugflow calls it.
         `gh pr comment`, `gh pr edit` and `gh pr merge --auto`, so the token never shows
 
 A token is an installation token for the App: an hour long, for the named repos only, with the App's permissions
-(see the README: no `workflows`, so nothing posting as the bot can change .github/workflows). Tokens are cached in
-$BUGFLOW_HOME/bot/ (mode 0600) until they have under half an hour left. The JWT that asks for one is signed with
+(see the README). Tokens are cached in $BUGFLOW_HOME/bot/ (mode 0600) until they have under half an hour left. The JWT that asks for one is signed with
 `openssl`. Python 3.9, no packages.
 """
 import base64
@@ -308,6 +307,9 @@ def main(argv):
         return 1 if command == "ready" else 2
     except BotError as error:
         print(f"bugflow bot: {error}", file=sys.stderr)
+        return 1 if command == "ready" else 2
+    except Exception as error:  # anything else (an odd answer from GitHub, a disk error) mustn't read as "no bot"
+        print(f"bugflow bot: {type(error).__name__}: {error}", file=sys.stderr)
         return 1 if command == "ready" else 2
     print(__doc__, file=sys.stderr)
     return 64
