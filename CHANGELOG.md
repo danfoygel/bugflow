@@ -41,12 +41,22 @@ second ("6m 12s"), instead of "–".
 origin's main (never merging: a checkout with commits of its own stops, and says so), lists what came in, and rebuilds
 and reopens the menubar app. If the pull or the build fails, the app stays off, so the failure is visible rather than
 the old app carrying on. It won't update under a fixer run that's going (that run would mix old and new code): it
-says which repo's and changes nothing, unless `--force`. While it pulls, launchd's fixer runs are paused. It also
+says which repo's and changes nothing, unless `--force`. While it pulls, launchd's fixer runs and app updates are paused. It also
 rewrites and reloads each launchd job whose plist differs from what the new version writes, keeping its
-`BUGFLOW_HOME` and keychain item; a job that's going is left for the next update, and one that runs another
-checkout's bugflow is left as it is. A Mac installed before `run --wake` still started every fixer run and app update as
+`BUGFLOW_HOME` and keychain item; a job that's going is left for the next update, one that runs another
+checkout's bugflow or that you unloaded is left as it is, and a plist that won't load is put back so the next update
+tries again. A Mac installed before `run --wake` still started every fixer run and app update as
 one by hand, so Pause fixer and Pause installs didn't stop them: run `bugflow install` once (an update from an older
 version can't do it for you), and from then on `bugflow update` keeps the jobs current.
+`bugflow update --interrupt` doesn't wait for the run to end on its own: it asks the session going to stop, and a hook
+ends it at the end of its current tool call; once it has, `update` goes ahead, and launchd's next run (within a minute)
+resumes the session where it left off before anything else. The issue stays labeled `fixing` meanwhile, so nothing else
+picks it up. A session whose issue was closed or unapproved meanwhile isn't resumed (`check.log` says so), nor is a fix
+whose issue got its PR (`pr-open`), and a resumed session gets only what's left of its budget. A session not resumed
+within a day (the fixer paused, the update failed) is given up: its issue goes back to you with the usual "Fix stopped"
+comment, once GitHub can be reached. Only the checkout it ran in resumes it; another checkout of the same repo gives it
+up once it's a day old, or once it's an hour old and that checkout is gone. It works on runs started after this change,
+not on one already going.
 
 The menubar app has **Pause fixer** and **Pause installs** buttons, under its title, and `bugflow pause | resume
 [fixer|installs]` does the same from the command line (both when neither is named). Paused, launchd's fixer runs or
