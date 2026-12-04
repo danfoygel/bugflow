@@ -831,6 +831,100 @@ class UpdateTests(Base):
         self.assertTrue(apps.read_lines(os.path.join(apps.HOME, "installs.log"))[1].endswith(" 42 update"))
 
 
+class BrokenMainTests(Base):
+    """A main that doesn't build is handed to the fixer: an approved broken-main issue in the bug repo, once."""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.co, ".github"))
+        with open(os.path.join(self.co, ".github", "bugflow.json"), "w") as f:
+            json.dump({"app": "Demo", "code_repo": "me/demo", "bugs_repo": "me/demo-bugs", "owner": "me"}, f)
+        sh(self.co, "git", "add", ".github")
+        sh(self.co, "git", "commit", "-qm", "bugflow")
+        sh(self.co, "git", "push", "-q", "origin", "main")
+        self.target = sh(self.co, "git", "rev-parse", "HEAD")
+        apps.write_lines(os.path.join(apps.HOME, "repos"), [self.co])   # registered with the fixer
+        self.log("sam", "main", self.a)
+        self.gh, self.issues, self.bodies = [], [], []   # gh's calls; open broken-main issues; bodies filed
+        real = apps.run
+
+        def run(cmd, cwd=None, timeout=600):
+            if cmd[0] != "gh":
+                return real(cmd, cwd, timeout)
+            self.gh.append(cmd[1:3])
+            if cmd[1:3] == ["issue", "list"]:
+                return 0, json.dumps([{"url": u} for u in self.issues])
+            if cmd[1:3] == ["issue", "create"]:
+                with open(cmd[cmd.index("--body-file") + 1]) as f:
+                    self.bodies.append(f.read())
+                self.created = cmd
+                return 0, "https://github.com/me/demo-bugs/issues/9\n"
+            return 0, ""
+
+        def broken(app, src, say=print):
+            say(f"Building {app['name']} at {self.target[:7]}…")
+            raise apps.Failure(f"build failed:\n{src}/App/Shot.swift:187:43: error: cannot find 'Gone' in scope\n"
+                               f"{os.path.expanduser('~')}/Library/x.swift: error: also")
+        apps.run = run
+        apps.build = broken
+
+    def run_update(self):
+        apps.update(self.app, {u: ("", True) for _, u, _ in apps.devices()}, False, say=[].append,
+                    apps_on={n: {"at": time.time(), "apps": {"me.demo": "1"}} for n, _, _ in apps.devices()})
+
+    def test_files_an_approved_issue_for_the_fixer_once(self):
+        self.run_update()
+        self.assertIn(["issue", "create"], self.gh)
+        labels = [self.created[i + 1] for i, a in enumerate(self.created) if a == "--label"]
+        self.assertEqual(labels, ["broken-main", "approved", "size-small"])
+        self.assertEqual(self.created[self.created.index("--repo") + 1], "me/demo-bugs")
+        self.assertEqual(self.created[self.created.index("--title") + 1], f"main at {self.target[:7]} doesn't build")
+        [body] = self.bodies
+        self.assertIn("App/Shot.swift:187:43: error: cannot find 'Gone' in scope", body)
+        self.assertNotIn(self.tmp, body)                            # no checkout path
+        self.assertNotIn(os.path.expanduser("~") + "/", body)        # no home directory
+        self.assertIn("~/Library/x.swift", body)
+        [note] = self.notes
+        self.assertIn("the fixer has it: https://github.com/me/demo-bugs/issues/9", note)
+        self.run_update()                                             # the same commit isn't built or filed again
+        self.assertEqual(self.gh.count(["issue", "create"]), 1)
+
+    def test_an_open_one_takes_a_later_failure(self):
+        self.issues = ["https://github.com/me/demo-bugs/issues/8"]
+        self.run_update()
+        self.assertNotIn(["issue", "create"], self.gh)
+        [note] = self.notes
+        self.assertIn("the fixer has it: https://github.com/me/demo-bugs/issues/8", note)
+
+    def test_nothing_filed_without_the_fixer_or_its_config(self):
+        apps.write_lines(os.path.join(apps.HOME, "repos"), [])
+        self.run_update()
+        self.assertEqual(self.gh, [])
+        self.assertIn("didn't build or pass its tests, so no device gets it (", self.notes[0])
+
+    def test_nothing_filed_when_github_says_no(self):
+        def no(cmd, cwd=None, timeout=600):
+            return (1, "HTTP 401: Bad credentials") if cmd[0] == "gh" else real(cmd, cwd, timeout)
+        real, apps.run = apps.run, no
+        self.run_update()
+        self.assertIn("didn't build or pass its tests, so no device gets it (", self.notes[0])
+        with open(os.path.join(apps.HOME, "apps.log")) as f:
+            self.assertIn("couldn't hand main at", f.read())
+
+    def test_signing_failure_is_not_filed(self):
+        def unsigned(app, src, say=print):
+            raise apps.Failure("build failed:\n/x: error: No Accounts: Add a new account in Accounts settings.")
+        apps.build = unsigned
+        self.run_update()
+        self.assertEqual(self.gh, [])
+
+    def test_excerpt_keeps_the_end(self):
+        text = "\n".join(f"line {i}" for i in range(100)) + "\n" + "x" * 400
+        lines = apps.excerpt(text, "/src").splitlines()
+        self.assertEqual(len(lines), apps.EXCERPT)
+        self.assertEqual((lines[0], len(lines[-1])), ("line 41", 300))
+
+
 class ReportTests(Base):
     """apps status --json."""
 

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+A main that doesn't build goes to the fixer straight away. When the app updates can't build main (or its tests fail),
+and the repo has the fixer on this Mac, they file an issue in the bug repo labeled `broken-main`, already approved and
+`size-small`, with the end of the build log. Triage leaves it alone; the fixer makes main build again, fixing forward
+(two PRs that each built alone and don't fit together, usually), and its PR is reviewed, risk-rated and merged like
+any fix. If main builds again before the fixer gets there, it closes the issue. One is open at a time, and the
+notification about the failed build opens it. `bugflow labels` creates the label, and the updates do if it's missing.
+
 A fix whose code says "doesn't fit (…)" in a comment merges by itself again. The check for a skipped or singled-out
 test read the words "fit (" as Jasmine/Jest's `fit(` and held the PR for the owner; `fit(`, `xit(`, `xtest(`,
 `fdescribe(` and `xdescribe(` no longer count on a line that is only a comment, or as a method (`model.fit(X, y)`).

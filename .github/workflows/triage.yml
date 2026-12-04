@@ -63,7 +63,7 @@ jobs:
         (github.event.action == 'unlabeled' && startsWith(github.event.label.name, 'recommend-')) ||
         (github.event.action == 'labeled' && !startsWith(github.event.label.name, 'recommend-') &&
          !startsWith(github.event.label.name, 'size-') &&
-         !contains(fromJSON('["approved", "fixing", "pr-open", "needs-device"]'), github.event.label.name)))) ||
+         !contains(fromJSON('["approved", "fixing", "pr-open", "needs-device", "broken-main"]'), github.event.label.name)))) ||
       (github.event_name == 'issue_comment' &&
        !github.event.issue.pull_request &&
        github.event.comment.user.login == github.repository_owner &&
@@ -146,6 +146,10 @@ jobs:
               triage = True
           elif bug_label and bug_label not in labels:
               print(f"Not labeled {bug_label}: not a bug report.")
+          elif kind == "issues" and action in ("opened", "labeled") and "broken-main" in labels:
+              # Filed by bugflow's app updates when main doesn't build, approved already: the fixer's, untriaged.
+              # The owner's comments on it are still answered, and a 👍 approves it again after a stopped fix.
+              print("main doesn't build (broken-main): the fixer's, not triaged.")
           elif kind == "issue_comment":
               thumbs = re.match(r"\s*(\U0001F44D|:\+1:|:thumbsup:)", body)
               approve = "/approve" in body or bool(thumbs)

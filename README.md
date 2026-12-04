@@ -236,7 +236,12 @@ bin/bugflow install                                     # the launchd jobs, bugf
   generate` when there's a `project.yml`); `--scheme` picks one when it can't tell. The updates build in a checkout of
   their own (`~/.claude/bugflow/<owner>--<name>/checkout`), following origin's default branch, and a commit is built
   only after `--test` passes (any shell command; a project's `verify` usually builds for the Simulator, which this
-  doesn't need). A commit that fails waits for the next one, with one notification. Except when it fails on code
+  doesn't need). A commit that fails waits for the next one, with one notification. When the repo has the fixer
+  here too (`bugflow register`, and `.github/bugflow.json` on main), the failure goes to it straight away: an issue
+  in the bug repo labeled `broken-main`, already approved and `size-small`, with the end of the build log (paths
+  relative to the checkout). Triage leaves it alone, the fixer makes main build again within minutes (fixing forward,
+  never reverting a PR or weakening a test), and its PR is reviewed, risk-rated and merged like any fix. One is open
+  at a time: a later commit that fails too is left to it, and the notification opens it. Except when it fails on code
   signing: a new app, or a new capability (push, say), needs a provisioning profile, and `xcodebuild` under launchd
   can't reach Xcode's accounts to make one ("No Accounts"). Then the notification says so, and the commit is tried
   again hourly: build it once in Xcode or from Terminal (`xcodebuild … -allowProvisioningUpdates`), which makes the

@@ -1127,14 +1127,86 @@ def build_main(app, target, main):
                         f"accounts). To fix, {SIGNING_FIX}", log)
             return None, True
         write_lines(os.path.join(state, f"failed-{short}"), [stamp()])
+        filed = file_broken_main(app, src, target, main, "\n".join(lines + [str(failure)]))
         notify_once(f"failed {app['repo']} {short}", f"{app['name']}: {main} at {short} didn't build or pass "
-                    f"its tests, so no device gets it ({log})", log)
+                    f"its tests, so no device gets it " + (f"(the fixer has it: {filed})" if filed else f"({log})"),
+                    filed or log)
         return None, True
     write_lines(os.path.join(state, "build.log"), lines)
     if os.path.exists(os.path.join(state, f"failed-{short}")):
         os.remove(os.path.join(state, f"failed-{short}"))   # a signing failure, fixed since
     event(f"{app['name']}: built {main} at {short} (build {have['version']})")
     return src, True
+
+
+BROKEN = "broken-main"   # the label on the issue the updates file for the fixer when main doesn't build
+EXCERPT = 60             # lines of the failed build's log in that issue
+
+
+def fixer_checkouts():
+    """The checkouts bugflow's fixer runs in (`bugflow register`), as real paths."""
+    return {os.path.realpath(line.strip()) for line in read_lines(os.path.join(HOME, "repos")) if line.strip()}
+
+
+def excerpt(text, src):
+    """The end of a failed build's log, for an issue: the checkout's path and the home directory taken out, each line
+    cut to 300 characters."""
+    text = text.replace(src.rstrip("/") + "/", "").replace(os.path.expanduser("~"), "~")
+    lines = [line[:300] for line in text.strip().splitlines()]
+    return "\n".join(lines[-EXCERPT:])
+
+
+def file_broken_main(app, src, target, main, log):
+    """Hands main's failed build to bugflow's fixer, when the app's repo has one on this Mac (its checkout registered
+    with `bugflow register`, and .github/bugflow.json on main): an issue in the bug repo labeled broken-main, approved
+    and size-small, which the triage Action leaves alone and the fixer takes within minutes like any approved fix (its
+    PR reviewed, risk-rated and merged as theirs are). One at a time: while one is open, a later commit that fails too
+    is left to that one's fix, which starts from the latest main. The issue's URL, or None when there's no fixer or
+    GitHub said no (apps.log has why)."""
+    short = target[:7]
+    if os.path.realpath(app["checkout"]) not in fixer_checkouts():
+        return None
+    try:
+        with open(os.path.join(src, ".github", "bugflow.json")) as f:
+            values = json.load(f)
+        bugs = values.get("bugs_repo") or values["code_repo"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    code, out = run(["gh", "issue", "list", "--repo", bugs, "--state", "open", "--label", BROKEN, "--json", "url"],
+                    timeout=60)
+    try:
+        found = json.loads(out) if code == 0 else None
+    except ValueError:
+        found = None
+    if found is None:
+        event(f"{app['name']}: couldn't hand {main} at {short} to the fixer: {out.strip()[-300:]}")
+        return None
+    if found:
+        event(f"{app['name']}: {main} at {short} didn't build either: left to {found[0]['url']}")
+        return found[0]["url"]
+    # Made here, not only by `bugflow labels`: a repo set up before it has the others but not this one.
+    run(["gh", "label", "create", BROKEN, "--repo", bugs, "--force", "--color", "b60205", "--description",
+         "main doesn't build: filed by bugflow's app updates, approved for the fixer"], timeout=60)
+    body = (f"bugflow's app updates couldn't build {app['name']} for devices at {target}, {main}'s newest commit, or "
+            f"its tests didn't pass, so no device gets it until {main} builds again.\n\n"
+            f"Filed approved, and not triaged. **The plan: make {main} build and pass its tests again**, with the "
+            f"smallest change that keeps what each merged PR meant to do (often two PRs that each built alone, and "
+            f"don't fit together). Never by reverting a PR wholesale, or by skipping or weakening a test.\n\n"
+            f"The end of the build log (paths are the checkout's):\n\n````\n{excerpt(log, src)}\n````\n")
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+        f.write(body)
+    try:
+        code, out = run(["gh", "issue", "create", "--repo", bugs, "--title", f"{main} at {short} doesn't build",
+                         "--body-file", f.name, "--label", BROKEN, "--label", "approved", "--label", "size-small"],
+                        timeout=60)
+    finally:
+        os.remove(f.name)
+    url = out.strip().splitlines()[-1] if code == 0 and out.strip() else ""
+    if not url.startswith("https://"):
+        event(f"{app['name']}: couldn't hand {main} at {short} to the fixer: {out.strip()[-300:]}")
+        return None
+    event(f"{app['name']}: handed {main} at {short} to the fixer: {url}")
+    return url
 
 
 def install_due(app, src, due, target, main, lock, say):
