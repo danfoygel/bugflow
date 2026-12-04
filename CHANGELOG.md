@@ -11,9 +11,9 @@ checks just made, instead of from a copy that builds from nothing; it starts a b
 as soon as it knows it needs one; and it keeps a simulator of its own per app, `bugflow-<app>`, shut down between
 fixes rather than created and deleted each time. `bugflow-setup` now asks for a quick way to open any screen with
 sample data (a debug-only launch argument, say) in `bugflow.md`'s `Fix` notes, and offers to add one where the app
-has none; a fix that has to work out its own says in its issue comment what would have saved it the trouble. Code
-added only for the shots is marked `BUGFLOW-SHOT`, reset away after them, and checked for before every push, so it
-can't reach a fix branch; and the simulator gets a clean install of the app for each fix.
+has none; a fix that has to work out its own says in its issue comment what would have saved it the trouble. The
+shots are taken on a detached HEAD after the whole fix is committed, so code added only for them (marked
+`BUGFLOW-SHOT`, reset away after them, and checked for before every push) can't reach a fix branch; and the simulator gets a clean install of the app for each fix.
 
 The fixer and the app updates pace themselves: each checks again a minute after a check that did something, and five
 minutes after one that didn't (they were every 5 and every 10 minutes). For the fixer, doing something is a repo

@@ -269,12 +269,15 @@ page). Keep it quick, since builds are most of a fix's time:
 - Take the after shots from `$W` itself, with the build the verify step already made (same build folder or derived
   data), so only what you change rebuilds; never from a copy of `$W`, which builds from nothing. Shot-only code must
   never reach the branch:
-  1. Commit the fix first (`git -C "$W" add` and `commit`; step 5 pushes it) and note it:
-     `F=$(git -C "$W" rev-parse HEAD)`.
-  2. Mark every line you then add just for the shots with a `BUGFLOW-SHOT` comment (new files too), and commit
-     nothing while it's in.
-  3. Once the shots are taken, `git -C "$W" reset --hard "$F" && git -C "$W" clean -fd`, which also drops staged edits
-     and new files, and check `git -C "$W" status --short` is empty.
+  1. Commit all of the fix first, `git -C "$W" add -A && git -C "$W" commit` (step 5 pushes it), and check
+     `git -C "$W" status --short` is empty: anything left out now is lost in step 3. Then note it and leave the fix
+     branch, so nothing made for the shots can land on it: `F=$(git -C "$W" rev-parse HEAD)`,
+     `B=$(git -C "$W" branch --show-current)`, `git -C "$W" switch --detach`.
+  2. Mark every line you then add just for the shots with a `BUGFLOW-SHOT` comment (new files too, where they can
+     hold one), and commit nothing while it's in.
+  3. Once the shots are taken, `git -C "$W" reset --hard "$F" && git -C "$W" clean -fd && git -C "$W" switch "$B"`,
+     which also drops staged edits, new files and any commit made in between; then check `git -C "$W" status --short`
+     is empty and `git -C "$W" rev-parse HEAD` is still `$F`.
   To change the fix while shot code is in, do step 3 first, then change and commit the fix, and start again at step 1:
   any edit made with shot code in is thrown away with it.
 - A before shot's worktree builds from nothing, so as soon as you know you'll want one, start its build in the
@@ -305,8 +308,9 @@ show its effect another way in the PR (the command's output, a log line) and say
 ## 5. Open the PR and report back
 Commit anything left. Before pushing, no line the branch adds may hold the marker:
 `git -C "$W" diff origin/main...HEAD | grep -n '^+.*BUGFLOW-SHOT'` must find nothing (if it does, take that code out
-and commit again; a line that only talks about the marker, as in bugflow's own docs, is fine), and
-`git -C "$W" status --short` must be empty. Then `git -C "$W" push -u origin HEAD`. The screenshots go on a branch of their own, never in the fix's (they'd
+and commit again; only a file that documents the marker, as bugflow's own skill does, may mention it), and
+`git -C "$W" status --short` must be empty, on the fix branch (`git -C "$W" branch --show-current`). Then
+`git -C "$W" push -u origin HEAD`. The screenshots go on a branch of their own, never in the fix's (they'd
 reach main), named for the fix branch, with nothing else on it:
 ```
 S={{checkout}}/.claude/worktrees/bug-N-screenshots
