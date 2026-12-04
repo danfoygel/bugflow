@@ -1129,14 +1129,108 @@ def build_main(app, target, main):
                         f"accounts). To fix, {SIGNING_FIX}", log)
             return None, True
         write_lines(os.path.join(state, f"failed-{short}"), [stamp()])
+        filed = file_broken_main(app, src, target, main, "\n".join(lines + [str(failure)]))
         notify_once(f"failed {app['repo']} {short}", f"{app['name']}: {main} at {short} didn't build or pass "
-                    f"its tests, so no device gets it ({log})", log)
+                    f"its tests, so no device gets it " + (f"(the fixer has it: {filed})" if filed else f"({log})"),
+                    filed or log)
         return None, True
     write_lines(os.path.join(state, "build.log"), lines)
+    if os.path.exists(os.path.join(state, "broken-filed")):
+        os.remove(os.path.join(state, "broken-filed"))   # main builds again: the next failure is handed over anew
     if os.path.exists(os.path.join(state, f"failed-{short}")):
         os.remove(os.path.join(state, f"failed-{short}"))   # a signing failure, fixed since
     event(f"{app['name']}: built {main} at {short} (build {have['version']})")
     return src, True
+
+
+BROKEN = "broken-main"   # the label on the issue the updates file for the fixer when main doesn't build
+EXCERPT = 60             # lines of the failed build's log in that issue
+
+
+def fixer_checkouts():
+    """The checkouts bugflow's fixer runs in (`bugflow register`), as real paths."""
+    return {os.path.realpath(line.strip()) for line in read_lines(os.path.join(HOME, "repos")) if line.strip()}
+
+
+def excerpt(text, src):
+    """The end of a failed build's log, for an issue: the checkout's path and the home directory taken out, each line
+    cut to 300 characters."""
+    text = text.replace(src.rstrip("/") + "/", "").replace(os.path.expanduser("~"), "~")
+    lines = [line[:300] for line in text.strip().splitlines()]
+    return "\n".join(lines[-EXCERPT:])
+
+
+def file_broken_main(app, src, target, main, log):
+    """Hands main's failed build to bugflow's fixer, when the app's repo has one on this Mac (its checkout registered
+    with `bugflow register`, and .github/bugflow.json on main): an issue in the bug repo labeled broken-main, approved
+    and size-small, which the triage Action leaves alone and the fixer takes within minutes like any approved fix. Its
+    PR is reviewed and risk-rated as theirs are, but never merged automatically (review.held): no person approved it.
+    Once per broken stretch: while one is open, a later commit that fails too is left to it (its fix starts from the
+    latest main), and after one is closed, nothing more is filed until main builds here again, so a failure that's
+    this Mac's (a tool, the disk), which the fixer closes as not the code's, isn't filed for every commit. The whole
+    log stays on the Mac (broken-<commit>.log); a public bug repo gets none of it. The issue's URL, or None when nothing
+    was handed over (apps.log has why)."""
+    short, state = target[:7], state_dir(app["repo"])
+    if os.path.realpath(app["checkout"]) not in fixer_checkouts():
+        return None
+    try:
+        with open(os.path.join(src, ".github", "bugflow.json")) as f:
+            values = json.load(f)
+        bugs = values.get("bugs_repo") or values["code_repo"]
+        public = bool(values.get("public")) and bugs == values["code_repo"]
+        bug_label = values.get("bug_label") or None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    code, out = run(["gh", "issue", "list", "--repo", bugs, "--state", "open", "--label", BROKEN, "--json", "url"],
+                    timeout=60)
+    try:
+        found = json.loads(out) if code == 0 else None
+    except ValueError:
+        found = None
+    if found is None:
+        event(f"{app['name']}: couldn't hand {main} at {short} to the fixer: {out.strip()[-300:]}")
+        return None
+    if found:
+        event(f"{app['name']}: {main} at {short} didn't build either: left to {found[0]['url']}")
+        return found[0]["url"]
+    filed = os.path.join(state, "broken-filed")
+    if os.path.exists(filed):
+        event(f"{app['name']}: {main} at {short} didn't build either, and {main} hasn't built here since "
+              f"{(read_lines(filed) or ['the last one'])[0]} was closed: not handed to the fixer again")
+        return None
+    kept = os.path.join(state, f"broken-{short}.log")
+    write_lines(kept, [log])
+    kept = kept.replace(os.path.expanduser("~"), "~")
+    # Made here, not only by `bugflow labels`: a repo set up before it has the others but not this one.
+    run(["gh", "label", "create", BROKEN, "--repo", bugs, "--force", "--color", "b60205", "--description",
+         "main doesn't build: filed by bugflow's app updates, approved for the fixer"], timeout=60)
+    if public:
+        # Anything a build or test prints could land here for good: the fixer reads the log on the Mac instead.
+        where = f"The build log is on the Mac that builds the updates, not here (this repo is public): `{kept}`.\n"
+    else:
+        where = (f"The end of the build log (paths are the checkout's; all of it is on the Mac, in `{kept}`):\n\n"
+                 f"````\n{excerpt(log, src)}\n````\n")
+    body = (f"<!-- bugflow-broken-main -->\nbugflow's app updates couldn't build {app['name']} for devices at {target}, {main}'s newest commit, or "
+            f"its tests didn't pass, so no device gets it until {main} builds again.\n\n"
+            f"Filed approved, and not triaged. **The plan: make {main} build and pass its tests again**, with the "
+            f"smallest change that keeps what each merged PR meant to do (often two PRs that each built alone, and "
+            f"don't fit together). Never by reverting a PR wholesale, or by skipping or weakening a test. The fix's "
+            f"PR waits for a person to merge it.\n\n{where}")
+    labels = [BROKEN, "approved", "size-small"] + ([bug_label] if bug_label else [])
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+        f.write(body)
+    try:
+        code, out = run(["gh", "issue", "create", "--repo", bugs, "--title", f"{main} at {short} doesn't build",
+                         "--body-file", f.name] + [arg for label in labels for arg in ("--label", label)], timeout=60)
+    finally:
+        os.remove(f.name)
+    url = out.strip().splitlines()[-1] if code == 0 and out.strip() else ""
+    if not url.startswith("https://"):
+        event(f"{app['name']}: couldn't hand {main} at {short} to the fixer: {out.strip()[-300:]}")
+        return None
+    write_lines(filed, [url])
+    event(f"{app['name']}: handed {main} at {short} to the fixer: {url}")
+    return url
 
 
 def install_due(app, src, due, target, main, lock, say):

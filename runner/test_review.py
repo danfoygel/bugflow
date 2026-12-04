@@ -190,6 +190,26 @@ class GuardTests(unittest.TestCase):
             ([changed("src/a.js", "@@ -1 +1 @@\n+  /* doesn't fit (yet) */")], None),
             ([changed("src/a.js", "@@ -1 +1 @@\n+ * that won't fit (here) */")], None),
             ([changed("src/train.py", "@@ -1 +1 @@\n+    model.fit(X, y)")], None),  # a method, not Jasmine's fit(
+            ([changed("Sources/Camera.swift", "@@ -1 +1 @@\n+    public static func fit(points: [Point],")],
+             None),  # declaring a method named fit
+            ([changed("src/model.py", "@@ -1 +1 @@\n+    def fit(self, X):")], None),
+            ([changed("cam/cam.go", "@@ -1 +1 @@\n+func (c *Cam) fit(pins []Pin) Region {")], None),
+            ([changed("src/a.js", "@@ -1 +1 @@\n+export function xit (a) { return a }")], None),
+            ([changed("web/c.test.ts", "@@ -1 +1 @@\n+function helper() { fit('k', () => {}) }")],
+             "it skips or singles out a test in `web/c.test.ts`"),
+            ([changed("web/c.test.ts", "@@ -1 +1 @@\n+  void fit('l', () => {})")],
+             "it skips or singles out a test in `web/c.test.ts`"),  # JS's void operator, not a declaration
+            ([changed("web/c.test.ts", "@@ -1 +1 @@\n+  void xdescribe('s', () => {})")],
+             "it skips or singles out a test in `web/c.test.ts`"),
+            ([changed("web/c.test.ts", "@@ -1 +1 @@\n+  let fn = 1; fn (a) fit('m', () => {})")],
+             "it skips or singles out a test in `web/c.test.ts`"),  # only `function` declares in JS
+            ([changed("web/c.test.ts", "@@ -1 +1 @@\n+  const def = run.fn (a) xit('n', () => {})")],
+             "it skips or singles out a test in `web/c.test.ts`"),
+            ([changed("src/a.js", "@@ -1 +1 @@\n+function* fit(a) { yield a }")], None),
+            ([changed("Fit.java", "@@ -1 +1 @@\n+    void fit(Region r) {")],
+             "it skips or singles out a test in `Fit.java`"),  # no declaration keyword: still held, the safe way
+            ([changed("lib/fit.rs", "@@ -1 +1 @@\n+pub fn fit(pins: &[Pin]) -> Region {")], None),
+            ([changed("App/Fit.kt", "@@ -1 +1 @@\n+    fun fit(pins: List<Pin>): Region {")], None),
             ([changed("src/app.py", "@@ -1 +1 @@\n+    # the label won't fit (too long)")], None),
             ([changed("src/a.js", "@@ -1,2 +1,2 @@\n+/* if it doesn't fit (say) */\n+ * or won't fit (again)")], None),
             ([changed("src/app.py", "@@ -1 +1 @@\n+    self.skipTest('later')")],
@@ -228,9 +248,9 @@ class MergeLaterTests(unittest.TestCase):
         saved = (review.gh_text, review.gh)
         self.addCleanup(lambda: setattr(review, "gh_text", saved[0]) or setattr(review, "gh", saved[1]))
         review.gh_text = lambda *args, input=None: self.calls.append(" ".join(args) + (input or "")) or ""
-        self.files = []
+        self.files, self.labels = [], []
         review.gh = lambda *args: (([self.files] if args[1].endswith("/files") else [[]]) if args[0] == "api"
-                                   else {"comments": [fix]} if args[0] == "issue" else self.pr)
+                                   else {"comments": [fix], "labels": self.labels} if args[0] == "issue" else self.pr)
 
     def test_merges_the_checked_commit(self):
         self.assertEqual(review.merge_later(self.cfg, 5), "#5: merged PR #9 (abc1234)")
@@ -242,6 +262,13 @@ class MergeLaterTests(unittest.TestCase):
                        "patch": "@@ -1,2 +1,3 @@\n+@unittest.skip('flaky')\n def test_x(self):"}]
         self.assertEqual(review.merge_later(self.cfg, 5),
                          "#5: left PR #9: held: it skips or singles out a test in `tests/test_app.py`")
+        self.assertIn("pr edit 9 --repo me/demo --add-label hold", self.calls[0])
+        self.assertFalse(any(c.startswith("pr merge") for c in self.calls))
+
+    def test_holds_a_fix_of_a_broken_main(self):
+        self.labels = [{"name": "broken-main"}, {"name": "approved"}]
+        self.assertEqual(review.merge_later(self.cfg, 5), "#5: left PR #9: held: it fixes a main that didn't build "
+                         "(`broken-main`), work no person approved")
         self.assertIn("pr edit 9 --repo me/demo --add-label hold", self.calls[0])
         self.assertFalse(any(c.startswith("pr merge") for c in self.calls))
 
@@ -351,6 +378,14 @@ class PostFailureTests(unittest.TestCase):
         self.assertIn("pr edit 9 --repo me/demo --add-label hold", calls)
         self.assertIn("### ✋ Not merging automatically", calls)
         self.assertNotIn("pr merge", calls)
+
+    def test_a_fix_of_a_broken_main_is_held_for_the_owner(self):
+        pr = review.gh("pr", "view")
+        review.gh = lambda *args: (
+            [[]] if args[0] == "api" else {"labels": [{"name": "broken-main"}]} if args[0] == "issue" else pr)
+        self.assertEqual(review.post(self.cfg, self.dir),
+                         "left held: it fixes a main that didn't build (`broken-main`), work no person approved")
+        self.assertNotIn("pr merge", "\n".join(self.calls))
 
     def test_not_before_checks_pass(self):
         self.checks.append(RUN | {"name": "lint", "status": "IN_PROGRESS", "conclusion": ""})

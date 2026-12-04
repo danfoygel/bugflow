@@ -5,12 +5,25 @@
 The menubar app has **Pause fixer** and **Pause installs** buttons, under its title, and `bugflow pause | resume
 [fixer|installs]` does the same from the command line (both when neither is named). Paused, launchd's fixer runs or
 app updates don't go: a session or install that's going finishes, and nothing new starts (a run with more jobs lined
-up leaves them for the next one, merges of low-risk fixes and local reviews included) until you resume. Running the fixer or installing by hand still works. A pause is a
-file in `$BUGFLOW_HOME`, `fixer.paused` or `apps.paused`; `bugflow status` and `bugflow apps` say when one is there.
+up leaves them for the next one, merges of low-risk fixes and local reviews included) until you resume. Running the
+fixer or installing by hand still works. A pause is a file in `$BUGFLOW_HOME`, `fixer.paused` or `apps.paused`;
+`bugflow status` and `bugflow apps` say when one is there.
+
+A main that doesn't build goes to the fixer straight away. When the app updates can't build main (or its tests fail),
+and the repo has the fixer on this Mac, they file an issue in the bug repo labeled `broken-main`, already approved and
+`size-small` (and with the repo's `bug_label`), with the end of the build log, or in a public bug repo only where
+the whole log is on the Mac. Triage leaves it alone; the fixer makes main build again, fixing forward (two PRs that
+each built alone and don't fit together, usually). Its PR is reviewed and risk-rated like any fix, but never merges by
+itself: nobody approved the work, so it's labeled `hold` for you. If main builds again before the fixer gets there, or
+the failure is the Mac's rather than the code's, the fixer closes the issue. One per broken stretch: nothing more is
+filed until main builds here again, and the notification about the failed build opens it. `bugflow labels` creates
+the label, and the updates do if it's missing.
 
 A fix whose code says "doesn't fit (…)" in a comment merges by itself again. The check for a skipped or singled-out
 test read the words "fit (" as Jasmine/Jest's `fit(` and held the PR for the owner; `fit(`, `xit(`, `xtest(`,
-`fdescribe(` and `xdescribe(` no longer count on a line that is only a comment, or as a method (`model.fit(X, y)`).
+`fdescribe(` and `xdescribe(` no longer count on a line that is only a comment, or as a method, called
+(`model.fit(X, y)`) or declared with the file's own language's keyword (`func fit(` in Swift or Go, `def fit(` in
+Python or Ruby, `fun` in Kotlin, `fn` in Rust, `function` in JS/TS).
 Anywhere else on a line, including after other code or after a block comment that closes on it, they still hold the
 PR.
 

@@ -49,6 +49,7 @@ CHECKS_LEFT = "Checks not fixed (Claude, desktop)"
 CHECKS_ROUNDS = 3  # "Checks fixed" comments on a PR before its failing checks are the owner's
 # Triage's handoff: an issue whose answer is on a device, for the fixer to pull (step 7).
 NEEDS_DEVICE = "needs-device"
+BROKEN = "broken-main"   # an issue the app updates filed, approved, when main didn't build (runner/apps.py)
 SUMMARY = "### 🤖 Review (Claude)"
 # What the local review's comments carry (runner/review.py posts them as the owner, through `gh`), so they don't count
 # as the owner's own words. The same string is in the fixer's SKILL.md and the Review workflow.
@@ -381,18 +382,25 @@ TEST_SKIP = re.compile(r"@unittest\.skip|\bskipTest\(|pytest\.mark\.(skip|xfail)
                        r"\bt\.Skip(f|Now)?\(|@(Disabled|Ignore)\b|\bskip:\s*true\b|#\[ignore\b|\.skipped\(")
 # Jasmine/Jest's `fit(`, `xit(`… are also English words, so they count anywhere on a line except one that is only a
 # comment, as in "/// in fewer words when that doesn't fit (…)". A comment after code on the line still counts, and so
-# does code after a block comment closed on the line (`/* focus */ fit(…`). A method of that name isn't one
-# (`model.fit(X, y)`).
+# does code after a block comment closed on the line (`/* focus */ fit(…`). A method of that name isn't one, called
+# (`model.fit(X, y)`) or declared (`static func fit(`, `def fit(`, Go's `func (c Cam) fit(`), with the keyword that
+# declares one in that file's language only: in JS `fn`, `def`… can be variables, and `void fit(…)` is a call.
 TEST_SKIP_CALL = re.compile(r"(?<![\w.$])(x(it|test|describe)|f(it|describe))\s*\(")
+DECLARED = {ext: re.compile(rf"\b{kw}\s*$") for exts, kw in [  # just before the name
+    (("js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"), r"function\s*\*?"), (("swift",), "func"),
+    (("go",), r"func\s*(\([^()]*\)\s*)?"), (("py", "rb"), "def"), (("kt", "kts"), "fun"), (("rs",), "fn")]
+    for ext in exts}
 COMMENT_LINE = re.compile(r"^\s*(//|/\*|\*|#(?!\[)|--(?![\w$]))")  # not `--i; fit(`
 # Block comments, or the end of one, closed at the start of a line: `/* … */`, ` * … */`, `*/`.
 LEADING_BLOCK_COMMENTS = re.compile(r"^(\s*((/\*|\*).*?)?\*/)+")
 
 
-def skip_call(line):
-    """A Jasmine/Jest `fit(`, `xit(`… call in this line's code (TEST_SKIP_CALL above)."""
+def skip_call(line, path=""):
+    """A Jasmine/Jest `fit(`, `xit(`… call in this line of `path`'s code (TEST_SKIP_CALL above)."""
     code = LEADING_BLOCK_COMMENTS.sub("", line)
-    return bool(TEST_SKIP_CALL.search(code)) and not COMMENT_LINE.match(code)
+    declared = DECLARED.get(os.path.splitext(path)[1][1:])
+    return not COMMENT_LINE.match(code) and any(not (declared and declared.search(code, 0, m.start()))
+                                                for m in TEST_SKIP_CALL.finditer(code))
 
 
 def guarded(files):
@@ -416,7 +424,7 @@ def guarded(files):
         removed = [line[1:] for line in lines if line.startswith("-") and not line.startswith("---")]
         if any(GUARDED_LINE.search(line) for line in added + removed):
             return f"it changes how tests run, in `{path}`"
-        if any(TEST_SKIP.search(line) or skip_call(line) for line in added):
+        if any(TEST_SKIP.search(line) or skip_call(line, path) for line in added):
             return f"it skips or singles out a test in `{path}`"
         defs = TEST_DEF if test else TEST_DEF_ANYWHERE
         if sum(bool(defs.match(line)) for line in removed) > sum(bool(defs.match(line)) for line in added):
