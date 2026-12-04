@@ -95,5 +95,5 @@ the test issue goes there (with `bug_label`, if set), once the PR is merged: tri
 `bugflow config`, `bugflow check` and `bugflow status` for the checkout; `gh workflow list --repo` for both repos;
 `gh secret list` for both; `gh label list` for the nine labels in the bug repository (recommend-fix,
 recommend-investigate, recommend-close, approved, fixing, pr-open, size-small, size-large, needs-device; and
-`bug_label`, if set) and four in the code repo
-(fixer, risk-high, risk-low, hold), all of them in the code repo when it holds the bugs; `bugflow logs`.
+`bug_label`, if set) and five in the code repo
+(fixer, risk-high, risk-low, hold, screenshots), all of them in the code repo when it holds the bugs; `bugflow logs`.

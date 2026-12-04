@@ -173,7 +173,7 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    screenshots branch as step 5 says (its worktree, `S={{checkout}}/.claude/worktrees/bug-N-screenshots`; if that's
    gone, `git -C {{checkout}} worktree add "$S" <fix branch>-screenshots`, or step 5's `--orphan -b` if the PR has
    none), and replace the PR body's **Screenshots** section to match (`gh pr edit <url> --body-file`, the rest of the
-   body kept).
+   body kept); if the PR had none before, also `--add-label screenshots` (creating the label first as step 5 says).
    Check the PR is still open (`gh pr view <url> --json state`), then commit and `git -C "$W" push`. After a merge,
    `git -C "$W" add` the resolved files and commit the merge on its own,
    `git -C "$W" commit -m "Merge main: conflicts in <files>"`; check fixes and review fixes go in their own commits
@@ -290,6 +290,10 @@ explains the problem and the fix, then has a **Screenshots** section: each image
 push can't change what it shows, `![after](https://github.com/{{code_repo}}/blob/<sha>/after.png?raw=true)`, under a
 line saying what to look at. A before and after go side by side in a table, `| Before | After |`; a GIF goes in as an
 image, an `.mp4` as a link to it.
+A PR with screenshots (or a video) also gets the `screenshots` label, `--label screenshots` beside `--label fixer`;
+one with none (nothing on screen) doesn't. A repo set up before the label existed may not have it, and `gh` refuses a
+label that isn't there, so first `gh label create screenshots --repo {{code_repo}} --color bfdadc --description "The
+fixer added screenshots of the fix working to the PR's body" 2>/dev/null` (an error only means it's there already).
 {{#same_repo}}The issue is in this repo: say `Bug #N` in the PR body, never "Fixes #N", "Closes #N" or "Resolves #N"
 (in the PR or a commit message), which would close the issue at the merge, before step 1 checks the fix.
 {{#public}}PRIVACY: the issue is public too, but keep what the reporter shared out of the branch, commits, PR and

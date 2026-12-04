@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+A fix PR with screenshots of the fix in its body is labeled `screenshots`, so you can find or filter the ones to look
+at. The fixer adds it when it opens the PR, or when a review round adds the first screenshots, and creates the label
+if the code repo doesn't have it yet; `bugflow labels` creates it too.
+
 The fixer and the app updates pace themselves: each checks again a minute after a check that did something, and five
 minutes after one that didn't (they were every 5 and every 10 minutes). For the fixer, doing something is a repo
 having work, and its minute counts from when that work ends, so a fix's review and merge follow it closely (the very

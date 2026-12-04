@@ -505,6 +505,7 @@ cmd_labels() {
     label "$code" risk-high d93f0b "Risk check: high (security, data or privacy); a fixer PR waits for $who"
     label "$code" risk-low 0e8a16 "Risk check: low; a fixer PR merges automatically once the review looks good"
     label "$code" hold fbca04 "Don't merge this automatically"
+    label "$code" screenshots bfdadc "The fixer added screenshots of the fix working to the PR's body"
     # Left as it is if it's there already (a code repo's own "bug" label, say).
     local bug_label
     bug_label=$(py config "$checkout" bug_label) && gh label create "$bug_label" --repo "$bugs" --color d73a4a \
