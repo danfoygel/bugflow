@@ -273,4 +273,45 @@ grep -q "#5: review of PR #9 at ${second:0:7}: merged" "$state/reviews.log" || f
 [ -e "$state/reviews/done-$second" ] || fail "done mark"
 [ "$(git -C "$L/repo" worktree list | wc -l | tr -d ' ')" = 1 ] || fail "review checkouts left behind"
 [ -n "${BUGFLOW_TEST_KEEP:-}" ] && cp -R "$L" "$BUGFLOW_TEST_KEEP"
+
+# As the bot: with `bot` in bugflow.json and its App set up here (a cached token, so no GitHub), the check reads
+# GitHub as the owner, and everything after it (the claim, the session's gh and git) goes as the bot. Without the App,
+# the run goes on as the owner, and check.log says why, once.
+B="$T/bot"
+mkdir -p "$B/bin" "$B/repo/.github" "$B/home/bot"
+echo '{"app": "Demo", "code_repo": "me/demo", "bugs_repo": "me/demo-bugs", "owner": "me", "bot": "demo-bot",
+ "verify": ["make test"]}' >"$B/repo/.github/bugflow.json"
+echo '{"app_id": 1, "slug": "demo-bot"}' >"$B/home/bot.json"
+echo '{"token": "ghs_cached", "expires_at": "2099-01-01T00:00:00Z"}' >"$B/home/bot/me--demo+demo-bugs.json"
+cat >"$B/bin/gh" <<SH
+#!/bin/bash
+echo "\${GH_CONFIG_DIR:-owner} \$*" >>"$B/gh-calls"
+case "\$*" in
+  *"--label approved"*) echo '[{"number": 5, "labels": []}]' ;;
+  "issue view 5 "*) printf 'approved\npr-open\n' ;;
+  "issue edit "*) ;;
+  *) echo '[]' ;;
+esac
+SH
+cat >"$B/bin/claude" <<SH
+#!/bin/bash
+[ "\$2" = --resume ] && exit 0
+echo "\${GH_CONFIG_DIR:-owner}|\${GIT_CONFIG_VALUE_1:-}|\${GH_TOKEN:-}" >>"$B/env"
+echo '{"type": "result", "total_cost_usd": 0.1, "result": "Opened PR #9.\nTitle: PR #9 for #5"}'
+SH
+chmod +x "$B/bin/gh" "$B/bin/claude"
+export BUGFLOW_HOME="$B/home" BUGFLOW_PATH="$B/bin" BUGFLOW_CLAUDE="$B/bin/claude"
+state="$B/home/me--demo"
+GH_TOKEN=the-owners "$ROOT/bin/bugflow" run "$B/repo" || fail "run (bot)"
+[ "$(cat "$B/env")" = "$state/gh|!gh auth git-credential|" ] || fail "session's gh and git aren't the bot's: $(cat "$B/env")"
+grep -qx '    oauth_token: ghs_cached' "$state/gh/hosts.yml" || fail "gh config holds the bot's token"
+grep -qx '    user: demo-bot\[bot\]' "$state/gh/hosts.yml" || fail "gh config names the bot"
+grep -q '^owner issue list --repo me/demo-bugs .*--label approved' "$B/gh-calls" || fail "check read GitHub as the owner"
+grep -qx "$state/gh issue edit 5 --repo me/demo-bugs --add-label fixing" "$B/gh-calls" || fail "claimed #5 as the bot"
+[ -s "$state/check.log" ] && fail "check.log: $(cat "$state/check.log")"
+rm "$B/home/bot.json" "$B/env"
+for _ in 1 2; do GH_TOKEN=the-owners "$ROOT/bin/bugflow" run "$B/repo" || fail "run (no App)"; done
+[ "$(sort -u "$B/env")" = "owner||the-owners" ] || fail "without the App, the session isn't the owner's: $(cat "$B/env")"
+[ "$(grep -c 'posting as the owner: bugflow bot: bugflow.json names the bot demo-bot, but no GitHub App' \
+    "$state/check.log")" = 1 ] || fail "check.log says why once: $(cat "$state/check.log")"
 echo "test_run.sh: ok"

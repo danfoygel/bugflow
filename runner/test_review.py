@@ -149,6 +149,25 @@ class MergeTests(unittest.TestCase):
         for change in [{"comments": [findings, RATED_LOW] + spoofed}, {"comments": [LOOKS_GOOD, high] + spoofed}]:
             self.assertFalse(bugflow.merge_ready(cfg, ready | change, []), change)
 
+    def test_ready_when_the_bot_opened_and_reviewed_it(self):
+        cfg = bugflow.load(checkout(dict(VALUES, bot="demo-bot")))
+        by_bot = [comment("demo-bot", f"{bugflow.REVIEW_MARK}\n{c['body']}", c["createdAt"]) for c in (LOOKS_GOOD, RATED_LOW)]
+        ready = self.pr(headRefOid="abc1234def", labels=[{"name": "fixer"}, {"name": "risk-low"}],
+                        comments=[LOOKS_GOOD, RATED_LOW], statusCheckRollup=[RUN, REVIEWED_OK],
+                        author={"login": "app/demo-bot", "is_bot": True}, isCrossRepository=False)
+        self.assertTrue(bugflow.merge_ready(cfg, ready, []))
+        self.assertTrue(bugflow.merge_ready(cfg, ready | {"author": {"login": "me"}}, []))
+        # Without `bot` in bugflow.json, the bot's PR is no one bugflow knows.
+        self.assertFalse(bugflow.merge_ready(bugflow.load(checkout()), ready, []))
+        self.assertFalse(bugflow.merge_ready(cfg, ready | {"author": {"login": "app/other-bot"}}, []))
+        # The local review posting as the bot counts as a review; another bot typing the mark doesn't.
+        self.assertTrue(bugflow.merge_ready(cfg, ready | {"comments": by_bot}, []))
+        spoofed = [comment("other-bot", c["body"], c["createdAt"]) for c in by_bot]
+        self.assertFalse(bugflow.merge_ready(cfg, ready | {"comments": spoofed}, []))
+        # A comment from the bot is never the owner's words: it doesn't stop a merge.
+        note = comment("demo-bot", f"{bugflow.MARK}\nAddressed.", "2026-01-03T00:00:03Z")
+        self.assertTrue(bugflow.merge_ready(cfg, ready | {"comments": [LOOKS_GOOD, RATED_LOW, note]}, []))
+
 
 class GuardTests(unittest.TestCase):
     def test_what_needs_the_owner(self):
@@ -284,6 +303,10 @@ class MergeLaterTests(unittest.TestCase):
         found = {"comments": [comment("me", f"### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/9",
                                       "2026-01-01T00:00:00Z"), other]}
         self.assertEqual(bugflow.fix_pr(self.cfg, found), "9")
+        # The bot's, once bugflow.json names it.
+        by_bot = {"comments": [comment("demo-bot", found["comments"][0]["body"], "2026-01-01T00:00:00Z"), other]}
+        self.assertIsNone(bugflow.fix_pr(self.cfg, by_bot))
+        self.assertEqual(bugflow.fix_pr(bugflow.load(checkout(dict(VALUES, bot="demo-bot"))), by_bot), "9")
 
     def test_leaves_it_while_checks_run(self):
         self.pr["statusCheckRollup"] = [RUN | {"status": "QUEUED", "conclusion": ""}]
@@ -301,11 +324,16 @@ class PostTests(unittest.TestCase):
         self.assertIn("**On lines outside the diff:**\n- `a.py:9`: off by one", text)
         self.assertIn("**Reviewed:** `abc1234`", text)
         self.assertNotIn("0000000", text)
-        self.assertTrue(bugflow.reviewed("me", [comment("me", text, "2026-01-01T00:00:00Z")], "abc1234"))
-        self.assertTrue(bugflow.is_summary("me", comment("me", text, "2026-01-01T00:00:00Z")))
+        self.assertTrue(bugflow.reviewed(cfg, [comment("me", text, "2026-01-01T00:00:00Z")], "abc1234"))
+        self.assertTrue(bugflow.is_summary(cfg, comment("me", text, "2026-01-01T00:00:00Z")))
         # The mark from anyone else is just text they typed.
-        self.assertFalse(bugflow.is_summary("me", comment("someone", text, "2026-01-01T00:00:00Z")))
-        self.assertFalse(bugflow.reviewed("me", [comment("someone", text, "2026-01-01T00:00:00Z")], "abc1234"))
+        self.assertFalse(bugflow.is_summary(cfg, comment("someone", text, "2026-01-01T00:00:00Z")))
+        self.assertFalse(bugflow.reviewed(cfg, [comment("someone", text, "2026-01-01T00:00:00Z")], "abc1234"))
+        # The repo's bot posts it too (gh's comments name it bare), and a bot is no one else's.
+        bot = bugflow.load(checkout(dict(VALUES, bot="demo-bot")))
+        self.assertTrue(bugflow.is_summary(bot, comment("demo-bot", text, "2026-01-01T00:00:00Z")))
+        self.assertTrue(bugflow.is_summary(bot, comment("me", text, "2026-01-01T00:00:00Z")))
+        self.assertFalse(bugflow.is_summary(cfg, comment("demo-bot", text, "2026-01-01T00:00:00Z")))
 
     def test_verdict(self):
         self.assertEqual(review.verdict("### x\n**Verdict:** looks good to merge\n"), "looks good to merge")

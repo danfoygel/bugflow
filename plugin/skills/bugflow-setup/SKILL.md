@@ -83,6 +83,10 @@ fine-grained token with read access to its contents as `CODE_REPO_TOKEN` in the 
   (`claude setup-token`, then `security add-generic-password -U -a "$USER" -s bugflow-claude -w`), and you run
   `BUGFLOW/bin/bugflow install`.
 - `BUGFLOW/bin/bugflow check <checkout>` should end "nothing to do" (or list real work).
+- If `BUGFLOW/bin/bugflow bot status` shows a GitHub App, add `"bot": "<its name>"` to `bugflow.json` (step 7's PR)
+  and ask the owner to install the App on the code and bug repositories (the App's page › Install App): the fixer and
+  `shipit` then post as it, and GitHub doesn't email the owner about each review comment. With no App, mention it
+  (README, "Posting as a bot"); making one is the owner's, and so is its key.
 - For an iOS app, offer the app updates (README, "Apps on the family's devices"): `bugflow devices` for the devices
   (the owner names each, with its groups; names and UDIDs stay in that local file, never in the repo), then
   `bugflow apps add <checkout> --to <devices> --test "<the unit tests>"`. Skip it if the owner doesn't want it.

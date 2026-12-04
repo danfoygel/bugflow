@@ -44,6 +44,12 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.notes["Fix"], "- Never deploy.")
         self.assertIsNone(cfg.get("fixer.model"))
 
+    def test_bot_logins(self):
+        self.assertEqual(bugflow.load(checkout()).ours, {"me"})
+        cfg = bugflow.load(checkout(dict(VALUES, bot="demo-bot")))
+        self.assertEqual(cfg.bot, "demo-bot")
+        self.assertEqual(cfg.ours, {"me", "demo-bot", "app/demo-bot", "demo-bot[bot]"})
+
     def test_owner_name_defaults_to_login(self):
         cfg = bugflow.load(checkout(dict(VALUES, owner_name="")))
         self.assertEqual(cfg.owner_name, "me")
@@ -55,6 +61,9 @@ class ConfigTests(unittest.TestCase):
             (dict(VALUES, bugs_repo=["me/demo-bugs"]), "owner/name"),
             (dict(VALUES, bug_label=" "), "label's name"),
             (dict(VALUES, verify="make"), "list of commands"),
+            (dict(VALUES, bot="Demo Bot"), "GitHub App's name"),
+            (dict(VALUES, bot="demo-bot[bot]"), "without [bot]"),
+            (dict(VALUES, bot=True), "GitHub App's name"),
         ]:
             with self.assertRaises(bugflow.ConfigError) as caught:
                 bugflow.load(checkout(broken))

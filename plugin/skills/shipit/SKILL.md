@@ -38,12 +38,18 @@ the `## Fix` section (what never to touch, slow builds to run in the background)
 4. **Commit.** `git status --short` first, then stage only this change's files: no scratch files, build output or
    unrelated edits. A message saying what changed and why, in the repo's style. The repo's hooks apply: if one refuses
    the commit, fix what it found and commit again; never `--no-verify`.
-5. **Push and PR.** `git push -u origin HEAD`. No PR yet: `gh pr create --base main` with a title and a body: what
-   changed, why, how it was tested, and what needs a device or a person to confirm. An open PR: the push updates it;
-   add a PR comment only when the new commits change something the description says. bugflow's Review workflow
-   reviews it a couple of minutes after the push (and rates its risk). Turn on auto-merge (`gh pr merge --auto
-   --merge`) only when the owner said so ("ship it and merge", "auto-merge"): with a ruleset requiring the "Claude
-   review" status it merges once the review looks good; without one, as soon as the required checks pass.
+5. **Push and PR.** `git push -u origin HEAD`. The PR's writes (`gh pr create`, `gh pr comment`, `gh pr edit`,
+   `gh pr merge`) go as bugflow's bot when the repo has one, so GitHub doesn't email the owner about every review
+   comment on it (it emails a PR's author): if `BUGFLOW/bin/bugflow bot ready` exits 0 (BUGFLOW is bugflow's checkout:
+   `readlink -f "$(command -v bugflow)"` two levels up, or `~/Dev/bugflow`), run each of them as
+   `BUGFLOW/bin/bugflow bot gh pr …` instead of `gh pr …`; otherwise (it exits 1 and says why, or there's no
+   bugflow) plain `gh`, as the owner. Never print or copy the bot's token. No PR yet: `gh pr create --base main` with
+   a title and a body: what changed, why, how it was tested, and what needs a device or a person to confirm. An open
+   PR: the push updates it; add a PR comment only when the new commits change something the description says.
+   bugflow's Review workflow reviews it a couple of minutes after the push (and rates its risk). Turn on auto-merge
+   (`gh pr merge --auto --merge`) only when the owner said so ("ship it and merge", "auto-merge"): with a ruleset
+   requiring the "Claude review" status it merges once the review looks good; without one, as soon as the required
+   checks pass.
 
 There's no install step. If the repo's app gets bugflow's app updates (there's an `app.json` with a `to` in
 `${BUGFLOW_HOME:-$HOME/.claude/bugflow}/<owner>--<repo>/`, named from `gh repo view --json nameWithOwner`), its
@@ -52,7 +58,7 @@ devices get the new main by themselves once the PR merges. A branch build on a d
 
 ## Report
 
-One short message: the PR link and whether it's new or updated; what merged in from main and the conflicts you
+One short message: the PR link, whether it's new or updated, and whether it went as the bot; what merged in from main and the conflicts you
 resolved, if any; what you ran and its results; and what's left for the owner (the review to read, something to try
 on a device, a decision you stopped for). When the app gets bugflow's app updates, say its devices get it after the
 merge.

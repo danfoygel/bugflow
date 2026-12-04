@@ -29,7 +29,8 @@ Each code repo has two files, read from `main` by every part (a PR can't change 
 
 - **`.github/bugflow.json`**: the app's name, `code_repo`, `bugs_repo` (a repository of its own, or left out when the
   bug reports are the code repo's own issues: see below), `bug_label` (optional: only issues with this label are bug
-  reports), `owner` (the GitHub login whose comments count) and `owner_name`, `public`, `verify` (the commands a fix
+  reports), `owner` (the GitHub login whose comments count) and `owner_name`, `bot` (optional: your GitHub App's
+  name, which the fixer and `shipit` post as: [see below](#posting-as-a-bot)), `public`, `verify` (the commands a fix
   must pass), `checks_after_merge`, `fixer.large` / `fixer.small` / `fixer.housekeeping`, each a `model`, `effort` and
   `budget_usd` (see [the fixer](#the-fixer-on-the-mac)), and `review`: `local` (the fixer's PRs reviewed on the Mac:
   [see below](#local-review-of-the-fixers-prs)) and each of its sessions' `model`, `effort` and `budget_usd`
@@ -89,7 +90,8 @@ When you've worked out a change with Claude in a session, in any repo with the p
 turns up a trade-off you'd notice), checks the PR (a merged PR's branch is never pushed to: it branches from main and
 opens a new PR), merges the latest main and resolves the conflicts, runs `verify` from `bugflow.json` and fixes what
 fails, commits only the change's files (hooks apply, never `--no-verify`), pushes, and opens or updates the PR, which
-the Review workflow then reviews and rates. Your words can pick the steps ("merge from main and update the PR"), and
+the Review workflow then reviews and rates. With a [bot](#posting-as-a-bot), the PR and its comments are the bot's,
+so GitHub doesn't email you about each review on it. Your words can pick the steps ("merge from main and update the PR"), and
 it turns on auto-merge only when you say so ("ship it and merge"). There's no install step: an app with
 [app updates](#apps-on-the-familys-devices) gets its new main on its devices after the merge.
 
@@ -134,8 +136,43 @@ Sessions start with `--permission-mode auto` in the repo's main checkout; each f
 `.claude/worktrees/bug-<n>`. Every fix PR shows the fix working in screenshots of the app (a box around the part
 that changed where it's easy to miss, a before and after where it only shows next to how it was, and rarely a short
 video), taken as `bugflow.md`'s `Fix` notes say and kept on a `<fix branch>-screenshots` branch of their own so they
-never reach main. `gh` must be logged in as the owner: the fixer's comments
-post as them, marked `<!-- claude-desktop -->` so triage ignores them and the checks can tell them apart.
+never reach main. `gh` must be logged in as the owner. The fixer posts as the repo's [bot](#posting-as-a-bot) when
+it has one, else as the owner; either way its comments are marked `<!-- claude-desktop -->` so triage ignores them
+and the checks can tell them apart.
+
+### Posting as a bot
+
+GitHub emails a PR's or issue's author about every comment, review and merge on it, and a busy fixer's PRs get
+several each (the review, the risk rating, each round), so with everything posting as you, that's a lot of email. With
+a GitHub App of your own, the fixer, the local review and `shipit` post as its bot, `<name>[bot]`, instead: their
+PRs, comments, labels and merges are the bot's, and you get email only for what you take part in (a PR you comment on
+is yours to follow from then on). What waits on you is in `bugflow status` and the menubar app, as before.
+
+What posts as the bot: everything a fixer run does after its check (each session's `gh` and `git push`, the runner's
+own comments and labels, the local review and the merges), and `shipit`'s PR, its comments and auto-merge. What
+doesn't: the check itself, `bugflow status` and the menubar (they read as you), commits (still authored by your git
+config), the Review and triage Actions (`github-actions`, as before), and bug reports filed under your login
+(BugFiler's), which still email you about the triage and fixer comments on them.
+
+The runner gets the bot an installation token for the repo's code and bug repositories alone (an hour long; renewed
+every ten minutes while a run lasts, since a fix can take two) and gives the sessions a `gh` config directory logged
+in with it, and git the same token, never your keychain's login. The App has no `workflows` permission, so nothing
+posting as the bot can change `.github/workflows/`. If the bot can't post (no App on this Mac, not installed on the
+repo, GitHub unreachable), the run posts as you, as before, and `check.log` says why, once.
+
+To set it up, once:
+
+1. **Make the App** at [github.com/settings/apps/new](https://github.com/settings/apps/new): any name not taken on
+   GitHub (its URL name, `github.com/apps/<name>`, is the bot's), any homepage URL, **Webhook** off (untick Active),
+   and these repository permissions: **Contents**, **Issues**, **Pull requests** and **Commit statuses** read and
+   write; **Checks** read-only. Leave the rest (Workflows included) at no access, and install it only on your account.
+   Then **Generate a private key** (a `.pem` downloads) and note the **App ID**.
+2. **Install it** (the App's page › Install App) on each code and bug repository bugflow works in.
+3. **On the Mac:** `bin/bugflow bot setup <App ID> <the .pem>` checks both with GitHub and keeps the key in the
+   keychain (item `bugflow-github-app`, or `BUGFLOW_BOT_KEYCHAIN_ITEM`); delete the `.pem` afterwards.
+4. **In each repo**, add `"bot": "<name>"` to `.github/bugflow.json`, and merge it: the Review workflow reviews the
+   bot's PRs only once main names it. `bin/bugflow bot status` says, per registered repo, whether its runs post as the
+   bot.
 
 ### Device data
 
@@ -342,7 +379,7 @@ See [CHANGELOG.md](CHANGELOG.md).
 ## Tests
 
 ```bash
-python3 -m unittest discover runner   # config, rendering, check, status; the app updates' holds and passes
+python3 -m unittest discover runner   # config, rendering, check, status, the bot's tokens; the app updates' holds and passes
 runner/test_run.sh                    # bin/bugflow end to end, with stand-ins for gh and claude
 runner/test_apps.sh                   # devices and apps end to end, with stand-ins for devicectl, xcodebuild and gh
 actionlint .github/workflows/*.yml templates/*.yml

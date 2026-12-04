@@ -23,8 +23,8 @@ Claude sessions; this is everything around them, with no Claude:
         prints what it did. Exit 2 when GitHub can't be read or the merge fails
 
 The sessions get only Read, Glob, Grep and Write, confined to head/, in/ and their own answer directory, and Claude
-posts nothing itself: this posts, as the owner through `gh`, with bugflow.REVIEW_MARK on each comment so the checks
-and the fixer don't take it for the owner's own words. Like the Review workflow, it reads the config from main, so a
+posts nothing itself: this posts, through the runner's `gh` (as the repo's bot, or the owner: see runner/bot.py), with
+bugflow.REVIEW_MARK on each comment so the checks and the fixer don't take it for the owner's own words. Like the Review workflow, it reads the config from main, so a
 PR can't change its own review or rating. Python 3.9, no packages.
 """
 import json
@@ -137,7 +137,7 @@ def tidy(checkout, root):
 def earlier(cfg, pr, inline, checkout):
     """(the commit the last review looked at or None, earlier.md's text)."""
     last = None
-    summaries = [c for c in pr["comments"] if bugflow.is_summary(cfg.owner, c)]
+    summaries = [c for c in pr["comments"] if bugflow.is_summary(cfg, c)]
     found = bugflow.REVIEWED.findall(body(summaries[-1])) if summaries else []
     if found and has_commit(checkout, found[-1]):
         last = found[-1]
@@ -172,11 +172,11 @@ def prepare(cfg, issue, root):
             "number,state,isDraft,isCrossRepository,author,headRefOid,labels,title,body,comments")
     if pr["state"] != "OPEN" or pr["isDraft"]:
         raise Skip(f"PR #{number} is {'a draft' if pr['isDraft'] else pr['state'].lower()}")
-    # Only the owner's, from a branch here: the fixer's always are.
-    if pr["isCrossRepository"] or author(pr) != cfg.owner:
-        raise Skip(f"PR #{number} isn't the owner's from a branch in {cfg.code_repo}")
+    # Only the owner's or the bot's, from a branch here: the fixer's always are.
+    if pr["isCrossRepository"] or author(pr) not in cfg.ours:
+        raise Skip(f"PR #{number} isn't the owner's or the bot's from a branch in {cfg.code_repo}")
     sha = pr["headRefOid"]
-    if bugflow.reviewed(cfg.owner, pr["comments"], sha) or bugflow.locally_reviewed(cfg, sha):
+    if bugflow.reviewed(cfg, pr["comments"], sha) or bugflow.locally_reviewed(cfg, sha):
         raise Skip(f"PR #{number} is reviewed at {sha[:7]} already")
     if bugflow.review_failures(cfg, sha) >= 2:
         raise Skip(f"the review of PR #{number} failed twice at {sha[:7]}")
@@ -213,7 +213,7 @@ def prepare(cfg, issue, root):
 
     which = f"a re-review: the last review looked at {last[:7]}" if last else (
         "a re-review (the commit the last review looked at is unknown)"
-        if any(bugflow.is_summary(cfg.owner, c) for c in pr["comments"]) else "the first review of this PR")
+        if any(bugflow.is_summary(cfg, c) for c in pr["comments"]) else "the first review of this PR")
     values = dict(context(cfg), pr=number, sha=sha, which=which, **{"in": os.path.join(d, "in")})
     write(os.path.join(d, "review.prompt"), fill("review", dict(values, out=os.path.join(d, "review"))))
     write(os.path.join(d, "risk.prompt"), fill("risk", dict(values, out=os.path.join(d, "risk"))))

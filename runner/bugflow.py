@@ -20,6 +20,10 @@
 
 Every command but `config` alone reads the config from the checkout's origin/main (the working tree's when main has
 none); `config` alone prefers the working tree. Read-only: it only asks GitHub (through `gh`, logged in as the owner) and reads files. Python 3.9, no packages.
+
+Who's who: the fixer and the local review post through the runner's `gh`, as the repo's bot (bugflow.json's `bot`,
+the owner's GitHub App: runner/bot.py) when it has one and this Mac can act as it, else as the owner. Either is
+"ours" (Config.ours): what the fixer and the reviews posted, told apart from the owner's own words by their marks.
 """
 import json
 import os
@@ -37,7 +41,7 @@ SECTIONS = ("About", "Triage", "Review", "Risk", "Fix", "Privacy")
 OPTIONAL_SECTIONS = ("Ship", "Devices")
 
 # What the fixer's comments carry, so the triage Action ignores them and these checks can tell them from the owner's
-# own (the fixer posts as the owner, through `gh`). The same strings are in the workflows and the fixer's SKILL.md.
+# own (the fixer posts as the bot or as the owner, through `gh`). The same strings are in the workflows and the fixer's SKILL.md.
 MARK = "<!-- claude-desktop -->"
 FIX_READY = "🛠 Fix ready (Claude, desktop)"
 ADDRESSED = "🛠 Review addressed (Claude, desktop)"
@@ -51,8 +55,8 @@ CHECKS_ROUNDS = 3  # "Checks fixed" comments on a PR before its failing checks a
 NEEDS_DEVICE = "needs-device"
 BROKEN = "broken-main"   # an issue the app updates filed, approved, when main didn't build (runner/apps.py)
 SUMMARY = "### 🤖 Review (Claude)"
-# What the local review's comments carry (runner/review.py posts them as the owner, through `gh`), so they don't count
-# as the owner's own words. The same string is in the fixer's SKILL.md and the Review workflow.
+# What the local review's comments carry (runner/review.py posts them as the bot or the owner, through `gh`), so they
+# don't count as the owner's own words. The same string is in the fixer's SKILL.md and the Review workflow.
 REVIEW_MARK = "<!-- bugflow-review -->"
 REVIEWED = re.compile(r"\*\*Reviewed:\*\*\s*`?([0-9a-f]{7,40})")
 
@@ -90,6 +94,10 @@ class Config:
         self.bug_label = values.get("bug_label") or None
         self.owner = values["owner"]
         self.owner_name = values.get("owner_name") or values["owner"]
+        # The owner's GitHub App, which the fixer, the local review and shipit post as (runner/bot.py), or None.
+        self.bot = values.get("bot") or None
+        # Every login the fixer and the local review post as: the owner, and the bot as each API names it.
+        self.ours = frozenset({self.owner} | bot_logins(self.bot))
         self.public = bool(values.get("public", False))
         # The fixer's PRs are reviewed and risk-checked on this Mac, right after each fixer run, instead of by the
         # Review workflow (which skips them): runner/review.py.
@@ -119,6 +127,14 @@ class Config:
             found.update({key: fixer[key] for key in ("model", "budget_usd") if key in fixer})
         found.update(fixer.get(tier) or {})
         return found
+
+
+def bot_logins(slug):
+    """A GitHub App's bot as each API names it: `gh`'s comments and reviews (GraphQL) the bare name, a PR's author
+    `app/<name>`, REST `<name>[bot]`. GitHub won't name an App after an existing account; and what a comment can do is
+    bounded anyway: a merge also needs the PR's author to be ours (`app/<name>` is no person's) and the review's
+    status, which only the Review workflow, the owner and the bot can set."""
+    return {slug, f"app/{slug}", f"{slug}[bot]"} if slug else set()
 
 
 def size(labels):
@@ -160,6 +176,8 @@ def check_values(values):
     if not isinstance(review, dict):
         problems.append("`review` should be an object")
         review = {}
+    if "bot" in values and not (isinstance(values["bot"], str) and re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", values["bot"])):
+        problems.append("`bot` should be the GitHub App's name as in its URL (github.com/apps/<name>), without [bot]")
     if "local" in review and not isinstance(review["local"], bool):
         problems.append("`review.local` should be true or false")
     fixer = values.get("fixer", {})
@@ -241,26 +259,26 @@ def body(item):
 
 
 def from_owner(cfg, item):
-    """The owner's own words: not a fixer run's or the local review's (they post as the owner, with their markers) or
-    a bare /review."""
+    """The owner's own words: not a fixer run's or the local review's (they post as the owner or the bot, with their
+    markers) or a bare /review."""
     text = body(item)
     return author(item) == cfg.owner and MARK not in text and REVIEW_MARK not in text and text.strip() != "/review"
 
 
-def from_review(owner, item):
-    """Posted by a review: the Review workflow (github-actions), or the local review (as the owner, marked). The mark
-    alone proves nothing: anyone who can comment can type it."""
-    return author(item) == "github-actions" or (author(item) == owner and REVIEW_MARK in body(item))
+def from_review(cfg, item):
+    """Posted by a review: the Review workflow (github-actions), or the local review (as one of cfg.ours, marked). The
+    mark alone proves nothing: anyone who can comment can type it."""
+    return author(item) == "github-actions" or (author(item) in cfg.ours and REVIEW_MARK in body(item))
 
 
-def is_summary(owner, item):
+def is_summary(cfg, item):
     """A review's summary comment (from_review)."""
-    return SUMMARY in body(item) and from_review(owner, item)
+    return SUMMARY in body(item) and from_review(cfg, item)
 
 
-def reviewed(owner, comments, sha):
+def reviewed(cfg, comments, sha):
     """Whether a review summary among `comments` says it reviewed commit `sha`."""
-    return any(sha.startswith(found) for c in comments if is_summary(owner, c) for found in REVIEWED.findall(body(c)))
+    return any(sha.startswith(found) for c in comments if is_summary(cfg, c) for found in REVIEWED.findall(body(c)))
 
 
 def state_dir(cfg):
@@ -284,9 +302,9 @@ def locally_reviewed(cfg, sha):
 
 
 def fix_pr(cfg, issue):
-    """The PR number in an issue's latest "Fix ready" comment, or None: the fixer's, so posted as the owner (anyone
-    else's could point bugflow at another PR)."""
-    ready = [c for c in issue["comments"] if FIX_READY in body(c) and author(c) == cfg.owner]
+    """The PR number in an issue's latest "Fix ready" comment, or None: the fixer's, so posted as the owner or the bot
+    (anyone else's could point bugflow at another PR)."""
+    ready = [c for c in issue["comments"] if FIX_READY in body(c) and author(c) in cfg.ours]
     link = cfg.pr_url.search(body(ready[-1])) if ready else None
     return link.group(1) if link else None
 
@@ -439,20 +457,20 @@ CHECKED = re.compile(r"\*\*Checked:\*\*\s*`?([0-9a-f]{7,40})")
 def merge_ready(cfg, pr, inline):
     """Whether the runner should merge an open fix PR now (`pr` as merge_blocker's, with headRefOid): what the Review
     workflow's review or the local review found ready but for its checks, still running then (`pr` also
-    with author,isCrossRepository). The owner's, from a branch in the repo, the fixer's,
+    with author,isCrossRepository). The owner's or the bot's, from a branch in the repo, the fixer's,
     labeled risk-low, and its latest review and risk rating, both of the head commit, say looks good and low."""
     sha = pr.get("headRefOid") or ""
     labels = {label["name"] for label in pr["labels"]}
     if not sha or "fixer" not in labels or "risk-low" not in labels:
         return False
-    # The fixer's PRs are the owner's, from a branch in the repo (as the local review's prepare wants).
-    if author(pr) != cfg.owner or pr.get("isCrossRepository") is not False:
+    # The fixer's PRs are the bot's or the owner's, from a branch in the repo (as the local review's prepare wants).
+    if author(pr) not in cfg.ours or pr.get("isCrossRepository") is not False:
         return False
     comments = pr["comments"]
-    summaries = [c for c in comments if is_summary(cfg.owner, c)]
-    if not summaries or not verdict_looks_good(summaries[-1]) or not reviewed(cfg.owner, summaries[-1:], sha):
+    summaries = [c for c in comments if is_summary(cfg, c)]
+    if not summaries or not verdict_looks_good(summaries[-1]) or not reviewed(cfg, summaries[-1:], sha):
         return False
-    risks = [c for c in comments if RISK in body(c) and from_review(cfg.owner, c)]
+    risks = [c for c in comments if RISK in body(c) and from_review(cfg, c)]
     if not risks or not any(sha.startswith(found) for found in CHECKED.findall(body(risks[-1]))):
         return False
     if not re.search(re.escape(RISK) + r"\s*low\b", body(risks[-1])):
@@ -499,7 +517,7 @@ def open_pr_work(cfg, issue, number):
     # Normally reviewed right after the fixer run that pushed; this catches a push from anyone else, and a run that
     # stopped before its review. Twice failed, it's the owner's: a `/review` has the Review workflow look at it.
     sha = pr.get("headRefOid") or ""
-    if cfg.local_review and sha and not reviewed(cfg.owner, comments, sha) and not locally_reviewed(cfg, sha):
+    if cfg.local_review and sha and not reviewed(cfg, comments, sha) and not locally_reviewed(cfg, sha):
         if review_failures(cfg, sha) >= 2:
             return "warning", (f"#{issue}: the local review of PR #{number} failed twice at {sha[:7]}; "
                                "comment /review on it for the Review workflow's")
@@ -508,7 +526,7 @@ def open_pr_work(cfg, issue, number):
     # A low-risk fix that looks good, left unmerged while its checks ran: merged now they've passed.
     if merge_ready(cfg, pr, inline):
         return "merge", f"#{issue}: PR #{number} is ready to merge (low risk, looks good, checks passed)"
-    summaries = [c for c in comments if is_summary(cfg.owner, c)]
+    summaries = [c for c in comments if is_summary(cfg, c)]
     if not summaries or when(summaries[-1]["createdAt"]) <= cutoff or verdict_looks_good(summaries[-1]):
         return None
     rounds = sum(ADDRESSED in body(c) for c in comments)
@@ -650,7 +668,7 @@ def pr_state(cfg, pr, fix_prs):
             return "fixer", f"failing checks, for bugs #{issue}"
         return "failing", ""
     comments = pr["comments"]
-    summaries = [c for c in comments if is_summary(cfg.owner, c)]
+    summaries = [c for c in comments if is_summary(cfg, c)]
     last_commit = max(when(c["committedDate"]) for c in pr["commits"])
     if not summaries or when(summaries[-1]["createdAt"]) < last_commit:
         return "review", ""

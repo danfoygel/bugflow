@@ -27,6 +27,13 @@
 #                                          notifications open what they're about when clicked
 #   bugflow logs [<checkout>]              where the logs are, and the last runs
 #   bugflow open <checkout> <session>      a run's session in the Claude desktop app, to read or continue
+#   bugflow bot setup <app-id> <key.pem>   the owner's GitHub App, which runs post as (runner/bot.py: their PRs,
+#                                          comments and merges are the bot's, so GitHub doesn't email the owner about
+#                                          each); its key goes in the keychain
+#   bugflow bot status [<checkout>…]       the App, and whether each repo's runs post as it (every registered one if
+#                                          none named)
+#   bugflow bot ready | gh <args…>         for the shipit skill, in a checkout: whether its PRs go as the bot, and gh
+#                                          run as the bot for the checkout's code repo
 #
 # Development builds of the owner's iOS apps on the family's devices (runner/apps.py; see the README):
 #   bugflow devices [add <name> <udid> [groups] | remove <name>]
@@ -56,10 +63,12 @@
 # review.local each local review's outcome) and with review.local reviews/ (its marks); what each review read and wrote is in ~/Library/Caches/bugflow/reviews (BUGFLOW_REVIEW_DIR).
 # Claude's login: a long-lived token (`claude setup-token`) in the keychain item $BUGFLOW_KEYCHAIN_ITEM (default
 # bugflow-claude), or the CLI's own login if there's none.
+# GitHub's: the repo's bot (bugflow.json's `bot`) when this Mac can act as it (as_bot), else the owner's own `gh`.
 set -uo pipefail
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 PY="$ROOT/runner/bugflow.py"
 REVIEW_PY="$ROOT/runner/review.py"
+BOT_PY="$ROOT/runner/bot.py"
 SKILL="$ROOT/plugin/skills/fix-approved-bugs/SKILL.md"
 HOME_DIR=${BUGFLOW_HOME:-$HOME/.claude/bugflow}
 REPOS="$HOME_DIR/repos"
@@ -88,6 +97,7 @@ touch "$REPOS"
 stamp() { date '+%F %T'; }
 py() { python3 -I "$PY" "$@"; }
 rpy() { python3 -I "$REVIEW_PY" "$@"; }
+bpy() { python3 -I "$BOT_PY" "$@"; }
 new_session() { uuidgen | tr '[:upper:]' '[:lower:]'; }
 # Whether a session that ended with exit code $1 and summary $2 (its stream in $3) couldn't log in.
 login_failed() { [ "$1" -ne 0 ] && grep -qiE 'authenticat|oauth|log ?in' <<<"$2$(tail -c 2000 "$3")"; }
@@ -263,6 +273,36 @@ end with the Finish line."
     return 0
 }
 
+# Everything after this in run_one (the sessions, the local review, the merges, the runner's own comments and labels)
+# posts as the repo's bot, when its bugflow.json on main names one and this Mac can act as it (runner/bot.py), so
+# GitHub doesn't email the owner about each: `gh` reads $state/gh, a config directory logged in as the bot, renewed
+# every ten minutes while the run lasts (a token lasts an hour, a fix can take two); git pushes with the same token,
+# never the keychain's login. When it can't, the run posts as the owner, as before, and check.log says why, once. The
+# check before it (py jobs) reads GitHub as the owner.
+as_bot() {
+    local code
+    bpy login "$state/gh" "$checkout" >/dev/null 2>"$state/bot.err"; code=$?
+    if [ $code -eq 1 ]; then rm -f "$state/bot.err" "$state/bot.last"; return 0; fi
+    if [ $code -ne 0 ]; then
+        if ! cmp -s "$state/bot.err" "$state/bot.last"; then
+            sed "s/^/$(stamp) posting as the owner: /" "$state/bot.err" >>"$state/check.log"
+            cp "$state/bot.err" "$state/bot.last"
+        fi
+        return 0
+    fi
+    rm -f "$state/bot.err" "$state/bot.last"
+    unset GH_TOKEN GITHUB_TOKEN
+    export GH_CONFIG_DIR="$state/gh"
+    # For https://github.com: no helper from the user's git config (the keychain's), then gh's, which reads
+    # GH_CONFIG_DIR.
+    export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=credential.https://github.com.helper GIT_CONFIG_VALUE_0="" \
+        GIT_CONFIG_KEY_1=credential.https://github.com.helper GIT_CONFIG_VALUE_1="!gh auth git-credential"
+    # Not local: run_one's EXIT trap stops it.
+    ( while sleep 600; do bpy login "$state/gh" "$checkout"; done ) </dev/null >/dev/null 2>&1 &
+    bot_renewer=$!
+    disown "$bot_renewer"   # no "Terminated" from bash when the trap stops it
+}
+
 run_one() {
     local checkout=$1 force=$2 state lock jobs status token app owner_name bugs instructions last_status code
     local local_reviews last_session last_log last_tier last_model last_effort last_budget
@@ -279,9 +319,10 @@ run_one() {
     sh -c 'echo $PPID' >"$lock/pid"
     # A run that had new work brings the next wake to a minute after it ends, to pick up what it left (its PR's review,
     # a merge) and whatever came in meanwhile. `worked` isn't local: the trap reads it once run_one has returned.
-    worked=""
+    worked="" bot_renewer=""
     # shellcheck disable=SC2064 # expanded now: $lock is gone by the time the subshell exits
-    trap "rm -rf $(printf %q "$lock"); [ -z \"\${worked:-}\" ] || wake_in $WAKE_BUSY" EXIT
+    trap "[ -z \"\${bot_renewer:-}\" ] || kill \"\$bot_renewer\" 2>/dev/null; rm -rf $(printf %q "$lock")
+        [ -z \"\${worked:-}\" ] || wake_in $WAKE_BUSY" EXIT
 
     # The config, the checks and the fixer's worktrees all work from origin/main.
     git -C "$checkout" fetch origin --quiet 2>/dev/null || true
@@ -310,6 +351,7 @@ run_one() {
     owner_name=$(py config "$checkout" owner_name)
     bugs=$(py config "$checkout" bugs_repo)
     local_reviews=$(py config "$checkout" review.local)
+    as_bot
     instructions=$(py render "$checkout" "$SKILL") || { echo "$(stamp) couldn't fill in $SKILL" >>"$state/check.log"; return 1; }
     # Sessions belong to the directory they ran in: the checkout, for --resume and the desktop app.
     cd "$checkout" || return 1
@@ -674,5 +716,14 @@ case "$command" in
     logs) cmd_logs "$@" ;;
     open) cmd_open "$@" ;;
     devices|apps) BUGFLOW_HOME="$HOME_DIR" python3 -I "$ROOT/runner/apps.py" "$command" "$@" ;;
+    bot)
+        if [ "${1:-}" = status ]; then
+            shift
+            list=()
+            while IFS= read -r c; do [ -n "$c" ] && list+=("$c"); done < <(checkouts "$@")
+            bpy status ${list[@]+"${list[@]}"}
+        else
+            bpy "$@"
+        fi ;;
     *) sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; [ -z "$command" ] || exit 64 ;;
 esac

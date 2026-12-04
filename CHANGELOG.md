@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+The fixer, the local review and `shipit` can post as a bot, so GitHub stops emailing you about every comment on their
+PRs. GitHub emails a PR's author about each comment, review and merge, and with everything posting as you, a week of
+fixes made hundreds of those. With a GitHub App of your own (`bugflow bot setup`, and `"bot": "<name>"` in a repo's
+`bugflow.json`), a fixer run does everything after its check as the App's bot: its sessions' `gh` and `git push`, the
+runner's comments and labels, the local review and the merges, with a token for that repo's code and bug repos alone,
+renewed while the run lasts. `shipit` opens and updates its PRs as the bot too. The Review workflow reviews the bot's
+PRs as it does yours, and the runner and the checks count its comments as the fixer's. The App has no `workflows`
+permission, so nothing posting as it can change `.github/workflows/`. Without an App, or when the bot can't post, it
+all goes as you, as before (`check.log` says why). See the README's "Posting as a bot".
+
 A main that doesn't build goes to the fixer straight away. When the app updates can't build main (or its tests fail),
 and the repo has the fixer on this Mac, they file an issue in the bug repo labeled `broken-main`, already approved and
 `size-small` (and with the repo's `bug_label`), with the end of the build log, or in a public bug repo only where

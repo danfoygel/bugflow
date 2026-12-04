@@ -9,19 +9,22 @@
 # comment: high if, in Claude's reading of it, the change could raise a security concern, corrupt data or affect
 # privacy. Only the fixer's PRs (label `fixer`) act on it, and nothing here merges them: bugflow's runner on the
 # owner's Mac merges a low-risk fix whose review says "looks good to merge" once its checks have passed (it reads them
-# as the owner; this workflow's token can't), unless it changes `.github/` or deletes or skips a test (then it's
-# labeled `hold` for the owner). A high-risk one, or one labeled `hold`, waits for the owner. On the owner's own PRs
-# the rating is for information, and they never merge by themselves.
+# as the owner or the bot; this workflow's token can't), unless it changes `.github/` or deletes or skips a test (then
+# it's labeled `hold` for the owner). A high-risk one, or one labeled `hold`, waits for the owner. On the owner's own
+# PRs (shipit's among them, even when the bot opened them) the rating is for information, and they never merge by
+# themselves.
 #
 # What Claude is told about the app comes from .github/bugflow.json and the "About", "Review", "Risk" and "Privacy"
 # sections of .github/bugflow.md, read from main: a PR can't change its own review or rating.
 #
 # With `"review": {"local": true}` in bugflow.json on main, the fixer's PRs are reviewed, rated and merged on the owner's
 # Mac instead, right after the fixer pushes (bugflow's runner/review.py, which posts the same comments, marked
-# `<!-- bugflow-review -->`, as the owner): a push to one isn't reviewed here (the `where` job), but a `/review` on it
-# still is.
+# `<!-- bugflow-review -->`, as the bot or the owner): a push to one isn't reviewed here (the `where` job), but a
+# `/review` on it still is.
 #
-# Only the owner's PRs from branches in the repo are reviewed (forks get no secrets anyway). In a public repo review
+# Only the owner's PRs from branches in the repo are reviewed (forks get no secrets anyway), and the repo's bot's: with
+# `"bot": "<name>"` in bugflow.json on main, the owner's GitHub App, which the fixer, the local review and the shipit
+# skill post as so GitHub doesn't email the owner about each (bugflow's runner/bot.py). In a public repo review
 # comments are public, so they must hold nothing from the private bug reports.
 #
 # Secrets: CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`).
@@ -40,12 +43,14 @@ on:
         required: true
 
 jobs:
-  # Whether this PR is reviewed on the owner's Mac (see above). A call that fails counts as no: reviewed twice beats
-  # never.
+  # Whether this PR is reviewed here at all (`ours`: the owner's, or the bot's that main's bugflow.json names), and if
+  # so whether on the owner's Mac instead (see above). A call that fails counts as no to both: the bot's PR waits for
+  # a `/review`, and the owner's is reviewed here (reviewed twice beats never).
   where:
     if: >-
       github.event_name == 'pull_request' && !github.event.pull_request.draft &&
-      github.event.pull_request.user.login == github.repository_owner &&
+      (github.event.pull_request.user.login == github.repository_owner ||
+       github.event.pull_request.user.type == 'Bot') &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -53,17 +58,28 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
+      ours: ${{ steps.where.outputs.ours }}
       local: ${{ steps.where.outputs.local }}
     steps:
-      - name: Reviewed on the Mac?
+      - name: Reviewed here, or on the Mac?
         id: where
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
-          on=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/bugflow.json?ref=main" \
-            -H "Accept: application/vnd.github.raw" | jq -r '.review.local == true') || on=false
+          config=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/bugflow.json?ref=main" \
+            -H "Accept: application/vnd.github.raw") || config='{}'
+          on=$(jq -r '.review.local == true' <<<"$config") || on=false
+          bot=$(jq -r '.bot // "" | strings' <<<"$config") || bot=""
+          if [ "$AUTHOR" != "$GITHUB_REPOSITORY_OWNER" ] && { [ -z "$bot" ] || [ "$AUTHOR" != "${bot}[bot]" ]; }; then
+            echo "Not the owner's PR, nor the bot's that bugflow.json on main names: not reviewed."
+            echo "ours=false" >> "$GITHUB_OUTPUT"
+            echo "local=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ours=true" >> "$GITHUB_OUTPUT"
           # The fixer's PR has the `fixer` label (the Mac reviews only those). It comes a moment after the PR opens,
           # so on one of the fixer's claude/bug-<n>-… branches, wait for it a little; without it, it's reviewed here.
           fixer=false
@@ -90,11 +106,8 @@ jobs:
   wait:
     needs: where
     if: >-
-      needs.where.outputs.local != 'true' &&
-      github.event_name == 'pull_request' && github.event.action == 'synchronize' &&
-      !github.event.pull_request.draft &&
-      github.event.pull_request.user.login == github.repository_owner &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      needs.where.outputs.ours == 'true' && needs.where.outputs.local != 'true' &&
+      github.event_name == 'pull_request' && github.event.action == 'synchronize'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -128,13 +141,11 @@ jobs:
     needs: [where, wait]
     # The wait job is skipped for anything but a push; a superseded run skips this too (skipped isn't failing). So
     # does a fixer's PR that's reviewed on the Mac; `where` is skipped for a `/review`, which is always reviewed here.
+    # `where` only says a PR is ours when it's open for review (not a draft) from a branch in this repo.
     if: >-
       !cancelled() && needs.where.outputs.local != 'true' &&
       (needs.wait.result == 'skipped' || (needs.wait.result == 'success' && needs.wait.outputs.superseded != 'true')) &&
-      ((github.event_name == 'pull_request' &&
-       !github.event.pull_request.draft &&
-       github.event.pull_request.user.login == github.repository_owner &&
-       github.event.pull_request.head.repo.full_name == github.repository) ||
+      ((github.event_name == 'pull_request' && needs.where.outputs.ours == 'true') ||
       (github.event_name == 'issue_comment' &&
        github.event.issue.pull_request &&
        github.event.comment.user.login == github.repository_owner &&
@@ -157,16 +168,19 @@ jobs:
       PR: ${{ github.event.pull_request.number || github.event.issue.number }}
     steps:
       # A `/review` comment carries no head repo or PR author, so `if` can't check them: a fork's code must
-      # never be checked out in a job that holds the secrets.
-      - name: Only the owner's PRs from this repo
+      # never be checked out in a job that holds the secrets. gh names a bot author `app/<name>`.
+      - name: Only the owner's or the bot's PRs from this repo
         if: github.event_name == 'issue_comment'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           read -r cross author < <(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" \
             --json isCrossRepository,author --jq '"\(.isCrossRepository) \(.author.login)"')
-          if [ "$cross" != false ] || [ "$author" != "$GITHUB_REPOSITORY_OWNER" ]; then
-            echo "::error::Not reviewing #$PR: only the owner's PRs from branches in this repo are reviewed."
+          bot=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/bugflow.json?ref=main" \
+            -H "Accept: application/vnd.github.raw" | jq -r '.bot // "" | strings') || bot=""
+          if [ "$cross" != false ] || { [ "$author" != "$GITHUB_REPOSITORY_OWNER" ] \
+              && { [ -z "$bot" ] || [ "$author" != "app/$bot" ]; }; }; then
+            echo "::error::Not reviewing #$PR: only the owner's (or bugflow's bot's) PRs from branches in this repo are reviewed."
             exit 1
           fi
 
