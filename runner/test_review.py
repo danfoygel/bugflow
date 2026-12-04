@@ -206,6 +206,12 @@ class GuardTests(unittest.TestCase):
             ([changed("web/c.test.ts", "@@ -1 +1 @@\n+  const def = run.fn (a) xit('n', () => {})")],
              "it skips or singles out a test in `web/c.test.ts`"),
             ([changed("src/a.js", "@@ -1 +1 @@\n+function* fit(a) { yield a }")], None),
+            ([changed("src/a.ts", "@@ -1 +1 @@\n+  x = function * fit(a) { yield a }")], None),  # still a generator
+            ([changed("src/A.JS", "@@ -1 +1 @@\n+export function fit(a) { return a }")], None),
+            ([changed("web/c.TEST.JS", "@@ -1,2 +1,2 @@\n+  x = fit('p', () => {})\n+function f() {}; fit('q', () => {})")],
+             "it skips or singles out a test in `web/c.TEST.JS`"),  # upper case still holds a call
+            ([changed("web/c.test.ts", "@@ -1 +1 @@\n+  fn fit('o', () => {})")],
+             "it skips or singles out a test in `web/c.test.ts`"),  # Rust's keyword, not JS's
             ([changed("Fit.java", "@@ -1 +1 @@\n+    void fit(Region r) {")],
              "it skips or singles out a test in `Fit.java`"),  # no declaration keyword: still held, the safe way
             ([changed("lib/fit.rs", "@@ -1 +1 @@\n+pub fn fit(pins: &[Pin]) -> Region {")], None),
