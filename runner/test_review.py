@@ -183,6 +183,7 @@ class GuardTests(unittest.TestCase):
             ([changed("web/c.test.ts", "@@ -1 +1 @@\n+/* focus */ /* for now */ fit('g', () => {})")],
              "it skips or singles out a test in `web/c.test.ts`"),
             ([changed("src/a.js", "@@ -1 +1 @@\n+  /* doesn't fit (yet) */")], None),
+            ([changed("src/train.py", "@@ -1 +1 @@\n+    model.fit(X, y)")], None),  # a method, not Jasmine's fit(
             ([changed("src/app.py", "@@ -1 +1 @@\n+    # the label won't fit (too long)")], None),
             ([changed("src/a.js", "@@ -1,2 +1,2 @@\n+/* if it doesn't fit (say) */\n+ * or won't fit (again)")], None),
             ([changed("src/app.py", "@@ -1 +1 @@\n+    self.skipTest('later')")],

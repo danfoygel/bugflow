@@ -381,8 +381,9 @@ TEST_SKIP = re.compile(r"@unittest\.skip|\bskipTest\(|pytest\.mark\.(skip|xfail)
                        r"\bt\.Skip(f|Now)?\(|@(Disabled|Ignore)\b|\bskip:\s*true\b|#\[ignore\b|\.skipped\(")
 # Jasmine/Jest's `fit(`, `xit(`… are also English words, so they count anywhere on a line except one that is only a
 # comment, as in "/// in fewer words when that doesn't fit (…)". A comment after code on the line still counts, and so
-# does code after a block comment closed on the line (`/* focus */ fit(…`).
-TEST_SKIP_CALL = re.compile(r"\b(x(it|test|describe)|f(it|describe))\s*\(")
+# does code after a block comment closed on the line (`/* focus */ fit(…`). A method of that name isn't one
+# (`model.fit(X, y)`).
+TEST_SKIP_CALL = re.compile(r"(?<![\w.$])(x(it|test|describe)|f(it|describe))\s*\(")
 COMMENT_LINE = re.compile(r"^\s*(//|/\*|\*|#(?!\[)|--)")
 LEADING_BLOCK_COMMENTS = re.compile(r"^(\s*/\*.*?\*/)+")
 
