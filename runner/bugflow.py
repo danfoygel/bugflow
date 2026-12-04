@@ -14,16 +14,16 @@
   bugflow.py status-json <checkout>…     the same as JSON, for each checkout (bugflow's menubar app reads it); a repo
                                          that can't be read has an `error`
   bugflow.py render <checkout> <file>    a template (the fixer's SKILL.md) with the repo's values filled in
-  bugflow.py verify <dir>                run the working tree's `verify` commands in <dir> (a fix's worktree) in one
+  bugflow.py verify <dir>                run origin/main's `verify` commands in <dir> (a fix's worktree) in one
                                          go: a line per command, the end of each failing one's log; exit 0 all passed,
                                          1 one failed (see verify())
   bugflow.py result summary|title|status <log>
                                          a run's stream (claude -p --output-format stream-json): "$cost last
                                          words", its "Title: …" line, or how it ended (success, an error kind)
 
-Every command but `config` alone and `verify` reads the config from the checkout's origin/main (the working tree's
-when main has none); those two prefer the working tree. Read-only but for `verify`, which runs the repo's own
-commands: it only asks GitHub (through `gh`, logged in as the owner) and reads files. Python 3.9, no packages.
+Every command but `config` alone reads the config from the checkout's origin/main (the working tree's when main has
+none); `config` alone prefers the working tree. Read-only but for `verify`, which runs the repo's own commands: it
+only asks GitHub (through `gh`, logged in as the owner) and reads files. Python 3.9, no packages.
 """
 import json
 import os
@@ -903,13 +903,13 @@ def changed_paths(directory, base="origin/main"):
 
 
 def verify(directory, out=None, timeout=VERIFY_TIMEOUT):
-    """Runs the `verify` commands of the working tree's bugflow.json in `directory` (a fix's worktree), as the fixer
-    would one by one, but in one go: each command's output to a log of its own; the `parallel` ones started at once and
-    run alongside the rest; an `if` one only when the change touches a path it matches; a string whose `# note` says
-    when it applies left to the session, which can read the note. After a command fails, none after it starts (those
-    already going finish). One line per command as it ends, then the end of each failing one's log. Never two at once
-    in one directory: a second waits for the first, as they'd share a build folder. 0 when every command it ran
-    passed, 1 when one failed or ran past `timeout` seconds."""
+    """Runs the `verify` commands of origin/main's bugflow.json (the working tree's only when main has none) in
+    `directory` (a fix's worktree), as the fixer would one by one, but in one go: each command's output to a log of its
+    own; the `parallel` ones started at once and run alongside the rest; an `if` one only when the change touches a path
+    it matches; a string whose `# note` says when it applies left to the session, which can read the note. After a
+    command fails, none after it starts (those already going finish). One line per command as it ends, then the end of
+    each failing one's log. Never two at once in one directory: a second waits for the first, as they'd share a build
+    folder. 0 when every command it ran passed, 1 when one failed or ran past `timeout` seconds."""
     import fcntl
     import signal
     import tempfile
@@ -926,7 +926,8 @@ def verify(directory, out=None, timeout=VERIFY_TIMEOUT):
         run = re.split(r"\s+#\s", run, maxsplit=1)[0].strip()
         return run if len(run) <= 110 else run[:107] + "…"
 
-    cfg = load(directory, from_main=False)
+    # Main's, as everywhere else in bugflow: a fix can't change what checks it (drop a command, narrow an `if`).
+    cfg = load(directory)
     commands = cfg.values.get("verify") or []
     if not commands:
         say(f"{CONFIG} has no verify commands: nothing to run.")

@@ -314,6 +314,15 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual((first.returncode, second.returncode), (0, 0), (first_out, second.stdout))
         self.assertIn("waiting for it", second.stdout)
 
+    def test_a_branch_cant_change_its_own_checks(self):
+        path = self.repo(["touch main-check"])
+        with open(os.path.join(path, bugflow.CONFIG), "w") as f:
+            json.dump(dict(VALUES, verify=["touch branch-check   # when it suits"]), f)
+        code, out = self.run_verify(path)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(os.path.exists(os.path.join(path, "main-check")))
+        self.assertFalse(os.path.exists(os.path.join(path, "branch-check")))
+
     def test_nothing_to_verify(self):
         path = self.repo([])
         self.assertEqual(self.run_verify(path), (0, f"{bugflow.CONFIG} has no verify commands: nothing to run.\n"))

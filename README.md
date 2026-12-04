@@ -150,12 +150,13 @@ post as them, marked `<!-- claude-desktop -->` so triage ignores them and the ch
 
 ### Verify
 
-`bugflow verify [<dir>]` runs `bugflow.json`'s `verify` commands in a worktree (the current directory by default),
-reading them from its working tree, and is how the fixer checks each fix. Each command's output goes to a log of its
+`bugflow verify [<dir>]` runs `bugflow.json`'s `verify` commands in a worktree (the current directory by default), and
+is how the fixer checks each fix. It reads them from `origin/main`, as every part of bugflow reads its config, so a fix
+can't change what checks it (the working tree's only when main has none). Each command's output goes to a log of its
 own; it prints a line per command as it ends, then the end of each failing one's log, and exits 0 only when every
-command it ran passed. After a failure nothing more starts (commands already going finish), a command that runs past
-45 minutes is stopped, and a second `verify` in the same worktree waits for the first, since they'd share its build
-folder. A command is a string, or an object:
+command it ran passed. After a failure nothing more starts (commands already going finish), a command that runs past 45
+minutes is stopped, and a second `verify` in the same worktree waits for the first, since they'd share its build folder.
+A command is a string, or an object:
 
 ```json
 "verify": [
