@@ -6,7 +6,7 @@ The menubar's **Install now** no longer stays greyed out on a phone that's back 
 asks devicectl which devices are on the network as it reads (a quick list that wakes no phone), instead of going only
 by the last pass of the updates, up to 10 minutes old, and a device on the network now shows as seen now. A device
 whose connection is still coming up ("connecting", as it does when DeviceSquad or anything else asks it something)
-counts as on the network too, for the updates as well.
+counts as on the network for Install now too (not for the updates, which wait for it to be up).
 
 Every device in the menubar's App installs window has an **Install now** button (it was **Install main**, on held
 and waiting devices only): after asking, it puts main on that device at once, whatever's on it, through `bugflow apps

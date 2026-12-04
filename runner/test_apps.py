@@ -130,7 +130,9 @@ class DeviceTests(Base):
         saved = apps.devicectl_json
         apps.devicectl_json = lambda args, timeout: (0, "", listing)
         try:
-            self.assertEqual(apps.paired(), {"U1": ("Phone", True), "U2": ("Away", False), "U3": ("Waking", True)})
+            # The updates wait for a connecting tunnel to be up; the menubar's Install now counts it.
+            self.assertEqual(apps.paired(), {"U1": ("Phone", True), "U2": ("Away", False), "U3": ("Waking", False)})
+            self.assertEqual(apps.paired(connecting=True)["U3"], ("Waking", True))
         finally:
             apps.devicectl_json = saved
 
@@ -784,7 +786,7 @@ class ReportTests(Base):
 
     def setUp(self):
         super().setUp()
-        apps.paired = lambda: None   # devicectl can't say: reachable goes by the last pass (devices.seen) alone
+        apps.paired = lambda **kw: None   # devicectl can't say: reachable goes by the last pass (devices.seen) alone
 
     def test_devices_and_installs(self):
         self.log("sam", "main", self.a, "30", when="2026-11-20 10:00:00")
@@ -868,7 +870,7 @@ class ReportTests(Base):
         # back since that pass): reachable, seen now. sam, listed away and seen lately by a pass, stays reachable.
         with open(os.path.join(apps.HOME, "devices.seen"), "w") as f:
             json.dump({"sam": time.time() - 600, "lee": time.time() - 4 * 3600}, f)
-        apps.paired = lambda: {"00008130-BBBB0000000000000": ("Sam", False),
+        apps.paired = lambda **kw: {"00008130-BBBB0000000000000": ("Sam", False),
                                "00008110-CCCC0000000000000": ("Lee", True)}
         sam, lee = apps.status_json()[0]["devices"]
         self.assertEqual((sam["reachable"], lee["reachable"]), (True, True))

@@ -240,11 +240,12 @@ def devicectl_json(args, timeout):
     return code, out, data
 
 
-def paired():
+def paired(connecting=False, timeout=60):
     """{udid: (name, on the network or a cable now)} for the physical devices devicectl knows; None if it can't say.
-    Connecting counts: the tunnel comes up so whenever a device is asked something after a while (DeviceSquad's
-    menu, say), and a pass that lands then would otherwise miss it."""
-    code, _, data = devicectl_json(["list", "devices"], 60)
+    connecting: a tunnel still coming up counts too, as it does whenever a device is asked something after a while
+    (DeviceSquad's menu, say). Only for the menubar's Install now (status_json()): the updates wait for it to be up,
+    so a phone that's never more than connecting doesn't count as seen, or get asked things, pass after pass."""
+    code, _, data = devicectl_json(["list", "devices"], timeout)
     if code != 0 or not data:
         return None
     found = {}
@@ -254,7 +255,7 @@ def paired():
             continue
         state = d.get("connectionProperties", {}).get("tunnelState")
         found[hardware["udid"]] = (d.get("deviceProperties", {}).get("name", "?"),
-                                   state in ("connected", "disconnected", "connecting"))
+                                   state in ("connected", "disconnected") or connecting and state == "connecting")
     return found
 
 
@@ -1290,9 +1291,10 @@ def report(app, apps_on, last_seen, known=None):
 
 def status_json():
     """Every app's report(), each with an `error` instead if it can't be read. devicectl's list of devices is asked
-    once for all of them (it wakes no device): when it can't say, `reachable` goes by the last pass alone."""
+    once for all of them (it wakes no device, and answers in well under a second; 10 seconds at most, so the menubar's
+    refresh never waits long): when it can't say, `reachable` goes by the last pass alone."""
     apps_on = inventory([], set(), True)
-    known = paired()
+    known = paired(connecting=True, timeout=10)
     try:
         with open(os.path.join(HOME, "devices.seen")) as f:
             last_seen = json.load(f)
