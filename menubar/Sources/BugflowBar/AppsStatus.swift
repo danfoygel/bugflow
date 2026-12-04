@@ -16,7 +16,8 @@ struct AppDevice: Codable, Hashable, Identifiable {
     let version: String?
     let checked: Double?
     let seen: Double?
-    /// Whether the updates saw it on the network lately (in the last half hour), so Install now can likely reach it.
+    /// Whether it's on the network now (devicectl, asked as the status is read) or the updates saw it there lately (in
+    /// the last half hour), so Install now can likely reach it.
     /// nil from a bugflow from before the report said.
     var reachable: Bool? = nil
     /// Its last install from here's branch, nil with none (or from a bugflow from before the report said).

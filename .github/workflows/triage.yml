@@ -210,7 +210,7 @@ jobs:
           fi
           gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" "${args[@]}"
           gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body \
-            "Approved, with any notes in that comment as part of the plan. The bug fixer checks every 5 minutes, picks it up while its Mac is awake, and links the PR here."
+            "Approved, with any notes in that comment as part of the plan. The bug fixer checks within 5 minutes, picks it up while its Mac is awake, and links the PR here."
 
   # A reopened issue's approval and PR were for the fix that didn't work: take them off, so the fixer neither fixes it
   # again on the old approval nor closes it again against the merged PR. The owner's next comment gets a new plan.
@@ -421,7 +421,7 @@ jobs:
 
       # One recommend-* label at a time, and one size-* label; a run that leaves no (or an unknown) answer keeps the
       # old label. A recommendation written means the triage posted a new or changed plan, so an approval of the old
-      # one no longer stands: take `approved` off (the fixer picks up approved issues every 5 minutes, and would
+      # one no longer stands: take `approved` off (the fixer picks up approved issues within 5 minutes, and would
       # otherwise fix the new plan unapproved). Not while it's `pr-open`, where the label steers nothing.
       # `device` is recommend-investigate plus `needs-device`, the fixer's cue to pull device data; any other answer
       # takes `needs-device` off. Two "📱 Device data" comments already on the issue (or no Devices notes) make it
