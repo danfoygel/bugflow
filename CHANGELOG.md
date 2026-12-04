@@ -45,7 +45,8 @@ says which repo's and changes nothing, unless `--force`. While it pulls, launchd
 `bugflow update --interrupt` doesn't wait for the run to end on its own: it asks the session going to stop, and a hook
 ends it at the end of its current tool call; once it has, `update` goes ahead, and launchd's next run (within a
 minute) resumes the session where it left off before anything else. The issue stays labeled `fixing` meanwhile, so
-nothing else picks it up. It works on runs started after this change, not on one already going.
+nothing else picks it up. A session whose issue was closed or unapproved meanwhile isn't resumed (`check.log` says
+so), and a resumed session gets only what's left of its budget. It works on runs started after this change, not on one already going.
 
 The menubar app has **Pause fixer** and **Pause installs** buttons, under its title, and `bugflow pause | resume
 [fixer|installs]` does the same from the command line (both when neither is named). Paused, launchd's fixer runs or

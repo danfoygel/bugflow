@@ -18,6 +18,8 @@ echo "\$*" >>"$T/gh-calls"
 case "\$*" in
   *"--label approved"*) echo '[{"number": 6, "labels": []}, {"number": 5, "labels": [{"name": "size-small"}]}]' ;;
   *"--label needs-device"*) echo '[{"number": 4}]' ;;
+  # A session stopped for bugflow's update: whether its issue still wants it (issue-state; else open and claimed).
+  *"--json state,labels"*) cat "$T/issue-state" 2>/dev/null || printf 'OPEN\napproved\nfixing\n' ;;
   # After its run, #5 has its PR; #6 is still labeled fixing (its run stopped), and #4 needs-device.
   "issue view 4 "*) printf 'recommend-investigate\nneeds-device\n' ;;
   "issue view 5 "*) printf 'approved\npr-open\n' ;;
@@ -169,6 +171,28 @@ grep -q 'bugflow stopped this session to update itself' "$T/claude-args" || fail
 grep -q '/rename Demo · .* · PR #9 for #5' "$T/claude-args" || fail "resumed session not renamed"
 [ "$(grep -c '"result"' "${stopped#* }")" = 2 ] || fail "resumed session not in its log"
 grep -q '^issue view 5 ' "$T/gh-calls" || fail "#5's fix not checked once it ended"
+# On what's left of its budget: small's $2, less the stopped go's $0.10.
+grep -A1 -x -- --max-budget-usd "$T/claude-args" | grep -qx 1.90 || fail "resumed on its whole budget"
+# Unapproved while it was stopped: dropped, with its claim, and not resumed.
+echo 'fix #5' >"$T/interrupt-at"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "interrupted run (to unapprove)"
+printf 'OPEN\nfixing\n' >"$T/issue-state"; : >"$T/gh-calls"; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run after an unapproval"
+rm "$T/issue-state"
+[ -s "$T/claude-args" ] && fail "resumed a session whose issue was unapproved"
+[ -e "$state/resume" ] && fail "kept a session whose issue was unapproved"
+grep -qx 'issue edit 5 --repo me/demo-bugs --remove-label fixing' "$T/gh-calls" || fail "kept the unapproved claim"
+grep -q "#5: dropped the fix session bugflow's update stopped" "$state/check.log" || fail "check.log dropped line"
+# Its budget spent: not resumed, and what follows its end does.
+echo 'fix #5' >"$T/interrupt-at"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "interrupted run (to spend)"
+sed -i.bak 's/^r_spent=.*/r_spent=2.00/' "$state/resume"
+: >"$T/gh-calls"; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with the budget spent"
+grep -qx -- --resume "$T/claude-args" && fail "resumed a session with its budget spent"
+grep -q "not resumed after bugflow's update, its budget spent (\$2.00 of \$2)" "$state/runs.log" \
+    || fail "runs.log budget spent line"
+grep -q '^issue view 5 ' "$T/gh-calls" || fail "#5's fix not checked once its budget was spent"
 # Neither named: both; a name it doesn't know: nothing.
 "$ROOT/bin/bugflow" pause >/dev/null || fail "pause both"
 [ -e "$T/home/apps.paused" ] || fail "apps.paused"

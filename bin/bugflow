@@ -294,21 +294,23 @@ print(json.dumps({"hooks": {"PostToolUse": [{"matcher": "*", "hooks": [{"type": 
 ' "$1"
 }
 # What resume_session needs, in $state/resume: save_resume <session> <log> <tier> <model> <effort> <budget> <kind>
-# <issue> <reasons> <started> (kind: run_one's, which says what follows the session once it's done; started: the
-# start of its name, for its rename, if any).
+# <issue> <reasons> <started> <spent> (kind: run_one's, which says what follows the session once it's done; started:
+# the start of its name, for its rename, if any; spent: what it has cost since it started its job, in dollars).
 save_resume() {
-    local names=(session log tier model effort budget kind issue reasons started) i=0 value
+    local names=(session log tier model effort budget kind issue reasons started spent) i=0 value
     {
         for value in "$@"; do printf 'r_%s=%q\n' "${names[$i]}" "$value"; i=$((i + 1)); done
         printf 'r_checkout=%q\n' "$checkout"
     } >"$state/resume.tmp" && mv "$state/resume.tmp" "$state/resume"
 }
 # Whether the session that just ended was stopped for the update (its hook left `stopped`): then it's saved to resume
-# (save_resume's arguments), and the jobs left count as new work for the next run. 0 when it was.
+# (save_resume's arguments up to started, then what it had spent before this go, if it's been resumed), with what this
+# go cost added to its spending, and the jobs left count as new work for the next run. 0 when it was.
 stopped_for_update() {
     [ -e "$lock/stopped" ] || return 1
     rm -f "$lock/stopped" "$state/jobs.last"
-    save_resume "$@"
+    local cost; cost=$(py result summary "$2"); cost=${cost%% *}
+    save_resume "${@:1:10}" "$(awk -v a="${11:-0}" -v b="${cost#\$}" 'BEGIN { printf "%.2f", a + b }')"
     echo "$(stamp) stopped $1 for bugflow's update: the next run resumes it" >>"$state/runs.log"
 }
 # Who's running Claude: its token, and the config sessions use. Sets run_one's locals.
@@ -323,39 +325,74 @@ session_env() {
     cd "$checkout" || return 1
 }
 
+# Whether the issue of a stopped session's job still wants it, as the check that started it would say: still_wanted
+# <kind> <issue>. A fix: open, approved and claimed (fixing); device data: open and labeled needs-device; a review:
+# open, with its PR (pr-open). Housekeeping always. 0 it does, 1 it doesn't, 2 GitHub couldn't say.
+still_wanted() {
+    local kind=$1 issue=$2 found need
+    case $kind in
+        fix) need="approved fixing" ;;
+        device) need="needs-device" ;;
+        review) need="pr-open" ;;
+        *) return 0 ;;
+    esac
+    found=$(gh issue view "$issue" --repo "$bugs" --json state,labels --jq '.state, .labels[].name' </dev/null         2>/dev/null) || return 2
+    [ "$(head -1 <<<"$found")" = OPEN ] || return 1
+    for need in $need; do grep -qx "$need" <<<"$found" || return 1; done
+}
+
 # The session `update --interrupt` stopped ($state/resume), resumed in its log, then whatever follows its kind of job
-# (as run_one does after a session). 0, or 1 when Claude couldn't log in (it's saved to resume again).
+# (as run_one does after a session). Only while its issue still wants it (still_wanted: one closed or unapproved
+# meanwhile drops it, and a fix's claim with it), and only on what's left of its budget (none: it ends there, as a
+# session out of budget would). 0, or 1 when Claude couldn't log in or GitHub couldn't say (it's saved to resume again).
 resume_session() {
-    local r_session r_log r_tier r_model r_effort r_budget r_kind r_issue r_reasons r_started r_checkout
-    local prompt code summary title
+    local r_session r_log r_tier r_model r_effort r_budget r_kind r_issue r_reasons r_started r_checkout r_spent=0
+    local prompt code summary title left
     # shellcheck source=/dev/null
     . "$state/resume" || return 0
-    rm -f "$state/resume"
     local saved=("$r_session" "$r_log" "$r_tier" "$r_model" "$r_effort" "$r_budget" "$r_kind" "$r_issue" "$r_reasons"
                  "$r_started")
-    prompt="bugflow stopped this session to update itself, at the end of a tool call (between two of your steps, never
+    still_wanted "$r_kind" "$r_issue"
+    case $? in
+        2) return 1 ;;
+        1)
+            rm -f "$state/resume"
+            [ "$r_kind" = fix ] && gh issue edit "$r_issue" --repo "$bugs" --remove-label fixing </dev/null >/dev/null 2>&1
+            echo "$(stamp) #$r_issue: dropped the $r_kind session bugflow's update stopped ($r_session): the issue" \
+                "changed meanwhile (closed, or its labels)" >>"$state/check.log"
+            return 0 ;;
+    esac
+    rm -f "$state/resume"
+    left=$(awk -v b="$r_budget" -v s="$r_spent" 'BEGIN { printf "%.2f", b - s }')
+    if awk -v l="$left" 'BEGIN { exit !(l < 0.01) }'; then
+        echo "$(stamp) $r_session: not resumed after bugflow's update, its budget spent (\$$r_spent of \$$r_budget)" \
+            >>"$state/runs.log"
+        last_status="out of budget when it was stopped for bugflow's update"
+    else
+        prompt="bugflow stopped this session to update itself, at the end of a tool call (between two of your steps, never
 inside one), and it's updated now. Carry on with your job from where you left off: first check where things stand (the
 worktree, the branch, anything you'd pushed or posted), then finish as your instructions say, and end the way you were
 asked to end."
-    echo "$(stamp) start $r_session ($r_tier: $r_model, $r_effort): $r_reasons (resumed after bugflow's update)" \
-        >>"$state/runs.log"
-    "$CLAUDE" -p "$prompt" --resume "$r_session" --model "$r_model" --effort "$r_effort" --settings "$hooks" \
-        --permission-mode auto --max-budget-usd "$r_budget" --output-format stream-json --verbose \
-        </dev/null >>"$r_log" 2>&1
-    code=$?
-    summary=$(py result summary "$r_log")
-    echo "$(stamp) end   $r_session (exit $code): $summary" >>"$state/runs.log"
-    stopped_for_update "${saved[@]}" && return 0
-    if login_failed $code "$summary" "$r_log"; then
-        save_resume "${saved[@]}"
-        notify "Claude couldn't log in: run claude setup-token (see bugflow's README)" \
-            "https://github.com/danfoygel/bugflow#the-fixer-on-the-mac"
-        return 1
+        echo "$(stamp) start $r_session ($r_tier: $r_model, $r_effort): $r_reasons (resumed after bugflow's update)" \
+            >>"$state/runs.log"
+        "$CLAUDE" -p "$prompt" --resume "$r_session" --model "$r_model" --effort "$r_effort" --settings "$hooks" \
+            --permission-mode auto --max-budget-usd "$left" --output-format stream-json --verbose \
+            </dev/null >>"$r_log" 2>&1
+        code=$?
+        summary=$(py result summary "$r_log")
+        echo "$(stamp) end   $r_session (exit $code): $summary" >>"$state/runs.log"
+        stopped_for_update "${saved[@]}" "$r_spent" && return 0
+        if login_failed $code "$summary" "$r_log"; then
+            save_resume "${saved[@]}" "$r_spent"
+            notify "Claude couldn't log in: run claude setup-token (see bugflow's README)" \
+                "https://github.com/danfoygel/bugflow#the-fixer-on-the-mac"
+            return 1
+        fi
+        title=$(py result title "$r_log")
+        [ -n "$title" ] && [ -n "$r_started" ] \
+            && "$CLAUDE" -p --resume "$r_session" "/rename $r_started · $title" </dev/null >/dev/null 2>&1
+        last_status=$(py result status "$r_log")
     fi
-    title=$(py result title "$r_log")
-    [ -n "$title" ] && [ -n "$r_started" ] \
-        && "$CLAUDE" -p --resume "$r_session" "/rename $r_started · $title" </dev/null >/dev/null 2>&1
-    last_status=$(py result status "$r_log")
     last_session=$r_session last_log=$r_log last_tier=$r_tier last_model=$r_model last_effort=$r_effort
     last_budget=$r_budget
     case $r_kind in
@@ -478,7 +515,9 @@ local_review() {
         esac
         # Paused meanwhile: the findings are posted, and the next run's review job takes them up.
         paused && return 0
-        address_review "$issue" "$dir" "${outcome#findings }" || return 1
+        # Stopped for the update: 0, and the run's next paused check ends it.
+        address_review "$issue" "$dir" "${outcome#findings }"
+        case $? in 1) return 1 ;; 3) return 0 ;; esac
     done
     return 0
 }
