@@ -378,7 +378,8 @@ mkdir -p "$K/repo/src/gen" && echo main >"$K/repo/src/main.swift" && echo old >"
 git -C "$K/repo" add -A && git -C "$K/repo" commit -qm main && git -C "$K/repo" push -q origin HEAD:refs/heads/main
 export BUGFLOW_HOME="$K/home" BUGFLOW_PATH="$K/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_KEEP_MAX=5
 kw="$K/repo/.claude/worktrees/bugflow-fixer" kstate="$K/home/me--demo"
-kept() { git -C "$K/repo" for-each-ref --sort=refname --format='%(refname)' refs/bugflow-left/ | tail -1; }
+# The ref the last "kept as" line in check.log names (two kept in the same second sort by their commit, not by time).
+kept() { grep -o 'kept as refs/bugflow-left/[^ ]*' "$kstate/check.log" | tail -1 | cut -d' ' -f3; }
 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (keep)"
 [ -e "$kw/.git" ] || fail "no fixer worktree for the forced run"
 # The runner's render names its own worktree; anything else's, the one for a session by hand.
