@@ -1057,8 +1057,10 @@ def verify(directory, out=None, timeout=VERIFY_TIMEOUT):
         say("\n".join(tail))
     ran = [e for e in entries if e["state"] in ("ok", "FAILED")]
     yours = sum(e["state"] == "yours" for e in entries)
+    skipped = sum(e["state"] == "skipped" for e in entries)
+    # Every command not run is counted here, as the fixer's PR comments quote this line for the review to see.
     say(f"\nverify: {'FAILED' if bad else 'passed'} ({len(ran) - len(bad)} of {len(ran)} passed"
-        f"{f'; {yours} left to you' if yours else ''})")
+        f"{f'; {skipped} skipped' if skipped else ''}{f'; {yours} left to you' if yours else ''})")
     return 1 if bad else 2 if yours else 0
 
 

@@ -157,7 +157,8 @@ and is how the fixer checks each fix. It reads them from `origin/main`, as every
 a fix can't change what checks it (never the working tree's: with none on main, it refuses). Each command's output
 goes to a log of its own; it prints a line per command as it ends, then the end of each failing one's log, and exits
 0 only when every command ran and passed (1: one failed; 2: those it ran passed, but some were left to the session,
-below). After a failure nothing more starts (commands already going finish), a command that runs past 45 minutes is
+below). Its last line counts what passed, was skipped and was left to the session; the fixer quotes it in its PR
+comments. After a failure nothing more starts (commands already going finish), a command that runs past 45 minutes is
 stopped, and a second `verify` in the same worktree waits for the first, since they'd share its build folder. A
 command is a string, or an object:
 

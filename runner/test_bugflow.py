@@ -278,7 +278,7 @@ class VerifyTests(unittest.TestCase):
         self.assertFalse(done("relay-done") or done("spikes-done"))
         self.assertIn("skipped         touch relay-done  (the change touches no path matching `^relay/`)", out)
         self.assertIn("yours           touch spikes-done  (its note says when it applies", out)
-        self.assertIn("verify: passed (4 of 4 passed; 1 left to you)", out)
+        self.assertIn("verify: passed (4 of 4 passed; 1 skipped; 1 left to you)", out)
         # The parallel one was still going when the last ran, and ended last.
         self.assertTrue(out.index("test -e gen-done") < out.index("sleep 1.5"), out)
 
