@@ -345,6 +345,15 @@ third=$(cat "$L/head")
 [ -z "$(git -C "$fw" status --short)" ] || fail "the fixer worktree wasn't cleaned for the next session"
 git -C "$fw" symbolic-ref -q HEAD >/dev/null && fail "the fixer worktree was left on the last session's branch"
 [ "$(cat "$fw/build/cache")" = warm ] || fail "the fixer worktree's build folder was cleaned"
+# ...but not lost: the edits and new file are kept under refs/bugflow-left/, and check.log says where; the branch's
+# commits stay on it.
+left=$(git -C "$L/repo" for-each-ref --format='%(refname)' refs/bugflow-left/)
+[ -n "$left" ] || fail "the uncommitted work wasn't kept"
+[ "$(git -C "$L/repo" show "$left:app.txt")" = edited ] && [ "$(git -C "$L/repo" show "$left:new.txt")" = new ] \
+    || fail "what was kept isn't what was left"
+git -C "$L/repo" show "$left:build/cache" >/dev/null 2>&1 && fail "kept the ignored build folder too"
+grep -q "uncommitted work on claude/bug-7-left: kept as $left" "$state/check.log" || fail "check.log doesn't say where"
+git -C "$L/repo" rev-parse -q --verify claude/bug-7-left >/dev/null || fail "the branch was deleted"
 rm "$L/pause-during"
 "$ROOT/bin/bugflow" resume fixer >/dev/null
 touch "$L/pr-open"

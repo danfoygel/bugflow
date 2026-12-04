@@ -6,11 +6,13 @@ Fixes take less time: most of a fix's was waiting on builds, not on Claude (in a
 about a tenth). Three changes:
 - **Warm builds.** The fixer works in one worktree per repo, `.claude/worktrees/bugflow-fixer`, kept from run to run,
   each fix on a branch of its own in it, instead of a new `bug-<n>` worktree per fix that built the whole app from
-  nothing (a first build took a median of two minutes, against seconds for a warm one). Before each session the runner
-  resets it to a clean, detached `origin/main`, which leaves its git-ignored build folders alone; the fixer started
-  by hand uses `bugflow-fixer-hand` instead, so the runner never resets a worktree from under it. Reviews, conflict
-  merges and the check of main after a merge use it too; an older fix's `bug-<n>` worktree is removed when its branch
-  is next needed, or when its issue closes.
+  nothing (a first build took a median of two minutes, against seconds for a warm one). Before each session the
+  runner resets it to a clean, detached `origin/main`, which leaves its git-ignored build folders alone; the fixer
+  started by hand uses `bugflow-fixer-hand` instead, so the runner never resets a worktree from under it. Uncommitted
+  work a stopped session left there is kept under `refs/bugflow-left/<time>` before the reset, and `check.log` says
+  so. Reviews, conflict merges and the check of main after a merge use it too; an older fix's `bug-<n>` worktree is
+  removed when its branch is next needed, or when its issue closes, and only when nothing on it is uncommitted (or
+  unpushed, for a review).
 - **`bugflow verify [<dir>]`** runs the repo's `verify` commands (main's, so a fix can't change its own) in one go,
   each command's output to a log, with a line per command, the end of each failing one's log and one exit code, and
   never two at once in a worktree (they'd share its build folder). A `verify` entry can now be an object, `{"run": …,
