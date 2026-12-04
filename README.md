@@ -238,10 +238,14 @@ bin/bugflow install                                     # the launchd jobs, bugf
   only after `--test` passes (any shell command; a project's `verify` usually builds for the Simulator, which this
   doesn't need). A commit that fails waits for the next one, with one notification. When the repo has the fixer
   here too (`bugflow register`, and `.github/bugflow.json` on main), the failure goes to it straight away: an issue
-  in the bug repo labeled `broken-main`, already approved and `size-small`, with the end of the build log (paths
-  relative to the checkout). Triage leaves it alone, the fixer makes main build again within minutes (fixing forward,
-  never reverting a PR or weakening a test), and its PR is reviewed, risk-rated and merged like any fix. One is open
-  at a time: a later commit that fails too is left to it, and the notification opens it. Except when it fails on code
+  in the bug repo labeled `broken-main` (and `bug_label`, if set), already approved and `size-small`, with the end
+  of the build log (paths relative to the checkout; none of it when the bug repo is public, where the issue only
+  names the whole log's path on the Mac, `broken-<commit>.log`). Triage leaves it alone, the fixer makes main build
+  again within minutes (fixing forward, never reverting a PR or weakening a test), and its PR is reviewed and
+  risk-rated like any fix, but never merged automatically: no person approved it, so it's labeled `hold` for you.
+  One per broken stretch: a later commit that fails while it's open is left to it, and once it's closed nothing more
+  is filed until main builds here again (a failure that's the Mac's, not the code's, isn't filed for every commit).
+  The notification opens it. Except when it fails on code
   signing: a new app, or a new capability (push, say), needs a provisioning profile, and `xcodebuild` under launchd
   can't reach Xcode's accounts to make one ("No Accounts"). Then the notification says so, and the commit is tried
   again hourly: build it once in Xcode or from Terminal (`xcodebuild … -allowProvisioningUpdates`), which makes the

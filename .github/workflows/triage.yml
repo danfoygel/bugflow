@@ -146,8 +146,10 @@ jobs:
               triage = True
           elif bug_label and bug_label not in labels:
               print(f"Not labeled {bug_label}: not a bug report.")
-          elif kind == "issues" and action in ("opened", "labeled") and "broken-main" in labels:
-              # Filed by bugflow's app updates when main doesn't build, approved already: the fixer's, untriaged.
+          elif kind == "issues" and action in ("opened", "labeled") and (
+                  "broken-main" in labels or "<!-- bugflow-broken-main -->" in ((event.get("issue") or {}).get("body") or "")):
+              # Filed by bugflow's app updates when main doesn't build, approved already: the fixer's, untriaged. The
+              # body's marker too, in case an `opened` event comes without the labels the issue was created with.
               # The owner's comments on it are still answered, and a 👍 approves it again after a stopped fix.
               print("main doesn't build (broken-main): the fixer's, not triaged.")
           elif kind == "issue_comment":

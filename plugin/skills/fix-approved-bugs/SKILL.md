@@ -237,15 +237,18 @@ the triage. Screenshots, saved to a temporary directory and then Read:
   `gh api repos/{{bugs_repo}}/contents/reports/<id>/1.jpg -H "Accept: application/vnd.github.raw" > <tmp>/1.jpg`.
 
 **An issue labeled `broken-main`** was filed by bugflow's app updates on this Mac, not by a person, and has no
-triage: main doesn't build or pass its tests, and its body has the commit and the end of the build log. Unless
+triage: main doesn't build or pass its tests. Its body has the commit and the end of the build log, or (in a public
+repo) only the path of the whole log on this Mac, which has it in either case: read that. Unless
 {{owner_name}} has commented a different plan, the plan is to make main build and pass `verify` again with the
 smallest change that keeps what each merged PR meant to do. Most often two PRs each built on their own and don't fit
 together (one renamed or removed what the other uses): `git log` on the failing files finds them, and their PRs say
 what each meant. Fix forward. Never revert a PR wholesale, and never skip, weaken or delete a test. In step 4, build
 first, before changing anything: if the latest `origin/main` builds and passes `verify` (someone fixed it, or the
 failure was this Mac's, not the code's), push nothing, remove the worktree and its branch, and close the issue with a
-comment (first line `<!-- claude-desktop -->`) saying which commit builds. In step 5, name the PRs that collided in
-the PR body.
+comment (first line `<!-- claude-desktop -->`) saying which commit builds. If the failure is this Mac's, not the
+code's (a missing tool, Xcode or a toolchain, the disk, a simulator, the network), change no code: close the issue
+the same way, saying what on the Mac needs fixing. In step 5, name the PRs that collided in the PR body. The PR never
+merges by itself: no person approved this work, so it's labeled `hold` for {{owner_name}} once its review looks good.
 
 ## 4. Implement it in a fresh worktree off the latest main
 ```

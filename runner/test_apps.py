@@ -881,13 +881,61 @@ class BrokenMainTests(Base):
         self.assertEqual(self.created[self.created.index("--title") + 1], f"main at {self.target[:7]} doesn't build")
         [body] = self.bodies
         self.assertIn("App/Shot.swift:187:43: error: cannot find 'Gone' in scope", body)
-        self.assertNotIn(self.tmp, body)                            # no checkout path
+        self.assertNotIn(self.co + "/", body)                        # no checkout path
+        self.assertIn(f"broken-{self.target[:7]}.log", body)          # the whole log is kept on the Mac
+        self.assertTrue(body.startswith("<!-- bugflow-broken-main -->\n"))   # triage's gate skips it by this too
         self.assertNotIn(os.path.expanduser("~") + "/", body)        # no home directory
         self.assertIn("~/Library/x.swift", body)
         [note] = self.notes
         self.assertIn("the fixer has it: https://github.com/me/demo-bugs/issues/9", note)
         self.run_update()                                             # the same commit isn't built or filed again
         self.assertEqual(self.gh.count(["issue", "create"]), 1)
+
+    def bugflow_json(self, **values):
+        with open(os.path.join(self.co, ".github", "bugflow.json"), "w") as f:
+            json.dump(dict({"app": "Demo", "code_repo": "me/demo", "bugs_repo": "me/demo-bugs", "owner": "me"},
+                           **values), f)
+        sh(self.co, "git", "commit", "-qam", "values")
+        sh(self.co, "git", "push", "-q", "origin", "main")
+        self.target = sh(self.co, "git", "rev-parse", "HEAD")
+
+    def test_gets_the_bug_label(self):
+        self.bugflow_json(bug_label="bug")
+        self.run_update()
+        labels = [self.created[i + 1] for i, a in enumerate(self.created) if a == "--label"]
+        self.assertEqual(labels, ["broken-main", "approved", "size-small", "bug"])
+
+    def test_a_public_bug_repo_gets_no_log(self):
+        self.bugflow_json(code_repo="me/demo", bugs_repo="me/demo", public=True)
+        self.run_update()
+        [body] = self.bodies
+        self.assertNotIn("cannot find", body)
+        self.assertIn(f"broken-{self.target[:7]}.log", body)
+        with open(os.path.join(apps.state_dir("me/demo"), f"broken-{self.target[:7]}.log")) as f:
+            self.assertIn("cannot find 'Gone' in scope", f.read())
+
+    def test_once_per_broken_stretch(self):
+        self.run_update()
+        self.assertEqual(self.gh.count(["issue", "create"]), 1)
+        # The fixer closed it (the Mac's fault, say), and the next commit fails too: not filed again.
+        commit(self.co, "c")
+        sh(self.co, "git", "push", "-q", "origin", "main")
+        self.run_update()
+        self.assertEqual(self.gh.count(["issue", "create"]), 1)
+        self.assertIn("not handed to the fixer again", apps.read_file(os.path.join(apps.HOME, "apps.log")))
+        # main builds again, then breaks: that's a new stretch.
+        working = apps.build
+        apps.build = lambda app, src, say=print: (os.makedirs(apps.product_path(app, src), exist_ok=True), {
+            "commit": "x", "version": "1"})[1]
+        commit(self.co, "d")
+        sh(self.co, "git", "push", "-q", "origin", "main")
+        self.run_update()
+        self.assertFalse(os.path.exists(os.path.join(apps.state_dir("me/demo"), "broken-filed")))
+        apps.build = working
+        commit(self.co, "e")
+        sh(self.co, "git", "push", "-q", "origin", "main")
+        self.run_update()
+        self.assertEqual(self.gh.count(["issue", "create"]), 2)
 
     def test_an_open_one_takes_a_later_failure(self):
         self.issues = ["https://github.com/me/demo-bugs/issues/8"]
