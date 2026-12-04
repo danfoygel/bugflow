@@ -190,9 +190,10 @@ fixer_worktree() {
 # What a session left in worktree $1, kept before fixer_worktree's reset, under refs/bugflow-left/<time>-<commit> (not
 # a branch, and not the stash, which every worktree of the repo shares), and said in check.log: uncommitted work (new
 # files too, not ignored ones) as a commit on HEAD; or, with none, a detached HEAD with commits on no branch or remote
-# (shot code or a merge committed detached). More new files than KEEP_MAX: the top-level folders holding most of them
-# are build output the repo doesn't ignore, left out (check.log says to ignore them), and every other new file is
-# kept. 0 when there was nothing to keep or it's kept; 1 when it couldn't be (fixer_worktree doesn't reset then).
+# (shot code or a merge committed detached). More new files than KEEP_MAX: the folders holding most of them are build
+# output the repo doesn't ignore, their new files left out (check.log says to ignore them); every tracked change and
+# every other new file is kept. 0 when there was nothing to keep or it's kept; 1 when it couldn't be (fixer_worktree
+# doesn't reset then).
 KEEP_MAX=${BUGFLOW_KEEP_MAX:-2000}
 keep_leftovers() {
     local w=$1 where ref tree commit new bulky dir note="" leave=()
@@ -200,17 +201,28 @@ keep_leftovers() {
     if [ -n "$(git -C "$w" status --porcelain 2>/dev/null)" ]; then
         new=$(git -C "$w" ls-files --others --exclude-standard | wc -l | tr -d ' ')
         if [ "$new" -gt "$KEEP_MAX" ]; then
-            # The top-level folders with more than a tenth of KEEP_MAX new files each are taken for build output and
-            # left out. Still too many without them: nothing's kept, and there's no reset.
-            bulky=$(git -C "$w" ls-files --others --exclude-standard | grep / | cut -d/ -f1 | sort | uniq -c |
-                awk -v most=$((KEEP_MAX / 10)) '$1 > most { sub(/^ *[0-9]+ /, ""); print }')
+            # The deepest folders with more than a tenth of KEEP_MAX new files each (App/Generated/, not all of App/)
+            # are taken for build output, and their new files are left out. Still too many without them: nothing's
+            # kept, and there's no reset.
+            bulky=$(git -C "$w" ls-files --others --exclude-standard | awk -F/ -v most=$((KEEP_MAX / 10)) '
+                { dir = ""; for (i = 1; i < NF; i++) { dir = dir $i "/"; count[dir]++ } }
+                END {
+                    for (d in count) if (count[d] > most) big[d] = 1
+                    for (d in big) {
+                        deepest = 1
+                        for (e in big) if (e != d && index(e, d) == 1) { deepest = 0; break }
+                        if (deepest) print d
+                    }
+                }')
             [ -n "$bulky" ] || return 1
-            while IFS= read -r dir; do leave+=(":(exclude)$dir/"); done <<<"$bulky"
+            while IFS= read -r dir; do leave+=(":(exclude)$dir"); done <<<"$bulky"
             new=$(git -C "$w" ls-files --others --exclude-standard -- . ${leave[@]+"${leave[@]}"} | wc -l)
             [ "$new" -le "$KEEP_MAX" ] || return 1
-            note=" (but not the new files under $(paste -sd, - <<<"$bulky"): a build folder for the repo's"
+            note=" (but not the new files in $(paste -sd, - <<<"$bulky"): a build folder for the repo's"
             note+=" .gitignore, so it isn't thrown away each session?)"
         fi
+        # Every tracked change, build folders or not; then the new files, but those in build folders.
+        git -C "$w" add -u >/dev/null 2>&1 || return 1
         git -C "$w" add -A -- . ${leave[@]+"${leave[@]}"} >/dev/null 2>&1 || return 1
         tree=$(git -C "$w" write-tree 2>/dev/null) || return 1
         commit=$(GIT_AUTHOR_NAME=bugflow GIT_AUTHOR_EMAIL=bugflow@localhost GIT_COMMITTER_NAME=bugflow \

@@ -374,6 +374,7 @@ mkdir -p "$K/repo/.github"
 echo '{"app": "Demo", "code_repo": "me/demo", "bugs_repo": "me/demo-bugs", "owner": "me"}' \
     >"$K/repo/.github/bugflow.json"
 printf 'one\n' >"$K/repo/app.txt"
+mkdir -p "$K/repo/src/gen" && echo main >"$K/repo/src/main.swift" && echo old >"$K/repo/src/gen/tracked"
 git -C "$K/repo" add -A && git -C "$K/repo" commit -qm main && git -C "$K/repo" push -q origin HEAD:refs/heads/main
 export BUGFLOW_HOME="$K/home" BUGFLOW_PATH="$K/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_KEEP_MAX=5
 kw="$K/repo/.claude/worktrees/bugflow-fixer" kstate="$K/home/me--demo"
@@ -383,16 +384,20 @@ kept() { git -C "$K/repo" for-each-ref --sort=refname --format='%(refname)' refs
 # The runner's render names its own worktree; anything else's, the one for a session by hand.
 grep -qxF "W=$(cd "$K/repo" && pwd -P)/.claude/worktrees/bugflow-fixer" "$T/claude-args" \
     || fail "the runner's sessions aren't told its worktree"
-# More new files than BUGFLOW_KEEP_MAX: the folder holding them is a build folder the repo doesn't ignore, left out;
-# the tracked change and a real new file beside it are kept.
+# More new files than BUGFLOW_KEEP_MAX: the folder holding them (src/gen/, not all of src/) is a build folder the repo
+# doesn't ignore, its new files left out; every tracked change (in it too) and the real new file beside it are kept.
 echo edited >"$kw/app.txt"
-echo 'new code' >"$kw/New.swift"
-mkdir "$kw/out" && for i in 1 2 3 4 5 6; do echo "$i" >"$kw/out/$i"; done
+echo edited >"$kw/src/gen/tracked"
+echo 'new code' >"$kw/src/New.swift"
+for i in 1 2 3 4 5 6; do echo "$i" >"$kw/src/gen/$i"; done
 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (build folder)"
 [ "$(git -C "$K/repo" show "$(kept):app.txt")" = edited ] || fail "the tracked change wasn't kept"
-[ "$(git -C "$K/repo" show "$(kept):New.swift")" = 'new code' ] || fail "the new file beside the build folder was lost"
-git -C "$K/repo" show "$(kept):out/1" >/dev/null 2>&1 && fail "kept the build folder"
-grep -q "but not the new files under out: a build folder" "$kstate/check.log" || fail "no word about the build folder"
+[ "$(git -C "$K/repo" show "$(kept):src/gen/tracked")" = edited ] \
+    || fail "the tracked change in the build folder was lost"
+[ "$(git -C "$K/repo" show "$(kept):src/New.swift")" = 'new code' ] \
+    || fail "the new file beside the build folder was lost"
+git -C "$K/repo" show "$(kept):src/gen/1" >/dev/null 2>&1 && fail "kept the build folder's new files"
+grep -q "but not the new files in src/gen/: a build folder" "$kstate/check.log" || fail "no word about the build folder"
 [ -z "$(git -C "$kw" status --short)" ] || fail "not reset after keeping the tracked change"
 # A commit made on a detached HEAD (shot code, say), on no branch: kept.
 git -C "$kw" commit -q --allow-empty -m shot
