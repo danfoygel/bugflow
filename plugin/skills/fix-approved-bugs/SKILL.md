@@ -275,13 +275,16 @@ page). Keep it quick, since builds are most of a fix's time:
      nothing while it's in.
   3. Once the shots are taken, `git -C "$W" reset --hard "$F" && git -C "$W" clean -fd`, which also drops staged edits
      and new files, and check `git -C "$W" status --short` is empty.
+  To change the fix while shot code is in, do step 3 first, then change and commit the fix, and start again at step 1:
+  any edit made with shot code in is thrown away with it.
 - A before shot's worktree builds from nothing, so as soon as you know you'll want one, start its build in the
   background and carry on with the fix.
-- For a simulator, use this app's own, `bugflow-{{app}}`, even where the Fix notes name a device to screenshot on. If
+- For a simulator, use this app's own, `"bugflow-{{app}}"` (quoted: an app name can have spaces), even where the Fix
+  notes name a device to screenshot on; their rules on what not to touch still hold. If
   `xcrun simctl list devices` doesn't have it, create it as that device (the newest iPhone where they name none), on
   the newest iOS runtime installed. Boot it if it's shut down; if it's already booted, an earlier fix of this app
   left it so (only one runs at a time): use it. Start each fix's shots clean, since an earlier fix's app and data are
-  still on it: `xcrun simctl uninstall bugflow-{{app}} <bundle id>` and `xcrun simctl keychain bugflow-{{app}} reset`
+  still on it: `xcrun simctl uninstall "bugflow-{{app}}" <bundle id>` and `xcrun simctl keychain "bugflow-{{app}}" reset`
   before installing your build. When you're done, shut it down but never delete it, so the next fix starts in
   seconds. Never use any other simulator: other sessions use those.
 
@@ -302,8 +305,8 @@ show its effect another way in the PR (the command's output, a log line) and say
 ## 5. Open the PR and report back
 Commit anything left. Before pushing, no line the branch adds may hold the marker:
 `git -C "$W" diff origin/main...HEAD | grep -n '^+.*BUGFLOW-SHOT'` must find nothing (if it does, take that code out
-and commit again; a line that only talks about the marker, as in bugflow's own docs, is fine). Then
-`git -C "$W" push -u origin HEAD`. The screenshots go on a branch of their own, never in the fix's (they'd
+and commit again; a line that only talks about the marker, as in bugflow's own docs, is fine), and
+`git -C "$W" status --short` must be empty. Then `git -C "$W" push -u origin HEAD`. The screenshots go on a branch of their own, never in the fix's (they'd
 reach main), named for the fix branch, with nothing else on it:
 ```
 S={{checkout}}/.claude/worktrees/bug-N-screenshots
