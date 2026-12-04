@@ -382,6 +382,39 @@ github_down() {
     [ "$(tail -1 "$state/check.log" 2>/dev/null | cut -d' ' -f3-)" = "$why" ] || echo "$(stamp) $why" >>"$state/check.log"
 }
 
+# The session in $state/resume (load_resume's r_*), given up rather than resumed: give_up_resume <why> (as in "stopped
+# for bugflow's update <why>"). Its issue goes back to the owner, as a stopped fix or device data run's does. Kept
+# until GitHub has taken it back (the likeliest way to get here is GitHub failing every run), so a claim is never
+# left with nothing to clear it; but not past RESUME_DROP. 0, or 1 when it's kept for the next run.
+give_up_resume() {
+    local why=$1
+    case $r_kind in
+        fix) unstick "$r_issue" "stopped for bugflow's update $why, and not resumed" ;;
+        device) unstick_device "$r_issue" ;;
+    esac
+    if [ $? -eq 2 ]; then
+        if [ $(($(date +%s) - r_stopped)) -le $RESUME_DROP ]; then github_down; return 1; fi
+        echo "$(stamp) #$r_issue: dropped the session bugflow's update stopped ($r_session) three days ago:" \
+            "GitHub couldn't take the issue back all that time, so it may still be labeled fixing" >>"$state/check.log"
+    fi
+    rm -f "$state/resume"
+    echo "$(stamp) $r_session: not resumed, stopped for bugflow's update $why" >>"$state/runs.log"
+}
+
+# Another checkout's session in $state/resume (the state is the repo's, shared by its checkouts): only that checkout
+# resumes it, but one that never runs again would leave it, and its issue's claim, for good. So any checkout gives it
+# up once it's over a day old or its checkout is gone. 0 when it did (or tried: GitHub down), 1 when it's left be.
+other_resume() {
+    local r_session r_log r_tier r_model r_effort r_budget r_kind r_issue r_reasons r_started r_checkout r_spent=0
+    local r_stopped=0
+    load_resume "$state/resume" || return 1
+    if [ ! -d "$r_checkout" ]; then give_up_resume "in $r_checkout, which is gone"
+    elif [ $(($(date +%s) - r_stopped)) -gt $RESUME_MAX ]; then give_up_resume "in $r_checkout over a day ago"
+    else return 1
+    fi
+    return 0
+}
+
 # The session `update --interrupt` stopped ($state/resume), resumed in its log, then whatever follows its kind of job
 # (as run_one does after a session). Only while its issue still wants it (still_wanted: one closed or unapproved
 # meanwhile drops it, and a fix's claim with it), and only on what's left of its budget (none: it ends there, as a
@@ -392,23 +425,8 @@ resume_session() {
     load_resume "$state/resume" || return 0
     local saved=("$r_session" "$r_log" "$r_tier" "$r_model" "$r_effort" "$r_budget" "$r_kind" "$r_issue" "$r_reasons"
                  "$r_started")
-    # Never resumed for too long: given up, the issue back to the owner. Kept until GitHub has taken it back (the
-    # likeliest way to get here is GitHub failing every run), so a claim is never left with nothing to clear it.
-    if [ $(($(date +%s) - r_stopped)) -gt $RESUME_MAX ]; then
-        case $r_kind in
-            fix) unstick "$r_issue" "stopped for bugflow's update over a day ago, and not resumed" ;;
-            device) unstick_device "$r_issue" ;;
-        esac
-        if [ $? -eq 2 ]; then
-            if [ $(($(date +%s) - r_stopped)) -le $RESUME_DROP ]; then github_down; return 1; fi
-            echo "$(stamp) #$r_issue: dropped the session bugflow's update stopped ($r_session) three days ago:" \
-                "GitHub couldn't take the issue back all that time, so it may still be labeled fixing" \
-                >>"$state/check.log"
-        fi
-        rm -f "$state/resume"
-        echo "$(stamp) $r_session: not resumed, stopped for bugflow's update over a day ago" >>"$state/runs.log"
-        return 0
-    fi
+    # Never resumed for too long: given up.
+    if [ $(($(date +%s) - r_stopped)) -gt $RESUME_MAX ]; then give_up_resume "over a day ago"; return; fi
     still_wanted "$r_kind" "$r_issue" "$r_reasons"
     case $? in
         2) github_down; return 1 ;;
@@ -424,6 +442,8 @@ resume_session() {
             echo "$(stamp) $why" >>"$state/check.log"
             return 0 ;;
     esac
+    # Spending that isn't a number counts as the whole budget (and a budget that isn't, as none).
+    [[ $r_spent =~ ^[0-9]+(\.[0-9]+)?$ ]] || r_spent=$r_budget
     left=$(awk -v b="$r_budget" -v s="$r_spent" 'BEGIN { printf "%.2f", b - s }')
     if awk -v l="$left" 'BEGIN { exit !(l < 0.01) }'; then
         echo "$(stamp) $r_session: not resumed after bugflow's update, its budget spent (\$$r_spent of \$$r_budget)" \
@@ -651,12 +671,17 @@ run_one() {
     git -C "$checkout" fetch origin --quiet 2>/dev/null || true
     # A session stopped for bugflow's update: resumed before anything else (the fixer's worktree has its work, so no
     # reset first), and that's this run; the next, a minute on, finds what's left from a fresh check. Only from the
-    # checkout it ran in (sessions belong to their directory): another checkout of the same repo leaves it be.
-    if [ -s "$state/resume" ] && grep -qxF "checkout=$checkout" "$state/resume"; then
-        worked=1
+    # checkout it ran in (sessions belong to their directory): another checkout of the same repo leaves it be, unless
+    # it's to be given up (other_resume).
+    if [ -s "$state/resume" ]; then
+        if grep -qxF "checkout=$checkout" "$state/resume"; then
+            worked=1
+            session_env || return 1
+            resume_session </dev/null
+            return
+        fi
         session_env || return 1
-        resume_session </dev/null
-        return
+        other_resume </dev/null && { worked=1; return 0; }
     fi
     jobs=$(py jobs "$checkout" 2>"$state/check.err"); status=$?
     # Warnings once each, not every check.

@@ -234,10 +234,23 @@ resume() {
     printf 'x=$(touch %s/ran)\nr_session=$(touch %s/ran)\n' "$T" "$T"
 } >"$state/resume"
 # Another checkout's (of the same repo): left for that checkout's run.
+mkdir "$T/elsewhere"
 resume review "$(date +%s)"; sed -i.bak "s|^checkout=.*|checkout=$T/elsewhere|" "$state/resume"; : >"$T/claude-args"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run with another checkout's resume"
 grep -A1 -x -- --resume "$T/claude-args" | grep -qx s-1 && fail "resumed another checkout's session"
 [ -s "$state/resume" ] || fail "dropped another checkout's resume"
+# That checkout gone: given up from here, the fix back to the owner.
+rmdir "$T/elsewhere"; : >"$T/gh-calls"; : >"$T/claude-args"
+sed -i.bak 's/^kind=.*/kind=fix/' "$state/resume"
+printf '#!/bin/bash\necho "$*" >>%q\ncase "$*" in "issue view 5 "*"--jq"*) echo fixing ;; esac\n' "$T/gh-calls" >"$T/bin/gh"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with a gone checkout's resume"
+cp "$T/bin/gh-up" "$T/bin/gh"
+[ -e "$state/resume" ] && fail "kept a gone checkout's resume"
+grep -A1 -x -- --resume "$T/claude-args" | grep -qx s-1 && fail "resumed a gone checkout's session"
+grep -q "s-1: not resumed, stopped for bugflow's update in $T/elsewhere, which is gone" "$state/runs.log" \
+    || fail "runs.log gone checkout line"
+grep -qx 'issue edit 5 --repo me/demo-bugs --remove-label fixing --remove-label approved' "$T/gh-calls" \
+    || fail "a gone checkout's fix not given back"
 # A review whose PR closed meanwhile (its issue still pr-open): not resumed.
 resume review "$(date +%s)"; printf 'OPEN\npr-open\n' >"$T/issue-state"; echo CLOSED >"$T/pr-state"
 : >"$T/claude-args"
