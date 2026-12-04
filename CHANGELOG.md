@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+A fix whose code says "doesn't fit (…)" in a comment merges by itself again. The check for a skipped or singled-out
+test read the words "fit (" as Jasmine/Jest's `fit(` and held the PR for the owner; `fit(`, `xit(`, `xtest(`,
+`fdescribe(` and `xdescribe(` now count only at the start of a line, where the call goes.
+
 A fix PR with screenshots of the fix in its body is labeled `screenshots`, so you can find or filter the ones to look
 at. The fixer adds it when it opens the PR, or when a review round adds the first screenshots, and creates the label
 if the code repo doesn't have it yet; `bugflow labels` creates it too.

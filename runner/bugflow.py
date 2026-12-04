@@ -376,8 +376,10 @@ TEST_DEF_ANYWHERE = re.compile(r"^\s*(#\[(tokio::)?test\]|@Test\b|(async\s+)?def
                                r"func\s+Test[A-Z_]|@pytest\.fixture)")
 TEST_DEF = re.compile(r"^\s*(async\s+)?(def\s+test|func\s+test|func\s+Test|fun\s+test|@Test\b|#\[(tokio::)?test\]|"
                       r"(it|test|describe)\s*\(|void\s+test)")
+# Jasmine/Jest's `fit(`, `xit(`… count only at the start of a line, where the call goes: anywhere else they're words,
+# as in a comment's "doesn't fit (…)".
 TEST_SKIP = re.compile(r"@unittest\.skip|\bskipTest\(|pytest\.mark\.(skip|xfail)|\bpytest\.skip\(|\bXCTSkip|"
-                       r"\b(it|test|describe)\.(skip|only|todo)\b|\bx(it|test|describe)\s*\(|\bf(it|describe)\s*\(|"
+                       r"\b(it|test|describe)\.(skip|only|todo)\b|^\s*(x(it|test|describe)|f(it|describe))\s*\(|"
                        r"\bt\.Skip(f|Now)?\(|@(Disabled|Ignore)\b|\bskip:\s*true\b|#\[ignore\b|\.skipped\(")
 
 
