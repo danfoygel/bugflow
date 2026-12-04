@@ -39,7 +39,10 @@ struct WatchView: View {
         }
         return marks
     }
-    private var isRunning: Bool { run?.state == .running && !tail.finished }
+    /// The session's latest round: the stream file is the session's, so a round resumed while this window is open
+    /// streams into it, whichever round the window was opened for.
+    private var latest: FixerRun? { store.runs[target.checkout]?.run(target.session) }
+    private var isRunning: Bool { latest?.state == .running && !tail.finished }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -109,8 +112,9 @@ struct WatchView: View {
                 }
                 Spacer()
                 Toggle("Follow", isOn: $follow).toggleStyle(.switch).controlSize(.small)
-                if let run {
-                    OpenButton(run: run, checkout: target.checkout, label: "Open in Claude")
+                // Not while any round of the session is going.
+                if let latest {
+                    OpenButton(run: latest, checkout: target.checkout, label: "Open in Claude")
                 }
                 Button {
                     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: target.logPath)])
@@ -150,15 +154,16 @@ struct WatchView: View {
     @ViewBuilder private var status: some View {
         if isRunning {
             TimelineView(.periodic(from: .now, by: 30)) { context in
-                Label("Running \(Format.elapsed(since: target.started, now: context.date))", systemImage: "ladybug.fill")
+                Label("Running \(Format.elapsed(since: latest?.started ?? target.started, now: context.date))",
+                      systemImage: "ladybug.fill")
                     .foregroundStyle(.orange)
             }
             .font(.headline)
-        } else if let run, run.state == .stopped {
+        } else if let latest, latest.state == .stopped {
             Label("Stopped without a result", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 .font(.headline)
         } else {
-            Label("Finished \(Format.when(run?.ended))", systemImage: "checkmark.circle").foregroundStyle(.green)
+            Label("Finished \(Format.when(latest?.ended))", systemImage: "checkmark.circle").foregroundStyle(.green)
                 .font(.headline)
         }
     }

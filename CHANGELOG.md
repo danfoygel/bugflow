@@ -34,6 +34,12 @@ about a tenth). Three changes:
   the app's sign that the screen is up where the `Fix` notes give one, not a fixed `sleep`, and `bugflow-setup` asks
   for that sign along with the launch argument that opens a screen.
 
+In the Fixer runs window, a fix's review round shows as its own run. A fix whose local review has findings is resumed
+in the same session, and the window took both for one: the round that was going showed the fix's start time,
+duration, cost and summary, not "Running…". Each start in `runs.log` is its own row now, with its own end. A run's
+watch window shows the whole session, each resumed round under a "Round N" line, and shows it as running while any
+round of it is going. Rebuild the menubar app (`menubar/build.sh --install`) to get it.
+
 In the Fixer runs window, a run that's going shows how long it's been at it in the Took column, ticking each
 second ("6m 12s"), instead of "–".
 
