@@ -385,15 +385,15 @@ kept() { grep -o 'kept as refs/bugflow-left/[^ ]*' "$kstate/check.log" | tail -1
 # The runner's render names its own worktree; anything else's, the one for a session by hand.
 grep -qxF "W=$(cd "$K/repo" && pwd -P)/.claude/worktrees/bugflow-fixer" "$T/claude-args" \
     || fail "the runner's sessions aren't told its worktree"
-# Leftovers kept more than 30 days ago go at the next reset; newer ones stay.
-GIT_COMMITTER_DATE="2001-01-01T00:00:00Z" git -C "$K/repo" update-ref refs/bugflow-left/20010101-000000-old \
-    "$(GIT_COMMITTER_DATE="2001-01-01T00:00:00Z" git -C "$K/repo" commit-tree 'HEAD^{tree}' -m old)"
-git -C "$K/repo" update-ref refs/bugflow-left/new "$(git -C "$K/repo" commit-tree 'HEAD^{tree}' -m new)"
+# Leftovers kept more than 30 days ago (by the time in their ref's name) go at the next reset; newer ones stay.
+recent="refs/bugflow-left/$(date +%Y%m%d-%H%M%S)-recent"
+git -C "$K/repo" update-ref refs/bugflow-left/20010101-000000-old "$(git -C "$K/repo" commit-tree 'HEAD^{tree}' -m old)"
+git -C "$K/repo" update-ref "$recent" "$(git -C "$K/repo" commit-tree 'HEAD^{tree}' -m recent)"
 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (prune)"
 git -C "$K/repo" rev-parse -q --verify refs/bugflow-left/20010101-000000-old >/dev/null && fail "an old leftover stayed"
-git -C "$K/repo" rev-parse -q --verify refs/bugflow-left/new >/dev/null || fail "a new leftover went"
+git -C "$K/repo" rev-parse -q --verify "$recent" >/dev/null || fail "a recent leftover went"
 grep -q "dropped 1 kept leftovers older than 30 days" "$kstate/check.log" || fail "check.log doesn't say what went"
-git -C "$K/repo" update-ref -d refs/bugflow-left/new
+git -C "$K/repo" update-ref -d "$recent"
 # More new files than BUGFLOW_KEEP_MAX: the folder holding them (src/gen/, not all of src/) is a build folder the repo
 # doesn't ignore, its new files left out; every tracked change (in it too) and the real new file beside it are kept.
 echo edited >"$kw/app.txt"
@@ -409,14 +409,26 @@ for i in 1 2 3 4 5 6; do echo "$i" >"$kw/src/gen/$i"; done
 git -C "$K/repo" show "$(kept):src/gen/1" >/dev/null 2>&1 && fail "kept the build folder's new files"
 grep -q "but not the new files in src/gen/: a build folder" "$kstate/check.log" || fail "no word about the build folder"
 [ -z "$(git -C "$kw" status --short)" ] || fail "not reset after keeping the tracked change"
-# A commit made on a detached HEAD (shot code, say), on no branch: kept.
-git -C "$kw" commit -q --allow-empty -m shot
+# A commit made on a detached HEAD (shot code, say), on no branch: kept, and not dropped at once for being an old
+# commit (it's 30 days from when it was kept).
+GIT_COMMITTER_DATE="2001-01-01T00:00:00Z" git -C "$kw" commit -q --allow-empty -m shot
 shot=$(git -C "$kw" rev-parse HEAD)
 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (detached commit)"
 git -C "$K/repo" for-each-ref --format='%(objectname)' refs/bugflow-left/ | grep -qx "$shot" \
     || fail "the detached commit wasn't kept"
 grep -q "had commits on a detached HEAD, on no branch: kept as refs/bugflow-left/" "$kstate/check.log" \
     || fail "check.log doesn't name the detached commit"
+[ "$(grep -c "dropped .* kept leftovers" "$kstate/check.log")" = 1 ] || fail "dropped the old detached commit at once"
+# Too many new files even without the deepest big folders (an unignored node_modules/ with one package over the line
+# among many small ones): the top-most big folder is left out instead, and the rest kept, rather than stuck.
+echo edited-again >"$kw/app.txt"
+mkdir -p "$kw/nm/big" && for i in 1 2 3; do echo "$i" >"$kw/nm/big/$i"; done
+for p in a b c d e f g h i j k l m n o p q r s t u; do mkdir "$kw/nm/$p" && echo "$p" >"$kw/nm/$p/index.js"; done
+BUGFLOW_KEEP_MAX=20 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (node_modules)"
+[ "$(git -C "$K/repo" show "$(kept):app.txt")" = edited-again ] || fail "stuck on a folder of many small ones"
+git -C "$K/repo" show "$(kept):nm/a/index.js" >/dev/null 2>&1 && fail "kept the node_modules-like folder"
+grep -q "but not the new files in nm/: a build folder" "$kstate/check.log" || fail "no word about nm/"
+[ -z "$(git -C "$kw" status --short)" ] || fail "not reset after leaving out nm/"
 # A conflicted merge a session didn't finish: kept as it stood (markers and all), then aborted by the reset.
 git -C "$kw" switch -qc conflict-a && echo a >"$kw/app.txt" && git -C "$kw" commit -qam a
 git -C "$kw" switch -q --detach origin/main && echo b >"$kw/app.txt" && git -C "$kw" commit -qam b

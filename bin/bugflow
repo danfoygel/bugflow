@@ -196,40 +196,60 @@ fixer_worktree() {
 # every other new file is kept. 0 when there was nothing to keep or it's kept; 1 when it couldn't be (fixer_worktree
 # doesn't reset then).
 KEEP_MAX=${BUGFLOW_KEEP_MAX:-2000}
-# What keep_leftovers kept goes after KEEP_DAYS, said in check.log: it was for the owner to look at, and they've had a
-# month.
+# What keep_leftovers kept goes KEEP_DAYS after it was kept (the <time> its ref is named for: a detached commit it kept
+# can be older), said in check.log: it was for the owner to look at, and they've had a month.
 KEEP_DAYS=30
 prune_leftovers() {
-    local ref when old=0 cutoff=$(($(date +%s) - KEEP_DAYS * 86400))
-    while read -r ref when; do
-        [ -n "$ref" ] && [ "$when" -lt "$cutoff" ] || continue
-        git -C "$checkout" update-ref -d "$ref" && old=$((old + 1))
-    done < <(git -C "$checkout" for-each-ref --format='%(refname) %(committerdate:unix)' refs/bugflow-left/)
+    local ref kept old=0 cutoff
+    cutoff=$(python3 -c "import time; print(time.strftime('%Y%m%d-%H%M%S',
+        time.localtime(time.time() - $KEEP_DAYS * 86400)))")
+    while read -r ref; do
+        kept=${ref#refs/bugflow-left/}
+        kept=${kept:0:15}
+        [[ $kept =~ ^[0-9]{8}-[0-9]{6}$ ]] || continue
+        if [[ $kept < $cutoff ]]; then git -C "$checkout" update-ref -d "$ref" && old=$((old + 1)); fi
+    done < <(git -C "$checkout" for-each-ref --format='%(refname)' refs/bugflow-left/)
     [ "$old" = 0 ] || echo "$(stamp) the fixer's worktree: dropped $old kept leftovers older than $KEEP_DAYS days" \
         >>"$state/check.log"
 }
+# The folders of worktree $1 holding more than a tenth of KEEP_MAX new files each, with $2 `deepest` the ones with no
+# such folder inside them, or `topmost` the ones in no such folder; one per line, ending in /.
+big_folders() {
+    git -C "$1" ls-files --others --exclude-standard | awk -F/ -v most=$((KEEP_MAX / 10)) -v pick="$2" '
+        { dir = ""; for (i = 1; i < NF; i++) { dir = dir $i "/"; count[dir]++ } }
+        END {
+            for (d in count) if (count[d] > most) big[d] = 1
+            for (d in big) {
+                keep = 1
+                for (e in big) {
+                    if (e == d) continue
+                    if ((pick == "deepest" && index(e, d) == 1) || (pick == "topmost" && index(d, e) == 1)) {
+                        keep = 0
+                        break
+                    }
+                }
+                if (keep) print d
+            }
+        }'
+}
 keep_leftovers() {
-    local w=$1 where ref tree commit new bulky dir note="" leave=()
+    local w=$1 where ref tree commit new bulky dir pick note="" leave=()
     where=$(git -C "$w" branch --show-current 2>/dev/null)
     if [ -n "$(git -C "$w" status --porcelain 2>/dev/null)" ]; then
         new=$(git -C "$w" ls-files --others --exclude-standard | wc -l | tr -d ' ')
         if [ "$new" -gt "$KEEP_MAX" ]; then
-            # The deepest folders with more than a tenth of KEEP_MAX new files each (App/Generated/, not all of App/)
-            # are taken for build output, and their new files are left out. Still too many without them: nothing's
-            # kept, and there's no reset.
-            bulky=$(git -C "$w" ls-files --others --exclude-standard | awk -F/ -v most=$((KEEP_MAX / 10)) '
-                { dir = ""; for (i = 1; i < NF; i++) { dir = dir $i "/"; count[dir]++ } }
-                END {
-                    for (d in count) if (count[d] > most) big[d] = 1
-                    for (d in big) {
-                        deepest = 1
-                        for (e in big) if (e != d && index(e, d) == 1) { deepest = 0; break }
-                        if (deepest) print d
-                    }
-                }')
-            [ -n "$bulky" ] || return 1
-            while IFS= read -r dir; do leave+=(":(exclude)$dir"); done <<<"$bulky"
-            new=$(git -C "$w" ls-files --others --exclude-standard -- . ${leave[@]+"${leave[@]}"} | wc -l)
+            # The folders with more than a tenth of KEEP_MAX new files each are taken for build output, and their new
+            # files are left out: the deepest of them (App/Generated/, not all of App/), or where that still leaves
+            # too many (an unignored node_modules/ with one big package among many small ones), the top-most. Still
+            # too many: nothing's kept, and there's no reset.
+            for pick in deepest topmost; do
+                bulky=$(big_folders "$w" "$pick")
+                [ -n "$bulky" ] || return 1
+                leave=()
+                while IFS= read -r dir; do leave+=(":(exclude)$dir"); done <<<"$bulky"
+                new=$(git -C "$w" ls-files --others --exclude-standard -- . ${leave[@]+"${leave[@]}"} | wc -l)
+                [ "$new" -le "$KEEP_MAX" ] && break
+            done
             [ "$new" -le "$KEEP_MAX" ] || return 1
             note=" (but not the new files in $(paste -sd, - <<<"$bulky"): a build folder for the repo's"
             note+=" .gitignore, so it isn't thrown away each session?)"
