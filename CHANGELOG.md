@@ -42,6 +42,10 @@ origin's main (never merging: a checkout with commits of its own stops, and says
 and reopens the menubar app. If the pull or the build fails, the app stays off, so the failure is visible rather than
 the old app carrying on. It won't update under a fixer run that's going (that run would mix old and new code): it
 says which repo's and changes nothing, unless `--force`. While it pulls, launchd's fixer runs are paused.
+`bugflow update --interrupt` doesn't wait for the run to end on its own: it asks the session going to stop, and a hook
+ends it at the end of its current tool call; once it has, `update` goes ahead, and launchd's next run (within a
+minute) resumes the session where it left off before anything else. The issue stays labeled `fixing` meanwhile, so
+nothing else picks it up. It works on runs started after this change, not on one already going.
 
 The menubar app has **Pause fixer** and **Pause installs** buttons, under its title, and `bugflow pause | resume
 [fixer|installs]` does the same from the command line (both when neither is named). Paused, launchd's fixer runs or
