@@ -6,7 +6,7 @@ A fix whose code says "doesn't fit (…)" in a comment merges by itself again. T
 test read the words "fit (" as Jasmine/Jest's `fit(` and held the PR for the owner; `fit(`, `xit(`, `xtest(`,
 `fdescribe(` and `xdescribe(` no longer count on a line that is only a comment, or as a method, called
 (`model.fit(X, y)`) or declared with the file's own language's keyword (`func fit(` in Swift or Go, `def fit(` in
-Python or Ruby, `fun`, `fn`, and `function` in JS/TS).
+Python or Ruby, `fun` in Kotlin, `fn` in Rust, `function` in JS/TS).
 Anywhere else on a line, including after other code or after a block comment that closes on it, they still hold the
 PR.
 
