@@ -395,7 +395,8 @@ issue labeled `fixing`, and `update` waits until it has ended (Ctrl-C takes the 
 next run, brought forward to within a minute, resumes that session (`claude --resume`, in the same log) before
 anything else, and the run after it carries on with what's left. Only while its issue still wants it (a fix's still
 open, approved and claimed; device data's still labeled `needs-device`; a review's PR still open): one that changed
-meanwhile is dropped, a fix's `fixing` with it, and `check.log` says so. And only on what's left of its budget: a
+meanwhile is dropped, a fix's `fixing` with it, and `check.log` says so. One not resumed within a day (the fixer
+paused, the update failed) is given up, and its issue goes back to you as a stopped fix does. And only on what's left of its budget: a
 session that has spent it isn't resumed, and ends as one out of budget does. The session goes on with the
 instructions it started with, which the update may have changed. A local review going, which can't be resumed, is
 waited for. Only a run started by a bugflow that has `--interrupt` can be stopped this way.
