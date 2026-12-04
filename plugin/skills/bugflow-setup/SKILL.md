@@ -10,7 +10,7 @@ bugflow has three parts, and a repo can take any of them:
 | Part | Runs | Needs |
 |---|---|---|
 | Triage | GitHub Actions in the bug repository (`OWNER/<app>-bugs`, private), or in the code repo when its own issues are the bug reports | `.github/workflows/triage.yml` there (`claude-triage.yml` in the code repo), secret `CLAUDE_CODE_OAUTH_TOKEN` (+ `CODE_REPO_TOKEN` if the code repo is private and separate) |
-| Fixer | this Mac, `bin/bugflow run` from launchd every 5 minutes | the repo registered with `bugflow register`, `gh` logged in as the owner, Claude's token in the keychain |
+| Fixer | this Mac, `bin/bugflow run` from launchd, a minute after a check that had work and five after one that didn't | the repo registered with `bugflow register`, `gh` logged in as the owner, Claude's token in the keychain |
 | Review | GitHub Actions in the code repo | `.github/workflows/claude-review.yml`, secret `CLAUDE_CODE_OAUTH_TOKEN` |
 
 All three read the code repo's `.github/bugflow.json` (values) and `.github/bugflow.md` (notes for each prompt).

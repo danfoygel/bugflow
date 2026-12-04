@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+The fixer and the app updates pace themselves: each checks again a minute after a check that did something, and five
+minutes after one that didn't (they were every 5 and every 10 minutes). For the fixer, doing something is a repo
+having work, and its minute counts from when that work ends, so a fix's review and merge follow it closely (the very
+jobs the last run had, which didn't clear, wait the five minutes: a job that keeps coming back doesn't start a session
+every minute); for the updates, it's a pass that built main or installed it (a failed install is tried again at the
+five-minute pace). launchd now starts both every minute with `--wake`, and
+each goes ahead only once the time in `runner.next` or `apps.next` (in `$BUGFLOW_HOME`) has come; `bugflow run` and
+`bugflow apps run` without it still run right away. Run `bugflow install` again to switch over.
+
 The menubar's **Install now** no longer stays greyed out on a phone that's back on the network: `apps status --json`
 asks devicectl which devices are on the network as it reads (a quick list that wakes no phone), instead of going only
 by the last pass of the updates, up to 10 minutes old, and a device on the network now shows as seen now. A device

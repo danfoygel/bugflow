@@ -456,7 +456,7 @@ def open_pr_work(cfg, issue, number):
     inline = [c for page in inline for c in page]
     comments, reviews = pr["comments"], pr["reviews"]
     # Handled up to the PR's last commit or the last fixer reply, whichever is later: feedback a run answered without
-    # a commit (a question, a finding it declined) mustn't start a run every five minutes.
+    # a commit (a question, a finding it declined) mustn't start a run at every check.
     marks = [when(c["createdAt"]) for c in comments if MARK in body(c)]
     marks += [when(c["created_at"]) for c in inline if MARK in body(c)]
     cutoff = max([when(c["committedDate"]) for c in pr["commits"]] + marks)

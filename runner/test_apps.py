@@ -241,6 +241,39 @@ class DeviceTests(Base):
         self.assertEqual(passes, ["Demo"])
         self.assertEqual(sorted(asked), ["00008110-CCCC0000000000000", "00008130-BBBB0000000000000"])   # not dan
 
+    def test_wake_comes_a_minute_after_a_pass_that_acted_and_five_after_one_that_did_not(self):
+        clock, acts, passes = [1000.0], [True], []
+        saved = (apps.device_apps, apps.update, apps.now)
+        apps.device_apps = lambda udid: {}
+        apps.update = lambda app, known, dry, say, apps_on: passes.append(clock[0]) or acts[0]
+        apps.now = lambda: clock[0]
+        apps.paired = lambda: {}
+        wake = apps.argparse.Namespace(dry_run=False, wake=True)
+        next_at = lambda: int(apps.read_file(os.path.join(apps.HOME, "apps.next")))   # noqa: E731
+        try:
+            quiet(apps.cmd_apps_run, wake)              # none set yet: due
+            self.assertEqual((passes, next_at()), ([1000.0], 1060))
+            clock[0] = 1030
+            quiet(apps.cmd_apps_run, wake)              # not due: nothing
+            self.assertEqual(len(passes), 1)
+            clock[0] = 1055                             # launchd's few seconds early still counts
+            acts[0] = False
+            quiet(apps.cmd_apps_run, wake)
+            self.assertEqual((len(passes), next_at()), (2, 1355))
+            clock[0] = 1300
+            quiet(apps.cmd_apps_run, wake)              # five minutes after a pass that did nothing
+            self.assertEqual(len(passes), 2)
+            clock[0] = 1355
+            quiet(apps.cmd_apps_run, wake)
+            self.assertEqual(len(passes), 3)
+            clock[0] = 0                                # the clock went back: further off than any pass sets
+            quiet(apps.cmd_apps_run, wake)
+            self.assertEqual(len(passes), 4)
+            quiet(apps.cmd_apps_run, apps.argparse.Namespace(dry_run=False))   # by hand: whenever
+            self.assertEqual(len(passes), 5)
+        finally:
+            apps.device_apps, apps.update, apps.now = saved
+
     def test_reasons(self):
         self.assertEqual(apps.reason("ERROR: The device is locked (10003)"), "locked: unlock it")
         self.assertEqual(apps.reason("error 4016"), "not answering: wake it, same Wi-Fi, or a cable")
@@ -402,6 +435,23 @@ class UpdateTests(Base):
         self.run_update()
         self.assertEqual(self.builds, [self.b])                          # built once
         self.assertEqual(self.installs, ["00008130-BBBB0000000000000"])  # sam is current now
+
+    def test_says_whether_it_built_or_installed(self):
+        self.log("sam", "main", self.a)
+        say = [].append
+        self.assertTrue(apps.update(self.app, self.known(), False, say=say,
+                                    apps_on={"sam": {"at": time.time(), "apps": {"me.demo": "1"}}}))
+        self.assertFalse(apps.update(self.app, self.known(), False, say=say,
+                                     apps_on={"sam": {"at": time.time(), "apps": {"me.demo": "42"}}}))
+        self.assertEqual(self.builds, [self.b])
+
+    def test_a_failed_install_is_not_counted_as_doing_something(self):
+        self.log("sam", "main", self.a)
+        apps.attempt = lambda args, deadline: (False, "not answering")
+        on = {"sam": {"at": time.time(), "apps": {"me.demo": "1"}}}
+        say = [].append
+        self.assertTrue(apps.update(self.app, self.known(), False, say=say, apps_on=on))    # built main
+        self.assertFalse(apps.update(self.app, self.known(), False, say=say, apps_on=on))   # only the install, failed
 
     def test_dry_run_does_nothing(self):
         self.log("sam", "main", self.a)
