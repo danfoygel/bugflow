@@ -201,7 +201,7 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
 {{/review.local}}   <!-- claude-desktop -->
    ### 🛠 Review addressed (Claude, desktop)
    - <finding>: <fixed in <short sha> / left, because …>
-   **Tests:** what ran and passed.
+   **Tests:** verify's last line, as it printed it (`verify: passed (…)`), and each command it left to you that you ran.
    ```
    After a merge of main, and after fixing failing checks, one more PR comment each before that one, in that order.
    When there were no findings to address, the last of them takes its place{{^review.local}}, and starts with
@@ -211,13 +211,13 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    ### 🛠 Merged main (Claude, desktop)
    Merged main (`<main's short sha>`) as `<merge commit short sha>`, for conflicts with <the PR(s) that changed the same lines>.
    - `<file>`: <how the two changes were combined>
-   **Tests:** what ran and passed.
+   **Tests:** verify's last line, as it printed it (`verify: passed (…)`), and each command it left to you that you ran.
    ```
    ```
    <!-- claude-desktop -->
    ### 🛠 Checks fixed (Claude, desktop)
    - <check name>: <why it failed>; <fixed in <short sha>: how / rerun: why it wasn't this PR's doing>
-   **Tests:** what ran and passed.
+   **Tests:** verify's last line, as it printed it (`verify: passed (…)`), and each command it left to you that you ran.
    ```
    {{^review.local}}The push and `/review` start{{/review.local}}{{#review.local}}Once your run ends, the runner
    starts{{/review.local}} a fresh review and risk check of the whole PR against the new main, so it merges by itself
@@ -408,7 +408,7 @@ Then comment on the issue (first line `<!-- claude-desktop -->`):
 ### 🛠 Fix ready (Claude, desktop)
 **PR:** <url>
 **What changed:** 2–4 sentences.
-**Tests:** what ran and passed.
+**Tests:** verify's last line, as it printed it (`verify: passed (…)`), and each command it left to you that you ran.
 **To try it:** what to do, and what you should see. Use only this branch, or a build after it merges.
 _If Claude's review says it looks good and its risk check rates it low, it merges by itself once its checks pass; a high-risk fix, or one that changes `.github/` or deletes or skips a test, waits for you. Once it's merged, the next run checks it and closes this issue._
 ```
