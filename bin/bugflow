@@ -352,14 +352,24 @@ resume_session() {
     . "$state/resume" || return 0
     local saved=("$r_session" "$r_log" "$r_tier" "$r_model" "$r_effort" "$r_budget" "$r_kind" "$r_issue" "$r_reasons"
                  "$r_started")
+    local why
     still_wanted "$r_kind" "$r_issue"
     case $? in
-        2) return 1 ;;
+        2)
+            # Said once while it lasts (it's tried again every run, and nothing else in the repo runs meanwhile).
+            why="couldn't ask GitHub about #$r_issue to resume the session bugflow's update stopped ($r_session):"
+            why+=" trying again next run"
+            [ "$(tail -1 "$state/check.log" 2>/dev/null | cut -d' ' -f3-)" = "$why" ] \
+                || echo "$(stamp) $why" >>"$state/check.log"
+            return 1 ;;
         1)
             rm -f "$state/resume"
             [ "$r_kind" = fix ] && gh issue edit "$r_issue" --repo "$bugs" --remove-label fixing </dev/null >/dev/null 2>&1
-            echo "$(stamp) #$r_issue: dropped the $r_kind session bugflow's update stopped ($r_session): the issue" \
-                "changed meanwhile (closed, or its labels)" >>"$state/check.log"
+            # Its labels may have moved on because the session finished its job just before it was stopped (a fix
+            # that opened its PR): a push of its own is still reviewed by a later run's localreview job.
+            echo "$(stamp) #$r_issue: didn't resume the $r_kind session bugflow's update stopped ($r_session): the" \
+                "issue no longer wants it (closed, its labels changed, or the session had finished its job)" \
+                >>"$state/check.log"
             return 0 ;;
     esac
     left=$(awk -v b="$r_budget" -v s="$r_spent" 'BEGIN { printf "%.2f", b - s }')
