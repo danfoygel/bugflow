@@ -529,12 +529,13 @@ run_one() {
         if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then return 0; fi
         rm -rf "$lock"; mkdir "$lock" || return 0
     fi
+    # Its sessions can be stopped for an update (interrupt_hooks): `update --interrupt` asks only a run that says so.
+    # Before its pid, so a run update finds going always says.
+    if hooks=$(interrupt_hooks "$lock"); then : >"$lock/interruptible"; else hooks='{}'; fi
     # This repo's process, not `bugflow run`'s, which may have exited (macOS's bash 3.2 has no $BASHPID).
     sh -c 'echo $PPID' >"$lock/pid"
     # launchd's run, which a pause stops; the menubar says so on it, and not on a run by hand.
     [ "$BY_LAUNCHD" = 1 ] && : >"$lock/launchd"
-    # Its sessions can be stopped for an update (interrupt_hooks): `update --interrupt` asks only a run that says so.
-    if hooks=$(interrupt_hooks "$lock"); then : >"$lock/interruptible"; else hooks='{}'; fi
     # A run that had new work brings the next wake to a minute after it ends, to pick up what it left (its PR's review,
     # a merge) and whatever came in meanwhile. `worked` isn't local: the trap reads it once run_one has returned.
     worked=""
