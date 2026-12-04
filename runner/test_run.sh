@@ -172,7 +172,8 @@ echo "\$*" >>"$L/gh-calls"
 fix='{"author": {"login": "me"}, "body": "<!-- claude-desktop -->\\n### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/9", "createdAt": "2026-01-01T00:00:00Z"}'
 case "\$*" in
   *"--label approved"*) echo '[{"number": 5, "labels": [{"name": "size-small"}]}]' ;;
-  "issue view 5 --repo me/demo-bugs --json labels"*) echo pr-open ;;
+  "issue view 5 --repo me/demo-bugs --json labels --jq"*) echo pr-open ;;
+  "issue view 5 --repo me/demo-bugs --json labels") echo '{"labels": [{"name": "pr-open"}]}' ;;
   "issue view 5 "*) echo "{\"comments\": [\$fix]}" ;;
   "pr view 9 "*) echo "{\"number\": 9, \"state\": \"OPEN\", \"isDraft\": false, \"isCrossRepository\": false,
     \"author\": {\"login\": \"me\"}, \"headRefOid\": \"\$(cat "$L/head")\", \"labels\": [{\"name\": \"fixer\"}],
