@@ -28,11 +28,9 @@ enum Snapshot {
         await save(MenuView().environmentObject(store), size: nil, to: dir + "/menu-paused.png")
         (store.fixerPaused, store.installsPaused) = (fixer, installs)
         let run = store.running.first ?? store.repos.compactMap { store.runs[$0.checkout]?.latest }.first
-        if let run, let log = run.logPath,
-           let checkout = store.repos.first(where: { store.runs[$0.checkout]?.latest?.session == run.session })?.checkout {
-            let target = WatchTarget(session: run.session, app: run.app, checkout: checkout, logPath: log,
-                                     issues: run.issues, started: run.started, model: run.model,
-                                     effort: run.effort)
+        if let run,
+           let checkout = store.repos.first(where: { store.runs[$0.checkout]?.latest?.id == run.id })?.checkout,
+           let target = WatchTarget(run: run, checkout: checkout) {
             await save(WatchView(target: target).environmentObject(store), size: CGSize(width: 760, height: 900),
                        to: dir + "/watch.png", settle: 3)
         }

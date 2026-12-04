@@ -14,9 +14,35 @@ struct WatchView: View {
     }
 
     private var run: FixerRun? {
-        store.runs[target.checkout]?.run(target.session)
+        store.runs[target.checkout]?.run(target.session, round: target.round)
     }
-    private var isRunning: Bool { run?.state == .running && !tail.finished }
+    /// The session's runs, its first round first: a resumed round's stream goes on in the same file, each round
+    /// beginning with a `Started` line.
+    private var rounds: [FixerRun] {
+        store.runs[target.checkout]?.all.filter { $0.session == target.session } ?? []
+    }
+
+    /// Under each `Started` line after the first, why that round started (runs.log's reasons): bin/bugflow doesn't
+    /// save a resumed round's prompt.
+    private func roundStarts(_ entries: [StreamEntry]) -> [Int: StreamEntry] {
+        let rounds = self.rounds
+        var marks: [Int: StreamEntry] = [:]
+        var round = 0
+        for entry in entries where entry.kind == .info && !entry.nested {
+            if round > 0, round < rounds.count {
+                let run = rounds[round]
+                marks[entry.id] = StreamEntry(kind: .prompt, time: run.started, title: run.reasons.joined(separator: "; "),
+                                              detail: "Resumed: " + run.reasons.joined(separator: "\n"),
+                                              toolName: "Round \(round + 1)")
+            }
+            round += 1
+        }
+        return marks
+    }
+    /// The session's latest round: the stream file is the session's, so a round resumed while this window is open
+    /// streams into it, whichever round the window was opened for.
+    private var latest: FixerRun? { store.runs[target.checkout]?.run(target.session) }
+    private var isRunning: Bool { latest?.state == .running && !tail.finished }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -29,10 +55,14 @@ struct WatchView: View {
                         if tail.entries.isEmpty, let prompt {
                             EntryRow(entry: prompt)
                         }
+                        let marks = roundStarts(tail.entries)
                         ForEach(tail.entries) { entry in
                             EntryRow(entry: entry).id(entry.id)
                             if entry.id == 0, let prompt {
                                 EntryRow(entry: prompt)
+                            }
+                            if let mark = marks[entry.id] {
+                                EntryRow(entry: mark)
                             }
                         }
                         if isRunning {
@@ -61,7 +91,9 @@ struct WatchView: View {
         .navigationTitle("\(target.app) fixer · \(Format.when(target.started))")
         .onAppear { tail.start() }
         .task {
-            let (log, session, started) = (target.logPath, target.session, target.started)
+            // The saved prompt is the session's first round's, whichever round this window is for.
+            let started = rounds.first?.started ?? target.started
+            let (log, session) = (target.logPath, target.session)
             let text = await Task.detached { Runs.prompt(logPath: log, session: session) }.value
             guard let text else { return }
             let first = text.split(separator: "\n").first.map(String.init) ?? ""
@@ -80,8 +112,9 @@ struct WatchView: View {
                 }
                 Spacer()
                 Toggle("Follow", isOn: $follow).toggleStyle(.switch).controlSize(.small)
-                if let run {
-                    OpenButton(run: run, checkout: target.checkout, label: "Open in Claude")
+                // Not while any round of the session is going.
+                if let latest {
+                    OpenButton(run: latest, checkout: target.checkout, label: "Open in Claude")
                 }
                 Button {
                     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: target.logPath)])
@@ -121,15 +154,16 @@ struct WatchView: View {
     @ViewBuilder private var status: some View {
         if isRunning {
             TimelineView(.periodic(from: .now, by: 30)) { context in
-                Label("Running \(Format.elapsed(since: target.started, now: context.date))", systemImage: "ladybug.fill")
+                Label("Running \(Format.elapsed(since: latest?.started ?? target.started, now: context.date))",
+                      systemImage: "ladybug.fill")
                     .foregroundStyle(.orange)
             }
             .font(.headline)
-        } else if let run, run.state == .stopped {
+        } else if let latest, latest.state == .stopped {
             Label("Stopped without a result", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 .font(.headline)
         } else {
-            Label("Finished \(Format.when(run?.ended))", systemImage: "checkmark.circle").foregroundStyle(.green)
+            Label("Finished \(Format.when(latest?.ended))", systemImage: "checkmark.circle").foregroundStyle(.green)
                 .font(.headline)
         }
     }

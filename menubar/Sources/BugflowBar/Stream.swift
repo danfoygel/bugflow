@@ -155,7 +155,8 @@ final class StreamTail: ObservableObject {
                 }
                 entry.id = added.count
                 if let id = entry.toolID { toolIndex[id] = added.count }
-                if entry.kind == .done { finished = true }
+                // A resumed round starts again (`Started`) after the last round's end, in the same file.
+                if entry.kind == .done { finished = true } else if entry.kind == .info { finished = false }
                 added.append(entry)
             }
         }
