@@ -685,19 +685,21 @@ grep -q "kept apps.paused, left by an update that didn't finish" <<<"$out" || fa
 rm "$U/home/apps.paused"; : >"$U/calls"
 # Another update still going (its lock's pid alive), whatever it has paused (here: nothing of its own, the owner's
 # pauses there already): this one stops, changing nothing.
-bash -c 'sleep 60; :' "$U/bugflow/bin/bugflow" update & other=$!   # stands in for the other update's bugflow
-ln -s "$other" "$U/home/update.lock"
+# A lock names its update by pid and start time (update_id), whatever its command line.
+id_of() { printf '%s@%s' "$1" "$(ps -o lstart= -p "$1" | tr -s ' ' | sed 's/^ //; s/ $//')"; }
+sleep 60 & other=$!
+ln -s "$(id_of "$other")" "$U/home/update.lock"
 echo "2026-01-01 00:00:00" >"$U/home/apps.paused"; echo "2026-01-01 00:00:00" >"$U/home/fixer.paused"; push overlap
 head=$(git -C "$U/bugflow" rev-parse HEAD)
 out=$(up) && fail "update went ahead beside another one going: $out"
 grep -q "another bugflow update is going (pid $other).*Nothing changed" <<<"$out" || fail "update beside another says: $out"
 [ "$(git -C "$U/bugflow" rev-parse HEAD)" = "$head" ] || fail "update pulled beside another one going"
-[ "$(readlink "$U/home/update.lock")" = "$other" ] || fail "update took a going update's lock"
+[ "$(readlink "$U/home/update.lock")" = "$(id_of "$other")" ] || fail "update took a going update's lock"
 kill "$other"; wait "$other" 2>/dev/null
 ls "$U/home"/*.update >/dev/null 2>&1 && fail "a refused update left pause marks"
 rm "$U/home/apps.paused" "$U/home/fixer.paused"
-# A killed update's lock whose pid is now some other process (no bugflow): taken over.
-rm "$U/home/update.lock"; ln -s $$ "$U/home/update.lock"
+# A killed update's lock whose pid is now a process started since (another start time): taken over.
+rm "$U/home/update.lock"; ln -s "$$@Thu Jan 1 00:00:00 1970" "$U/home/update.lock"
 out=$(up) || fail "update after a killed one's lock, its pid reused: $out"
 [ -L "$U/home/update.lock" ] && fail "update left its lock"
 # A killed update's lock (its process gone): taken over, and let go at the end.
@@ -705,7 +707,7 @@ out=$(up) || fail "update after a killed one's lock, its pid reused: $out"
 mkdir -p "$U/home/update.lock" && echo 1 >"$U/home/update.lock/pid"
 out=$(up) || fail "update over a folder-style lock: $out"
 [ -e "$U/home/update.lock" ] && fail "update left a folder-style lock"
-(exit 0) & gone=$!; wait "$gone"; ln -s "$gone" "$U/home/update.lock"
+(exit 0) & gone=$!; wait "$gone"; ln -s "$gone@Thu Jan 1 00:00:00 1970" "$U/home/update.lock"
 out=$(up) || fail "update after a killed one's lock: $out"
 [ -L "$U/home/update.lock" ] && fail "update left its lock"
 : >"$U/calls"
