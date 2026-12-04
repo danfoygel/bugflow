@@ -117,7 +117,8 @@ launchd starts `bugflow run --wake` every minute, and it checks GitHub a minute 
 along quickly and a quiet one costs a GitHub query every five minutes. `bugflow run` on its own checks right away.
 
 **Pause fixer** in the [menubar app](#the-menubar-app) (or `bugflow pause fixer`) stops launchd's runs: a session
-going finishes, and no other starts, so a run with more jobs lined up leaves them for later. `bugflow run` by hand
+going finishes, and no other starts, so a run with more jobs lined up leaves them for later: merges of low-risk fixes
+and [local reviews](#local-review-of-the-fixers-prs) wait for the resume too. `bugflow run` by hand
 still goes. **Resume fixer** (`bugflow resume fixer`) lets the next check go ahead within a minute.
 
 Each run that finds work starts one Claude session per job, one after another: a housekeeping session that closes

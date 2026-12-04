@@ -5,7 +5,7 @@
 The menubar app has **Pause fixer** and **Pause installs** buttons, under its title, and `bugflow pause | resume
 [fixer|installs]` does the same from the command line (both when neither is named). Paused, launchd's fixer runs or
 app updates don't go: a session or install that's going finishes, and nothing new starts (a run with more jobs lined
-up leaves them for the next one) until you resume. Running the fixer or installing by hand still works. A pause is a
+up leaves them for the next one, merges of low-risk fixes and local reviews included) until you resume. Running the fixer or installing by hand still works. A pause is a
 file in `$BUGFLOW_HOME`, `fixer.paused` or `apps.paused`; `bugflow status` and `bugflow apps` say when one is there.
 
 A fix whose code says "doesn't fit (…)" in a comment merges by itself again. The check for a skipped or singled-out

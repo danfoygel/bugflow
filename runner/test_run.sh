@@ -30,8 +30,9 @@ cat >"$T/bin/claude" <<SH
 #!/bin/bash
 [ "\$1" = "--desktop" ] && { echo "\$PWD \$*" >>"$T/desktop"; exit 0; }
 printf '%s\n' "\$@" >>"$T/claude-args"
-# The owner pausing the fixer while this session goes.
+# The owner pausing the fixer while this session goes; and whether its run is launchd's.
 [ -e "$T/pause-during" ] && touch "$T/home/fixer.paused"
+[ -e "$T/home/me--demo/run.lock/launchd" ] && echo launchd >>"$T/launchd-marks"
 # What the run still had lined up as each session started (not the /rename after it).
 [ "\$2" != --resume ] && [ -f "$T/home/me--demo/run.lock/queue" ] && { cat "$T/home/me--demo/run.lock/queue"; echo ---; } >>"$T/queues"
 echo '{"type": "result", "total_cost_usd": 0.25, "result": "Opened a PR.\nTitle: PR #9 for #5"}'
@@ -114,8 +115,10 @@ next_in 290 300 || fail "the next wake isn't five minutes after a run with the s
 [ "$(cat "$T/home/runner.next")" = 0 ] || fail "a paused wake moved the next one"
 # A run by hand still goes.
 starts=$(grep -c ' start ' "$state/runs.log")
+rm -f "$T/launchd-marks"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run by hand while paused"
 [ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 3)) ] || fail "a run by hand didn't go while paused"
+[ -e "$T/launchd-marks" ] && fail "a run by hand marked as launchd's"
 "$ROOT/bin/bugflow" resume fixer >/dev/null || fail "resume fixer"
 [ -e "$T/home/fixer.paused" ] && fail "resume left fixer.paused"
 # Paused while launchd's run goes: the session going finishes and no other starts; the jobs left count as new work.
@@ -125,6 +128,7 @@ starts=$(grep -c ' start ' "$state/runs.log")
 [ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 1)) ] || fail "started another session once paused"
 [ -e "$state/jobs.last" ] && fail "jobs.last kept after a pause"
 [ -d "$state/run.lock" ] && fail "lock left behind after a pause"
+[ -s "$T/launchd-marks" ] || fail "launchd's run not marked in its lock"
 rm "$T/pause-during"
 # Neither named: both; a name it doesn't know: nothing.
 "$ROOT/bin/bugflow" pause >/dev/null || fail "pause both"
@@ -148,6 +152,8 @@ grep -q 'Your job this run: close out' "$T/claude-args" || fail "forced job"
 cat >"$T/bin/gh" <<SH
 #!/bin/bash
 echo "\$*" >>"$T/gh-calls"
+# The owner pausing the fixer while launchd's run checks.
+[ -e "$T/pause-during" ] && touch "$T/home/fixer.paused"
 fix='{"author": {"login": "me"}, "body": "### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/7", "createdAt": "2026-01-01T00:00:00Z"}'
 good='{"author": {"login": "github-actions"}, "body": "### 🤖 Review (Claude)\\n**Verdict:** looks good to merge\\n**Reviewed:** \`abc1234\`", "createdAt": "2026-01-03T00:00:00Z"}'
 low='{"author": {"login": "github-actions"}, "body": "### 🛡 Risk (Claude): low\\n**Checked:** \`abc1234\`", "createdAt": "2026-01-03T00:00:01Z"}'
@@ -167,6 +173,12 @@ case "\$*" in
   *) echo '[]' ;;
 esac
 SH
+# Paused as launchd's run checks: it merges nothing.
+touch "$T/pause-during"; echo 0 >"$T/home/runner.next"
+"$ROOT/bin/bugflow" run --wake "$T/repo" || fail "merge run paused"
+grep -q '^pr view 7 ' "$T/gh-calls" || fail "the paused merge run didn't check"
+grep -q '^pr merge ' "$T/gh-calls" && fail "merged after a pause"
+rm "$T/pause-during" "$T/home/fixer.paused"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "merge run"
 grep -qx 'pr merge 7 --repo me/demo --merge --match-head-commit abc1234def' "$T/gh-calls" || fail "merged once checks passed"
 grep -q '#3: PR #7 is ready to merge .*: #3: merged PR #7 (abc1234)' "$state/reviews.log" || fail "reviews.log merge"

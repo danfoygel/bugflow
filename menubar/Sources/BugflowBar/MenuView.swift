@@ -169,7 +169,8 @@ struct RunningCard: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-            if store.fixerPaused != nil {
+            // A run by hand goes on through a pause.
+            if store.fixerPaused != nil && store.runs[checkout]?.byLaunchd == true {
                 Label("Paused: this session finishes, and no other starts", systemImage: "pause.circle")
                     .font(.caption)
                     .foregroundStyle(.orange)

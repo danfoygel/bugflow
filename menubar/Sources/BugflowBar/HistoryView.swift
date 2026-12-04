@@ -97,8 +97,11 @@ struct HistoryView: View {
                 switch row.item {
                 case .run(let run): Detail(run: run, checkout: row.checkout)
                 case .queued(let queued):
+                    // The next check is launchd's, which a pause holds; so is a lined-up session of launchd's run,
+                    // but not of a run by hand.
                     QueuedDetail(queued: queued, runGoing: store.runs[row.checkout]?.current != nil,
-                                 paused: store.fixerPaused != nil)
+                                 paused: store.fixerPaused != nil
+                                     && (queued.state == .nextCheck || store.runs[row.checkout]?.byLaunchd == true))
                 }
             }
         }
