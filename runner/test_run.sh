@@ -383,13 +383,16 @@ kept() { git -C "$K/repo" for-each-ref --sort=refname --format='%(refname)' refs
 # The runner's render names its own worktree; anything else's, the one for a session by hand.
 grep -qxF "W=$(cd "$K/repo" && pwd -P)/.claude/worktrees/bugflow-fixer" "$T/claude-args" \
     || fail "the runner's sessions aren't told its worktree"
-# More new files than BUGFLOW_KEEP_MAX: a build folder the repo doesn't ignore, so only the tracked change is kept.
+# More new files than BUGFLOW_KEEP_MAX: the folder holding them is a build folder the repo doesn't ignore, left out;
+# the tracked change and a real new file beside it are kept.
 echo edited >"$kw/app.txt"
+echo 'new code' >"$kw/New.swift"
 mkdir "$kw/out" && for i in 1 2 3 4 5 6; do echo "$i" >"$kw/out/$i"; done
 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (build folder)"
 [ "$(git -C "$K/repo" show "$(kept):app.txt")" = edited ] || fail "the tracked change wasn't kept"
+[ "$(git -C "$K/repo" show "$(kept):New.swift")" = 'new code' ] || fail "the new file beside the build folder was lost"
 git -C "$K/repo" show "$(kept):out/1" >/dev/null 2>&1 && fail "kept the build folder"
-grep -q "not its 6 new files, under out: a build folder" "$kstate/check.log" || fail "no word about the build folder"
+grep -q "but not the new files under out: a build folder" "$kstate/check.log" || fail "no word about the build folder"
 [ -z "$(git -C "$kw" status --short)" ] || fail "not reset after keeping the tracked change"
 # A commit made on a detached HEAD (shot code, say), on no branch: kept.
 git -C "$kw" commit -q --allow-empty -m shot
@@ -399,6 +402,14 @@ git -C "$K/repo" for-each-ref --format='%(objectname)' refs/bugflow-left/ | grep
     || fail "the detached commit wasn't kept"
 grep -q "had commits on a detached HEAD, on no branch: kept as refs/bugflow-left/" "$kstate/check.log" \
     || fail "check.log doesn't name the detached commit"
+# A conflicted merge a session didn't finish: kept as it stood (markers and all), then aborted by the reset.
+git -C "$kw" switch -qc conflict-a && echo a >"$kw/app.txt" && git -C "$kw" commit -qam a
+git -C "$kw" switch -q --detach origin/main && echo b >"$kw/app.txt" && git -C "$kw" commit -qam b
+git -C "$kw" merge conflict-a >/dev/null 2>&1 && fail "the test's merge didn't conflict"
+"$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (conflicted merge)"
+git -C "$K/repo" show "$(kept):app.txt" | grep -q '^<<<<<<<' || fail "the conflicted merge wasn't kept as it stood"
+{ [ -z "$(git -C "$kw" status --short)" ] && [ ! -e "$(git -C "$kw" rev-parse --git-dir)/MERGE_HEAD" ]; } \
+    || fail "the unfinished merge wasn't cleared"
 # Keeping fails (git can't write objects): no reset, and no session starts in the worktree, run after run, with one
 # line in check.log; once it can be kept, the next run resets it and its session goes.
 echo again >"$kw/app.txt"

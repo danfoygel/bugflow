@@ -11,21 +11,24 @@ about a tenth). Three changes:
   started by hand uses `bugflow-fixer-hand` instead, so the runner never resets a worktree from under it. What a
   stopped session left there (uncommitted work, or commits on a detached HEAD) is kept under `refs/bugflow-left/`
   before the reset, and `check.log` says so; if it can't be kept, there's no reset, and no housekeeping, review or
-  fix session starts until it's clean (`check.log` says so, once). Thousands of new files are taken for a build
-  folder the repo doesn't ignore: only the tracked changes are kept, and `check.log` says to ignore the folder.
-  Reviews, conflict merges and the check of main after a merge use it too; an older fix's `bug-<n>` worktree is
-  removed when its branch is next needed, or when its issue closes, and only when nothing on it is uncommitted (or
-  unpushed, for a review); a review leaves a PR whose old worktree holds such work to the owner.
+  fix session starts until it's clean (`check.log` says so, once). With thousands of new files, the top-level folders
+  holding most of them are taken for a build folder the repo doesn't ignore and left out (`check.log` says to ignore
+  them); every other new file is kept. Reviews, conflict merges and the check of main after a merge use it too; an
+  older fix's `bug-<n>` worktree is removed when its branch is next needed, or when its issue closes, and only when
+  nothing on it is uncommitted (or unpushed, for a review); a review leaves a PR whose old worktree holds such work
+  to the owner.
 - **`bugflow verify [<dir>]`** runs the repo's `verify` commands (main's, so a fix can't change its own) in one go,
   each command's output to a log, with a line per command, the end of each failing one's log and one exit code, and
   never two at once in a worktree (they'd share its build folder). A `verify` entry can now be an object, `{"run": …,
   "if": "<path regex>", "parallel": true, "note": …}`: `if` runs it only when the change touches a matching path,
-  `parallel` runs it alongside the commands after it (tests beside the app's build). A string whose `# note` says
-  when it applies is left to the session, as before, and then verify exits 2, not 0: a pass with checks still to run
-  isn't a pass. An `if` counts a moved file's old path too, and when git can't tell what changed, the command runs.
-  The fixer verifies with it in the foreground and waits for the tool's notice when a build runs long, rather than
-  polling: a poll loop waiting for an app that a failed build never made had cost a run ten minutes, and waiting on
-  `pgrep xcodebuild` waited on other sessions' builds too.
+  `parallel` runs it alongside the commands after it (tests beside the app's build). Run `bugflow update` on the Mac
+  before a repo's `bugflow.json` uses the object form: an older runner rejects it, and stops fixing that repo
+  (bugflow's own config stays strings for now, for that reason). A string whose `# note` says when it applies is left
+  to the session, as before, and then verify exits 2, not 0: a pass with checks still to run isn't a pass. An `if`
+  counts a moved file's old path too, and when git can't tell what changed, the command runs. The fixer verifies with
+  it in the foreground and waits for the tool's notice when a build runs long, rather than polling: a poll loop
+  waiting for an app that a failed build never made had cost a run ten minutes, and waiting on `pgrep xcodebuild`
+  waited on other sessions' builds too.
 - **Screenshots without the waiting.** A before shot comes from the same worktree, taken at `origin/main` before the
   fix (or after it, by switching back), instead of a second worktree that built from nothing. A screenshot waits on
   the app's sign that the screen is up where the `Fix` notes give one, not a fixed `sleep`, and `bugflow-setup` asks
