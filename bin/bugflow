@@ -159,10 +159,12 @@ checkouts() {
 # its instructions say); 1 when it isn't clean and detached at origin/main: then no session that works there starts
 # (housekeeping, reviews and fixes; device data does) until it is, and check.log says why, once (worktree.stuck).
 fixer_worktree() {
-    local w="$checkout/.claude/worktrees/bugflow-fixer" stuck="$state/worktree.stuck" why
+    local w="$checkout/.claude/worktrees/bugflow-fixer" stuck="$state/worktree.stuck" why kind
     git -C "$checkout" rev-parse -q --verify origin/main >/dev/null 2>&1 || return 0
-    if [ -e "$w/.git" ] && ! keep_leftovers "$w"; then
-        why="couldn't keep what the last session left in $w, so it's left as it is (not reset)"
+    # Stuck on the reset, what's there was kept already: only the reset is tried again (keeping it again would add a
+    # ref and a check.log line every call).
+    if [ -e "$w/.git" ] && [ "$(cat "$stuck" 2>/dev/null)" != reset ] && ! keep_leftovers "$w"; then
+        why="couldn't keep what the last session left in $w, so it's left as it is (not reset)" kind=keep
     elif {
         if [ -e "$w/.git" ]; then
             git -C "$w" merge --abort 2>/dev/null
@@ -174,12 +176,13 @@ fixer_worktree() {
         rm -f "$stuck"
         return 0
     else
-        why="couldn't reset $w: $(tr '\n' ' ' <"$state/worktree.err")"
+        why="couldn't reset $w: $(tr '\n' ' ' <"$state/worktree.err")" kind=reset
     fi
-    if [ ! -e "$stuck" ]; then
+    # Said once for each way it's stuck (worktree.stuck holds which).
+    if [ "$(cat "$stuck" 2>/dev/null)" != "$kind" ]; then
         echo "$(stamp) the fixer's worktree: $why. No housekeeping, review or fix session starts until it's clean:" \
             "look at it, then git -C $w reset --hard; git -C $w clean -fd" >>"$state/check.log"
-        : >"$stuck"
+        echo "$kind" >"$stuck"
     fi
     return 1
 }

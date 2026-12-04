@@ -425,6 +425,21 @@ chmod -R u+w "$K/repo/.git/objects"
 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (kept at last)"
 [ "$(grep -c ' start ' "$kstate/runs.log")" = $((starts + 1)) ] || fail "no session once the worktree was reset"
 [ -z "$(git -C "$kw" status --short)" ] || fail "not reset once the work could be kept"
+# Kept, but the reset fails (a folder clean can't empty): what's there isn't kept again run after run, and it's said
+# once; once the reset works, sessions go again.
+mkdir "$kw/stuck" && echo x >"$kw/stuck/file" && chmod 555 "$kw/stuck"
+refs=$(git -C "$K/repo" for-each-ref refs/bugflow-left/ | wc -l | tr -d ' ')
+starts=$(grep -c ' start ' "$kstate/runs.log")
+"$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null
+"$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null
+chmod 755 "$kw/stuck"
+[ "$(git -C "$K/repo" for-each-ref refs/bugflow-left/ | wc -l | tr -d ' ')" = $((refs + 1)) ] \
+    || fail "kept the same leftovers again"
+[ "$(grep -c "couldn't reset .*/keep/repo/.claude/worktrees/bugflow-fixer:" "$kstate/check.log")" = 1 ] || fail "check.log doesn't say once that it couldn't reset"
+[ "$(grep -c ' start ' "$kstate/runs.log")" = "$starts" ] || fail "a session started in a worktree it couldn't reset"
+"$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (reset at last)"
+[ "$(grep -c ' start ' "$kstate/runs.log")" = $((starts + 1)) ] || fail "no session once the reset worked"
+[ ! -e "$kw/stuck" ] || fail "not reset once it could be"
 ) || exit 1
 
 # bugflow update: a copy of bugflow with an origin of its own, a stand-in menubar build and pkill, and a post-merge hook
