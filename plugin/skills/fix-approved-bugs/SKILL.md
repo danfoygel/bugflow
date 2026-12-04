@@ -137,8 +137,11 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    origin/main`. A fix from before the fixer had one worktree may still have its own,
    `{{checkout}}/.claude/worktrees/bug-N`, with the branch out. When `git -C <it> status --porcelain` and
    `git -C <it> log --oneline HEAD --not --remotes` both print nothing (no uncommitted or unpushed work), remove it
-   first, `git -C {{checkout}} worktree remove --force <it>`; otherwise leave it as it is and, for this PR, use it as
-   `$W` (say so in your summary). Then `git -C "$W" switch --quiet <headRefName> &&
+   first, `git -C {{checkout}} worktree remove --force <it>`. Otherwise don't work on this PR at all: nobody knows
+   whose that work is (a stopped session's, or {{owner_name}}'s own), and a push would publish it unreviewed. Leave
+   the worktree as it is, comment on the issue (once: skip if your comment saying so is there and the worktree hasn't
+   changed) that the PR needs {{owner_name}}, naming the worktree and what's in it (the files `status` lists, the
+   commits `log` lists), and go on. Then `git -C "$W" switch --quiet <headRefName> &&
    git -C "$W" merge --ff-only origin/<headRefName>` ({{owner_name}} may have pushed). If that fails, don't force
    anything: comment on the issue that the PR needs {{owner_name}}, and go on.
    **Conflicts:** merge main into the branch, `git -C "$W" merge --no-ff --no-commit origin/main`. Never rebase, and

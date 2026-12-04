@@ -12,7 +12,7 @@ about a tenth). Three changes:
   work a stopped session left there is kept under `refs/bugflow-left/<time>` before the reset, and `check.log` says
   so. Reviews, conflict merges and the check of main after a merge use it too; an older fix's `bug-<n>` worktree is
   removed when its branch is next needed, or when its issue closes, and only when nothing on it is uncommitted (or
-  unpushed, for a review).
+  unpushed, for a review); a review leaves a PR whose old worktree holds such work to the owner.
 - **`bugflow verify [<dir>]`** runs the repo's `verify` commands (main's, so a fix can't change its own) in one go,
   each command's output to a log, with a line per command, the end of each failing one's log and one exit code, and
   never two at once in a worktree (they'd share its build folder). A `verify` entry can now be an object, `{"run": …,
