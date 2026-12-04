@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+`bugflow update` brings the Mac's bugflow up to date: it quits the menubar app, fast-forwards the checkout to
+origin's main (never merging: a checkout with commits of its own stops, and says so), lists what came in, and rebuilds
+and reopens the menubar app. If the pull or the build fails, the app stays off, so the failure is visible rather than
+the old app carrying on.
+
 A fix whose code says "doesn't fit (…)" in a comment merges by itself again. The check for a skipped or singled-out
 test read the words "fit (" as Jasmine/Jest's `fit(` and held the PR for the owner; `fit(`, `xit(`, `xtest(`,
 `fdescribe(` and `xdescribe(` no longer count on a line that is only a comment, or as a method, called

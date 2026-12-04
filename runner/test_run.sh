@@ -272,4 +272,42 @@ grep -q "#5: review of PR #9 at ${second:0:7}: merged" "$state/reviews.log" || f
 [ -e "$state/reviews/done-$second" ] || fail "done mark"
 [ "$(git -C "$L/repo" worktree list | wc -l | tr -d ' ')" = 1 ] || fail "review checkouts left behind"
 [ -n "${BUGFLOW_TEST_KEEP:-}" ] && cp -R "$L" "$BUGFLOW_TEST_KEEP"
+
+# bugflow update: a copy of bugflow with an origin of its own, a stand-in menubar build and pkill. The app is quit
+# first, main fast-forwards, then the build installs; a pull or build that fails leaves the app off.
+U="$T/update"
+mkdir -p "$U/bin" "$U/seed/bin" "$U/seed/menubar"
+g() { git -c user.name=T -c user.email=t@example.com -c commit.gpgsign=false "$@"; }
+cp "$ROOT/bin/bugflow" "$U/seed/bin/"
+# shellcheck disable=SC2016 # expanded by the stand-in, not here
+printf '#!/bin/bash\necho "build $*" >>"%s/calls"\nexit "${UPDATE_BUILD_EXIT:-0}"\n' "$U" >"$U/seed/menubar/build.sh"
+printf '#!/bin/bash\necho "pkill $*" >>"%s/calls"\nexit 1\n' "$U" >"$U/bin/pkill"   # 1: nothing was running
+chmod +x "$U/seed/menubar/build.sh" "$U/bin/pkill"
+git init -q -b main "$U/seed" && g -C "$U/seed" add -A && g -C "$U/seed" commit -qm one
+git init -q --bare -b main "$U/origin.git" && git -C "$U/seed" push -q "$U/origin.git" main
+git clone -q "$U/origin.git" "$U/bugflow"
+echo two >"$U/seed/two" && g -C "$U/seed" add two && g -C "$U/seed" commit -qm two && git -C "$U/seed" push -q "$U/origin.git" main
+git -C "$U/bugflow" switch -q -c elsewhere   # left on another branch: update goes back to main
+out=$(BUGFLOW_PATH="$U/bin" "$U/bugflow/bin/bugflow" update 2>&1) || fail "update: $out"
+[ "$(git -C "$U/bugflow" rev-parse HEAD)" = "$(git -C "$U/seed" rev-parse HEAD)" ] || fail "update didn't fast-forward"
+[ "$(git -C "$U/bugflow" branch --show-current)" = main ] || fail "update isn't on main"
+grep -q -- '-> ' <<<"$out" || fail "update doesn't say where it moved: $out"
+grep -q ' two$' <<<"$out" || fail "update doesn't list what came in: $out"
+[ "$(cat "$U/calls")" = "$(printf 'pkill -x BugflowBar\nbuild --install')" ] || fail "update's order: $(cat "$U/calls")"
+: >"$U/calls"
+out=$(BUGFLOW_PATH="$U/bin" "$U/bugflow/bin/bugflow" update 2>&1) || fail "update when current: $out"
+grep -q 'already up to date' <<<"$out" || fail "update when current says: $out"
+# Commits of its own: no merge, no build, and the app is left off.
+: >"$U/calls"
+echo three >"$U/seed/three" && g -C "$U/seed" add three && g -C "$U/seed" commit -qm three && git -C "$U/seed" push -q "$U/origin.git" main
+echo mine >"$U/bugflow/mine" && g -C "$U/bugflow" add mine && g -C "$U/bugflow" commit -qm mine
+head=$(git -C "$U/bugflow" rev-parse HEAD)
+out=$(BUGFLOW_PATH="$U/bin" "$U/bugflow/bin/bugflow" update 2>&1) && fail "update merged a checkout with its own commits"
+grep -q "couldn't fast-forward .*the menubar app is left off" <<<"$out" || fail "update's refusal says: $out"
+[ "$(git -C "$U/bugflow" rev-parse HEAD)" = "$head" ] || fail "update moved a checkout it refused"
+[ "$(cat "$U/calls")" = "pkill -x BugflowBar" ] || fail "update built after a failed pull: $(cat "$U/calls")"
+# A build that fails says the app is left off.
+g -C "$U/bugflow" reset -q --hard origin/main
+out=$(UPDATE_BUILD_EXIT=1 BUGFLOW_PATH="$U/bin" "$U/bugflow/bin/bugflow" update 2>&1) && fail "update ignored a failed build"
+grep -q "didn't build, so it's left off" <<<"$out" || fail "update's failed build says: $out"
 echo "test_run.sh: ok"

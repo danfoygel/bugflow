@@ -27,6 +27,9 @@
 #                                          notifications open what they're about when clicked
 #   bugflow logs [<checkout>]              where the logs are, and the last runs
 #   bugflow open <checkout> <session>      a run's session in the Claude desktop app, to read or continue
+#   bugflow update                         bugflow itself: this checkout to origin's main (a fast-forward only), then
+#                                          the menubar app rebuilt and reopened. The app is quit first, so a step that
+#                                          fails leaves it off rather than running the old code as if all was well
 #
 # Development builds of the owner's iOS apps on the family's devices (runner/apps.py; see the README):
 #   bugflow devices [add <name> <udid> [groups] | remove <name>]
@@ -657,6 +660,27 @@ cmd_open() {
     fi || die "couldn't open $session in the desktop app"
 }
 
+# bugflow itself, brought up to date: `bugflow update`. The app is quit before anything else, so a pull or build that
+# fails leaves it off, which you notice, rather than the old one running as if all was well. Only a fast-forward: the
+# checkout launchd runs should have no commits of its own, and one that has some stops here, merging nothing. The
+# launchd jobs need no restart: each pass runs bin/bugflow afresh. (A running bash keeps reading this file's old copy:
+# git writes a new file rather than rewriting this one.)
+cmd_update() {
+    [ $# -eq 0 ] || die "usage: bugflow update"
+    local before after
+    pkill -x BugflowBar 2>/dev/null || true
+    before=$(git -C "$ROOT" rev-parse --short HEAD) || die "$ROOT isn't a git checkout"
+    git -C "$ROOT" switch -q main \
+        || die "couldn't switch $ROOT to main (uncommitted changes in the way?); the menubar app is left off"
+    git -C "$ROOT" pull -q --ff-only \
+        || die "couldn't fast-forward $ROOT to origin/main (commits of its own?); the menubar app is left off"
+    after=$(git -C "$ROOT" rev-parse --short HEAD)
+    if [ "$before" = "$after" ]; then echo "bugflow: already up to date at $after"
+    else echo "bugflow: $before -> $after"; git -C "$ROOT" log --oneline --no-decorate "$before..$after"
+    fi
+    "$ROOT/menubar/build.sh" --install || die "the menubar app didn't build, so it's left off"
+}
+
 command=${1:-}
 shift || true
 case "$command" in
@@ -672,6 +696,7 @@ case "$command" in
     uninstall) cmd_uninstall ;;
     logs) cmd_logs "$@" ;;
     open) cmd_open "$@" ;;
+    update) cmd_update "$@" ;;
     devices|apps) BUGFLOW_HOME="$HOME_DIR" python3 -I "$ROOT/runner/apps.py" "$command" "$@" ;;
     *) sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; [ -z "$command" ] || exit 64 ;;
 esac
