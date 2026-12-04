@@ -7,6 +7,13 @@ origin's main (never merging: a checkout with commits of its own stops, and says
 and reopens the menubar app. If the pull or the build fails, the app stays off, so the failure is visible rather than
 the old app carrying on.
 
+The menubar app has **Pause fixer** and **Pause installs** buttons, under its title, and `bugflow pause | resume
+[fixer|installs]` does the same from the command line (both when neither is named). Paused, launchd's fixer runs or
+app updates don't go: a session or install that's going finishes, and nothing new starts (a run with more jobs lined
+up leaves them for the next one, merges of low-risk fixes and local reviews included) until you resume. Running the
+fixer or installing by hand still works. A pause is a file in `$BUGFLOW_HOME`, `fixer.paused` or `apps.paused`;
+`bugflow status` and `bugflow apps` say when one is there.
+
 A main that doesn't build goes to the fixer straight away. When the app updates can't build main (or its tests fail),
 and the repo has the fixer on this Mac, they file an issue in the bug repo labeled `broken-main`, already approved and
 `size-small` (and with the repo's `bug_label`), with the end of the build log, or in a public bug repo only where

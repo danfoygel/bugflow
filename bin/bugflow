@@ -30,6 +30,10 @@
 #   bugflow update                         bugflow itself: this checkout to origin's main (a fast-forward only), then
 #                                          the menubar app rebuilt and reopened. The app is quit first, so a step that
 #                                          fails leaves it off rather than running the old code as if all was well
+#   bugflow pause | resume [fixer|installs]
+#                                          stop or restart launchd's fixer runs or app updates (both if neither is
+#                                          named; the menubar app's Pause buttons): a session or install going
+#                                          finishes, and nothing new starts. `run` and `apps install` by hand still go
 #
 # Development builds of the owner's iOS apps on the family's devices (runner/apps.py; see the README):
 #   bugflow devices [add <name> <udid> [groups] | remove <name>]
@@ -51,11 +55,12 @@
 #   bugflow apps run [--dry-run] [--wake]  one pass of the updates (--wake, launchd's: only when it's due)
 #
 # State: $BUGFLOW_HOME (default ~/.claude/bugflow): `repos` (one checkout per line), runner.next (when the next
-# `run --wake` goes ahead, in epoch seconds; apps.next is the updates'), and per repo <owner>--<name>/
+# `run --wake` goes ahead, in epoch seconds; apps.next is the updates'), fixer.paused and apps.paused (`bugflow
+# pause`: when it was paused), and per repo <owner>--<name>/
 # with runs.log (a start and an end line per session), runs/<time>-<session>.jsonl (each run's stream) and
 # .prompt.txt (what it was asked), check.log (warnings and stopped fixes, for the owner), jobs.last (the last run's
 # jobs: the same again wait five minutes, not one) and run.lock (with queue:
-# the sessions the run still has lined up), reviews.log (each merge of a fix once its checks passed, and with
+# the sessions the run still has lined up, and launchd when it's launchd's run, which a pause stops), reviews.log (each merge of a fix once its checks passed, and with
 # review.local each local review's outcome) and with review.local reviews/ (its marks); what each review read and wrote is in ~/Library/Caches/bugflow/reviews (BUGFLOW_REVIEW_DIR).
 # Claude's login: a long-lived token (`claude setup-token`) in the keychain item $BUGFLOW_KEYCHAIN_ITEM (default
 # bugflow-claude), or the CLI's own login if there's none.
@@ -82,6 +87,12 @@ APPS_PLIST="$HOME/Library/LaunchAgents/$APPS_LABEL.plist"
 NEXT="$HOME_DIR/runner.next"
 WAKE_BUSY=60
 WAKE_IDLE=300
+# `bugflow pause fixer` (the menubar app's Pause fixer): launchd's runs are skipped while it's there, and a run of
+# launchd's going starts no more sessions. It holds when it was paused. apps.paused is the updates' (runner/apps.py).
+FIXER_PAUSED="$HOME_DIR/fixer.paused"
+APPS_PAUSED="$HOME_DIR/apps.paused"
+# Whether this is launchd's run (`run --wake`), which a pause stops; one by hand goes ahead.
+BY_LAUNCHD=0
 export PATH="${BUGFLOW_PATH:+$BUGFLOW_PATH:}$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export BUGFLOW_BIN="$ROOT/bin/bugflow"
 export BUGFLOW_HOME="$HOME_DIR"   # for runner/bugflow.py's and review.py's state
@@ -119,6 +130,8 @@ wake_due() {
     [ "$now" -ge $((next - 10)) ] || [ $((next - now)) -gt $WAKE_IDLE ]
 }
 abs() { (cd "$1" 2>/dev/null && pwd -P) || die "no directory $1"; }
+# Whether this run should stop starting sessions: it's launchd's and the owner paused the fixer.
+paused() { [ "$BY_LAUNCHD" = 1 ] && [ -e "$FIXER_PAUSED" ]; }
 state_dir() { echo "$HOME_DIR/$(py config "$1" code_repo | sed 's|/|--|')"; }
 # The checkouts named, or every registered one.
 checkouts() {
@@ -203,6 +216,9 @@ local_review() {
     settings=$(py fixer "$checkout" review) || return 0
     read -r model effort budget <<<"$settings"
     for _ in 1 2 3; do
+        # Paused: no review or resumed fixer starts. The push no review has looked at gets one (a localreview job)
+        # from the first run after the resume.
+        paused && return 0
         dir=$(rpy prepare "$checkout" "$issue" "$REVIEW_DIR/${state##*/}" \
             2> >(sed "s/^/$(stamp) /" >>"$state/reviews.log")) \
             || return 0
@@ -280,6 +296,8 @@ run_one() {
     fi
     # This repo's process, not `bugflow run`'s, which may have exited (macOS's bash 3.2 has no $BASHPID).
     sh -c 'echo $PPID' >"$lock/pid"
+    # launchd's run, which a pause stops; the menubar says so on it, and not on a run by hand.
+    [ "$BY_LAUNCHD" = 1 ] && : >"$lock/launchd"
     # A run that had new work brings the next wake to a minute after it ends, to pick up what it left (its PR's review,
     # a merge) and whatever came in meanwhile. `worked` isn't local: the trap reads it once run_one has returned.
     worked=""
@@ -328,6 +346,7 @@ run_one() {
             # A low-risk fix that looks good, whose checks were still running at its review: merged now they've
             # passed, before any session (no Claude, nothing queued).
             merge)
+                paused && continue   # the next run after the resume merges it
                 outcome=$(rpy merge "$checkout" "$issue" 2>&1 </dev/null) || outcome="couldn't merge: $outcome"
                 echo "$(stamp) $reason: $outcome" >>"$state/reviews.log" ;;
             close|notify) housekeeping+="$reason"$'\n' ;;
@@ -343,6 +362,12 @@ run_one() {
         [ -n "$kind" ] && queue+="$tier"$'\t'"$reason"$'\n'
     done <<<"$others"
     printf '%s' "$queue" >"$lock/queue"
+    # Paused meanwhile (before each job, so the session going finishes): the jobs left are the next run's, which
+    # counts them as new work.
+    if paused; then
+        rm -f "$state/jobs.last"
+        return 0
+    fi
     if [ -n "$housekeeping" ]; then
         run_session housekeeping "close out (step 1 for every pr-open issue, and step 1b item 3's note where it
 applies; nothing else)." "${housekeeping%$'\n'}" </dev/null
@@ -350,6 +375,10 @@ applies; nothing else)." "${housekeeping%$'\n'}" </dev/null
     fi
     while IFS=$'\t' read -r kind issue tier reason; do
         [ -n "$kind" ] || continue
+        if paused; then
+            rm -f "$state/jobs.last"
+            return 0
+        fi
         if [ "$kind" = localreview ]; then
             dequeue
             local_review "$issue" </dev/null || return 1
@@ -428,8 +457,11 @@ cmd_run() {
         esac
         shift
     done
-    # launchd's: nothing until it's due, then five minutes to the next unless a repo's run has work (run_one).
+    # launchd's: nothing while paused or until it's due, then five minutes to the next unless a repo's run has work
+    # (run_one). Resumed, it goes ahead at once if its time came meanwhile.
     if [ $wake = 1 ]; then
+        BY_LAUNCHD=1
+        [ -e "$FIXER_PAUSED" ] && return 0
         wake_due || return 0
         wake_in $WAKE_IDLE
     fi
@@ -465,11 +497,39 @@ cmd_status() {
         if [ ${#list[@]} -eq 0 ]; then echo "[]"; else BUGFLOW_HOME="$HOME_DIR" py status-json "${list[@]}"; fi
         return
     fi
+    if [ -e "$FIXER_PAUSED" ]; then
+        echo "The fixer is paused (since $(cat "$FIXER_PAUSED")): bugflow resume fixer"
+        first=0
+    fi
     while IFS= read -r checkout; do
         [ $first = 1 ] || echo
         first=0
         py status "$checkout"
     done < <(checkouts "$@")
+}
+
+# pause|resume [fixer|installs]…: launchd's fixer runs, or app updates (both when neither is named). Paused, a run or
+# pass going finishes the session or app it's on and starts nothing more.
+cmd_pause() {
+    local action=$1 what files=() names=() i
+    shift
+    [ $# -gt 0 ] || set -- fixer installs
+    for what in "$@"; do
+        case $what in
+            fixer) files+=("$FIXER_PAUSED"); names+=("The fixer") ;;
+            installs) files+=("$APPS_PAUSED"); names+=("The app updates") ;;
+            *) die "usage: bugflow $action [fixer|installs]" ;;
+        esac
+    done
+    for i in "${!files[@]}"; do
+        if [ "$action" = pause ]; then
+            [ -e "${files[$i]}" ] || stamp >"${files[$i]}"
+            echo "${names[$i]}: paused."
+        else
+            rm -f "${files[$i]}"
+            echo "${names[$i]}: resumed."
+        fi
+    done
 }
 
 cmd_register() {
@@ -698,6 +758,7 @@ case "$command" in
     logs) cmd_logs "$@" ;;
     open) cmd_open "$@" ;;
     update) cmd_update "$@" ;;
+    pause|resume) cmd_pause "$command" "$@" ;;
     devices|apps) BUGFLOW_HOME="$HOME_DIR" python3 -I "$ROOT/runner/apps.py" "$command" "$@" ;;
     *) sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; [ -z "$command" ] || exit 64 ;;
 esac
