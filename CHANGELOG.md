@@ -43,7 +43,8 @@ and reopens the menubar app. If the pull or the build fails, the app stays off, 
 the old app carrying on. It won't update under a fixer run that's going (that run would mix old and new code): it
 says which repo's and changes nothing, unless `--force`. While it pulls, launchd's fixer runs are paused. It also
 rewrites and reloads each launchd job whose plist differs from what the new version writes, keeping its
-`BUGFLOW_HOME` and keychain item. A Mac installed before `run --wake` still started every fixer run and app update as
+`BUGFLOW_HOME` and keychain item; a job that's going is left for the next update, and one that runs another
+checkout's bugflow is left as it is. A Mac installed before `run --wake` still started every fixer run and app update as
 one by hand, so Pause fixer and Pause installs didn't stop them: run `bugflow install` once (an update from an older
 version can't do it for you), and from then on `bugflow update` keeps the jobs current.
 

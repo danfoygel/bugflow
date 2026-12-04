@@ -541,13 +541,17 @@ grep -q "didn't build, so it's left off" <<<"$out" || fail "update's failed buil
 # `run --wake`, which every pause let through), keeping the BUGFLOW_HOME and keychain item it was installed with, and
 # reloads it while the fixer's still paused. One that isn't installed stays that way; one that's current isn't touched.
 agents="$U/me/Library/LaunchAgents"; mkdir -p "$agents"
+# The stand-in launchctl: a job named in $U/going has a process (list shows its PID); bootout and bootstrap are recorded.
 # shellcheck disable=SC2016 # expanded by the stand-in, not here
-printf '#!/bin/bash\n[ -e "%s/home/fixer.paused" ] && p=", fixer paused"\necho "launchctl $1 $(basename "${3:-$2}")${p:-}" >>"%s/calls"\n' \
-    "$U" "$U" >"$U/bin/launchctl"
+printf '#!/bin/bash\nif [ "$1" = list ]; then grep -qx "$2" "%s/going" 2>/dev/null && echo "\t\\"PID\\" = 123;"; exit 0; fi
+[ -e "%s/home/fixer.paused" ] && p=", fixer paused"\necho "launchctl $1 $(basename "${3:-$2}")${p:-}" >>"%s/calls"\n' \
+    "$U" "$U" "$U" >"$U/bin/launchctl"
 chmod +x "$U/bin/launchctl"
-cat >"$agents/bugflow.runner.plist" <<EOF
+mine=$(cd "$U/bugflow" && pwd -P)/bin/bugflow
+old_plist() {
+    cat <<EOF
 <plist version="1.0"><dict>
-    <key>ProgramArguments</key><array><string>run</string></array>
+    <key>ProgramArguments</key><array><string>$1</string><string>run</string></array>
     <key>EnvironmentVariables</key>
     <dict>
         <key>BUGFLOW_HOME</key>
@@ -557,11 +561,30 @@ cat >"$agents/bugflow.runner.plist" <<EOF
     </dict>
 </dict></plist>
 EOF
+}
+# Going now: left for later (a reload would stop it partway), and update says so.
+old_plist "$mine" >"$agents/bugflow.runner.plist"; echo bugflow.runner >"$U/going"
+: >"$U/calls"
+out=$(up) || fail "update with an old plist whose job is going: $out"
+grep -q 'bugflow.runner is going' <<<"$out" || fail "update doesn't say it left a job that's going: $out"
+grep -q launchctl "$U/calls" && fail "update reloaded a job that was going: $(cat "$U/calls")"
+grep -q '<string>--wake</string>' "$agents/bugflow.runner.plist" && fail "update rewrote a job that was going"
+rm "$U/going"
+# Another checkout's: left to it.
+old_plist /elsewhere/bin/bugflow >"$agents/bugflow.runner.plist"
+out=$(up) || fail "update with another checkout's plist: $out"
+grep -q 'left bugflow.runner as it is: it runs /elsewhere/bin/bugflow' <<<"$out" \
+    || fail "update doesn't say it left another checkout's job: $out"
+grep -q launchctl "$U/calls" && fail "update reloaded another checkout's job: $(cat "$U/calls")"
+grep -q '<string>/elsewhere/bin/bugflow</string>' "$agents/bugflow.runner.plist" \
+    || fail "update moved launchd to its own checkout"
+# This checkout's, stopped: rewritten.
+old_plist "$mine" >"$agents/bugflow.runner.plist"
 : >"$U/calls"
 out=$(up) || fail "update with an old plist: $out"
 grep -q 'reinstalled bugflow.runner' <<<"$out" || fail "update doesn't say it reinstalled the fixer's job: $out"
 grep -q '<string>--wake</string>' "$agents/bugflow.runner.plist" || fail "update didn't rewrite the old plist"
-grep -q "<string>$(cd "$U/bugflow" && pwd -P)/bin/bugflow</string>" "$agents/bugflow.runner.plist" \
+grep -q "<string>$mine</string>" "$agents/bugflow.runner.plist" \
     || fail "the rewritten plist's bugflow"
 grep -q '<string>my-item</string>' "$agents/bugflow.runner.plist" || fail "the rewrite lost the keychain item"
 grep -q "<string>$U/home</string>" "$agents/bugflow.runner.plist" || fail "the rewrite lost BUGFLOW_HOME"

@@ -810,8 +810,8 @@ apps_plist() {
 EOF
 }
 
-# load_job <label> <plist> <text>: writes the plist and loads it into launchd in place of what was there. A fixer run
-# going is left to finish (the plist's AbandonProcessGroup).
+# load_job <label> <plist> <text>: writes the plist and loads it into launchd in place of what was there. The bootout
+# stops the job's own process if it's going (a run a pass started for a repo is left, by AbandonProcessGroup).
 load_job() {
     mkdir -p "$(dirname "$2")"
     printf '%s\n' "$3" >"$2" || return 1
@@ -821,16 +821,25 @@ load_job() {
 
 # installed_env <plist> <name>: an EnvironmentVariables value of a plist written above (empty if it has none).
 installed_env() { sed -n "/<key>$2<\/key>/{n;s|.*<string>\(.*\)</string>.*|\1|p;q;}" "$1"; }
+# installed_bugflow <plist>: the bugflow a plist written above runs (empty if it names none).
+installed_bugflow() { sed -n 's|.*<string>\(.*/bin/bugflow\)</string>.*|\1|p' "$1" | head -1; }
 
 # install [--refresh]: the launchd jobs and the notifier. --refresh (`bugflow update`'s, run by the new version): only
 # the jobs that are installed and differ from this version's, and nothing else. They keep the BUGFLOW_HOME and
-# keychain item they were installed with, which the update's own environment may not have.
+# keychain item they were installed with, which the update's own environment may not have. A job that runs another
+# checkout's bugflow is left to it (an update never moves launchd to another checkout), and one going now is left
+# for the next update, since reloading it would stop it partway (a build, an install on a device).
 cmd_install() {
-    local label plist text home item
+    local label plist text home item runs
     if [ "${1:-}" = --refresh ]; then
         for label in "$LABEL" "$APPS_LABEL"; do
             if [ "$label" = "$LABEL" ]; then plist=$PLIST; else plist=$APPS_PLIST; fi
             [ -e "$plist" ] || continue
+            runs=$(installed_bugflow "$plist")
+            if [ "$runs" != "$ROOT/bin/bugflow" ]; then
+                echo "bugflow: left $label as it is: it runs ${runs:-another bugflow}, not this checkout's" >&2
+                continue
+            fi
             home=$(installed_env "$plist" BUGFLOW_HOME); item=$(installed_env "$plist" BUGFLOW_KEYCHAIN_ITEM)
             if [ "$label" = "$LABEL" ]; then
                 text=$(HOME_DIR=${home:-$HOME_DIR} KEYCHAIN_ITEM=${item:-$KEYCHAIN_ITEM} runner_plist)
@@ -838,6 +847,11 @@ cmd_install() {
                 text=$(HOME_DIR=${home:-$HOME_DIR} apps_plist)
             fi
             [ "$text" = "$(cat "$plist")" ] && continue
+            if launchctl list "$label" 2>/dev/null | grep -q '"PID" = '; then
+                echo "bugflow: $label is going, so it's left as it is: bugflow install once it's done (or the next" \
+                    "update) brings it up to date" >&2
+                continue
+            fi
             if ! load_job "$label" "$plist" "$text"; then
                 echo "bugflow: couldn't reinstall $label: bugflow install" >&2; return 1
             fi
