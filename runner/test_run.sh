@@ -578,6 +578,12 @@ grep -q 'left bugflow.runner as it is: it runs /elsewhere/bin/bugflow' <<<"$out"
 grep -q launchctl "$U/calls" && fail "update reloaded another checkout's job: $(cat "$U/calls")"
 grep -q '<string>/elsewhere/bin/bugflow</string>' "$agents/bugflow.runner.plist" \
     || fail "update moved launchd to its own checkout"
+# One whose keychain item can't be read: left as it is, not given the update's own.
+old_plist "$mine" | grep -v 'KEYCHAIN_ITEM\|my-item' >"$agents/bugflow.runner.plist"
+out=$(up) || fail "update with an unreadable plist: $out"
+grep -q "left bugflow.runner as it is: couldn't read" <<<"$out" || fail "update doesn't say it left an unreadable plist: $out"
+grep -q launchctl "$U/calls" && fail "update reloaded an unreadable job: $(cat "$U/calls")"
+grep -q '<string>--wake</string>' "$agents/bugflow.runner.plist" && fail "update rewrote an unreadable plist"
 # This checkout's, stopped: rewritten.
 old_plist "$mine" >"$agents/bugflow.runner.plist"
 : >"$U/calls"

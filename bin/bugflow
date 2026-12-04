@@ -826,7 +826,8 @@ installed_bugflow() { sed -n 's|.*<string>\(.*/bin/bugflow\)</string>.*|\1|p' "$
 
 # install [--refresh]: the launchd jobs and the notifier. --refresh (`bugflow update`'s, run by the new version): only
 # the jobs that are installed and differ from this version's, and nothing else. They keep the BUGFLOW_HOME and
-# keychain item they were installed with, which the update's own environment may not have. A job that runs another
+# keychain item they were installed with, which the update's own environment may not have; a plist those can't be
+# read from as written here (hand-edited, escaped) is left as it is rather than given defaults. A job that runs another
 # checkout's bugflow is left to it (an update never moves launchd to another checkout), and one going now is left
 # for the next update, since reloading it would stop it partway (a build, an install on a device).
 cmd_install() {
@@ -841,10 +842,17 @@ cmd_install() {
                 continue
             fi
             home=$(installed_env "$plist" BUGFLOW_HOME); item=$(installed_env "$plist" BUGFLOW_KEYCHAIN_ITEM)
+            [ "$label" = "$LABEL" ] || item=-   # the apps job has no keychain item
+            case "$home$item" in *'&'*|*'<'*) home="" ;; esac
+            if [ -z "$home" ] || [ -z "$item" ]; then
+                echo "bugflow: left $label as it is: couldn't read its BUGFLOW_HOME or keychain item (bugflow install" \
+                    "rewrites it)" >&2
+                continue
+            fi
             if [ "$label" = "$LABEL" ]; then
-                text=$(HOME_DIR=${home:-$HOME_DIR} KEYCHAIN_ITEM=${item:-$KEYCHAIN_ITEM} runner_plist)
+                text=$(HOME_DIR=$home KEYCHAIN_ITEM=$item runner_plist)
             else
-                text=$(HOME_DIR=${home:-$HOME_DIR} apps_plist)
+                text=$(HOME_DIR=$home apps_plist)
             fi
             [ "$text" = "$(cat "$plist")" ] && continue
             if launchctl list "$label" 2>/dev/null | grep -q '"PID" = '; then
