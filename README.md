@@ -317,7 +317,7 @@ the menu, the latest run's window and the status item (`menubar.png`, the icon a
 | `recommend-fix` / `-investigate` / `-close` | triage's recommendation (an approval makes it `recommend-fix`); removing it re-runs triage | `fixer` | opened by the fixer |
 | `approved` | the owner approved the plan; a changed plan or a reopen takes it off | `risk-low` / `risk-high` | the risk check's rating (every reviewed PR; only the fixer's act on it) |
 | `fixing` | a fixer run has claimed it | `hold` | never merge automatically |
-| `pr-open` | its fix PR is open | | |
+| `pr-open` | its fix PR is open | `screenshots` | the fixer put screenshots of the fix in its body |
 | `size-small` / `size-large` | triage's size of the fix: the fixer's model; swap it to override | | |
 | `needs-device` | triage needs data from a device: the fixer pulls it, then triage plans again; add it to retry | | |
 | `bug_label`, if set | a bug report | | |
