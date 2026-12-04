@@ -18,6 +18,9 @@ echo "\$*" >>"$T/gh-calls"
 case "\$*" in
   *"--label approved"*) echo '[{"number": 6, "labels": []}, {"number": 5, "labels": [{"name": "size-small"}]}]' ;;
   *"--label needs-device"*) echo '[{"number": 4}]' ;;
+  # A session stopped for bugflow's update: whether its issue still wants it (issue-state; else open and claimed).
+  *"--json state,labels"*) cat "$T/issue-state" 2>/dev/null || printf 'OPEN\napproved\nfixing\n' ;;
+  "pr view 9 --repo me/demo --json state --jq .state") cat "$T/pr-state" ;;
   # After its run, #5 has its PR; #6 is still labeled fixing (its run stopped), and #4 needs-device.
   "issue view 4 "*) printf 'recommend-investigate\nneeds-device\n' ;;
   "issue view 5 "*) printf 'approved\npr-open\n' ;;
@@ -35,6 +38,17 @@ printf '%s\n' "\$@" >>"$T/claude-args"
 [ -e "$T/home/me--demo/run.lock/launchd" ] && echo launchd >>"$T/launchd-marks"
 # What the run still had lined up as each session started (not the /rename after it).
 [ "\$2" != --resume ] && [ -f "$T/home/me--demo/run.lock/queue" ] && { cat "$T/home/me--demo/run.lock/queue"; echo ---; } >>"$T/queues"
+# bugflow update --interrupt while the session whose arguments have interrupt-at's text goes: its hook (--settings)
+# runs at the end of its tool call.
+if [ -e "$T/interrupt-at" ] && [[ "\$*" == *"\$(cat "$T/interrupt-at")"* ]]; then
+  rm "$T/interrupt-at"
+  touch "$T/home/me--demo/run.lock/interrupt"
+  while [ \$# -gt 0 ] && [ "\$1" != --settings ]; do shift; done
+  python3 -c 'import json, sys; print(json.loads(sys.argv[1])["hooks"]["PostToolUse"][0]["hooks"][0]["command"])' \
+    "\$2" | sh >>"$T/hook-out"
+  echo '{"type": "result", "total_cost_usd": 0.1, "result": ""}'
+  exit 0
+fi
 echo '{"type": "result", "total_cost_usd": 0.25, "result": "Opened a PR.\nTitle: PR #9 for #5"}'
 SH
 chmod +x "$T/bin/gh" "$T/bin/claude"
@@ -130,6 +144,155 @@ starts=$(grep -c ' start ' "$state/runs.log")
 [ -d "$state/run.lock" ] && fail "lock left behind after a pause"
 [ -s "$T/launchd-marks" ] || fail "launchd's run not marked in its lock"
 rm "$T/pause-during"
+# Stopped for bugflow update --interrupt during #5's fix (after #4's device data): its hook ends the session, the run
+# starts nothing more and leaves #5 claimed, and the next run resumes the session first, in its log, and nothing else.
+echo 'fix #5' >"$T/interrupt-at"; : >"$T/gh-calls"; : >"$T/claude-args"
+starts=$(grep -c ' start ' "$state/runs.log")
+"$ROOT/bin/bugflow" run "$T/repo" || fail "interrupted run"
+[ -e "$T/interrupt-at" ] && fail "the fix wasn't interrupted"
+grep -qx -- --settings "$T/claude-args" || fail "sessions run without the interrupt hook"
+grep -q '"continue": false' "$T/hook-out" || fail "the hook didn't stop the session"
+# The hook itself (the one claude ran): nothing, quietly, unless a stop was asked for.
+hook=$(grep -A1 -x -- --settings "$T/claude-args" | sed -n 2p | python3 -c \
+    'import json, sys; print(json.load(sys.stdin)["hooks"]["PostToolUse"][0]["hooks"][0]["command"])')
+H="$state/run.lock" && mkdir "$H"   # its run is over: a lock of the test's own, at the path the hook names
+out=$(sh -c "$hook"); code=$?
+{ [ $code = 0 ] && [ -z "$out" ] && [ ! -e "$H/stopped" ]; } || fail "the hook did something unasked ($code): $out"
+touch "$H/interrupt"
+out=$(sh -c "$hook")
+{ [ -e "$H/stopped" ] \
+    && [ "$out" = '{"continue": false, "stopReason": "bugflow is updating itself; it resumes this session after"}' ]; } \
+    || fail "the hook didn't stop once asked: $out"
+rm -rf "$H"
+[ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 2)) ] || fail "started another session once interrupted"
+grep -q "stopped .* for bugflow's update: the next run resumes it" "$state/runs.log" || fail "runs.log stopped line"
+[ -s "$state/resume" ] || fail "nothing saved to resume"
+grep -q '^issue edit 5 .*--remove-label' "$T/gh-calls" && fail "unclaimed #5 when it was stopped"
+grep -q '^issue comment 5' "$T/gh-calls" && fail "said #5's stopped fix had stopped"
+[ -d "$state/run.lock" ] && fail "lock left behind after an interrupt"
+[ -e "$state/jobs.last" ] && fail "jobs.last kept after an interrupt"
+stopped="$(sed -n 's/^session=//p' "$state/resume") $(sed -n 's/^log=//p' "$state/resume")"
+: >"$T/gh-calls"; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "resumed run"
+[ -e "$state/resume" ] && fail "resume kept after resuming"
+[ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 3)) ] || fail "the resumed run started other sessions"
+grep -q "start ${stopped% *} (small: haiku, medium): #5: approved (resumed after bugflow's update)" "$state/runs.log" \
+    || fail "runs.log resumed start"
+grep -A1 -x -- --resume "$T/claude-args" | grep -qx "${stopped% *}" || fail "didn't resume the stopped session"
+grep -q 'bugflow stopped this session to update itself' "$T/claude-args" || fail "resume prompt"
+grep -q '/rename Demo · .* · PR #9 for #5' "$T/claude-args" || fail "resumed session not renamed"
+[ "$(grep -c '"result"' "${stopped#* }")" = 2 ] || fail "resumed session not in its log"
+grep -q '^issue view 5 ' "$T/gh-calls" || fail "#5's fix not checked once it ended"
+# On what's left of its budget: small's $2, less the stopped go's $0.10.
+grep -A1 -x -- --max-budget-usd "$T/claude-args" | grep -qx 1.90 || fail "resumed on its whole budget"
+# Unapproved while it was stopped: dropped, with its claim, and not resumed.
+echo 'fix #5' >"$T/interrupt-at"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "interrupted run (to unapprove)"
+printf 'OPEN\nfixing\n' >"$T/issue-state"; : >"$T/gh-calls"; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run after an unapproval"
+rm "$T/issue-state"
+[ -s "$T/claude-args" ] && fail "resumed a session whose issue was unapproved"
+[ -e "$state/resume" ] && fail "kept a session whose issue was unapproved"
+grep -qx 'issue edit 5 --repo me/demo-bugs --remove-label fixing' "$T/gh-calls" || fail "kept the unapproved claim"
+grep -q "#5: didn't resume the fix session bugflow's update stopped .*on a claude/bug-5-… branch" "$state/check.log" \
+    || fail "check.log dropped line"
+# Its PR open meanwhile (pr-open, claim and all): not resumed, as the check would never start a fix there.
+echo 'fix #5' >"$T/interrupt-at"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "interrupted run (to open a PR)"
+printf 'OPEN\napproved\nfixing\npr-open\n' >"$T/issue-state"; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run after a PR opened"
+rm "$T/issue-state"
+[ -s "$T/claude-args" ] && fail "resumed a fix whose issue has its PR"
+[ -e "$state/resume" ] && fail "kept a fix whose issue has its PR"
+# GitHub can't say: kept, tried again, and said once.
+echo 'fix #5' >"$T/interrupt-at"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "interrupted run (GitHub down)"
+printf '#!/bin/bash\nexit 1\n' >"$T/bin/gh-down"; cp "$T/bin/gh" "$T/bin/gh-up"; cp "$T/bin/gh-down" "$T/bin/gh"
+"$ROOT/bin/bugflow" run "$T/repo"; "$ROOT/bin/bugflow" run "$T/repo"
+cp "$T/bin/gh-up" "$T/bin/gh"
+[ -s "$state/resume" ] || fail "dropped a resume GitHub couldn't say about"
+[ "$(grep -c "couldn't ask GitHub about #5" "$state/check.log")" = 1 ] || fail "GitHub down not said once"
+: >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "resumed once GitHub was back"
+grep -qx -- --resume "$T/claude-args" || fail "not resumed once GitHub was back"
+# Its budget spent: not resumed, and what follows its end does.
+echo 'fix #5' >"$T/interrupt-at"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "interrupted run (to spend)"
+sed -i.bak 's/^spent=.*/spent=2.00/' "$state/resume"
+: >"$T/gh-calls"; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with the budget spent"
+grep -qx -- --resume "$T/claude-args" && fail "resumed a session with its budget spent"
+grep -q "not resumed after bugflow's update, its budget spent (\$2.00 of \$2)" "$state/runs.log" \
+    || fail "runs.log budget spent line"
+grep -q '^issue view 5 ' "$T/gh-calls" || fail "#5's fix not checked once its budget was spent"
+# Saved by hand (resume <key>=<value> lines): read as data, never run.
+resume() {
+    printf 'session=s-1\nlog=%s\ntier=small\nmodel=haiku\neffort=low\nbudget=2\nkind=%s\nissue=5\n' "$T/s-1.jsonl" "$1"
+    printf 'reasons=#5: PR #9 has failing checks\nstarted=\nspent=0\ncheckout=%s\nstopped=%s\n' \
+        "$(cd "$T/repo" && pwd -P)" "$2"
+    # shellcheck disable=SC2016 # kept as it is: what a sourced file would run
+    printf 'x=$(touch %s/ran)\nr_session=$(touch %s/ran)\n' "$T" "$T"
+} >"$state/resume"
+# Another checkout's (of the same repo): left for that checkout's run.
+mkdir "$T/elsewhere"
+resume review "$(date +%s)"; sed -i.bak "s|^checkout=.*|checkout=$T/elsewhere|" "$state/resume"; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with another checkout's resume"
+grep -A1 -x -- --resume "$T/claude-args" | grep -qx s-1 && fail "resumed another checkout's session"
+[ -s "$state/resume" ] || fail "dropped another checkout's resume"
+# That checkout gone a moment (a volume unmounted, say): still left be.
+rmdir "$T/elsewhere"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with a just-gone checkout's resume"
+[ -s "$state/resume" ] || fail "gave up a resume whose checkout went a moment ago"
+# Gone over an hour: given up from here, the fix back to the owner.
+: >"$T/gh-calls"; : >"$T/claude-args"
+sed -i.bak -e 's/^kind=.*/kind=fix/' -e "s/^stopped=.*/stopped=$(($(date +%s) - 4000))/" "$state/resume"
+printf '#!/bin/bash\necho "$*" >>%q\ncase "$*" in "issue view 5 "*"--jq"*) echo fixing ;; esac\n' "$T/gh-calls" >"$T/bin/gh"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with a gone checkout's resume"
+cp "$T/bin/gh-up" "$T/bin/gh"
+[ -e "$state/resume" ] && fail "kept a gone checkout's resume"
+grep -A1 -x -- --resume "$T/claude-args" | grep -qx s-1 && fail "resumed a gone checkout's session"
+grep -q "s-1: not resumed, stopped for bugflow's update in $T/elsewhere, which is gone" "$state/runs.log" \
+    || fail "runs.log gone checkout line"
+grep -qx 'issue edit 5 --repo me/demo-bugs --remove-label fixing --remove-label approved' "$T/gh-calls" \
+    || fail "a gone checkout's fix not given back"
+# A review whose PR closed meanwhile (its issue still pr-open): not resumed.
+resume review "$(date +%s)"; printf 'OPEN\npr-open\n' >"$T/issue-state"; echo CLOSED >"$T/pr-state"
+: >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with a review whose PR closed"
+[ -s "$T/claude-args" ] && fail "resumed a review whose PR closed"
+[ -e "$state/resume" ] && fail "kept a review whose PR closed"
+[ -e "$T/ran" ] && fail "ran what the resume file had"
+echo OPEN >"$T/pr-state"
+resume review "$(date +%s)"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with a review whose PR is open"
+grep -A1 -x -- --resume "$T/claude-args" | grep -qx s-1 || fail "didn't resume a review whose PR is open"
+rm "$T/issue-state" "$T/pr-state"
+# Never resumed for over a day, with GitHub down: kept until GitHub can take the fix back.
+resume fix $(($(date +%s) - 90000)); : >"$T/claude-args"
+cp "$T/bin/gh-down" "$T/bin/gh"
+"$ROOT/bin/bugflow" run "$T/repo"
+cp "$T/bin/gh-up" "$T/bin/gh"
+[ -s "$state/resume" ] || fail "gave up a day-old fix GitHub couldn't take back"
+[ -s "$T/claude-args" ] && fail "resumed a day-old stop with GitHub down"
+# Three days on, GitHub still down (an issue deleted, say): dropped anyway, so the repo's runs go on.
+sed -i.bak "s/^stopped=.*/stopped=$(($(date +%s) - 300000))/" "$state/resume"
+cp "$T/bin/gh-down" "$T/bin/gh"
+"$ROOT/bin/bugflow" run "$T/repo"
+cp "$T/bin/gh-up" "$T/bin/gh"
+[ -e "$state/resume" ] && fail "kept a resume GitHub couldn't take back for three days"
+grep -q "#5: dropped the session bugflow's update stopped (s-1) three days ago" "$state/check.log" \
+    || fail "check.log three-day line"
+# A day-old one with GitHub back: given up, the fix back to the owner.
+resume fix $(($(date +%s) - 90000))
+: >"$T/gh-calls"
+printf '#!/bin/bash\necho "$*" >>%q\ncase "$*" in "issue view 5 "*"--jq"*) echo fixing ;; esac\n' "$T/gh-calls" >"$T/bin/gh"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with a day-old resume"
+cp "$T/bin/gh-up" "$T/bin/gh"
+[ -s "$T/claude-args" ] && fail "resumed a day-old stop"
+[ -e "$state/resume" ] && fail "kept a day-old stop"
+grep -q "s-1: not resumed, stopped for bugflow's update over a day ago" "$state/runs.log" || fail "runs.log day-old line"
+grep -qx 'issue edit 5 --repo me/demo-bugs --remove-label fixing --remove-label approved' "$T/gh-calls" \
+    || fail "day-old fix not given back: $(cat "$T/gh-calls")"
 # Neither named: both; a name it doesn't know: nothing.
 "$ROOT/bin/bugflow" pause >/dev/null || fail "pause both"
 [ -e "$T/home/apps.paused" ] || fail "apps.paused"
@@ -524,6 +687,37 @@ grep -q 'a fixer run is going (me/demo).*Nothing changed' <<<"$out" || fail "upd
 out=$(up --force) || fail "update --force: $out"
 grep -q ' busy$' <<<"$out" || fail "update --force didn't pull: $out"
 rm -rf "$U/home/me--demo" "$U/home/me--gone"
+# --interrupt: a run from before bugflow could stop one (no interruptible in its lock) isn't asked, and nothing changes.
+: >"$U/calls"; push interrupted
+dl="$U/home/me--demo/run.lock"
+mkdir -p "$dl"; echo $$ >"$dl/pid"
+head=$(git -C "$U/bugflow" rev-parse HEAD)
+out=$(up --interrupt) && fail "update --interrupt went ahead under a run it can't stop"
+grep -q 'me/demo started before bugflow could stop one.*Nothing changed' <<<"$out" || fail "old run refusal says: $out"
+[ -e "$dl/interrupt" ] && fail "asked a run that can't stop"
+[ "$(git -C "$U/bugflow" rev-parse HEAD)" = "$head" ] || fail "update --interrupt pulled under an old run"
+[ -e "$U/home/fixer.paused" ] && fail "update --interrupt's refusal left the fixer paused"
+# One that can: asked (its lock's interrupt), waited for until it ends (here, leaving a session to resume in a
+# checkout that isn't registered), then the update, and launchd's next run brought forward to resume it.
+: >"$dl/interruptible"
+(
+    while [ ! -e "$dl/interrupt" ]; do sleep 0.1; done
+    [ -e "$U/home/fixer.paused" ] && echo "stopped, fixer paused" >>"$U/calls"
+    printf 'checkout=%s\n' "$U/elsewhere" >"$U/home/me--demo/resume"
+    rm -rf "$dl"
+) &
+echo $! >"$dl/pid"
+out=$(up --interrupt) || fail "update --interrupt: $out"
+grep -q 'asked the fixer run in me/demo to stop' <<<"$out" || fail "update --interrupt says: $out"
+grep -q ' interrupted$' <<<"$out" || fail "update --interrupt didn't pull: $out"
+[ "$(cat "$U/calls")" = "$(printf 'stopped, fixer paused\npkill -x BugflowBar\npulled, fixer paused\nbuild --install')" ] \
+    || fail "update --interrupt's order: $(cat "$U/calls")"
+[ "$(cat "$U/home/runner.next")" -le "$(date +%s)" ] || fail "update --interrupt didn't bring the next run forward"
+grep -q "$U/elsewhere isn't registered: bugflow run" <<<"$out" || fail "unregistered checkout not said: $out"
+[ -e "$U/home/fixer.paused" ] && fail "update --interrupt left the fixer paused"
+wait
+rm -rf "$U/home/me--demo"
+up --force --interrupt >/dev/null && fail "took both --force and --interrupt"
 # Commits of its own: no merge, no build, and the app is left off.
 : >"$U/calls"; push three
 echo mine >"$U/bugflow/mine" && g -C "$U/bugflow" add mine && g -C "$U/bugflow" commit -qm mine
