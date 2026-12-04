@@ -217,7 +217,7 @@ private struct QueuedDetail: View {
         case .linedUp: return "The run going now starts it once the sessions ahead of it are done."
         case .nextCheck where runGoing:
             return "Approved after the run going now checked for work: the first check after that run ends starts it."
-        case .nextCheck: return "The runner's next check (every 5 minutes) starts it."
+        case .nextCheck: return "The runner's next check (within 5 minutes) starts it."
         }
     }
 }

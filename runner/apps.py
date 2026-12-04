@@ -19,7 +19,9 @@ worktree, and from main by themselves, the way the App Store updates an app. bin
   apps.py apps release <device>… --install [--app <checkout>]
                                               override the hold: give it back and put main on it now (the updates'
                                               build of it, built first if need be), whatever build it has
-  apps.py apps run [--dry-run]                one pass of the updates (bugflow's launchd job bugflow.apps, every 10 min)
+  apps.py apps run [--dry-run] [--wake]       one pass of the updates; --wake: bugflow's launchd job bugflow.apps,
+                                              started every minute, which goes ahead a minute after a pass that built
+                                              or installed and five after one that didn't (apps.next)
 
 The updates: for each app with devices, its own checkout ($BUGFLOW_HOME/<owner>--<name>/checkout) follows origin's
 default branch; each new commit is built once, after the app's --test command passes, and installed on each of its
@@ -55,8 +57,10 @@ from datetime import datetime
 HOME = os.environ.get("BUGFLOW_HOME") or os.path.expanduser("~/.claude/bugflow")
 DAYS = 3           # held, or behind and unseen, this long: a reminder a day
 WAIT_LOCK = 900    # an install waits this long for another to finish
-RECENT = 1800      # seen this recently, a device waiting to be locked shows as waiting (passes run every 10 minutes)
-EMPTY_GAP = 1800   # empty devicectl answers further apart than this (a pass is 10 minutes) aren't one run: inventory()
+RECENT = 1800      # seen this recently, a device waiting to be locked shows as waiting (a pass every 1-5 min)
+EMPTY_GAP = 1800   # empty devicectl answers further apart than this (passes: 1-5 min) aren't one run: inventory()
+WAKE_BUSY = 60     # the next `apps run --wake` goes ahead this long after a pass that built or installed,
+WAKE_IDLE = 300    # and this long after one that didn't
 NAME = re.compile(r"^[a-z][a-z0-9-]*$")
 
 
@@ -294,7 +298,7 @@ def locked(udid):
 def inventory(targets, here, dry, max_age=3600):
     """What's on each device, as last seen: {name: {"at": seconds, "apps": {bundle ID: version}}}, from
     $BUGFLOW_HOME/devices.apps; unless dry, asked again first of each target in `here` (names) whose entry is older
-    than max_age, so a pass doesn't wake every phone every 10 minutes. An install asks the device itself again
+    than max_age, so a pass doesn't wake every phone every few minutes. An install asks the device itself again
     anyway (install_due), so an hour-old answer never decides one.
 
     devicectl sometimes answers a phone on Wi-Fi with no apps at all, and says it succeeded. An empty answer that
@@ -886,7 +890,7 @@ def install_main(app, names, main, target, say=print):
         raise Failure("the updates have been running for 15 minutes: try again later")
     try:
         say(f"{app['name']}: {main} at {short}")
-        src = build_main(app, target, main)
+        src = build_main(app, target, main)[0]
         if not src:
             why = ("couldn't be signed here: it needs a provisioning profile the updates can't make: " + SIGNING_FIX
                    if failure_of(state, short) == "signing" else "didn't build or pass its tests")
@@ -997,7 +1001,8 @@ def waiting_why(since):
 
 
 def update(app, known, dry, say=print, apps_on=None):
-    """One pass for one app: where each of its devices stands; unless dry, build main and install it where due.
+    """One pass for one app: where each of its devices stands; unless dry, build main and install it where due. True
+    when it built (or tried to) or went to install, so the next pass comes sooner.
     apps_on: inventory(); only a device with a developer build of the app on it is updated (an App Store copy, or none,
     is left alone, without a word), and one not yet looked at waits until it has been. An install from here since the
     look counts as a developer build on it, so a first install by hand doesn't wait up to an hour for the next look."""
@@ -1005,7 +1010,7 @@ def update(app, known, dry, say=print, apps_on=None):
     main = default_branch(checkout)
     if git(checkout, "fetch", "-q", "origin", main)[0] != 0:
         say(f"{app['name']}: couldn't fetch origin/{main}: next time")
-        return
+        return False
     target = git(checkout, "rev-parse", f"origin/{main}")[1]
     short = target[:7]
     targets = expand(app["to"])
@@ -1061,16 +1066,16 @@ def update(app, known, dry, say=print, apps_on=None):
     if failure == "signing" and (dry or not retry_due(state, short)):
         say(f"  {main} at {short} couldn't be signed here: it needs a provisioning profile the updates can't make "
             f"(they can't reach Xcode's accounts): {SIGNING_FIX} ({os.path.join(state, 'build.log')})")
-        return
+        return False
     if failure == "build":
         say(f"  {main} at {short} didn't build or pass its tests, so no device gets it: waiting for the next commit "
             f"({os.path.join(state, 'build.log')})")
-        return
+        return False
     if dry or not behind:
-        return
-    src = build_main(app, target, main)
+        return False
+    src, fresh = build_main(app, target, main)
     if not src or not due:
-        return
+        return fresh
 
     # Under the install lock from here to the install, so an install from a worktree can't land in between: decide
     # again (one may have landed since the first look), and leave a device that has a build the install log doesn't
@@ -1078,22 +1083,23 @@ def update(app, known, dry, say=print, apps_on=None):
     lock = Lock(os.path.join(HOME, "install.lock"), f"the updates for {app['name']}")
     if not lock.acquire(0, say):
         say("  another install holds the devices: next time")
-        return
+        return fresh
     try:
-        install_due(app, src, due, target, main, lock, say)
+        return install_due(app, src, due, target, main, lock, say) or fresh
     finally:
         lock.release()
 
 
 def build_main(app, target, main):
     """main at `target`, built once per commit in the updates' own checkout, after the app's --test command passes:
-    that checkout, or None when it didn't build or pass its tests (build.log and failed-<short> say why, with one
-    notification for the commit; a signing failure is tried again hourly by the updates)."""
+    (that checkout, or None when it didn't build or pass its tests, and whether it built, or tried, just now).
+    build.log and failed-<short> say why one failed, with one notification for the commit; a signing failure is tried
+    again hourly by the updates."""
     state, short = state_dir(app["repo"]), target[:7]
     src = ensure_checkout(app)
     have = built(app, src)
     if have and have["commit"] == target:
-        return src
+        return src, False
     git(src, "reset", "-q", "--hard", target)
     git(src, "clean", "-qfd")
     event(f"{app['name']}: building {main} at {short}")
@@ -1115,21 +1121,21 @@ def build_main(app, target, main):
             notify_once(f"failed {app['repo']} {short} signing", f"{app['name']}: {main} at {short} couldn't be signed: "
                         f"it needs a provisioning profile the updates can't make (they can't reach Xcode's "
                         f"accounts). To fix, {SIGNING_FIX}", log)
-            return None
+            return None, True
         write_lines(os.path.join(state, f"failed-{short}"), [stamp()])
         notify_once(f"failed {app['repo']} {short}", f"{app['name']}: {main} at {short} didn't build or pass "
                     f"its tests, so no device gets it ({log})", log)
-        return None
+        return None, True
     write_lines(os.path.join(state, "build.log"), lines)
     if os.path.exists(os.path.join(state, f"failed-{short}")):
         os.remove(os.path.join(state, f"failed-{short}"))   # a signing failure, fixed since
     event(f"{app['name']}: built {main} at {short} (build {have['version']})")
-    return src
+    return src, True
 
 
 def install_due(app, src, due, target, main, lock, say):
     """The end of an update pass, under the install lock: the due devices that still need main and have a build the
-    log knows get it."""
+    log knows get it. True when it went to install on any."""
     state, short = state_dir(app["repo"]), target[:7]
     go = []
     for name, udid in due:
@@ -1165,7 +1171,7 @@ def install_due(app, src, due, target, main, lock, say):
             continue
         go.append((name, udid))
     if not go:
-        return
+        return False
     results = install(app, src, go, main, say=say, held=lock, how="update")
     for name, _ in go:
         result = results.get(name, "")
@@ -1177,16 +1183,41 @@ def install_due(app, src, due, target, main, lock, say):
             notify(f"{app['name']} on {title(name)}'s device: {main} at {short}")
         else:
             event(f"{app['name']} on {name}: {result or 'no result'}")
+    return True
+
+
+def wake_in(seconds):
+    """When the next `apps run --wake` goes ahead."""
+    os.makedirs(HOME, exist_ok=True)
+    write_lines(os.path.join(HOME, "apps.next"), [str(int(now() + seconds))])
+
+
+def wake_due():
+    """Whether `apps run --wake` should go ahead now: its time has come (give or take launchd's few seconds), or
+    there's none, or it's further off than any pass sets (the clock moved back)."""
+    try:
+        at = int(read_file(os.path.join(HOME, "apps.next")) or "")
+    except ValueError:
+        return True
+    return now() >= at - 10 or at - now() > WAKE_IDLE
 
 
 def cmd_apps_run(args, say=print):
+    wake = getattr(args, "wake", False)
+    if wake and not wake_due():
+        return 0
     apps = [a for a in all_apps() if a.get("to")]
     if not apps:
         say("No app has devices to update: bugflow apps add <checkout> --to <devices>")
+        if wake:
+            wake_in(WAKE_IDLE)
         return 0
     lock = Lock(os.path.join(HOME, "apps-run.lock"), "the updates")
     if not args.dry_run and not lock.acquire(0, say):
-        return 0
+        return 0   # a pass still going (a long build): it sets the next wake when it ends
+    acted = False
+    if not args.dry_run:
+        wake_in(WAKE_IDLE)
     try:
         known = paired()
         if known is None:
@@ -1202,11 +1233,13 @@ def cmd_apps_run(args, say=print):
         apps_on = inventory(sorted(reached.items()), here, args.dry_run)
         for app in apps:
             try:
-                update(app, known, args.dry_run, say, apps_on)
+                acted = update(app, known, args.dry_run, say, apps_on) or acted
             except Failure as failure:
                 say(f"{app['name']}: {failure}")
                 if not args.dry_run:
                     event(f"{app['name']}: {failure}")
+        if acted:
+            wake_in(WAKE_BUSY)
         return 0
     finally:
         lock.release()
@@ -1236,7 +1269,7 @@ def installs(app):
 
 def report(app, apps_on, last_seen):
     """An app's status as data (`apps status --json`): where each of its devices stands against the last fetch of
-    main (no fetching, no devicectl: the updates do both every 10 minutes), and its installs. A device's state is
+    main (no fetching, no devicectl: the updates do both every few minutes), and its installs. A device's state is
     verdict()'s, or "absent" when the last look found no developer build of the app on it, or "held" when its build
     is one the install log doesn't know (the updates leave it: install_due), or "waiting" when it's due but was
     unlocked when the updates went to install main (`since`: when they first found it so). `installed` and `version` are
@@ -1352,7 +1385,9 @@ def parser():
         hold.add_argument("--app")
         if action == "release":
             hold.add_argument("--install", action="store_true")
-    apps.add_parser("run").add_argument("--dry-run", action="store_true")
+    run_ = apps.add_parser("run")
+    run_.add_argument("--dry-run", action="store_true")
+    run_.add_argument("--wake", action="store_true")
     return top
 
 

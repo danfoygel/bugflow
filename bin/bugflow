@@ -1,5 +1,6 @@
 #!/bin/bash
-# bugflow's fixer on this Mac. launchd runs `bugflow run` every 5 minutes (`bugflow install`): for each registered
+# bugflow's fixer on this Mac. launchd runs `bugflow run --wake` every minute (`bugflow install`), and it goes ahead a
+# minute after a run that had work, five after one that didn't (wake_in): for each registered
 # code repo it asks GitHub whether the fixer has work (runner/bugflow.py check: no tokens spent) and only then starts
 # Claude headless in that repo's checkout, with plugin/skills/fix-approved-bugs/SKILL.md filled in from the repo's
 # .github/bugflow.json and .github/bugflow.md: one session per job (closing out merged fixes together, then each PR's
@@ -11,6 +12,7 @@
 #
 #   bugflow run [--force] [<checkout>…]    check, and run where there's work (every registered repo if none named);
 #                                          --force runs even with nothing to do (a test: it ends "Nothing to close or fix.")
+#                                          and --wake (launchd's) only when it's due: a minute after work, else five
 #   bugflow check [<checkout>…]            only say what a check finds
 #   bugflow status [--json] [<checkout>…]  the open bug reports and PRs, and what each is waiting for (--json: as
 #                                          data, for the menubar app in menubar/)
@@ -34,7 +36,8 @@
 #                                          with every install of each app, for the menubar app)
 #   bugflow apps add <checkout> [--to <devices>] [--scheme <s>] [--test <command>]
 #                                          register an app; with --to, its main goes to those devices by itself, the
-#                                          way the App Store updates an app (launchd's bugflow.apps, every 10 minutes)
+#                                          way the App Store updates an app (launchd's bugflow.apps: a minute after a
+#                                          pass that built or installed, else five)
 #   bugflow apps remove <checkout>
 #   bugflow apps install [<devices>…] [--launch] [--wait <min>] [--no-build]
 #                                          from an app's checkout or worktree: this branch's build on its devices; a
@@ -42,9 +45,10 @@
 #   bugflow apps hold | release <device>… [--app <checkout>]
 #   bugflow apps release <device>… --install [--app <checkout>]
 #                                          override the hold: give it back and put main on it now
-#   bugflow apps run [--dry-run]           one pass of the updates
+#   bugflow apps run [--dry-run] [--wake]  one pass of the updates (--wake, launchd's: only when it's due)
 #
-# State: $BUGFLOW_HOME (default ~/.claude/bugflow): `repos` (one checkout per line), and per repo <owner>--<name>/
+# State: $BUGFLOW_HOME (default ~/.claude/bugflow): `repos` (one checkout per line), runner.next (when the next
+# `run --wake` goes ahead, in epoch seconds; apps.next is the updates'), and per repo <owner>--<name>/
 # with runs.log (a start and an end line per session), runs/<time>-<session>.jsonl (each run's stream) and
 # .prompt.txt (what it was asked), check.log (warnings and stopped fixes, for the owner) and run.lock (with queue:
 # the sessions the run still has lined up), reviews.log (each merge of a fix once its checks passed, and with
@@ -69,6 +73,11 @@ LABEL=bugflow.runner
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 APPS_LABEL=bugflow.apps
 APPS_PLIST="$HOME/Library/LaunchAgents/$APPS_LABEL.plist"
+# launchd starts both jobs every minute; each goes ahead only once its next wake is due: a minute after a run that did
+# something, five after one that didn't (runner/apps.py has the same for the updates).
+NEXT="$HOME_DIR/runner.next"
+WAKE_BUSY=60
+WAKE_IDLE=300
 export PATH="${BUGFLOW_PATH:+$BUGFLOW_PATH:}$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export BUGFLOW_BIN="$ROOT/bin/bugflow"
 export BUGFLOW_HOME="$HOME_DIR"   # for runner/bugflow.py's and review.py's state
@@ -94,6 +103,17 @@ notify() {
     osascript -e "display notification \"$1\" with title \"bugflow\"" 2>/dev/null || true
 }
 die() { echo "bugflow: $*" >&2; exit 1; }
+# wake_in <seconds>: when the next `run --wake` goes ahead.
+wake_in() { echo $(($(date +%s) + $1)) >"$NEXT"; }
+# Whether `run --wake` should go ahead now: its time has come (give or take launchd's few seconds), or there's none,
+# or it's further off than any run sets (the clock moved back).
+wake_due() {
+    local next now
+    next=$(cat "$NEXT" 2>/dev/null)
+    [[ $next =~ ^[0-9]+$ ]] || return 0
+    now=$(date +%s)
+    [ "$now" -ge $((next - 10)) ] || [ $((next - now)) -gt $WAKE_IDLE ]
+}
 abs() { (cd "$1" 2>/dev/null && pwd -P) || die "no directory $1"; }
 state_dir() { echo "$HOME_DIR/$(py config "$1" code_repo | sed 's|/|--|')"; }
 # The checkouts named, or every registered one.
@@ -256,13 +276,16 @@ run_one() {
     fi
     # This repo's process, not `bugflow run`'s, which may have exited (macOS's bash 3.2 has no $BASHPID).
     sh -c 'echo $PPID' >"$lock/pid"
+    # A run that had work brings the next wake to a minute after it ends, to pick up what it left (its PR's review, a
+    # merge) and whatever came in meanwhile. `worked` isn't local: the trap reads it once run_one has returned.
+    worked=""
     # shellcheck disable=SC2064 # expanded now: $lock is gone by the time the subshell exits
-    trap "rm -rf $(printf %q "$lock")" EXIT
+    trap "rm -rf $(printf %q "$lock"); [ -z \"\${worked:-}\" ] || wake_in $WAKE_BUSY" EXIT
 
     # The config, the checks and the fixer's worktrees all work from origin/main.
     git -C "$checkout" fetch origin --quiet 2>/dev/null || true
     jobs=$(py jobs "$checkout" 2>"$state/check.err"); status=$?
-    # Warnings once each, not every five minutes.
+    # Warnings once each, not every check.
     if [ -s "$state/check.err" ] && ! cmp -s "$state/check.err" "$state/check.last"; then
         sed "s/^/$(stamp) /" "$state/check.err" >>"$state/check.log"
         cp "$state/check.err" "$state/check.last"
@@ -270,6 +293,7 @@ run_one() {
     if [ "$force" = 1 ] && [ -z "$jobs" ]; then jobs=$(printf 'close\t0\thousekeeping\tforced test run')
     elif [ $status -ne 0 ]; then return 0
     fi
+    worked=1
 
     token=$(security find-generic-password -a "$USER" -s "$KEYCHAIN_ITEM" -w 2>/dev/null) \
         && export CLAUDE_CODE_OAUTH_TOKEN="$token"
@@ -383,8 +407,20 @@ The fixer's run to pull device data for this issue ended before it finished, so 
 }
 
 cmd_run() {
-    local force=0
-    [ "${1:-}" = "--force" ] && { force=1; shift; }
+    local force=0 wake=0
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --force) force=1 ;;
+            --wake) wake=1 ;;
+            *) break ;;
+        esac
+        shift
+    done
+    # launchd's: nothing until it's due, then five minutes to the next unless a repo's run has work (run_one).
+    if [ $wake = 1 ]; then
+        wake_due || return 0
+        wake_in $WAKE_IDLE
+    fi
     local checkout
     # Each repo in its own process, left running when this one exits (the plist's AbandonProcessGroup), so a long fix
     # in one repo doesn't hold up the others' checks.
@@ -472,8 +508,9 @@ cmd_install() {
     cat >"$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- bugflow's fixer: every 5 minutes, $ROOT/bin/bugflow run checks each registered repo and starts Claude only where
-     there's work. Written by \`bugflow install\`. -->
+<!-- bugflow's fixer: started every minute, $ROOT/bin/bugflow run --wake checks each registered repo, a minute after a
+     run that had work and five after one that didn't, and starts Claude only where there's work. Written by
+     \`bugflow install\`. -->
 <plist version="1.0">
 <dict>
     <key>Label</key>
@@ -483,6 +520,7 @@ cmd_install() {
         <string>/bin/bash</string>
         <string>$ROOT/bin/bugflow</string>
         <string>run</string>
+        <string>--wake</string>
     </array>
     <key>EnvironmentVariables</key>
     <dict>
@@ -492,7 +530,7 @@ cmd_install() {
         <string>$KEYCHAIN_ITEM</string>
     </dict>
     <key>StartInterval</key>
-    <integer>300</integer>
+    <integer>60</integer>
     <key>RunAtLoad</key>
     <true/>
     <key>AbandonProcessGroup</key>
@@ -514,8 +552,9 @@ EOF
     cat >"$APPS_PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- bugflow's app updates: every 10 minutes, $ROOT/bin/bugflow apps run builds each app's new main once and installs
-     it on its devices that are behind and on the network. Written by \`bugflow install\`. -->
+<!-- bugflow's app updates: started every minute, $ROOT/bin/bugflow apps run --wake builds each app's new main once and
+     installs it on its devices that are behind and on the network, a minute after a pass that built or installed and
+     five after one that didn't. Written by \`bugflow install\`. -->
 <plist version="1.0">
 <dict>
     <key>Label</key>
@@ -526,6 +565,7 @@ EOF
         <string>$ROOT/bin/bugflow</string>
         <string>apps</string>
         <string>run</string>
+        <string>--wake</string>
     </array>
     <key>EnvironmentVariables</key>
     <dict>
@@ -533,7 +573,7 @@ EOF
         <string>$HOME_DIR</string>
     </dict>
     <key>StartInterval</key>
-    <integer>600</integer>
+    <integer>60</integer>
     <key>RunAtLoad</key>
     <true/>
     <key>Nice</key>

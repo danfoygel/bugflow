@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+The fixer and the app updates pace themselves: each checks again a minute after a check that did something, and five
+minutes after one that didn't (they were every 5 and every 10 minutes). For the fixer, doing something is a repo
+having work, and its minute counts from when that work ends, so a fix's review and merge follow it closely; for the
+updates, it's a pass that built main or went to install it. launchd now starts both every minute with `--wake`, and
+each goes ahead only once the time in `runner.next` or `apps.next` (in `$BUGFLOW_HOME`) has come; `bugflow run` and
+`bugflow apps run` without it still run right away. Run `bugflow install` again to switch over.
+
 Every device in the menubar's App installs window has an **Install now** button (it was **Install main**, on held
 and waiting devices only): after asking, it puts main on that device at once, whatever's on it, through `bugflow apps
 release <device> --install`. It's greyed out on a device the updates haven't seen on the network in the last half

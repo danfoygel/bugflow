@@ -6,7 +6,7 @@ fixes merged by themselves. Extracted from ScreenThyme, where it runs.
 ```
 bug repository (private, or the code repo)   this Mac                               code repository
 ────────────────────────                     ────────                               ───────────────
-issue filed ──▶ triage (Action):             fixer (launchd, every 5 min):          review (Action):
+issue filed ──▶ triage (Action):             fixer (launchd, every 1-5 min):        review (Action):
                 plan + recommend-*  ──👍──▶  approved → fixing → PR (label fixer) ──▶ inline comments + summary,
                 answers the owner            addresses findings, merges main in     "Claude review" status;
                                              closes the issue once merged ◀──────── risk check; fixer PRs:
@@ -111,6 +111,10 @@ bin/bugflow install | uninstall   # the launchd job, bugflow.runner
 bin/bugflow open <checkout> <session>  # a run's session in the Claude desktop app, to read or continue
 ```
 
+launchd starts `bugflow run --wake` every minute, and it checks GitHub a minute after a check that had work (once
+that work is done) and five minutes after one that didn't, so a busy stretch (a fix, its review, the merge) moves
+along quickly and a quiet one costs a GitHub query every five minutes. `bugflow run` on its own checks right away.
+
 Each run that finds work starts one Claude session per job, one after another: a housekeeping session that closes
 out every merged or closed fix, then a session for each open PR with review feedback, merge conflicts or failing checks, then one
 for each issue that needs [device data](#device-data), then one for each approved issue, oldest first. Each session gets its tier's `model`, `effort` and `budget_usd` from
@@ -124,7 +128,7 @@ for each issue that needs [device data](#device-data), then one for each approve
 
 A small run that finds the fix bigger than sized relabels it `size-large` and stops; the next run takes it as a
 large one. A fix session that ends with its issue still `fixing` (out of budget, say) leaves a "Fix stopped" comment
-and takes `approved` off, so it waits for the owner instead of retrying every five minutes.
+and takes `approved` off, so it waits for the owner instead of retrying at every check.
 
 Sessions start with `--permission-mode auto` in the repo's main checkout; each fix gets its own worktree under
 `.claude/worktrees/bug-<n>`. Every fix PR shows the fix working in screenshots of the app (a box around the part
@@ -237,7 +241,8 @@ bin/bugflow install                                     # the launchd jobs, bugf
   can't reach Xcode's accounts to make one ("No Accounts"). Then the notification says so, and the commit is tried
   again hourly: build it once in Xcode or from Terminal (`xcodebuild … -allowProvisioningUpdates`), which makes the
   profile, and the next try installs it.
-- **When it installs:** `bugflow.apps` runs every 10 minutes (`bugflow install`; it's its own job, so a long fix
+- **When it installs:** `bugflow.apps` makes a pass a minute after one that built or installed, and five minutes
+  after one that didn't (`bugflow install`; launchd starts it every minute, and it's its own job, so a long fix
   session doesn't hold it up). A device that's behind gets the build when `devicectl` sees it on the network, **only
   if a developer build of the app is on it already**: like an App Store update, it updates what's there and never
   adds an app. A device without the app, or with the App Store's or TestFlight's copy, is left alone without a word,

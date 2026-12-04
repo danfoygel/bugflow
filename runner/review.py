@@ -395,7 +395,7 @@ def post(cfg, d):
         # owner's, and the status keeps the verdict.
         if meta.get("posted"):
             return f"left couldn't finish after posting the review: {error}"
-        # Counted, so a GitHub that keeps refusing doesn't start a review every five minutes.
+        # Counted, so a GitHub that keeps refusing doesn't start a review at every check.
         return fail(cfg, meta, f"couldn't post: {error}")
     finally:
         git(cfg.checkout, "worktree", "remove", "--force", os.path.join(d, "head"), check=False)

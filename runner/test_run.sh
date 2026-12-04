@@ -37,6 +37,8 @@ SH
 chmod +x "$T/bin/gh" "$T/bin/claude"
 export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_KEYCHAIN_ITEM=bugflow-test-none
 fail() { echo "FAIL: $*"; exit 1; }
+# next_in <min> <max>: the next `run --wake` is that many seconds from now.
+next_in() { local d=$(($(cat "$T/home/runner.next") - $(date +%s))); [ "$d" -ge "$1" ] && [ "$d" -le "$2" ]; }
 
 "$ROOT/bin/bugflow" register "$T/repo" >/dev/null || fail register
 [ "$("$ROOT/bin/bugflow" list)" = "$(cd "$T/repo" && pwd -P)" ] || fail list
@@ -70,6 +72,7 @@ grep -qx '### 📱 Device data not reached (Claude, desktop)' "$T/gh-calls" || f
 grep -qx 'issue edit 4 --repo me/demo-bugs --remove-label needs-device' "$T/gh-calls" || fail "unstick #4"
 grep -q 'issue edit 4 .*--add-label fixing' "$T/gh-calls" && fail "claimed #4 as a fix"
 [ -d "$state/run.lock" ] && fail "lock left behind"
+next_in 50 60 || fail "the next wake isn't a minute after a run with work"
 # The run's queue: device data for #4 first, then the fixes, oldest first; each off it as its session starts.
 [ "$(cat "$T/queues")" = $'small\t#5: approved\nlarge\t#6: approved\n---\nlarge\t#6: approved\n---\n---' ] \
     || fail "queue: $(cat "$T/queues")"
@@ -86,16 +89,23 @@ session=$(grep -m1 -oE 'start [0-9a-f-]+' "$state/runs.log" | cut -d' ' -f2)
 : >"$T/claude-args"; mkdir "$state/run.lock"; echo $$ >"$state/run.lock/pid"
 "$ROOT/bin/bugflow" run "$T/repo"; [ -s "$T/claude-args" ] && fail "ran despite the lock"
 rm -rf "$state/run.lock"
-# As launchd runs it (no checkout named): each registered repo in the background, still running after `run` exits.
-"$ROOT/bin/bugflow" run || fail "background run"
+# As launchd runs it (--wake, every minute): nothing until the next wake is due.
+"$ROOT/bin/bugflow" run --wake || fail "early wake"
+sleep 1; [ -s "$T/claude-args" ] && fail "ran before the next wake was due"
+# Then each registered repo in the background, still running after `run` exits.
+echo 0 >"$T/home/runner.next"
+"$ROOT/bin/bugflow" run --wake || fail "background run"
 for _ in $(seq 50); do [ "$(grep -c ' end ' "$state/runs.log")" -ge 6 ] && break; sleep 0.2; done
 [ "$(grep -c ' end ' "$state/runs.log")" -ge 6 ] || fail "background run didn't finish"
 for _ in $(seq 25); do [ -d "$state/run.lock" ] || break; sleep 0.2; done
 [ -d "$state/run.lock" ] && fail "background lock left behind"
+next_in 50 60 || fail "the next wake isn't a minute after the background run's work"
 : >"$T/claude-args"
-# Nothing to do: no run.
+# Nothing to do: no run, and the next wake five minutes on.
 printf '#!/bin/bash\necho "[]"\n' >"$T/bin/gh"
-"$ROOT/bin/bugflow" run "$T/repo"; [ -s "$T/claude-args" ] && fail "ran with nothing to do"
+echo 0 >"$T/home/runner.next"
+"$ROOT/bin/bugflow" run --wake "$T/repo"; [ -s "$T/claude-args" ] && fail "ran with nothing to do"
+next_in 290 300 || fail "the next wake isn't five minutes after a run with nothing to do"
 # Forced: one housekeeping session.
 "$ROOT/bin/bugflow" run --force "$T/repo" || fail "forced run"
 grep -q 'start .* (housekeeping: sonnet, low): forced test run' "$state/runs.log" || fail "forced housekeeping"
