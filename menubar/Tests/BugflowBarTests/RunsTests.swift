@@ -147,6 +147,14 @@ final class RunsTests: XCTestCase {
         XCTAssertEqual(Format.duration(65 * 60), "1h 5m")
     }
 
+    func testRunning() {
+        let start = Date(timeIntervalSince1970: 0)
+        XCTAssertEqual(Format.running(since: start, now: start.addingTimeInterval(45)), "45s")
+        XCTAssertEqual(Format.running(since: start, now: start.addingTimeInterval(6 * 60 + 12)), "6m 12s")
+        XCTAssertEqual(Format.running(since: start, now: start.addingTimeInterval(65 * 60 + 3)), "1h 5m 3s")
+        XCTAssertEqual(Format.running(since: start, now: start.addingTimeInterval(-5)), "0s")
+    }
+
     /// Model names with brackets (`opus[1m]`) and a tier with no effort.
     func testSettings() {
         XCTAssertTrue(Runs.settings("large: opus[1m], xhigh") == ("large", "opus[1m]", "xhigh"))

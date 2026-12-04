@@ -1078,7 +1078,7 @@ class ReportTests(Base):
         self.assertEqual(apps.status_json()[0]["failed_why"], "signing")
 
     def test_reachable_is_seen_on_the_network_lately(self):
-        # The menubar's Install now is for a device the updates saw lately: sam half an hour ago at most, lee hours ago.
+        # devicectl can't say (setUp), so Install now goes by the updates' sightings: sam within half an hour, lee hours ago.
         with open(os.path.join(apps.HOME, "devices.seen"), "w") as f:
             json.dump({"sam": time.time() - apps.RECENT + 60, "lee": time.time() - 4 * 3600}, f)
         sam, lee = apps.status_json()[0]["devices"]
@@ -1088,15 +1088,18 @@ class ReportTests(Base):
 
     def test_reachable_when_on_the_network_now(self):
         # The last pass hasn't seen lee for hours, but devicectl lists it on the network as the report is made (it came
-        # back since that pass): reachable, seen now. sam, listed away and seen lately by a pass, stays reachable.
+        # back since that pass): reachable, seen now. sam, seen by a pass 10 minutes ago but listed away now, has gone:
+        # devicectl's answer is the word, so not reachable, and still seen when that pass saw it.
         with open(os.path.join(apps.HOME, "devices.seen"), "w") as f:
             json.dump({"sam": time.time() - 600, "lee": time.time() - 4 * 3600}, f)
         apps.paired = lambda **kw: {"00008130-BBBB0000000000000": ("Sam", False),
                                "00008110-CCCC0000000000000": ("Lee", True)}
         sam, lee = apps.status_json()[0]["devices"]
-        self.assertEqual((sam["reachable"], lee["reachable"]), (True, True))
+        self.assertEqual((sam["reachable"], lee["reachable"]), (False, True))
         self.assertLess(time.time() - lee["seen"], 60)
         self.assertLess(sam["seen"], time.time() - 500)
+        apps.paired = lambda **kw: {"00008110-CCCC0000000000000": ("Lee", True)}   # sam not listed at all: away too
+        self.assertEqual([d["reachable"] for d in apps.status_json()[0]["devices"]], [False, True])
 
     def test_json_from_the_command_line(self):
         out = quiet_out(apps.main, ["apps.py", "apps", "status", "--json"])
