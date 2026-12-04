@@ -212,7 +212,8 @@ class RenderTests(unittest.TestCase):
                 self.assertIn("- Never deploy.", text)
                 self.assertIn("     - `make test`", text)
                 self.assertIn('/bin/bugflow" verify "$W"', text)
-                self.assertIn("W={{checkout}}/.claude/worktrees/bugflow-fixer".replace("{{checkout}}", cfg.checkout), text)
+                self.assertIn(f"W={cfg.checkout}/.claude/worktrees/bugflow-fixer\n", text)
+                self.assertNotIn("bugflow-fixer-hand", text)  # the template note's, for a session by hand
                 self.assertEqual("No names." in text, public)
                 self.assertEqual("PUBLIC code repo" in text, public)
                 self.assertEqual("PRIVATE repo" in text, not same)
@@ -284,6 +285,14 @@ class VerifyTests(unittest.TestCase):
         self.assertIn("error: no such thing", out)
         self.assertFalse(os.path.exists(os.path.join(path, "never")))
         self.assertIn("verify: FAILED (0 of 1 passed)", out)
+
+    def test_a_parallel_failure_stops_the_rest_too(self):
+        path = self.repo([{"run": "exit 1", "parallel": True}, "sleep 0.5", {"run": "touch never", "parallel": True},
+                          "touch never-either"])
+        code, out = self.run_verify(path)
+        self.assertEqual(code, 1, out)
+        self.assertFalse(os.path.exists(os.path.join(path, "never")) or os.path.exists(os.path.join(path, "never-either")))
+        self.assertIn("not run         touch never  (an earlier command failed)", out)
 
     def test_a_command_past_its_time_is_stopped(self):
         path = self.repo(["sleep 30 & wait"])

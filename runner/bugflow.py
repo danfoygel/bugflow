@@ -151,6 +151,9 @@ def sections(text):
 # `if`: it runs only when a path the change touches (against origin/main) matches; `parallel`: `bugflow verify` starts
 # it at once and runs it alongside the commands after it (tests beside the app's build, say).
 COMMAND_KEYS = {"run", "if", "parallel", "note"}
+# The runner's fixer worktree, under the checkout (bin/bugflow's fixer_worktree resets it before each session it runs).
+# A fixer session started by hand uses bugflow-fixer-hand beside it (the skill's template note), never this one.
+WORKTREE = ".claude/worktrees/bugflow-fixer"
 # A string whose note says when it applies ("# if the change touched relay/", "# when menubar/ changes"): `bugflow
 # verify` can't tell whether it does, so it leaves that command to the session.
 CONDITIONAL_NOTE = re.compile(r"(^|\s)#\s*(only\s+)?(if|when|whenever)\b", re.I)
@@ -836,8 +839,8 @@ def status_json(checkouts, home):
 
 def render(cfg, template):
     """Fills in a template:
-      {{key}} / {{a.b}}         a value from bugflow.json, `checkout` (the checkout's absolute path) or `bugflow`
-                                (this runner's bin/bugflow)
+      {{key}} / {{a.b}}         a value from bugflow.json, `checkout` (the checkout's absolute path), `bugflow`
+                                (this runner's bin/bugflow) or `worktree` (the runner's fixer worktree, WORKTREE)
       {{list:key}}              a list of commands, one "- `command`" line each, indented as the placeholder is
                                 (alone on its line)
       {{section:Name}}          bugflow.md's `## Name` section (empty if it has none)
@@ -849,6 +852,8 @@ def render(cfg, template):
     def value(key):
         if key == "checkout":
             return cfg.checkout
+        if key == "worktree":
+            return os.path.join(cfg.checkout, WORKTREE)
         if key == "bugflow":
             return os.environ.get("BUGFLOW_BIN") or os.path.join(os.path.dirname(HERE), "bin", "bugflow")
         found = cfg.get(key)
@@ -1007,17 +1012,16 @@ def verify(directory, out=None, timeout=VERIFY_TIMEOUT):
             time.sleep(0.2)
 
     def run_all():
-        failed = False
         for entry in entries:
             if entry["state"] != "waiting":
                 continue
-            if failed:
+            # Any failure so far, a parallel command's included: nothing new starts.
+            if any(e["state"] == "FAILED" for e in entries):
                 entry["state"], entry["why"] = "not run", "an earlier command failed"
                 continue
             start(entry)
             if not entry["parallel"]:
                 wait_for(entry)
-                failed = entry["state"] == "FAILED"
         wait_for()
 
     # Stopped (the session's tool gave up on it, say): the commands going stop too, rather than build on unseen.

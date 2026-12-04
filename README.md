@@ -138,7 +138,8 @@ large one. A fix session that ends with its issue still `fixing` (out of budget,
 and takes `approved` off, so it waits for the owner instead of retrying at every check.
 
 Sessions start with `--permission-mode auto` in the repo's main checkout, and work in the fixer's own worktree,
-`.claude/worktrees/bugflow-fixer`: one per repo, kept from run to run, each fix on a branch of its own in it. Before
+`.claude/worktrees/bugflow-fixer`: one per repo, kept from run to run, each fix on a branch of its own in it (the
+fixer started by hand uses `bugflow-fixer-hand` beside it, which the runner never touches). Before
 each session the runner resets it to a clean, detached `origin/main`, which leaves its git-ignored build folders alone,
 so a fix's build only redoes what the fix changed instead of the whole app (a new worktree per fix built from nothing:
 a couple of minutes per fix, more on a busy Mac). Every fix PR shows the fix working in screenshots of the app (a box around the part

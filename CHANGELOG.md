@@ -7,7 +7,8 @@ about a tenth). Three changes:
 - **Warm builds.** The fixer works in one worktree per repo, `.claude/worktrees/bugflow-fixer`, kept from run to run,
   each fix on a branch of its own in it, instead of a new `bug-<n>` worktree per fix that built the whole app from
   nothing (a first build took a median of two minutes, against seconds for a warm one). Before each session the runner
-  resets it to a clean, detached `origin/main`, which leaves its git-ignored build folders alone. Reviews, conflict
+  resets it to a clean, detached `origin/main`, which leaves its git-ignored build folders alone; the fixer started
+  by hand uses `bugflow-fixer-hand` instead, so the runner never resets a worktree from under it. Reviews, conflict
   merges and the check of main after a merge use it too; an older fix's `bug-<n>` worktree is removed when its branch
   is next needed, or when its issue closes.
 - **`bugflow verify [<dir>]`** runs the repo's `verify` commands in one go, each command's output to a log, with a

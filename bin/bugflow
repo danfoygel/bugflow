@@ -151,8 +151,9 @@ checkouts() {
 # The fixer's worktree, ready for the next session: clean and detached at origin/main (made the first time). One per
 # repo, kept from run to run: its build folders are git-ignored, so `reset --hard` and `clean -fd` leave them, and the
 # next fix's build only redoes what changed, where a new worktree per fix built everything from nothing (minutes of an
-# app's build every fix). Only the runner's sessions use it, one at a time (run.lock): what a session left there
-# (shot-only code, a stopped fix's edits, a merge it didn't finish) is thrown away. Nothing when the checkout has no
+# app's build every fix). Only the runner's sessions use it, one at a time (run.lock): a fixer session started by hand
+# works in bugflow-fixer-hand beside it (the skill's template note says so), so what a session left here (shot-only
+# code, a stopped fix's edits, a merge it didn't finish) is always one of the runner's own, and is thrown away. Nothing when the checkout has no
 # origin/main; a failure goes to check.log, and the session makes it as its instructions say.
 fixer_worktree() {
     local w="$checkout/.claude/worktrees/bugflow-fixer"
