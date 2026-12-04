@@ -31,8 +31,10 @@ the `## Fix` section (what never to touch, slow builds to run in the background)
 2. **Merge the latest main.** `git fetch -q origin && git merge origin/main`. Resolve each conflict by reading both
    sides and keeping what each meant (never take a side wholesale, never `-X ours`/`theirs`), following the `## Ship`
    notes. Then look for conflict markers left anywhere (`git diff --check`, `git grep -n '^<<<<<<< '`).
-3. **Check.** Run every command in `.github/bugflow.json`'s `verify` (`jq -r '.verify[]' .github/bugflow.json`); one
-   with a `# note` runs when the note applies (`# when menubar/ changes`). No `verify`: the build and test commands in
+3. **Check.** Run every command in `.github/bugflow.json`'s `verify`
+   (`jq -r '.verify[] | if type == "string" then . else .run + "   # if: " + (.if // "always") end' .github/bugflow.json`);
+   one with a `# note` runs when the note applies (`# when menubar/ changes`), one with an `if` when the change touches
+   a path matching it. No `verify`: the build and test commands in
    CLAUDE.md. Anything long runs in the background. Fix what fails and run it again; if you can't fix it, stop and say
    so: never push a broken build.
 4. **Commit.** `git status --short` first, then stage only this change's files: no scratch files, build output or

@@ -55,6 +55,10 @@ class ConfigTests(unittest.TestCase):
             (dict(VALUES, bugs_repo=["me/demo-bugs"]), "owner/name"),
             (dict(VALUES, bug_label=" "), "label's name"),
             (dict(VALUES, verify="make"), "list of commands"),
+            (dict(VALUES, verify=[{"if": "^a/"}]), "list of commands"),
+            (dict(VALUES, verify=[{"run": "make", "if": "("}]), "list of commands"),
+            (dict(VALUES, verify=[{"run": "make", "parallel": "yes"}]), "list of commands"),
+            (dict(VALUES, checks_after_merge=[{"run": "make", "when": "^a/"}]), "list of commands"),
         ]:
             with self.assertRaises(bugflow.ConfigError) as caught:
                 bugflow.load(checkout(broken))
@@ -162,6 +166,18 @@ class RenderTests(unittest.TestCase):
         self.assertNotIn("template", text)
         self.assertEqual(bugflow.render(self.cfg, "{{list:checks_after_merge}}"), "- (none)")
 
+    def test_command_objects(self):
+        cfg = bugflow.load(checkout(dict(VALUES, verify=[
+            "make gen   # if files were added",
+            {"run": "make test", "parallel": True},
+            {"run": "make relay", "if": "^relay/", "note": "needs npm"},
+        ])))
+        self.assertEqual(bugflow.render(cfg, "{{list:verify}}").split("\n"), [
+            "- `make gen   # if files were added`",
+            "- `make test` (alongside the others)",
+            "- `make relay` (only when the change touches a path matching `^relay/`; needs npm)",
+        ])
+
     def test_nested_blocks(self):
         template = "{{#public}}P{{^same_repo}}-sep{{/same_repo}}{{#same_repo}}-same{{/same_repo}}{{/public}}."
         self.assertEqual(bugflow.render(self.cfg, template), "P-sep.")
@@ -189,12 +205,21 @@ class RenderTests(unittest.TestCase):
             for same in (False, True):
                 bugs = {"bugs_repo": "me/demo", "bug_label": "bug"} if same else {}
                 cfg = bugflow.load(checkout(dict(VALUES, public=public, checks_after_merge=["make test"], **bugs)))
-                text = bugflow.render(cfg, template)
+                os.environ["BUGFLOW_RUNNER"] = "1"
+                try:
+                    text = bugflow.render(cfg, template)
+                finally:
+                    del os.environ["BUGFLOW_RUNNER"]
                 self.assertNotIn("{{", text)
                 self.assertNotIn("<!-- template", text)
                 self.assertIn("gh issue list --repo " + ("me/demo " if same else "me/demo-bugs "), text)
                 self.assertIn("- Never deploy.", text)
                 self.assertIn("     - `make test`", text)
+                self.assertIn('/bin/bugflow" verify "$W"', text)
+                self.assertIn(f"W={cfg.checkout}/.claude/worktrees/bugflow-fixer\n", text)
+                self.assertNotIn("bugflow-fixer-hand", text)  # the template note's, for a session by hand
+                # Rendered by anything but the runner: the worktree the runner never resets.
+                self.assertIn(f"W={cfg.checkout}/.claude/worktrees/bugflow-fixer-hand\n", bugflow.render(cfg, template))
                 self.assertEqual("No names." in text, public)
                 self.assertEqual("PUBLIC code repo" in text, public)
                 self.assertEqual("PRIVATE repo" in text, not same)
@@ -210,6 +235,137 @@ class RenderTests(unittest.TestCase):
     def test_front_matter(self):
         self.assertEqual(bugflow.strip_front_matter("---\nname: x\n---\nbody\n"), "body\n")
         self.assertEqual(bugflow.strip_front_matter("body\n"), "body\n")
+
+
+class VerifyTests(unittest.TestCase):
+    """bugflow verify, in a real git checkout with an origin/main and a change on top."""
+
+    def repo(self, verify, change="b.txt"):
+        import subprocess
+        path = tempfile.mkdtemp()
+        git = lambda *a: subprocess.run(["git", "-C", path, *a], check=True, capture_output=True)
+        git("init", "-q")
+        os.makedirs(os.path.join(path, ".github"))
+        with open(os.path.join(path, bugflow.CONFIG), "w") as f:
+            json.dump(dict(VALUES, verify=verify), f)
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "main")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        os.makedirs(os.path.dirname(os.path.join(path, change)) or path, exist_ok=True)
+        with open(os.path.join(path, change), "w") as f:
+            f.write("changed\n")
+        return path
+
+    def run_verify(self, path, **kwargs):
+        import io
+        out = io.StringIO()
+        code = bugflow.verify(path, out=out, **kwargs)
+        return code, out.getvalue()
+
+    def test_runs_each_kind(self):
+        path = self.repo([
+            {"run": "sleep 1.5; touch parallel-done", "parallel": True},
+            "touch gen-done   # always",
+            {"run": "touch relay-done", "if": "^relay/"},
+            {"run": "touch app-done", "if": "^b\\.txt$"},
+            "touch spikes-done   # only if the change touched Spikes/",
+            "test -e gen-done && test ! -e parallel-done",
+        ])
+        code, out = self.run_verify(path)
+        self.assertEqual(code, 2, out)  # passed, but one left to the session: not a full pass
+        done = lambda name: os.path.exists(os.path.join(path, name))
+        self.assertTrue(done("parallel-done") and done("gen-done") and done("app-done"))
+        self.assertFalse(done("relay-done") or done("spikes-done"))
+        self.assertIn("skipped         touch relay-done  (the change touches no path matching `^relay/`)", out)
+        self.assertIn("yours           touch spikes-done  (its note says when it applies", out)
+        self.assertIn("verify: passed (4 of 4 passed; 1 skipped; 1 left to you)", out)
+        # The parallel one was still going when the last ran, and ended last.
+        self.assertTrue(out.index("test -e gen-done") < out.index("sleep 1.5"), out)
+
+    def test_a_failure_stops_the_rest_and_shows_its_log(self):
+        path = self.repo(["echo building; echo 'error: no such thing'; exit 65", "touch never"])
+        code, out = self.run_verify(path)
+        self.assertEqual(code, 1)
+        self.assertRegex(out, r"FAILED +\d+s  echo building; .*\(exit 65\)")
+        self.assertIn("not run         touch never  (an earlier command failed)", out)
+        self.assertIn("error: no such thing", out)
+        self.assertFalse(os.path.exists(os.path.join(path, "never")))
+        self.assertIn("verify: FAILED (0 of 1 passed)", out)
+
+    def test_a_parallel_failure_stops_the_rest_too(self):
+        path = self.repo([{"run": "exit 1", "parallel": True}, "sleep 0.5", {"run": "touch never", "parallel": True},
+                          "touch never-either"])
+        code, out = self.run_verify(path)
+        self.assertEqual(code, 1, out)
+        for name in ("never", "never-either"):
+            self.assertFalse(os.path.exists(os.path.join(path, name)), name)
+        self.assertIn("not run         touch never  (an earlier command failed)", out)
+
+    def test_a_command_past_its_time_is_stopped(self):
+        path = self.repo(["sleep 30 & wait"])
+        code, out = self.run_verify(path, timeout=1)
+        self.assertEqual(code, 1)
+        self.assertIn("(ran past 0 minutes, stopped)", out)
+
+    def test_one_at_a_time_in_a_worktree(self):
+        import subprocess
+        import time
+        path = self.repo(["n=$(ls running-* 2>/dev/null | wc -l); touch running-$$; sleep 0.6; rm running-$$; "
+                          "[ $n -eq 0 ]"])
+        command = [sys.executable, "-I", os.path.join(ROOT, "runner", "bugflow.py"), "verify", path]
+        first = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+        time.sleep(0.3)
+        second = subprocess.run(command, capture_output=True, text=True)
+        first_out = first.communicate()[0]
+        self.assertEqual((first.returncode, second.returncode), (0, 0), (first_out, second.stdout))
+        self.assertIn("waiting for it", second.stdout)
+
+    def test_a_file_moved_out_counts_for_where_it_was(self):
+        import subprocess
+        path = self.repo([{"run": "touch menubar-tests", "if": "^menubar/"}], change="menubar/a.swift")
+        git = lambda *a: subprocess.run(["git", "-C", path, *a], check=True, capture_output=True)
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "add")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        git("mv", "menubar/a.swift", "a.swift")
+        self.assertEqual(self.run_verify(path)[0], 0)
+        self.assertTrue(os.path.exists(os.path.join(path, "menubar-tests")))
+
+    def test_no_telling_what_changed_runs_every_if_command(self):
+        path = self.repo([{"run": "touch relay-tests", "if": "^relay/"}])
+        with open(os.path.join(path, ".git", "index"), "w") as f:
+            f.write("not an index")
+        self.assertIsNone(bugflow.changed_paths(path))
+        self.assertEqual(self.run_verify(path)[0], 0)
+        self.assertTrue(os.path.exists(os.path.join(path, "relay-tests")))
+
+    def test_an_if_command_runs_when_nothing_changed(self):
+        path = self.repo([{"run": "touch relay-tests", "if": "^relay/"}])
+        os.remove(os.path.join(path, "b.txt"))
+        self.assertEqual(bugflow.changed_paths(path), [])
+        self.assertEqual(self.run_verify(path)[0], 0)
+        self.assertTrue(os.path.exists(os.path.join(path, "relay-tests")))
+
+    def test_a_branch_cant_change_its_own_checks(self):
+        path = self.repo(["touch main-check"])
+        with open(os.path.join(path, bugflow.CONFIG), "w") as f:
+            json.dump(dict(VALUES, verify=["touch branch-check   # when it suits"]), f)
+        code, out = self.run_verify(path)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(os.path.exists(os.path.join(path, "main-check")))
+        self.assertFalse(os.path.exists(os.path.join(path, "branch-check")))
+
+    def test_no_config_on_main_is_an_error(self):
+        import subprocess
+        path = self.repo(["touch ran"])
+        subprocess.run(["git", "-C", path, "update-ref", "-d", "refs/remotes/origin/main"], check=True)
+        with self.assertRaises(bugflow.ConfigError):
+            self.run_verify(path)
+        self.assertFalse(os.path.exists(os.path.join(path, "ran")))
+
+    def test_nothing_to_verify(self):
+        path = self.repo([])
+        self.assertEqual(self.run_verify(path), (0, f"{bugflow.CONFIG} has no verify commands: nothing to run.\n"))
 
 
 class WorkTests(unittest.TestCase):
