@@ -54,8 +54,8 @@ picks it up. A session whose issue was closed or unapproved meanwhile isn't resu
 whose issue got its PR (`pr-open`), and a resumed session gets only what's left of its budget. A session not resumed
 within a day (the fixer paused, the update failed) is given up: its issue goes back to you with the usual "Fix stopped"
 comment, once GitHub can be reached. Only the checkout it ran in resumes it; another checkout of the same repo gives it
-up once it's a day old, or once that checkout has been gone an hour. It works on runs started after this change, not on
-one already going.
+up once it's a day old, or once it's an hour old and that checkout is gone. It works on runs started after this change,
+not on one already going.
 
 The menubar app has **Pause fixer** and **Pause installs** buttons, under its title, and `bugflow pause | resume
 [fixer|installs]` does the same from the command line (both when neither is named). Paused, launchd's fixer runs or
