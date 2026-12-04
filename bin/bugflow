@@ -331,7 +331,7 @@ stopped_for_update() {
     [ -e "$lock/stopped" ] || return 1
     rm -f "$lock/stopped" "$state/jobs.last"
     local cost; cost=$(py result summary "$2"); cost=${cost%% *}
-    [[ $cost =~ ^\$[0-9]+(\.[0-9]+)?$ ]] && cost=${cost#\$} || cost=$6
+    if [[ $cost =~ ^\$[0-9]+(\.[0-9]+)?$ ]]; then cost=${cost#\$}; else cost=$6; fi
     save_resume "${@:1:10}" "$(awk -v a="${11:-0}" -v b="$cost" 'BEGIN { printf "%.2f", a + b }')"
     echo "$(stamp) stopped $1 for bugflow's update: the next run resumes it" >>"$state/runs.log"
 }

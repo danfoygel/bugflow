@@ -156,10 +156,12 @@ grep -q '"continue": false' "$T/hook-out" || fail "the hook didn't stop the sess
 hook=$(grep -A1 -x -- --settings "$T/claude-args" | sed -n 2p | python3 -c \
     'import json, sys; print(json.load(sys.stdin)["hooks"]["PostToolUse"][0]["hooks"][0]["command"])')
 H="$state/run.lock" && mkdir "$H"   # its run is over: a lock of the test's own, at the path the hook names
-out=$(sh -c "$hook") && [ -z "$out" ] && [ ! -e "$H/stopped" ] || fail "the hook did something unasked: $out"
+out=$(sh -c "$hook")
+{ [ -z "$out" ] && [ ! -e "$H/stopped" ]; } || fail "the hook did something unasked: $out"
 touch "$H/interrupt"
-out=$(sh -c "$hook") && [ -e "$H/stopped" ] \
-    && [ "$out" = '{"continue": false, "stopReason": "bugflow is updating itself; it resumes this session after"}' ] \
+out=$(sh -c "$hook")
+{ [ -e "$H/stopped" ] \
+    && [ "$out" = '{"continue": false, "stopReason": "bugflow is updating itself; it resumes this session after"}' ]; } \
     || fail "the hook didn't stop once asked: $out"
 rm -rf "$H"
 [ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 2)) ] || fail "started another session once interrupted"
