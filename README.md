@@ -388,24 +388,25 @@ The Mac runs the fixer, the app updates and the menubar app from its bugflow che
 nothing: a checkout with commits of its own stops there), says what came in, then rebuilds and reopens the app. A pull
 or build that fails leaves the app off, so you notice. Not while a fixer run is going: its bash would go on with the new
 Python and skill, so `update` says which repo's run and changes nothing (`--force` goes ahead anyway); for the pull,
-launchd's fixer runs are paused, so none starts under it. `bugflow update --interrupt` stops the run instead: it asks
-the run's session to stop, and a hook ends it at the end of the tool call it's on (between two steps, never inside one);
-the run starts nothing more, leaving the issue labeled `fixing`, and `update` waits until it has ended (Ctrl-C takes the
-ask back), then updates. launchd's next run, brought forward to within a minute, resumes that session
-(`claude --resume`, in the same log) before anything else, and the run after it carries on with what's left. Only while
-its issue still wants it (a fix's still open, approved and claimed, with no `pr-open` yet; device data's still labeled
-`needs-device`; a review's PR still open): one that changed meanwhile is dropped, a fix's `fixing` with it, and
-`check.log` says so. One not resumed within a day (the fixer paused, the update failed) is given up, and its issue goes
-back to you as a stopped fix does. Only the checkout it ran in resumes it (a session belongs to its folder); another
-checkout of the same repo gives it up once it's a day old, or once it's an hour old and its own checkout is gone. And
-only on what's left of its budget: a session that has spent it isn't resumed, and ends as one out of budget does. The
-session goes on with the instructions it started with, which the update may have changed. A local review going, which
-can't be resumed, is waited for. Only a run started by a bugflow that has `--interrupt` can be stopped this way. The
-launchd jobs need no restart, but a version that starts them differently gets them rewritten: each installed plist that
-differs from what the new version's `bugflow install` would write is rewritten and reloaded, keeping its `BUGFLOW_HOME`
-and keychain item (a plist from before `run --wake` started every run as one by hand, which Pause fixer and Pause
-installs don't stop). A job that's going is left for the next update (reloading it would stop it partway), and one that
-runs another checkout's bugflow is left as it is.
+launchd's fixer runs and app updates are paused, so none starts under it. `bugflow update --interrupt` stops the run
+instead: it asks the run's session to stop, and a hook ends it at the end of the tool call it's on (between two steps,
+never inside one); the run starts nothing more, leaving the issue labeled `fixing`, and `update` waits until it has
+ended (Ctrl-C takes the ask back), then updates. launchd's next run, brought forward to within a minute, resumes that
+session (`claude --resume`, in the same log) before anything else, and the run after it carries on with what's left.
+Only while its issue still wants it (a fix's still open, approved and claimed, with no `pr-open` yet; device data's
+still labeled `needs-device`; a review's PR still open): one that changed meanwhile is dropped, a fix's `fixing` with
+it, and `check.log` says so. One not resumed within a day (the fixer paused, the update failed) is given up, and its
+issue goes back to you as a stopped fix does. Only the checkout it ran in resumes it (a session belongs to its folder);
+another checkout of the same repo gives it up once it's a day old, or once it's an hour old and its own checkout is
+gone. And only on what's left of its budget: a session that has spent it isn't resumed, and ends as one out of budget
+does. The session goes on with the instructions it started with, which the update may have changed. A local review
+going, which can't be resumed, is waited for. Only a run started by a bugflow that has `--interrupt` can be stopped this
+way. The launchd jobs need no restart, but a version that starts them differently gets them rewritten: each installed
+plist that differs from what the new version's `bugflow install` would write is rewritten and reloaded, keeping its
+`BUGFLOW_HOME` and keychain item (a plist from before `run --wake` started every run as one by hand, which Pause fixer
+and Pause installs don't stop). A job that's going is left for the next update (reloading it would stop it partway); one
+that runs another checkout's bugflow, or that you unloaded, is left as it is; and if a new plist won't load, the old one
+goes back so the next update tries again.
 
 ## Tests
 

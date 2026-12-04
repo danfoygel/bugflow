@@ -650,7 +650,9 @@ chmod +x "$U/seed/menubar/build.sh" "$U/bin/pkill"
 git init -q -b main "$U/seed" && g -C "$U/seed" add -A && g -C "$U/seed" commit -qm one
 git init -q --bare -b main "$U/origin.git" && git -C "$U/seed" push -q "$U/origin.git" main
 git clone -q "$U/origin.git" "$U/bugflow"
-printf '#!/bin/bash\n[ -e "%s/home/fixer.paused" ] && echo "pulled, fixer paused" >>"%s/calls"\n' "$U" "$U" \
+# With $U/owner-pauses, the owner pauses the app updates while it pulls.
+printf '#!/bin/bash\n[ -e "%s/home/fixer.paused" ] && echo "pulled, fixer paused" >>"%s/calls"
+[ -e "%s/owner-pauses" ] && "%s/bugflow/bin/bugflow" pause installs >/dev/null\nexit 0\n' "$U" "$U" "$U" "$U" \
     >"$U/bugflow/.git/hooks/post-merge"
 chmod +x "$U/bugflow/.git/hooks/post-merge"
 push() { echo "$1" >"$U/seed/$1" && g -C "$U/seed" add "$1" && g -C "$U/seed" commit -qm "$1" && git -C "$U/seed" push -q "$U/origin.git" main; }
@@ -664,6 +666,14 @@ grep -q ' two$' <<<"$out" || fail "update doesn't list what came in: $out"
 [ "$(cat "$U/calls")" = "$(printf 'pkill -x BugflowBar\npulled, fixer paused\nbuild --install')" ] \
     || fail "update's order, and the pause while it pulls: $(cat "$U/calls")"
 [ -e "$U/home/fixer.paused" ] && fail "update left the fixer paused"
+[ -e "$U/home/apps.paused" ] && fail "update left the app updates paused"
+ls "$U/home"/*.update >/dev/null 2>&1 && fail "update left its pause marks"
+# The owner pausing the app updates while it pulls: that pause stays, the fixer's (the update's alone) goes.
+touch "$U/owner-pauses"; push owner
+out=$(up) || fail "update with the owner pausing meanwhile: $out"
+[ -e "$U/home/apps.paused" ] || fail "update lifted a pause the owner made while it ran"
+[ -e "$U/home/fixer.paused" ] && fail "update left its own pause of the fixer"
+rm "$U/owner-pauses" "$U/home/apps.paused"; : >"$U/calls"
 : >"$U/calls"
 out=$(up) || fail "update when current: $out"
 grep -q 'already up to date' <<<"$out" || fail "update when current says: $out"
@@ -735,11 +745,25 @@ grep -q "didn't build, so it's left off" <<<"$out" || fail "update's failed buil
 # `run --wake`, which every pause let through), keeping the BUGFLOW_HOME and keychain item it was installed with, and
 # reloads it while the fixer's still paused. One that isn't installed stays that way; one that's current isn't touched.
 agents="$U/me/Library/LaunchAgents"; mkdir -p "$agents"
-# The stand-in launchctl: a job named in $U/going has a process (list shows its PID); bootout and bootstrap are recorded.
-# shellcheck disable=SC2016 # expanded by the stand-in, not here
-printf '#!/bin/bash\nif [ "$1" = list ]; then grep -qx "$2" "%s/going" 2>/dev/null && echo "\t\\"PID\\" = 123;"; exit 0; fi
-[ -e "%s/home/fixer.paused" ] && p=", fixer paused"\necho "launchctl $1 $(basename "${3:-$2}")${p:-}" >>"%s/calls"\n' \
-    "$U" "$U" "$U" >"$U/bin/launchctl"
+# The stand-in launchctl: a job named in $U/unloaded isn't loaded, one in $U/going has a process (print shows its pid);
+# bootout and bootstrap are recorded, with whether both of launchd's jobs were paused; with $U/no-wake a bootstrap of a
+# plist with --wake in it fails, and with $U/no-load every bootstrap does; with $U/no-gui the gui domain can't be reached.
+cat >"$U/bin/launchctl" <<EOF
+#!/bin/bash
+if [ "\$1" = print ]; then
+    [ -e "$U/no-gui" ] && exit 113
+    grep -qx "\${2##*/}" "$U/unloaded" 2>/dev/null && exit 113
+    printf 'gui/501/%s = {\n\tstate = not running\n' "\${2##*/}"
+    grep -qx "\${2##*/}" "$U/going" 2>/dev/null && printf '\tpid = 123\n'
+    printf '\tendpoints = {\n\t\tpid = 9\n\t}\n}\n'
+    exit 0
+fi
+[ -e "$U/home/fixer.paused" ] && [ -e "$U/home/apps.paused" ] && p=", paused"
+echo "launchctl \$1 \$(basename "\${3:-\$2}")\${p:-}" >>"$U/calls"
+[ "\$1" = bootstrap ] && [ -e "$U/no-load" ] && exit 37
+[ "\$1" = bootstrap ] && [ -e "$U/no-wake" ] && grep -q -- --wake "\$3" && exit 5
+exit 0
+EOF
 chmod +x "$U/bin/launchctl"
 mine=$(cd "$U/bugflow" && pwd -P)/bin/bugflow
 old_plist() {
@@ -764,8 +788,38 @@ grep -q 'bugflow.runner is going' <<<"$out" || fail "update doesn't say it left 
 grep -q launchctl "$U/calls" && fail "update reloaded a job that was going: $(cat "$U/calls")"
 grep -q '<string>--wake</string>' "$agents/bugflow.runner.plist" && fail "update rewrote a job that was going"
 rm "$U/going"
+# launchd's gui domain out of reach (not logged in at the Mac): an error, not every job taken for unloaded.
+touch "$U/no-gui"
+out=$(up) && fail "update went on without launchd's gui domain: $out"
+grep -q "couldn't reach launchd's gui/" <<<"$out" || fail "update doesn't say it couldn't reach launchd: $out"
+grep -q launchctl "$U/calls" && fail "update reloaded a job without launchd's gui domain: $(cat "$U/calls")"
+[ -e "$U/home/fixer.paused" ] || [ -e "$U/home/apps.paused" ] && fail "update left launchd's jobs paused"
+rm "$U/no-gui"; : >"$U/calls"
+# Unloaded by the owner: stays unloaded.
+echo bugflow.runner >"$U/unloaded"
+out=$(up) || fail "update with an unloaded job: $out"
+grep -q "left bugflow.runner as it is: it isn't loaded" <<<"$out" || fail "update doesn't say it left an unloaded job: $out"
+grep -q launchctl "$U/calls" && fail "update loaded a job the owner had unloaded: $(cat "$U/calls")"
+rm "$U/unloaded"
+# A new plist that won't load: the old one goes back (and is loaded again), the update says so, and the next tries again.
+touch "$U/no-wake"; : >"$U/calls"
+out=$(up) && fail "update went on after a job wouldn't load: $out"
+grep -q "couldn't reinstall bugflow.runner" <<<"$out" || fail "update doesn't say a job wouldn't load: $out"
+[ "$(old_plist "$mine")" = "$(cat "$agents/bugflow.runner.plist")" ] || fail "a plist that wouldn't load wasn't put back"
+# Three tries of the new one (a bootstrap right after a bootout can fail for a moment), then the old one.
+[ "$(grep -c '^launchctl bootstrap bugflow.runner.plist' "$U/calls")" = 4 ] || fail "the old job wasn't loaded again: $(cat "$U/calls")"
+grep -q "is off now" <<<"$out" && fail "update says a job is off when its old plist loaded: $out"
+[ -e "$U/home/fixer.paused" ] || [ -e "$U/home/apps.paused" ] && fail "a failed reload left launchd's jobs paused"
+rm "$U/no-wake"
+# Neither loads: the job is off, and update says so (a later update would take it for one the owner unloaded).
+touch "$U/no-load"
+out=$(up) && fail "update went on after a job was left off: $out"
+grep -q "bugflow.runner is off now.*bugflow install loads it" <<<"$out" || fail "update doesn't say a job is off: $out"
+[ "$(old_plist "$mine")" = "$(cat "$agents/bugflow.runner.plist")" ] || fail "a job left off doesn't keep its old plist"
+rm "$U/no-load"
 # Another checkout's: left to it.
 old_plist /elsewhere/bin/bugflow >"$agents/bugflow.runner.plist"
+: >"$U/calls"
 out=$(up) || fail "update with another checkout's plist: $out"
 grep -q 'left bugflow.runner as it is: it runs /elsewhere/bin/bugflow' <<<"$out" \
     || fail "update doesn't say it left another checkout's job: $out"
@@ -789,9 +843,9 @@ grep -q "<string>$mine</string>" "$agents/bugflow.runner.plist" \
 grep -q '<string>my-item</string>' "$agents/bugflow.runner.plist" || fail "the rewrite lost the keychain item"
 grep -q "<string>$U/home</string>" "$agents/bugflow.runner.plist" || fail "the rewrite lost BUGFLOW_HOME"
 [ -e "$agents/bugflow.apps.plist" ] && fail "update installed a job that wasn't"
-[ "$(cat "$U/calls")" = "$(printf '%s\n' "pkill -x BugflowBar" "launchctl bootout bugflow.runner, fixer paused" \
-    "launchctl bootstrap bugflow.runner.plist, fixer paused" "build --install")" ] \
-    || fail "update didn't reload the job while the fixer was paused: $(cat "$U/calls")"
+[ "$(cat "$U/calls")" = "$(printf '%s\n' "pkill -x BugflowBar" "launchctl bootout bugflow.runner, paused" \
+    "launchctl bootstrap bugflow.runner.plist, paused" "build --install")" ] \
+    || fail "update didn't reload the job while both jobs were paused: $(cat "$U/calls")"
 : >"$U/calls"
 out=$(up) || fail "update with a current plist: $out"
 grep -q launchctl "$U/calls" && fail "update reloaded a current job: $(cat "$U/calls")"

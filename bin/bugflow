@@ -898,6 +898,16 @@ cmd_status() {
 
 # pause|resume [fixer|installs]…: launchd's fixer runs, or app updates (both when neither is named). Paused, a run or
 # pass going finishes the session or app it's on and starts nothing more.
+# unpause_update: lifts the pauses `bugflow update` made, each marked by a <pause>.update beside it (one the owner
+# paused as well has lost its mark, and stays). update's EXIT trap, so they go however it ends.
+unpause_update() {
+    local pause
+    for pause in "$FIXER_PAUSED" "$APPS_PAUSED"; do
+        [ -e "$pause.update" ] && rm -f "$pause" "$pause.update"
+    done
+    return 0
+}
+
 cmd_pause() {
     local action=$1 what files=() names=() i
     shift
@@ -910,11 +920,13 @@ cmd_pause() {
         esac
     done
     for i in "${!files[@]}"; do
+        # A pause `bugflow update` made (its .update beside it) is the owner's once they pause too: the update leaves it.
         if [ "$action" = pause ]; then
             [ -e "${files[$i]}" ] || stamp >"${files[$i]}"
+            rm -f "${files[$i]}.update"
             echo "${names[$i]}: paused."
         else
-            rm -f "${files[$i]}"
+            rm -f "${files[$i]}" "${files[$i]}.update"
             echo "${names[$i]}: resumed."
         fi
     done
@@ -1052,12 +1064,32 @@ EOF
 }
 
 # load_job <label> <plist> <text>: writes the plist and loads it into launchd in place of what was there. The bootout
-# stops the job's own process if it's going (a run a pass started for a repo is left, by AbandonProcessGroup).
+# stops the job's own process if it's going (a run a pass started for a repo is left, by AbandonProcessGroup). If the
+# new one won't load, the old plist goes back and is loaded again, so a later update still sees the difference and
+# tries again rather than finding the file current and the job off. If the old one won't load either, the job is off
+# (a later update takes it for one the owner unloaded and leaves it): it says so, and returns 2.
 load_job() {
+    local old=""
     mkdir -p "$(dirname "$2")"
+    [ -e "$2" ] && old=$(cat "$2")
     printf '%s\n' "$3" >"$2" || return 1
     launchctl bootout "gui/$(id -u)/$1" 2>/dev/null || true
-    launchctl bootstrap "gui/$(id -u)" "$2"
+    load_plist "$2" && return 0
+    [ -n "$old" ] || return 1
+    printf '%s\n' "$old" >"$2" && load_plist "$2" && return 1
+    echo "bugflow: $1 is off now: its old plist wouldn't load again either (bugflow install loads it)" >&2
+    return 2
+}
+
+# load_plist <plist>: loads it into launchd, three tries a second apart, since a bootstrap right after a bootout can
+# fail while launchd is still unloading the job (errors 5 and 37). The last try's error is shown.
+load_plist() {
+    local _
+    for _ in 1 2; do
+        launchctl bootstrap "gui/$(id -u)" "$1" 2>/dev/null && return 0
+        sleep 1
+    done
+    launchctl bootstrap "gui/$(id -u)" "$1"
 }
 
 # installed_env <plist> <name>: an EnvironmentVariables value of a plist written above (empty if it has none).
@@ -1069,11 +1101,19 @@ installed_bugflow() { sed -n 's|.*<string>\(.*/bin/bugflow\)</string>.*|\1|p' "$
 # the jobs that are installed and differ from this version's, and nothing else. They keep the BUGFLOW_HOME and
 # keychain item they were installed with, which the update's own environment may not have; a plist those can't be
 # read from as written here (hand-edited, escaped) is left as it is rather than given defaults. A job that runs another
-# checkout's bugflow is left to it (an update never moves launchd to another checkout), and one going now is left
-# for the next update, since reloading it would stop it partway (a build, an install on a device).
+# checkout's bugflow is left to it (an update never moves launchd to another checkout), one the owner unloaded stays
+# unloaded, and one going now is left for the next update, since reloading it would stop it partway (a build, an
+# install on a device; `update` pauses both jobs, so none starts meanwhile).
 cmd_install() {
-    local label plist text home item runs
+    local label plist text home item runs state
     if [ "${1:-}" = --refresh ]; then
+        # A job launchd doesn't know is one the owner unloaded only if launchd's gui domain can be reached at all (it
+        # can't from a session not logged in at the Mac): otherwise that's an error, not every job unloaded.
+        if { [ -e "$PLIST" ] || [ -e "$APPS_PLIST" ]; } && ! launchctl print "gui/$(id -u)" >/dev/null 2>&1; then
+            echo "bugflow: couldn't reach launchd's gui/$(id -u) domain (not logged in at the Mac?), so its jobs weren't" \
+                "checked: bugflow update or bugflow install there" >&2
+            return 1
+        fi
         for label in "$LABEL" "$APPS_LABEL"; do
             if [ "$label" = "$LABEL" ]; then plist=$PLIST; else plist=$APPS_PLIST; fi
             [ -e "$plist" ] || continue
@@ -1096,7 +1136,12 @@ cmd_install() {
                 text=$(HOME_DIR=$home apps_plist)
             fi
             [ "$text" = "$(cat "$plist")" ] && continue
-            if launchctl list "$label" 2>/dev/null | grep -q '"PID" = '; then
+            # In the domain load_job loads it into (`launchctl list` may see another, over SSH say).
+            if ! state=$(launchctl print "gui/$(id -u)/$label" 2>/dev/null); then
+                echo "bugflow: left $label as it is: it isn't loaded in launchd (bugflow install loads it)" >&2
+                continue
+            fi
+            if grep -q $'^\tpid = ' <<<"$state"; then   # the job's own pid, a tab in; one going has it
                 echo "bugflow: $label is going, so it's left as it is: bugflow install once it's done (or the next" \
                     "update) brings it up to date" >&2
                 continue
@@ -1109,9 +1154,16 @@ cmd_install() {
         return 0
     fi
     [ $# -eq 0 ] || die "usage: bugflow install"
-    load_job "$LABEL" "$PLIST" "$(runner_plist)" \
-        && echo "Installed $PLIST (token from keychain item $KEYCHAIN_ITEM)."
-    load_job "$APPS_LABEL" "$APPS_PLIST" "$(apps_plist)" && echo "Installed $APPS_PLIST."
+    local failed=0
+    if load_job "$LABEL" "$PLIST" "$(runner_plist)"; then
+        echo "Installed $PLIST (token from keychain item $KEYCHAIN_ITEM)."
+    else
+        echo "bugflow: couldn't load $LABEL into launchd (above), so it's as it was: bugflow install again" >&2; failed=1
+    fi
+    if load_job "$APPS_LABEL" "$APPS_PLIST" "$(apps_plist)"; then echo "Installed $APPS_PLIST."
+    else echo "bugflow: couldn't load $APPS_LABEL into launchd (above), so it's as it was: bugflow install again" >&2
+        failed=1
+    fi
 
     # The notifier, so a click on a notification opens what it's about (osascript's open Script Editor).
     # It posts one now, while the owner is here: the first asks whether Bugflow may post at all.
@@ -1130,6 +1182,7 @@ cmd_install() {
                    "Bugflow): until then notifications go through osascript." >&2 ;;
         esac
     fi
+    return $failed
 }
 
 cmd_uninstall() {
@@ -1176,23 +1229,25 @@ cmd_open() {
 # with its process alive): that run's bash goes on reading its old copy of this file (git writes a new file rather
 # than rewriting this one), but calls runner/*.py and renders the skill afresh all through a fix that can take hours,
 # so it would mix old and new. It says which repo and leaves everything as it was; --force goes ahead anyway. For the
-# update itself, launchd's fixer runs are paused (fixer.paused, unless you'd paused it already), so none starts
-# between the check and the pull. The menubar app is quit before the pull, so a pull or build that fails leaves it
-# off, which you notice, rather than the old one running as if all was well. Only a fast-forward: the checkout
+# update itself, launchd's fixer runs and app updates are paused (fixer.paused and apps.paused, unless you'd paused
+# them already), so none starts between the check and the pull, or under the reload of its launchd job. The menubar
+# app is quit before the pull, so a pull or build that fails leaves it off, which you notice, rather than the old one
+# running as if all was well. Only a fast-forward: the checkout
 # launchd runs should have no commits of its own, and one that has some stops here, merging nothing. The app updates
-# need no pause or restart: each pass is a new process, with its code read at its start. With --interrupt, the runs
-# going are asked to stop first (interrupt_runs), and once updated, launchd's next run resumes their sessions.
+# need no restart: each pass is a new process, with its code read at its start. With --interrupt, the runs going are
+# asked to stop first (interrupt_runs), and once updated, launchd's next run resumes their sessions.
 cmd_update() {
-    local force=0 interrupt=0 before after lock repo busy="" old="" ours="" locks=()
+    local force=0 interrupt=0 before after lock repo busy="" old="" pause locks=()
     case "${1:-}" in
         --force) force=1; shift ;;
         --interrupt) interrupt=1; shift ;;
     esac
     [ $# -eq 0 ] || die "usage: bugflow update [--force | --interrupt]"
-    if [ -d "$HOME_DIR" ] && [ ! -e "$FIXER_PAUSED" ]; then
-        stamp >"$FIXER_PAUSED" && ours=1
-        # shellcheck disable=SC2064 # expanded now: the pause this update made, and only that
-        trap "rm -f $(printf %q "$FIXER_PAUSED")" EXIT
+    if [ -d "$HOME_DIR" ]; then
+        for pause in "$FIXER_PAUSED" "$APPS_PAUSED"; do
+            [ -e "$pause" ] || { : >"$pause.update" && stamp >"$pause"; }
+        done
+        trap unpause_update EXIT
     fi
     for lock in "$HOME_DIR"/*/run.lock; do
         { [ -d "$lock" ] && run_going "$lock"; } || continue
@@ -1217,11 +1272,11 @@ cmd_update() {
     git -C "$ROOT" pull -q --ff-only \
         || die "couldn't fast-forward $ROOT to origin/main (commits of its own?); the menubar app is left off"
     # launchd's jobs as the new version writes them, by the new version (this process is still the old one's code),
-    # while the fixer's still paused: reloaded, its job starts at once.
+    # while both are still paused: reloaded, a job starts at once.
     "$ROOT/bin/bugflow" install --refresh \
         || die "couldn't bring launchd's jobs up to date (bugflow install); the menubar app is left off"
     # Updated: launchd's runs can go again (the build below doesn't touch what they run).
-    [ -n "$ours" ] && rm -f "$FIXER_PAUSED"
+    unpause_update
     after=$(git -C "$ROOT" rev-parse --short HEAD)
     if [ "$before" = "$after" ]; then echo "bugflow: already up to date at $after"
     else echo "bugflow: $before -> $after"; git -C "$ROOT" log --oneline --no-decorate "$before..$after"
