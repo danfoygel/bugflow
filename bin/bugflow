@@ -371,6 +371,14 @@ still_wanted() {
     [ "$found" = OPEN ]
 }
 
+# In check.log, once while it lasts (it's tried again every run, and nothing else in the repo runs meanwhile): GitHub
+# couldn't say about resume_session's issue, so its resume is kept for the next run.
+github_down() {
+    local why="couldn't ask GitHub about #$r_issue to resume the session bugflow's update stopped ($r_session):"
+    why+=" trying again next run"
+    [ "$(tail -1 "$state/check.log" 2>/dev/null | cut -d' ' -f3-)" = "$why" ] || echo "$(stamp) $why" >>"$state/check.log"
+}
+
 # The session `update --interrupt` stopped ($state/resume), resumed in its log, then whatever follows its kind of job
 # (as run_one does after a session). Only while its issue still wants it (still_wanted: one closed or unapproved
 # meanwhile drops it, and a fix's claim with it), and only on what's left of its budget (none: it ends there, as a
@@ -381,25 +389,21 @@ resume_session() {
     load_resume "$state/resume" || return 0
     local saved=("$r_session" "$r_log" "$r_tier" "$r_model" "$r_effort" "$r_budget" "$r_kind" "$r_issue" "$r_reasons"
                  "$r_started")
-    # Never resumed for too long: given up, the issue back to the owner.
+    # Never resumed for too long: given up, the issue back to the owner. Kept until GitHub has taken it back (the
+    # likeliest way to get here is GitHub failing every run), so a claim is never left with nothing to clear it.
     if [ $(($(date +%s) - r_stopped)) -gt $RESUME_MAX ]; then
-        rm -f "$state/resume"
-        echo "$(stamp) $r_session: not resumed, stopped for bugflow's update over a day ago" >>"$state/runs.log"
         case $r_kind in
             fix) unstick "$r_issue" "stopped for bugflow's update over a day ago, and not resumed" ;;
             device) unstick_device "$r_issue" ;;
         esac
+        [ $? -eq 2 ] && { github_down; return 1; }
+        rm -f "$state/resume"
+        echo "$(stamp) $r_session: not resumed, stopped for bugflow's update over a day ago" >>"$state/runs.log"
         return 0
     fi
     still_wanted "$r_kind" "$r_issue" "$r_reasons"
     case $? in
-        2)
-            # Said once while it lasts (it's tried again every run, and nothing else in the repo runs meanwhile).
-            why="couldn't ask GitHub about #$r_issue to resume the session bugflow's update stopped ($r_session):"
-            why+=" trying again next run"
-            [ "$(tail -1 "$state/check.log" 2>/dev/null | cut -d' ' -f3-)" = "$why" ] \
-                || echo "$(stamp) $why" >>"$state/check.log"
-            return 1 ;;
+        2) github_down; return 1 ;;
         1)
             rm -f "$state/resume"
             [ "$r_kind" = fix ] && gh issue edit "$r_issue" --repo "$bugs" --remove-label fixing </dev/null >/dev/null 2>&1
@@ -766,10 +770,11 @@ dequeue() {
 }
 
 # A fix run that ended with its issue still labeled fixing (out of budget, say) didn't finish: say so on the issue and
-# take it off the fixer's list until the owner approves it again, rather than retrying it every run.
+# take it off the fixer's list until the owner approves it again, rather than retrying it every run. 2 when GitHub
+# couldn't say what the issue's labels are (so nothing was done).
 unstick() {
     local issue=$1 how=$2 labels
-    labels=$(gh issue view "$issue" --repo "$bugs" --json labels --jq '.labels[].name' </dev/null 2>/dev/null) || return 0
+    labels=$(gh issue view "$issue" --repo "$bugs" --json labels --jq '.labels[].name' </dev/null 2>/dev/null) || return 2
     grep -qx fixing <<<"$labels" || return 0
     gh issue comment "$issue" --repo "$bugs" --body "<!-- claude-desktop -->
 ### 🛠 Fix stopped (Claude, desktop)
@@ -780,10 +785,10 @@ The fixer's run for this issue ended before it finished ($how), so it's off the 
 }
 
 # A device-data run that left its issue labeled needs-device didn't finish (out of budget, say): say so and take the
-# label off, leaving recommend-investigate (the owner's to steer), rather than pulling again every run.
+# label off, leaving recommend-investigate (the owner's to steer), rather than pulling again every run. 2 as unstick.
 unstick_device() {
     local issue=$1 labels
-    labels=$(gh issue view "$issue" --repo "$bugs" --json labels --jq '.labels[].name' </dev/null 2>/dev/null) || return 0
+    labels=$(gh issue view "$issue" --repo "$bugs" --json labels --jq '.labels[].name' </dev/null 2>/dev/null) || return 2
     grep -qx needs-device <<<"$labels" || return 0
     gh issue comment "$issue" --repo "$bugs" --body "<!-- claude-desktop -->
 ### 📱 Device data not reached (Claude, desktop)

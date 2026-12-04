@@ -232,8 +232,15 @@ resume review "$(date +%s)"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run with a review whose PR is open"
 grep -A1 -x -- --resume "$T/claude-args" | grep -qx s-1 || fail "didn't resume a review whose PR is open"
 rm "$T/issue-state" "$T/pr-state"
-# Never resumed for over a day: given up, the fix back to the owner.
-resume fix $(($(date +%s) - 90000)); : >"$T/claude-args"; : >"$T/gh-calls"
+# Never resumed for over a day, with GitHub down: kept until GitHub can take the fix back.
+resume fix $(($(date +%s) - 90000)); : >"$T/claude-args"
+cp "$T/bin/gh-down" "$T/bin/gh"
+"$ROOT/bin/bugflow" run "$T/repo"
+cp "$T/bin/gh-up" "$T/bin/gh"
+[ -s "$state/resume" ] || fail "gave up a day-old fix GitHub couldn't take back"
+[ -s "$T/claude-args" ] && fail "resumed a day-old stop with GitHub down"
+# Then GitHub's back: given up, the fix back to the owner.
+: >"$T/gh-calls"
 printf '#!/bin/bash\necho "$*" >>%q\ncase "$*" in "issue view 5 "*"--jq"*) echo fixing ;; esac\n' "$T/gh-calls" >"$T/bin/gh"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run with a day-old resume"
 cp "$T/bin/gh-up" "$T/bin/gh"
