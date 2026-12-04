@@ -175,7 +175,7 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    none), and replace the PR body's **Screenshots** section to match (`gh pr edit <url> --body-file`, the rest of the
    body kept); if the PR had none before, also `--add-label screenshots` (creating the label first as step 5 says).
    Check the PR is still open (`gh pr view <url> --json state`), then commit, check no added line holds
-   `BUGFLOW-SHOT` (as step 5 says), and `git -C "$W" push`. After a merge,
+   `BUGFLOW-SHOT` and the tree is clean on the fix branch (as step 5 says), and `git -C "$W" push`. After a merge,
    `git -C "$W" add` the resolved files and commit the merge on its own,
    `git -C "$W" commit -m "Merge main: conflicts in <files>"`; check fixes and review fixes go in their own commits
    after it.
@@ -270,12 +270,14 @@ page). Keep it quick, since builds are most of a fix's time:
   data), so only what you change rebuilds; never from a copy of `$W`, which builds from nothing. Shot-only code must
   never reach the branch:
   1. Commit all of the fix first, `git -C "$W" add -A && git -C "$W" commit` (step 5 pushes it), and check
-     `git -C "$W" status --short` is empty: anything left out now is lost in step 3. Then note it and leave the fix
-     branch, so nothing made for the shots can land on it: `F=$(git -C "$W" rev-parse HEAD)`,
-     `B=$(git -C "$W" branch --show-current)`, `git -C "$W" switch --detach`.
+     `git -C "$W" status --short` is empty: anything left out now is lost in step 3. Then note the fix commit `$F`
+     (`git -C "$W" rev-parse HEAD`) and branch `$B` (`git -C "$W" branch --show-current`) and leave the branch, so
+     nothing made for the shots can land on it: `git -C "$W" switch --detach`. Each command runs in a new shell, so
+     write `$W`, `$F` and `$B` into the later commands as literal values, never variables set earlier.
   2. Mark every line you then add just for the shots with a `BUGFLOW-SHOT` comment (new files too, where they can
      hold one), and commit nothing while it's in.
-  3. Once the shots are taken, `git -C "$W" reset --hard "$F" && git -C "$W" clean -fd && git -C "$W" switch "$B"`,
+  3. Once the shots are taken, and only with `$W` the fix's own worktree (ending `.claude/worktrees/bug-N`),
+     `git -C "$W" reset --hard "$F" && git -C "$W" clean -fd && git -C "$W" switch "$B"`,
      which also drops staged edits, new files and any commit made in between; then check `git -C "$W" status --short`
      is empty and `git -C "$W" rev-parse HEAD` is still `$F`.
   To change the fix while shot code is in, do step 3 first, then change and commit the fix, and start again at step 1:
