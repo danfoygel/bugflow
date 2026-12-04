@@ -1276,6 +1276,8 @@ cmd_update() {
         # One update at a time (one may wait a long while under --interrupt): two would pull, refresh launchd's jobs
         # and lift each other's pauses at once. A lock whose process is gone, or is no `bugflow update` (its pid
         # reused), is a killed update's. -ww: macOS's ps cuts a command at the terminal's width otherwise.
+        # A directory there is an older, folder-style lock (ln -s would only make its link inside it): gone.
+        [ -d "$UPDATE_LOCK" ] && [ ! -L "$UPDATE_LOCK" ] && rm -rf "$UPDATE_LOCK"
         if ! ln -s "$$" "$UPDATE_LOCK" 2>/dev/null; then
             holder=$(readlink "$UPDATE_LOCK" 2>/dev/null)
             [ -n "$holder" ] && ps -ww -p "$holder" -o command= 2>/dev/null | grep -q 'bugflow update' \

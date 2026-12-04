@@ -701,6 +701,10 @@ rm "$U/home/update.lock"; ln -s $$ "$U/home/update.lock"
 out=$(up) || fail "update after a killed one's lock, its pid reused: $out"
 [ -L "$U/home/update.lock" ] && fail "update left its lock"
 # A killed update's lock (its process gone): taken over, and let go at the end.
+# A folder-style lock (an older bugflow's): cleared, not taken for this update's.
+mkdir -p "$U/home/update.lock" && echo 1 >"$U/home/update.lock/pid"
+out=$(up) || fail "update over a folder-style lock: $out"
+[ -e "$U/home/update.lock" ] && fail "update left a folder-style lock"
 (exit 0) & gone=$!; wait "$gone"; ln -s "$gone" "$U/home/update.lock"
 out=$(up) || fail "update after a killed one's lock: $out"
 [ -L "$U/home/update.lock" ] && fail "update left its lock"
