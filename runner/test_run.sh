@@ -215,6 +215,7 @@ echo "\$*" >>"$L/gh-calls"
 fix='{"author": {"login": "me"}, "body": "<!-- claude-desktop -->\\n### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/9", "createdAt": "2026-01-01T00:00:00Z"}'
 case "\$*" in
   *"--label approved"*) echo '[{"number": 5, "labels": [{"name": "size-small"}]}]' ;;
+  *"--label pr-open"*) if [ -e "$L/pr-open" ]; then echo "[{\"number\": 5, \"labels\": [], \"comments\": [\$fix]}]"; else echo '[]'; fi ;;
   "issue view 5 --repo me/demo-bugs --json labels --jq"*) echo pr-open ;;
   "issue view 5 --repo me/demo-bugs --json labels") echo '{"labels": [{"name": "pr-open"}]}' ;;
   "issue view 5 "*) echo "{\"comments\": [\$fix]}" ;;
@@ -262,7 +263,16 @@ case " \$* " in
       && git -C "\$w" checkout -q FETCH_HEAD && echo three >"\$w/app.txt" && git -C "\$w" commit -qam review \\
       && git -C "\$w" push -q origin HEAD:refs/pull/9/head && git -C "\$w" rev-parse HEAD >"$L/head"
     echo '{"type": "result", "total_cost_usd": 0.1, "result": "Addressed the review."}' ;;
-  *) echo '{"type": "result", "total_cost_usd": 0.25, "result": "Opened PR #9.\\nTitle: PR #9 for #5"}' ;;
+  *)
+    # The owner pausing the fixer as a fix session pushes.
+    if [ -e "$L/pause-during" ]; then
+      w="$L/push"; rm -rf "\$w"
+      git clone -q "$L/origin.git" "\$w" 2>/dev/null && git -C "\$w" fetch -q origin refs/pull/9/head \\
+        && git -C "\$w" checkout -q FETCH_HEAD && echo four >"\$w/app.txt" && git -C "\$w" commit -qam again \\
+        && git -C "\$w" push -q origin HEAD:refs/pull/9/head && git -C "\$w" rev-parse HEAD >"$L/head"
+      touch "$L/home/fixer.paused"
+    fi
+    echo '{"type": "result", "total_cost_usd": 0.25, "result": "Opened PR #9.\\nTitle: PR #9 for #5"}' ;;
 esac
 SH
 chmod +x "$L/bin/gh" "$L/bin/claude"
@@ -315,5 +325,18 @@ grep -q "#5: review of PR #9 at ${first:0:7}: findings 0" "$state/reviews.log" |
 grep -q "#5: review of PR #9 at ${second:0:7}: merged" "$state/reviews.log" || fail "reviews.log merged"
 [ -e "$state/reviews/done-$second" ] || fail "done mark"
 [ "$(git -C "$L/repo" worktree list | wc -l | tr -d ' ')" = 1 ] || fail "review checkouts left behind"
+# Paused between a fix session's push and its local review (launchd's run): no review starts, and once resumed the
+# next check finds the push to review.
+touch "$L/pause-during"; echo 0 >"$L/home/runner.next"
+starts=$(grep -c ' start ' "$state/runs.log")
+"$ROOT/bin/bugflow" run --wake "$L/repo" || fail "local run paused after its push"
+third=$(cat "$L/head")
+[ "$third" != "$second" ] || fail "the paused fix session didn't push"
+[ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 1)) ] || fail "a review started after the pause"
+rm "$L/pause-during"
+"$ROOT/bin/bugflow" resume fixer >/dev/null
+touch "$L/pr-open"
+"$ROOT/bin/bugflow" check "$L/repo" | grep -qF "#5: PR #9 has a push to review (${third:0:7})" \
+    || fail "the next check doesn't find the paused push to review"
 [ -n "${BUGFLOW_TEST_KEEP:-}" ] && cp -R "$L" "$BUGFLOW_TEST_KEEP"
 echo "test_run.sh: ok"
