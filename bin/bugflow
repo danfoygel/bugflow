@@ -362,12 +362,12 @@ resume_session() {
                 "changed meanwhile (closed, or its labels)" >>"$state/check.log"
             return 0 ;;
     esac
-    rm -f "$state/resume"
     left=$(awk -v b="$r_budget" -v s="$r_spent" 'BEGIN { printf "%.2f", b - s }')
     if awk -v l="$left" 'BEGIN { exit !(l < 0.01) }'; then
         echo "$(stamp) $r_session: not resumed after bugflow's update, its budget spent (\$$r_spent of \$$r_budget)" \
             >>"$state/runs.log"
         last_status="out of budget when it was stopped for bugflow's update"
+        rm -f "$state/resume"
     else
         prompt="bugflow stopped this session to update itself, at the end of a tool call (between two of your steps, never
 inside one), and it's updated now. Carry on with your job from where you left off: first check where things stand (the
@@ -379,6 +379,9 @@ asked to end."
             --permission-mode auto --max-budget-usd "$left" --output-format stream-json --verbose \
             </dev/null >>"$r_log" 2>&1
         code=$?
+        # Kept until now, so a resume cut short (the Mac asleep, the process killed) is tried again, and its issue
+        # isn't left labeled fixing with nothing to resume it.
+        rm -f "$state/resume"
         summary=$(py result summary "$r_log")
         echo "$(stamp) end   $r_session (exit $code): $summary" >>"$state/runs.log"
         stopped_for_update "${saved[@]}" "$r_spent" && return 0
@@ -513,8 +516,9 @@ local_review() {
             "findings 0"|"findings 1") [ -n "$resume" ] || return 0 ;;
             *) return 0 ;;
         esac
-        # Paused meanwhile: the findings are posted, and the next run's review job takes them up.
-        paused && return 0
+        # Asked to stop for an update meanwhile: the findings are posted, and the run after the update's review job
+        # takes them up. (A pause doesn't stop it: the session that pushed goes on to address them, as it always has.)
+        [ -e "$lock/interrupt" ] && return 0
         # Stopped for the update: 0, and the run's next paused check ends it.
         address_review "$issue" "$dir" "${outcome#findings }"
         case $? in 1) return 1 ;; 3) return 0 ;; esac
