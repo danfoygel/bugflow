@@ -5,7 +5,8 @@
 `bugflow update` brings the Mac's bugflow up to date: it quits the menubar app, fast-forwards the checkout to
 origin's main (never merging: a checkout with commits of its own stops, and says so), lists what came in, and rebuilds
 and reopens the menubar app. If the pull or the build fails, the app stays off, so the failure is visible rather than
-the old app carrying on.
+the old app carrying on. It won't update under a fixer run that's going (that run would mix old and new code): it
+says which repo's and changes nothing, unless `--force`. While it pulls, launchd's fixer runs are paused.
 
 The menubar app has **Pause fixer** and **Pause installs** buttons, under its title, and `bugflow pause | resume
 [fixer|installs]` does the same from the command line (both when neither is named). Paused, launchd's fixer runs or
