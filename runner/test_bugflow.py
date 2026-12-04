@@ -205,7 +205,11 @@ class RenderTests(unittest.TestCase):
             for same in (False, True):
                 bugs = {"bugs_repo": "me/demo", "bug_label": "bug"} if same else {}
                 cfg = bugflow.load(checkout(dict(VALUES, public=public, checks_after_merge=["make test"], **bugs)))
-                text = bugflow.render(cfg, template)
+                os.environ["BUGFLOW_RUNNER"] = "1"
+                try:
+                    text = bugflow.render(cfg, template)
+                finally:
+                    del os.environ["BUGFLOW_RUNNER"]
                 self.assertNotIn("{{", text)
                 self.assertNotIn("<!-- template", text)
                 self.assertIn("gh issue list --repo " + ("me/demo " if same else "me/demo-bugs "), text)
@@ -214,6 +218,8 @@ class RenderTests(unittest.TestCase):
                 self.assertIn('/bin/bugflow" verify "$W"', text)
                 self.assertIn(f"W={cfg.checkout}/.claude/worktrees/bugflow-fixer\n", text)
                 self.assertNotIn("bugflow-fixer-hand", text)  # the template note's, for a session by hand
+                # Rendered by anything but the runner: the worktree the runner never resets.
+                self.assertIn(f"W={cfg.checkout}/.claude/worktrees/bugflow-fixer-hand\n", bugflow.render(cfg, template))
                 self.assertEqual("No names." in text, public)
                 self.assertEqual("PUBLIC code repo" in text, public)
                 self.assertEqual("PRIVATE repo" in text, not same)

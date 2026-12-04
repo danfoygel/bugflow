@@ -361,6 +361,54 @@ touch "$L/pr-open"
     || fail "the next check doesn't find the paused push to review"
 [ -n "${BUGFLOW_TEST_KEEP:-}" ] && cp -R "$L" "$BUGFLOW_TEST_KEEP"
 
+# The fixer's worktree when what a session left isn't simply kept, in a repo of its own with nothing to do: each forced
+# run (one housekeeping session) prepares the worktree first. In a subshell, for its own BUGFLOW_HOME.
+(
+K="$T/keep"
+mkdir -p "$K/bin" "$K/home"
+printf '#!/bin/bash\necho "[]"\n' >"$K/bin/gh"
+chmod +x "$K/bin/gh"
+git init -q --bare "$K/origin.git"
+git clone -q "$K/origin.git" "$K/repo" 2>/dev/null
+mkdir -p "$K/repo/.github"
+echo '{"app": "Demo", "code_repo": "me/demo", "bugs_repo": "me/demo-bugs", "owner": "me"}' \
+    >"$K/repo/.github/bugflow.json"
+printf 'one\n' >"$K/repo/app.txt"
+git -C "$K/repo" add -A && git -C "$K/repo" commit -qm main && git -C "$K/repo" push -q origin HEAD:refs/heads/main
+export BUGFLOW_HOME="$K/home" BUGFLOW_PATH="$K/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_KEEP_MAX=5
+kw="$K/repo/.claude/worktrees/bugflow-fixer" kstate="$K/home/me--demo"
+kept() { git -C "$K/repo" for-each-ref --sort=refname --format='%(refname)' refs/bugflow-left/ | tail -1; }
+"$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (keep)"
+[ -e "$kw/.git" ] || fail "no fixer worktree for the forced run"
+# The runner's render names its own worktree; anything else's, the one for a session by hand.
+grep -qxF "W=$(cd "$K/repo" && pwd -P)/.claude/worktrees/bugflow-fixer" "$T/claude-args" \
+    || fail "the runner's sessions aren't told its worktree"
+# More new files than BUGFLOW_KEEP_MAX: a build folder the repo doesn't ignore, so only the tracked change is kept.
+echo edited >"$kw/app.txt"
+mkdir "$kw/out" && for i in 1 2 3 4 5 6; do echo "$i" >"$kw/out/$i"; done
+"$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (build folder)"
+[ "$(git -C "$K/repo" show "$(kept):app.txt")" = edited ] || fail "the tracked change wasn't kept"
+git -C "$K/repo" show "$(kept):out/1" >/dev/null 2>&1 && fail "kept the build folder"
+grep -q "not its 6 new files, under out: a build folder" "$kstate/check.log" || fail "no word about the build folder"
+[ -z "$(git -C "$kw" status --short)" ] || fail "not reset after keeping the tracked change"
+# A commit made on a detached HEAD (shot code, say), on no branch: kept.
+git -C "$kw" commit -q --allow-empty -m shot
+shot=$(git -C "$kw" rev-parse HEAD)
+"$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (detached commit)"
+git -C "$K/repo" for-each-ref --format='%(objectname)' refs/bugflow-left/ | grep -qx "$shot" \
+    || fail "the detached commit wasn't kept"
+grep -q "had commits on a detached HEAD, on no branch: kept as refs/bugflow-left/" "$kstate/check.log" \
+    || fail "check.log doesn't name the detached commit"
+# Keeping fails (git can't write objects): no reset, and check.log says so.
+echo again >"$kw/app.txt"
+chmod -R a-w "$K/repo/.git/objects"
+"$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null
+chmod -R u+w "$K/repo/.git/objects"
+[ "$(cat "$kw/app.txt")" = again ] || fail "reset what it couldn't keep"
+grep -q "couldn't keep what the last session left in .*, so it's left as it is" "$kstate/check.log" \
+    || fail "check.log doesn't say the worktree wasn't reset"
+) || exit 1
+
 # bugflow update: a copy of bugflow with an origin of its own, a stand-in menubar build and pkill, and a post-merge hook
 # saying whether launchd's fixer runs were paused while it pulled. The app is quit first, main fast-forwards, then the
 # build installs; a pull or build that fails leaves the app off; a fixer run going stops it before anything changes.

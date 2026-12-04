@@ -152,7 +152,8 @@ def sections(text):
 # it at once and runs it alongside the commands after it (tests beside the app's build, say).
 COMMAND_KEYS = {"run", "if", "parallel", "note"}
 # The runner's fixer worktree, under the checkout (bin/bugflow's fixer_worktree resets it before each session it runs).
-# A fixer session started by hand uses bugflow-fixer-hand beside it (the skill's template note), never this one.
+# A fixer session started by hand uses bugflow-fixer-hand beside it (the skill's template note), never this one: so
+# `render` names the runner's only when the runner renders (BUGFLOW_RUNNER=1), and the other otherwise.
 WORKTREE = ".claude/worktrees/bugflow-fixer"
 # A string whose note says when it applies ("# if the change touched relay/", "# when menubar/ changes"): `bugflow
 # verify` can't tell whether it does, so it leaves that command to the session.
@@ -840,7 +841,8 @@ def status_json(checkouts, home):
 def render(cfg, template):
     """Fills in a template:
       {{key}} / {{a.b}}         a value from bugflow.json, `checkout` (the checkout's absolute path), `bugflow`
-                                (this runner's bin/bugflow) or `worktree` (the runner's fixer worktree, WORKTREE)
+                                (this runner's bin/bugflow) or `worktree` (the fixer's worktree: WORKTREE when the
+                                runner renders, with BUGFLOW_RUNNER=1, else WORKTREE-hand, for a session by hand)
       {{list:key}}              a list of commands, one "- `command`" line each, indented as the placeholder is
                                 (alone on its line)
       {{section:Name}}          bugflow.md's `## Name` section (empty if it has none)
@@ -853,7 +855,8 @@ def render(cfg, template):
         if key == "checkout":
             return cfg.checkout
         if key == "worktree":
-            return os.path.join(cfg.checkout, WORKTREE)
+            runner = os.environ.get("BUGFLOW_RUNNER") == "1"
+            return os.path.join(cfg.checkout, WORKTREE if runner else WORKTREE + "-hand")
         if key == "bugflow":
             return os.environ.get("BUGFLOW_BIN") or os.path.join(os.path.dirname(HERE), "bin", "bugflow")
         found = cfg.get(key)
