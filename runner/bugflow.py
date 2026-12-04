@@ -381,9 +381,10 @@ TEST_SKIP = re.compile(r"@unittest\.skip|\bskipTest\(|pytest\.mark\.(skip|xfail)
                        r"\bt\.Skip(f|Now)?\(|@(Disabled|Ignore)\b|\bskip:\s*true\b|#\[ignore\b|\.skipped\(")
 # Jasmine/Jest's `fit(`, `xit(`… are also English words, so they count anywhere on a line except one that is only a
 # comment, as in "/// in fewer words when that doesn't fit (…)". A comment after code on the line still counts, and so
-# does code after a block comment closed on the line (`/* focus */ fit(…`). A method of that name isn't one
-# (`model.fit(X, y)`).
+# does code after a block comment closed on the line (`/* focus */ fit(…`). A method of that name isn't one, called
+# (`model.fit(X, y)`) or declared (`static func fit(`, `def fit(`, Go's `func (c Cam) fit(`).
 TEST_SKIP_CALL = re.compile(r"(?<![\w.$])(x(it|test|describe)|f(it|describe))\s*\(")
+DECLARED = re.compile(r"\b(func|def|fun|fn|function\*?|void)\s*(\([^()]*\)\s*)?$")  # just before the name
 COMMENT_LINE = re.compile(r"^\s*(//|/\*|\*|#(?!\[)|--(?![\w$]))")  # not `--i; fit(`
 # Block comments, or the end of one, closed at the start of a line: `/* … */`, ` * … */`, `*/`.
 LEADING_BLOCK_COMMENTS = re.compile(r"^(\s*((/\*|\*).*?)?\*/)+")
@@ -392,7 +393,8 @@ LEADING_BLOCK_COMMENTS = re.compile(r"^(\s*((/\*|\*).*?)?\*/)+")
 def skip_call(line):
     """A Jasmine/Jest `fit(`, `xit(`… call in this line's code (TEST_SKIP_CALL above)."""
     code = LEADING_BLOCK_COMMENTS.sub("", line)
-    return bool(TEST_SKIP_CALL.search(code)) and not COMMENT_LINE.match(code)
+    return not COMMENT_LINE.match(code) and any(not DECLARED.search(code, 0, m.start())
+                                                for m in TEST_SKIP_CALL.finditer(code))
 
 
 def guarded(files):
