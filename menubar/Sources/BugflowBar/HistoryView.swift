@@ -64,9 +64,16 @@ struct HistoryView: View {
                 TableColumn("Tier") { row in Text(row.tier ?? "–").foregroundStyle(.secondary) }
                     .width(min: 50, ideal: 90, max: 100)
                 TableColumn("Took") { row in
-                    Text(row.run?.duration.map(Format.duration) ?? "–").monospacedDigit().foregroundStyle(.secondary)
+                    if let run = row.run, run.state == .running, let started = run.started {
+                        // A run going now: how long it's been at it, ticking.
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            Text(Format.running(since: started, now: context.date)).monospacedDigit()
+                        }
+                    } else {
+                        Text(row.run?.duration.map(Format.duration) ?? "–").monospacedDigit().foregroundStyle(.secondary)
+                    }
                 }
-                .width(min: 40, ideal: 50, max: 60)
+                .width(min: 40, ideal: 60, max: 80)
                 TableColumn("Cost") { row in Text(row.run?.cost ?? "–").monospacedDigit() }
                     .width(min: 40, ideal: 50, max: 60)
                 TableColumn("Issues") { row in
