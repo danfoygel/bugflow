@@ -1154,10 +1154,10 @@ cmd_install() {
                 text=$(HOME_DIR=$home apps_plist)
             fi
             [ "$text" = "$(cat "$plist")" ] && continue
-            # In the domain load_job loads it into (`launchctl list` may see another, over SSH say). 113 is launchd's
-            # "no such service": one the owner unloaded; any other failure is an error, not that.
-            status=0; state=$(launchctl print "gui/$(id -u)/$label" 2>/dev/null) || status=$?
-            if [ $status = 113 ]; then
+            # In the domain load_job loads it into (`launchctl list` may see another, over SSH say). launchd's "no
+            # such service" (113, "Could not find service"): one the owner unloaded; any other failure is an error.
+            status=0; state=$(launchctl print "gui/$(id -u)/$label" 2>&1) || status=$?
+            if [ $status = 113 ] || { [ $status != 0 ] && grep -q '^Could not find service' <<<"$state"; }; then
                 echo "bugflow: left $label as it is: it isn't loaded in launchd (bugflow install loads it)" >&2
                 continue
             elif [ $status != 0 ]; then

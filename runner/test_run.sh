@@ -773,6 +773,9 @@ fi
 if [ "\$1" = print ]; then
     [ -e "$U/no-gui" ] && exit 113
     case "\$2" in gui/*/*) [ -e "$U/print-fails" ] && exit 5 ;; esac
+    if grep -qx "\${2##*/}" "$U/not-found" 2>/dev/null; then   # unloaded, under another exit code
+        printf 'Bad request.\nCould not find service "%s" in domain for user gui: 501\n' "\${2##*/}" >&2; exit 3
+    fi
     grep -qx "\${2##*/}" "$U/unloaded" 2>/dev/null && exit 113
     printf 'gui/501/%s = {\n\tstate = not running\n' "\${2##*/}"
     grep -qx "\${2##*/}" "$U/going" 2>/dev/null && printf '\tpid = 123\n'
@@ -834,6 +837,12 @@ out=$(up) || fail "update with an unloaded job: $out"
 grep -q "left bugflow.runner as it is: it isn't loaded" <<<"$out" || fail "update doesn't say it left an unloaded job: $out"
 grep -q launchctl "$U/calls" && fail "update loaded a job the owner had unloaded: $(cat "$U/calls")"
 rm "$U/unloaded"
+# Unloaded, said by launchd's message under an exit code other than 113: the same.
+echo bugflow.runner >"$U/not-found"
+out=$(up) || fail "update with an unloaded job (by its message): $out"
+grep -q "left bugflow.runner as it is: it isn't loaded" <<<"$out" || fail "update doesn't take launchd's message for unloaded: $out"
+grep -q launchctl "$U/calls" && fail "update loaded a job launchd couldn't find: $(cat "$U/calls")"
+rm "$U/not-found"
 # A new plist that won't load: the old one goes back (and is loaded again), the update says so, and the next tries again.
 touch "$U/no-wake"; : >"$U/calls"
 out=$(up) && fail "update went on after a job wouldn't load: $out"
