@@ -6,8 +6,9 @@
   "owner_name": "OwnerFirstName",
   "public": false,
   "verify": [
+    { "run": "the unit tests", "parallel": true },
     "the build command",
-    "the unit tests   # a note after # says when to run it"
+    { "run": "the other part's tests", "if": "^other-part/", "note": "anything the fixer should know" }
   ],
   "checks_after_merge": [
     "the unit tests"

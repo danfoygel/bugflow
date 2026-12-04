@@ -6,9 +6,9 @@
   "owner_name": "Dan",
   "public": true,
   "verify": [
-    "python3 -m unittest discover runner",
+    { "run": "python3 -m unittest discover runner", "parallel": true },
     "runner/test_run.sh",
-    "swift test --package-path menubar   # when menubar/ changes",
+    { "run": "swift test --package-path menubar", "if": "^menubar/" },
     "shellcheck bin/bugflow runner/test_run.sh",
     "actionlint -shellcheck= .github/workflows/*.yml templates/*.yml"
   ],

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+Fixes take less time: most of a fix's was waiting on builds, not on Claude (in a small fix, Claude's own share was
+about a tenth). Three changes:
+- **Warm builds.** The fixer works in one worktree per repo, `.claude/worktrees/bugflow-fixer`, kept from run to run,
+  each fix on a branch of its own in it, instead of a new `bug-<n>` worktree per fix that built the whole app from
+  nothing (a first build took a median of two minutes, against seconds for a warm one). Before each session the runner
+  resets it to a clean, detached `origin/main`, which leaves its git-ignored build folders alone. Reviews, conflict
+  merges and the check of main after a merge use it too; an older fix's `bug-<n>` worktree is removed when its branch
+  is next needed, or when its issue closes.
+- **`bugflow verify [<dir>]`** runs the repo's `verify` commands in one go, each command's output to a log, with a
+  line per command, the end of each failing one's log and one exit code, and never two at once in a worktree (they'd
+  share its build folder). A `verify` entry can now be an object, `{"run": …, "if": "<path regex>", "parallel": true,
+  "note": …}`: `if` runs it only when the change touches a matching path, `parallel` runs it alongside the commands
+  after it (tests beside the app's build). A string whose `# note` says when it applies is left to the session, as
+  before. The fixer verifies with it in the foreground and waits for the tool's notice when a build runs long, rather
+  than polling: a poll loop waiting for an app that a failed build never made had cost a run ten minutes, and waiting
+  on `pgrep xcodebuild` waited on other sessions' builds too.
+- **Screenshots without the waiting.** A before shot comes from the same worktree, taken at `origin/main` before the
+  fix (or after it, by switching back), instead of a second worktree that built from nothing. A screenshot waits on
+  the app's sign that the screen is up where the `Fix` notes give one, not a fixed `sleep`, and `bugflow-setup` asks
+  for that sign along with the launch argument that opens a screen.
+
 `bugflow update` brings the Mac's bugflow up to date: it quits the menubar app, fast-forwards the checkout to
 origin's main (never merging: a checkout with commits of its own stops, and says so), lists what came in, and rebuilds
 and reopens the menubar app. If the pull or the build fails, the app stays off, so the failure is visible rather than

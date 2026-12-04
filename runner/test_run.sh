@@ -324,7 +324,16 @@ grep -q '^Merged automatically' <<<"$posted" || fail "merge comment"
 grep -q "#5: review of PR #9 at ${first:0:7}: findings 0" "$state/reviews.log" || fail "reviews.log findings"
 grep -q "#5: review of PR #9 at ${second:0:7}: merged" "$state/reviews.log" || fail "reviews.log merged"
 [ -e "$state/reviews/done-$second" ] || fail "done mark"
-[ "$(git -C "$L/repo" worktree list | wc -l | tr -d ' ')" = 1 ] || fail "review checkouts left behind"
+# The checkout and the fixer's own worktree, made for the fix session and kept: no review checkouts left behind.
+fw="$L/repo/.claude/worktrees/bugflow-fixer"
+[ "$(git -C "$L/repo" worktree list | wc -l | tr -d ' ')" = 2 ] || fail "review checkouts left behind"
+[ "$(git -C "$fw" rev-parse HEAD)" = "$(git -C "$L/repo" rev-parse origin/main)" ] || fail "fixer worktree at origin/main"
+git -C "$fw" symbolic-ref -q HEAD >/dev/null && fail "fixer worktree on a branch"
+# What a session leaves there (a branch out, edits, new files, shot code) is gone before the next session; the build
+# folders (git-ignored) stay, so the next fix's build is warm.
+echo build/ >>"$L/repo/.git/info/exclude"
+git -C "$fw" switch -qc claude/bug-7-left && echo edited >"$fw/app.txt" && echo new >"$fw/new.txt"
+mkdir -p "$fw/build" && echo warm >"$fw/build/cache"
 # Paused between a fix session's push and its local review (launchd's run): no review starts, and once resumed the
 # next check finds the push to review.
 touch "$L/pause-during"; echo 0 >"$L/home/runner.next"
@@ -333,6 +342,9 @@ starts=$(grep -c ' start ' "$state/runs.log")
 third=$(cat "$L/head")
 [ "$third" != "$second" ] || fail "the paused fix session didn't push"
 [ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 1)) ] || fail "a review started after the pause"
+[ -z "$(git -C "$fw" status --short)" ] || fail "the fixer worktree wasn't cleaned for the next session"
+git -C "$fw" symbolic-ref -q HEAD >/dev/null && fail "the fixer worktree was left on the last session's branch"
+[ "$(cat "$fw/build/cache")" = warm ] || fail "the fixer worktree's build folder was cleaned"
 rm "$L/pause-during"
 "$ROOT/bin/bugflow" resume fixer >/dev/null
 touch "$L/pr-open"

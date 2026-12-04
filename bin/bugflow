@@ -26,6 +26,9 @@
 #                                          at install names Claude's token); and the notifier (notifier/), whose
 #                                          notifications open what they're about when clicked
 #   bugflow logs [<checkout>]              where the logs are, and the last runs
+#   bugflow verify [<dir>]                 run the repo's `verify` commands in <dir> (default: here), a fix's worktree,
+#                                          in one go: a line per command and the end of each failing one's log, exit 0
+#                                          only when all passed (runner/bugflow.py verify). The fixer's way to verify
 #   bugflow open <checkout> <session>      a run's session in the Claude desktop app, to read or continue
 #   bugflow update [--force]               bugflow itself: this checkout to origin's main (a fast-forward only), then
 #                                          the menubar app rebuilt and reopened. The app is quit first, so a step that
@@ -65,7 +68,11 @@
 # review.local each local review's outcome) and with review.local reviews/ (its marks); what each review read and wrote is in ~/Library/Caches/bugflow/reviews (BUGFLOW_REVIEW_DIR).
 # Claude's login: a long-lived token (`claude setup-token`) in the keychain item $BUGFLOW_KEYCHAIN_ITEM (default
 # bugflow-claude), or the CLI's own login if there's none.
+# The fixer's worktree: one per repo, <checkout>/.claude/worktrees/bugflow-fixer, kept between runs so its build
+# folders stay warm (a fix rebuilds only what it changes, not the whole app); see fixer_worktree.
 set -uo pipefail
+# The PATH bugflow was started with: `verify` runs the repo's commands on it, not on the one below.
+CALLER_PATH=$PATH
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 PY="$ROOT/runner/bugflow.py"
 REVIEW_PY="$ROOT/runner/review.py"
@@ -139,6 +146,26 @@ checkouts() {
     if [ $# -gt 0 ]; then for c in "$@"; do abs "$c"; done
     else grep -v '^\s*$' "$REPOS" || true
     fi
+}
+
+# The fixer's worktree, ready for the next session: clean and detached at origin/main (made the first time). One per
+# repo, kept from run to run: its build folders are git-ignored, so `reset --hard` and `clean -fd` leave them, and the
+# next fix's build only redoes what changed, where a new worktree per fix built everything from nothing (minutes of an
+# app's build every fix). Only the runner's sessions use it, one at a time (run.lock): what a session left there
+# (shot-only code, a stopped fix's edits, a merge it didn't finish) is thrown away. Nothing when the checkout has no
+# origin/main; a failure goes to check.log, and the session makes it as its instructions say.
+fixer_worktree() {
+    local w="$checkout/.claude/worktrees/bugflow-fixer"
+    git -C "$checkout" rev-parse -q --verify origin/main >/dev/null 2>&1 || return 0
+    {
+        if [ -e "$w/.git" ]; then
+            git -C "$w" merge --abort 2>/dev/null
+            git -C "$w" reset -q --hard && git -C "$w" clean -qfd && git -C "$w" switch -q --detach origin/main
+        else
+            git -C "$checkout" worktree prune && git -C "$checkout" worktree add -q --detach "$w" origin/main
+        fi
+    } >/dev/null 2>"$state/worktree.err" && return 0
+    sed "s/^/$(stamp) the fixer's worktree: /" "$state/worktree.err" >>"$state/check.log"
 }
 
 # One Claude session: run_session <tier> <job> <reasons>. Uses run_one's checkout, state, app, owner_name and
@@ -370,6 +397,7 @@ run_one() {
         return 0
     fi
     if [ -n "$housekeeping" ]; then
+        fixer_worktree
         run_session housekeeping "close out (step 1 for every pr-open issue, and step 1b item 3's note where it
 applies; nothing else)." "${housekeeping%$'\n'}" </dev/null
         [ $? -eq 1 ] && return 1
@@ -386,6 +414,7 @@ applies; nothing else)." "${housekeeping%$'\n'}" </dev/null
             continue
         fi
         if [ "$kind" = review ]; then
+            fixer_worktree
             run_session "$tier" "review #$issue (step 1b for its PR alone; a $tier run)." "$reason" </dev/null
             code=$?
             [ $code -eq 1 ] && return 1
@@ -402,6 +431,7 @@ applies; nothing else)." "${housekeeping%$'\n'}" </dev/null
         gh issue edit "$issue" --repo "$bugs" --add-label fixing </dev/null >/dev/null 2>&1 \
             || echo "$(stamp) couldn't label #$issue fixing" >>"$state/check.log"
         last_status=""
+        fixer_worktree
         run_session "$tier" "fix #$issue (steps 3 to 6 for it alone; it's labeled fixing already; a $tier run)." \
             "$reason" </dev/null
         code=$?
@@ -779,6 +809,9 @@ case "$command" in
     uninstall) cmd_uninstall ;;
     logs) cmd_logs "$@" ;;
     open) cmd_open "$@" ;;
+    verify) [ $# -le 1 ] || die "usage: bugflow verify [<dir>]"
+        dir=$(abs "${1:-.}") || exit 1
+        PATH=$CALLER_PATH python3 -I "$PY" verify "$dir" ;;
     update) cmd_update "$@" ;;
     pause|resume) cmd_pause "$command" "$@" ;;
     devices|apps) BUGFLOW_HOME="$HOME_DIR" python3 -I "$ROOT/runner/apps.py" "$command" "$@" ;;

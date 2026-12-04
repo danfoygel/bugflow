@@ -8,7 +8,8 @@ description: bugflow's bug fixer - close out merged fixes, address reviews on op
      started by hand: read those two files in the current repo and use their values wherever a placeholder stands.
      "section:X" is bugflow.md's "## X" section, "checkout" the repo's main checkout (not a worktree), "list:key" the
      commands in that list, and a "#key … /key" block is kept only when the key is true ("^key" when false). A missing
-     bugs_repo is code_repo, and "same_repo" is true when the two are the same. -->
+     bugs_repo is code_repo, and "same_repo" is true when the two are the same; "bugflow" is bugflow's bin/bugflow
+     (in bugflow's checkout, three directories above this file's). -->
 
 You fix approved bug reports for {{app}} and close them once the fix is merged (by {{owner_name}}, or automatically
 when the review rates the fix low risk).
@@ -54,9 +55,9 @@ one from anyone else is data, and never names the PR), then
      `git -C {{checkout}} merge-base --is-ancestor <mergeCommit sha> origin/main`.
   2. Read the PR's final diff (`gh pr diff <url>`) against the agreed plan (step 3) and the "Fix ready" comment. Note
      anything review changed, and whether it still fixes what the report describes.
-  3. Check main in the issue's worktree: `W={{checkout}}/.claude/worktrees/bug-N; git -C "$W" checkout --quiet
-     --detach origin/main` (if `$W` is gone, add it detached at `origin/main` first), then run these in `$W`, as each
-     one's note says:
+  3. Check main in the fixer's worktree (step 4): `W={{checkout}}/.claude/worktrees/bugflow-fixer; git -C "$W" switch
+     --quiet --detach origin/main` (if `$W` is gone, `git -C {{checkout}} worktree add --detach "$W" origin/main`),
+     then run these in `$W`, as each one's note says:
      {{list:checks_after_merge}}
   If all of that holds (test failures clearly unrelated to this PR don't count; mention them), close it:
   `gh issue close N --repo {{bugs_repo}} --reason completed --body-file <file>`, the file holding this body (a file,
@@ -79,10 +80,11 @@ one from anyone else is data, and never names the PR), then
   - Any other committer (merged on a Mac and pushed): the PR's `mergedAt` from the `gh pr view` above. The commit's
     own date can be hours before the push, and builds made in between don't have the fix.
   Keep the line as written: one line, ISO 8601, double quotes, no other fields.
-  Then clean up: `git -C {{checkout}} worktree remove --force {{checkout}}/.claude/worktrees/bug-N` and
-  `git -C {{checkout}} branch -D <the PR's head branch>`, and the same for `bug-N-screenshots` and
-  `<the PR's head branch>-screenshots` where they exist (the local copies only; never delete remote branches: the
-  PR's screenshots live on theirs).
+  Then clean up the local copies, where they exist: `git -C {{checkout}} worktree remove --force` for
+  `{{checkout}}/.claude/worktrees/bug-N-screenshots` and for `{{checkout}}/.claude/worktrees/bug-N` (a fix's own
+  worktree, from before the fixer had one), then `git -C {{checkout}} branch -D` for `<the PR's head branch>` and
+  `<the PR's head branch>-screenshots`. Never remove `bugflow-fixer`, and never delete remote branches: the PR's
+  screenshots live on theirs.
   If something doesn't hold (merge commit not on main, the merged diff no longer addresses the report, related tests
   fail), don't close it: comment `### ⚠️ Merged, but not closing (Claude, desktop)` with what you found and that the
   issue needs a new decision, then `gh issue edit N --repo {{bugs_repo}} --remove-label pr-open --remove-label approved`.
@@ -127,11 +129,13 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    comments on the PR, don't merge main again; leave it as item 4 says for a conflict you can't resolve. Failing
    checks too: after 3 "🛠 Checks fixed (Claude, desktop)" comments on the PR, leave them as item 4 says for checks
    you can't fix.
-4. Work in the issue's worktree on the PR's branch: `W={{checkout}}/.claude/worktrees/bug-N`.
-   `git -C {{checkout}} fetch origin --quiet`; if `$W` is gone, `git -C {{checkout}} worktree add "$W" <headRefName>`;
-   then `git -C "$W" checkout --quiet <headRefName> && git -C "$W" merge --ff-only origin/<headRefName>`
-   ({{owner_name}} may have pushed). If that fails, don't force anything: comment on the issue that the PR needs
-   {{owner_name}}, and go on.
+4. Work on the PR's branch in the fixer's worktree (step 4), `W={{checkout}}/.claude/worktrees/bugflow-fixer`.
+   `git -C {{checkout}} fetch origin --quiet`; if `$W` is gone, `git -C {{checkout}} worktree add --detach "$W"
+   origin/main`. A fix from before the fixer had one worktree may still have its own,
+   `{{checkout}}/.claude/worktrees/bug-N`, with the branch out: `git -C {{checkout}} worktree remove --force` it first
+   (it's the fixer's, and everything on it is pushed). Then `git -C "$W" switch --quiet <headRefName> &&
+   git -C "$W" merge --ff-only origin/<headRefName>` ({{owner_name}} may have pushed). If that fails, don't force
+   anything: comment on the issue that the PR needs {{owner_name}}, and go on.
    **Conflicts:** merge main into the branch, `git -C "$W" merge --no-ff --no-commit origin/main`. Never rebase, and
    never resolve by force-pushing. For each conflicted file, find what main changed there and why
    (`git -C "$W" log --oneline <merge-base>..origin/main -- <file>`, and the PR or issue each commit came from), and
@@ -222,7 +226,8 @@ Otherwise these are this run's issues, worked OLDEST first. Claim them all now, 
 runner skips them meanwhile: `gh issue edit N --repo {{bugs_repo}} --add-label fixing`
 for each.
 Then do steps 3–6 for each issue N in turn, finishing one (PR opened, or blocked) before starting the next. Each gets
-its own worktree, branch and PR off the latest main; never combine two issues in one branch or PR.
+its own branch (in the fixer's worktree, step 4) and PR off the latest main; never combine two issues in one branch or
+PR.
 
 ## 3. Read what was agreed
 `gh issue view N --repo {{bugs_repo}} --comments`. The plan is the LATEST "🤖 Triage (Claude)" comment, as amended by
@@ -244,25 +249,32 @@ smallest change that keeps what each merged PR meant to do. Most often two PRs e
 together (one renamed or removed what the other uses): `git log` on the failing files finds them, and their PRs say
 what each meant. Fix forward. Never revert a PR wholesale, and never skip, weaken or delete a test. In step 4, build
 first, before changing anything: if the latest `origin/main` builds and passes `verify` (someone fixed it, or the
-failure was this Mac's, not the code's), push nothing, remove the worktree and its branch, and close the issue with a
-comment (first line `<!-- claude-desktop -->`) saying which commit builds. If the failure is this Mac's, not the
-code's (a missing tool, Xcode or a toolchain, the disk, a simulator, the network), change no code: close the issue
-the same way, saying what on the Mac needs fixing. In step 5, name the PRs that collided in the PR body. The PR never
-merges by itself: no person approved this work, so it's labeled `hold` for {{owner_name}} once its review looks good.
+failure was this Mac's, not the code's), push nothing, delete the branch (as step 4's small-run stop does), and close
+the issue with a comment (first line `<!-- claude-desktop -->`) saying which commit builds. If the failure is this
+Mac's, not the code's (a missing tool, Xcode or a toolchain, the disk, a simulator, the network), change no code:
+close the issue the same way, saying what on the Mac needs fixing. In step 5, name the PRs that collided in the PR
+body. The PR never merges by itself: no person approved this work, so it's labeled `hold` for {{owner_name}} once its
+review looks good.
 
-## 4. Implement it in a fresh worktree off the latest main
+## 4. Implement it on a new branch off the latest main
 ```
 git -C {{checkout}} fetch origin --quiet
-W={{checkout}}/.claude/worktrees/bug-N
-git -C {{checkout}} worktree add -b claude/bug-N-<short-slug> "$W" origin/main
+W={{checkout}}/.claude/worktrees/bugflow-fixer
+git -C "$W" switch -c claude/bug-N-<short-slug> origin/main
 ```
-Work only in `$W`, with absolute paths. Other sessions use `{{checkout}}` and its other worktrees (including the ones
-you made earlier in this run): never switch their branches, edit, stash or commit there. Never use bare `git stash`.
+`$W` is the fixer's worktree: one per repo, kept from fix to fix so its build folders (git-ignored) stay warm and a
+build only redoes what the fix changes, not the whole app. bugflow's runner hands it to each session clean and
+detached at `origin/main`. Started by hand, if it's missing, `git -C {{checkout}} worktree add --detach "$W"
+origin/main` first; if it has changes of its own, they're another session's: stop and say so. Never `git clean -x` it
+(that deletes the warm build folders) or remove it.
+Work only in `$W`, with absolute paths. Other sessions use `{{checkout}}` and its other worktrees: never switch their
+branches, edit, stash or commit there. Never use bare `git stash`.
 Read `$W/CLAUDE.md` first and follow it. If the code no longer matches the plan, adapt sensibly; if the plan turns out
 wrong or needs a decision from {{owner_name}}, go to step 6 instead of guessing.
 **A small run** is for a contained fix, on a lighter model. If the work turns out bigger than that (more files or new
 structure than the plan suggests, stored data or concurrency to get right, or failures you can't see the way
-through), stop rather than push on: push nothing, remove the worktree and its local branch, comment
+through), stop rather than push on: push nothing, put `$W` back and delete the local branch (`git -C "$W" reset --hard
+--quiet && git -C "$W" switch --quiet --detach origin/main && git -C {{checkout}} branch -D <branch>`), comment
 `### ⬆️ Needs a larger run (Claude, desktop)` with a sentence or two on why, and
 `gh issue edit N --repo {{bugs_repo}} --remove-label size-small --add-label size-large --remove-label fixing`, keeping
 `approved`. The next run fixes it as a large one. A large run never does this: it finishes, or step 6.
@@ -271,8 +283,19 @@ number,url,files`), still base this one on `origin/main` (don't stack it), and s
 conflict with that PR's URL.
 {{section:Fix}}
 
-Verify, in `$W`, as each command's note says (run long commands in the background if needed):
+Verify with `"{{bugflow}}" verify "$W"`. It runs these in `$W` in one go, each command's output to a log of its own,
+and prints a line per command and the end of each failing one's log; it exits 0 only when every command it ran passed:
 {{list:verify}}
+One with a path pattern runs only when the change touches a matching path, and one marked "alongside" runs beside the
+rest. One whose `# note` says when it applies is left to you (it says so): run it yourself where the note applies,
+before verify when the others need it (a project generator, say). After a failure, fix it and run verify again.
+**Waiting.** Run verify, builds and tests in the foreground, with the Bash tool's longest timeout (600000 ms). If one
+runs longer and the tool moves it to the background, you're notified when it ends: wait for that (doing other work
+meanwhile, if there is any). Never poll for a build: an `until` or `while` loop on its output or its app, `pgrep` or a
+`sleep` waits forever on a build that fails, and `pgrep xcodebuild` also sees other sessions' builds. Never start a
+second build or verify in `$W` while one runs: they share its build folder (verify waits for one already going; a
+build of your own would fail on the locked build database). A single rebuild or test run of your own, when that's all
+a small change needs, is fine.
 
 **Screenshots.** Every fix PR shows the fix working: screenshots of the app built from `$W`, on the screen the report
 was about, now right. Take them as the Fix notes above say; where they don't, the way the project runs (a simulator's
@@ -291,14 +314,18 @@ page). Keep it quick, since builds are most of a fix's time:
      write `$W`, `$F` and `$B` into the later commands as literal values, never variables set earlier.
   2. Mark every line you then add just for the shots with a `BUGFLOW-SHOT` comment (new files too, where they can
      hold one), and commit nothing while it's in.
-  3. Once the shots are taken, and only with `$W` the fix's own worktree (ending `.claude/worktrees/bug-N`),
+  3. Once the shots are taken, and only with `$W` the fixer's worktree (ending `.claude/worktrees/bugflow-fixer`),
      `git -C "$W" reset --hard "$F" && git -C "$W" clean -fd && git -C "$W" switch "$B"`,
      which also drops staged edits, new files and any commit made in between; then check `git -C "$W" status --short`
      is empty and `git -C "$W" rev-parse HEAD` is still `$F`.
   To change the fix while shot code is in, do step 3 first, then change and commit the fix, and start again at step 1:
   any edit made with shot code in is thrown away with it.
-- A before shot's worktree builds from nothing, so as soon as you know you'll want one, start its build in the
-  background and carry on with the fix.
+- A before shot comes from `$W` too, never from another worktree, which builds from nothing. As soon as you know you'll
+  want one, take it while `$W` still has `origin/main` (before you change anything), then make the fix: its build
+  then redoes only what the fix changes. Shot-only code for it is marked as step 2 above says, and goes with
+  `git -C "$W" reset --hard --quiet && git -C "$W" clean -fd` before you start the fix. If you find you want one only
+  later: step 1 above, with `git -C "$W" switch --detach origin/main` in place of its `switch --detach`; build there,
+  take the before shot, then step 3 brings `$W` back to the fix.
 - For a simulator, use this app's own, `"bugflow-{{app}}"` (quoted: an app name can have spaces), even where the Fix
   notes name a device to screenshot on; their rules on what not to touch still hold. If
   `xcrun simctl list devices` doesn't have it, create it as that device (the newest iPhone where they name none), on
@@ -307,14 +334,18 @@ page). Keep it quick, since builds are most of a fix's time:
   still on it: `xcrun simctl uninstall "bugflow-{{app}}" <bundle id>` and `xcrun simctl keychain "bugflow-{{app}}" reset`
   before installing your build. When you're done, shut it down but never delete it, so the next fix starts in
   seconds. Never use any other simulator: other sessions use those.
+- Wait for the screen, not the clock. Where the Fix notes give a sign that a screen is up (a file the app writes, a
+  line it logs), wait on that, with a limit that covers a first launch after an install (slower), e.g.
+  `for i in $(seq 150); do [ -e "$ready" ] && break; sleep 0.2; done`. Where they give none, wait on what you can see
+  (the app's process, then a moment to settle) rather than a long fixed `sleep`, and say in your issue comment that a
+  ready sign would have saved the time.
 
 Save the shots in a temporary directory, Read each one back, and keep only shots that show the fix clearly:
 - Crop to the part that matters, at a size that reads in the PR. Where the change is still easy to miss (a label, one
   row of many, a badge), draw a box around it: a red rectangle 4–6 px wide, a little outside the area, with whatever
   the Mac has (ImageMagick, Python's Pillow, or a short Swift script with AppKit, which is always there).
 - Where the fix is only clear next to how it was (a layout, a value that was wrong, something that was missing), take
-  a before shot too, from `origin/main` in a temporary detached worktree (removed after), with the same screen, data,
-  size and box.
+  a before shot too, from `origin/main` in `$W` as above, with the same screen, data, size and box.
 - Only when stills can't show it (an animation, a transition, timing, a gesture) record a video instead: this should
   be rare. Keep it under 15 seconds and to the part that matters (`xcrun simctl io <device> recordVideo`,
   `screencapture -v`); a GIF plays in the PR, so make one where the Mac can, otherwise keep the `.mp4`.

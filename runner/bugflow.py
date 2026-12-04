@@ -14,12 +14,16 @@
   bugflow.py status-json <checkout>…     the same as JSON, for each checkout (bugflow's menubar app reads it); a repo
                                          that can't be read has an `error`
   bugflow.py render <checkout> <file>    a template (the fixer's SKILL.md) with the repo's values filled in
+  bugflow.py verify <dir>                run the working tree's `verify` commands in <dir> (a fix's worktree) in one
+                                         go: a line per command, the end of each failing one's log; exit 0 all passed,
+                                         1 one failed (see verify())
   bugflow.py result summary|title|status <log>
                                          a run's stream (claude -p --output-format stream-json): "$cost last
                                          words", its "Title: …" line, or how it ended (success, an error kind)
 
-Every command but `config` alone reads the config from the checkout's origin/main (the working tree's when main has
-none); `config` alone prefers the working tree. Read-only: it only asks GitHub (through `gh`, logged in as the owner) and reads files. Python 3.9, no packages.
+Every command but `config` alone and `verify` reads the config from the checkout's origin/main (the working tree's
+when main has none); those two prefer the working tree. Read-only but for `verify`, which runs the repo's own
+commands: it only asks GitHub (through `gh`, logged in as the owner) and reads files. Python 3.9, no packages.
 """
 import json
 import os
@@ -142,6 +146,50 @@ def sections(text):
     return found
 
 
+# A command in `verify` or `checks_after_merge` is a string (a `# note` after it is for the fixer), or an object:
+#   {"run": "<command>", "if": "<regex>", "parallel": true, "note": "<for the fixer>"}
+# `if`: it runs only when a path the change touches (against origin/main) matches; `parallel`: `bugflow verify` starts
+# it at once and runs it alongside the commands after it (tests beside the app's build, say).
+COMMAND_KEYS = {"run", "if", "parallel", "note"}
+# A string whose note says when it applies ("# if the change touched relay/", "# when menubar/ changes"): `bugflow
+# verify` can't tell whether it does, so it leaves that command to the session.
+CONDITIONAL_NOTE = re.compile(r"(^|\s)#\s*(only\s+)?(if|when|whenever)\b", re.I)
+
+
+def command_ok(command):
+    """Whether a `verify` or `checks_after_merge` entry is a command, as above."""
+    if isinstance(command, str):
+        return bool(command.strip())
+    if not isinstance(command, dict) or set(command) - COMMAND_KEYS:
+        return False
+    if not (isinstance(command.get("run"), str) and command["run"].strip()):
+        return False
+    if "if" in command:
+        if not isinstance(command["if"], str):
+            return False
+        try:
+            re.compile(command["if"])
+        except re.error:
+            return False
+    if "parallel" in command and not isinstance(command["parallel"], bool):
+        return False
+    return "note" not in command or isinstance(command["note"], str)
+
+
+def describe(command):
+    """A command as the fixer's instructions list it: a string as it is, an object with when and how it runs."""
+    if isinstance(command, str):
+        return f"`{command}`"
+    how = []
+    if command.get("if"):
+        how.append(f"only when the change touches a path matching `{command['if']}`")
+    if command.get("parallel"):
+        how.append("alongside the others")
+    if command.get("note"):
+        how.append(command["note"])
+    return f"`{command['run']}`" + (f" ({'; '.join(how)})" if how else "")
+
+
 def check_values(values):
     """Problems with a bugflow.json, as sentences; empty when it's fine."""
     problems = []
@@ -154,8 +202,9 @@ def check_values(values):
     if "bug_label" in values and not (isinstance(values["bug_label"], str) and values["bug_label"].strip()):
         problems.append("`bug_label` should be a label's name")
     for key in ("verify", "checks_after_merge"):
-        if key in values and not (isinstance(values[key], list) and all(isinstance(c, str) for c in values[key])):
-            problems.append(f"`{key}` should be a list of commands")
+        if key in values and not (isinstance(values[key], list) and all(command_ok(c) for c in values[key])):
+            problems.append(f"`{key}` should be a list of commands, each a string or "
+                            '{"run": …, "if": <path regex>, "parallel": true, "note": …}')
     review = values.get("review", {})
     if not isinstance(review, dict):
         problems.append("`review` should be an object")
@@ -822,10 +871,181 @@ def render(cfg, template):
     text = re.sub(r"\{\{section:(\w+)\}\}", lambda m: cfg.notes.get(m.group(1), ""), text)
     def commands(match):
         indent, items = match.group(1), cfg.get(match.group(2)) or []
-        return "\n".join(f"{indent}- `{c}`" for c in items) or f"{indent}- (none)"
+        return "\n".join(f"{indent}- {describe(c)}" for c in items) or f"{indent}- (none)"
 
     text = re.sub(r"^([ \t]*)\{\{list:([\w.]+)\}\}", commands, text, flags=re.M)
     return re.sub(r"\{\{([\w.]+)\}\}", lambda m: str(value(m.group(1))), text)
+
+
+# ------------------------------------------------------------------------------------------------------------ verify
+
+VERIFY_TIMEOUT = 45 * 60   # seconds: a command that runs longer is stopped (a hung build, a test waiting on nothing)
+
+
+def changed_paths(directory, base="origin/main"):
+    """The paths the change in `directory` touches against `base` (committed, staged, unstaged and new files), or None
+    when there's no telling (no `base`)."""
+    def git(*args):
+        out = subprocess.run(["git", "-C", directory, *args], capture_output=True, text=True)
+        return out.stdout if out.returncode == 0 else None
+
+    fork = (git("merge-base", base, "HEAD") or "").strip()
+    if not fork:
+        return None
+    paths = set((git("diff", "--name-only", fork) or "").splitlines())
+    paths.update((git("ls-files", "--others", "--exclude-standard") or "").splitlines())
+    return sorted(p for p in paths if p)
+
+
+def verify(directory, out=None, timeout=VERIFY_TIMEOUT):
+    """Runs the `verify` commands of the working tree's bugflow.json in `directory` (a fix's worktree), as the fixer
+    would one by one, but in one go: each command's output to a log of its own; the `parallel` ones started at once and
+    run alongside the rest; an `if` one only when the change touches a path it matches; a string whose `# note` says
+    when it applies left to the session, which can read the note. After a command fails, none after it starts (those
+    already going finish). One line per command as it ends, then the end of each failing one's log. Never two at once
+    in one directory: a second waits for the first, as they'd share a build folder. 0 when every command it ran
+    passed, 1 when one failed or ran past `timeout` seconds."""
+    import fcntl
+    import signal
+    import tempfile
+    import threading
+    import time
+
+    out = out or sys.stdout
+    directory = os.path.abspath(directory)
+
+    def say(text):
+        print(text, file=out, flush=True)
+
+    def short(run):
+        run = re.split(r"\s+#\s", run, maxsplit=1)[0].strip()
+        return run if len(run) <= 110 else run[:107] + "…"
+
+    cfg = load(directory, from_main=False)
+    commands = cfg.values.get("verify") or []
+    if not commands:
+        say(f"{CONFIG} has no verify commands: nothing to run.")
+        return 0
+    changed = changed_paths(directory) if any(isinstance(c, dict) and c.get("if") for c in commands) else []
+
+    gitdir = subprocess.run(["git", "-C", directory, "rev-parse", "--absolute-git-dir"], capture_output=True,
+                            text=True).stdout.strip()
+    lock = open(os.path.join(gitdir or tempfile.gettempdir(), "bugflow-verify.lock"), "a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        say("Another bugflow verify is running in this worktree (they'd share its build folder): waiting for it.")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+
+    logs = tempfile.mkdtemp(prefix="bugflow-verify-")
+    say(f"verify in {directory} (each command's output: {logs}/<n>.log)")
+    entries = []
+    for n, command in enumerate(commands, 1):
+        entry = {"n": n, "parallel": False, "state": "waiting", "why": ""}
+        if isinstance(command, str):
+            entry["run"] = command
+            if CONDITIONAL_NOTE.search(command):
+                entry["state"], entry["why"] = "yours", "its note says when it applies: run it yourself where it does"
+        else:
+            entry["run"], entry["parallel"] = command["run"], bool(command.get("parallel"))
+            pattern = command.get("if")
+            if pattern and changed is not None and not any(re.search(pattern, p) for p in changed):
+                entry["state"], entry["why"] = "skipped", f"the change touches no path matching `{pattern}`"
+        entries.append(entry)
+
+    running = []
+
+    def stop(entry):
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(entry["proc"].pid, sig)
+            except ProcessLookupError:
+                return
+            try:
+                entry["proc"].wait(timeout=5)
+                return
+            except subprocess.TimeoutExpired:
+                pass
+
+    def interrupted(signum, _frame):
+        for entry in running:
+            stop(entry)
+        say(f"verify: stopped (signal {signum}); logs in {logs}")
+        sys.exit(130)
+
+    def start(entry):
+        entry["log"] = os.path.join(logs, f"{entry['n']}.log")
+        with open(entry["log"], "w") as log:
+            # A session of its own, so a timeout can stop the whole command (a build's compilers too).
+            entry["proc"] = subprocess.Popen(["/bin/bash", "-c", entry["run"]], cwd=directory, stdin=subprocess.DEVNULL,
+                                             stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        entry["began"], entry["state"] = time.monotonic(), "running"
+        running.append(entry)
+
+    def finish(entry, code):
+        running.remove(entry)
+        secs = time.monotonic() - entry["began"]
+        if code == 0:
+            entry["state"] = "ok"
+        else:
+            entry["state"] = "FAILED"
+            entry["why"] = f"ran past {timeout // 60} minutes, stopped" if code is None else f"exit {code}"
+        say(f"{entry['state']:<7}{secs:6.0f}s  {short(entry['run'])}" + (f"  ({entry['why']})" if entry["why"] else ""))
+
+    def wait_for(entry=None):
+        """Until `entry` ends (or, with none, every command going), ending the others as they do meanwhile."""
+        while running:
+            for going in list(running):
+                code = going["proc"].poll()
+                if code is None and time.monotonic() - going["began"] > timeout:
+                    stop(going)
+                    finish(going, None)
+                elif code is not None:
+                    finish(going, code)
+            if entry is not None and entry["state"] != "running":
+                return
+            time.sleep(0.2)
+
+    def run_all():
+        failed = False
+        for entry in entries:
+            if entry["state"] != "waiting":
+                continue
+            if failed:
+                entry["state"], entry["why"] = "not run", "an earlier command failed"
+                continue
+            start(entry)
+            if not entry["parallel"]:
+                wait_for(entry)
+                failed = entry["state"] == "FAILED"
+        wait_for()
+
+    # Stopped (the session's tool gave up on it, say): the commands going stop too, rather than build on unseen.
+    previous = {}
+    if threading.current_thread() is threading.main_thread():
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            previous[sig] = signal.signal(sig, interrupted)
+    try:
+        run_all()
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        lock.close()
+
+    for entry in entries:
+        if entry["state"] in ("yours", "skipped", "not run"):
+            say(f"{entry['state']:<14}  {short(entry['run'])}  ({entry['why']})")
+    bad = [e for e in entries if e["state"] == "FAILED"]
+    for entry in bad:
+        with open(entry["log"], errors="replace") as log:
+            tail = log.read().splitlines()[-40:]
+        say(f"\n--- {short(entry['run'])}: the end of {entry['log']}")
+        say("\n".join(tail))
+    ran = [e for e in entries if e["state"] in ("ok", "FAILED")]
+    yours = sum(e["state"] == "yours" for e in entries)
+    say(f"\nverify: {'FAILED' if bad else 'passed'} ({len(ran) - len(bad)} of {len(ran)} passed"
+        f"{f'; {yours} left to you' if yours else ''})")
+    return 1 if bad else 0
 
 
 def strip_front_matter(text):
@@ -876,6 +1096,8 @@ def main(argv):
         if command == "result":
             print(result(argv[2], argv[3]))
             return 0
+        if command == "verify":
+            return verify(argv[2])
         if command == "status-json":
             home = os.environ.get("BUGFLOW_HOME") or os.path.expanduser("~/.claude/bugflow")
             print(json.dumps(status_json(argv[2:], home), indent=1))

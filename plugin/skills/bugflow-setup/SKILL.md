@@ -36,7 +36,9 @@ Copy `BUGFLOW/templates/bugflow.json` and `BUGFLOW/templates/bugflow.md` to the 
 - `bugflow.json`: `app`, `code_repo`, `bugs_repo` (its own repository; leave it out when the bugs are the code repo's
   issues), `bug_label` (BugFiler's shared label when the app files reports; otherwise only if some issues aren't bug reports), `owner` (GitHub login),
   `owner_name` (what the prompts call them), `public` (the code repo's visibility), `verify` (every command a fix
-  must pass, with a `# note` when it applies only sometimes), `checks_after_merge` (the tests to rerun on main),
+  must pass, in order: a string, or `{"run": …, "if": "<regex>", "parallel": true, "note": …}` for one that runs only
+  when the change touches a path matching `if`, or alongside the rest, such as unit tests beside the app's build;
+  `bugflow verify <dir>` runs them, and is how the fixer checks a fix), `checks_after_merge` (the tests to rerun on main),
   `fixer.large`, `fixer.small` and `fixer.housekeeping` (each a `model`, `effort` and `budget_usd`; the template's
   defaults suit most repos).
 - `bugflow.md`: keep it short, and point at CLAUDE.md rather than repeating it. `Risk` is all the risk check goes on
@@ -45,7 +47,8 @@ Copy `BUGFLOW/templates/bugflow.json` and `BUGFLOW/templates/bugflow.md` to the 
   fix PR shows the fix in screenshots), with which sample data. If the app can't reach its screens there with sample
   data (a simulator that stops at sign-in or onboarding, say), offer to add a debug-only way in (a launch argument that
   opens a named screen with sample data) and name it in `Fix`: without one, each fix works out its own, which costs
-  minutes of builds every time. `Privacy` only matters for a public
+  minutes of builds every time. Have it give a sign once the screen is up (a file it writes in its data container, a
+  line it logs) and say in `Fix` how to wait on it, so a screenshot waits for the screen rather than a fixed `sleep`. `Privacy` only matters for a public
   code repo. `Ship` is optional: notes for the `shipit` skill (`/bugflow:shipit`, which finishes a session's change:
   merge main, run `verify`, commit, push, open the PR), such as how to resolve the repo's usual merge conflicts.
 Check it: `BUGFLOW/bin/bugflow config <checkout>`.
