@@ -876,11 +876,12 @@ cmd_install() {
                 text=$(HOME_DIR=$home apps_plist)
             fi
             [ "$text" = "$(cat "$plist")" ] && continue
-            if ! state=$(launchctl list "$label" 2>/dev/null); then
+            # In the domain load_job loads it into (`launchctl list` may see another, over SSH say).
+            if ! state=$(launchctl print "gui/$(id -u)/$label" 2>/dev/null); then
                 echo "bugflow: left $label as it is: it isn't loaded in launchd (bugflow install loads it)" >&2
                 continue
             fi
-            if grep -q '"PID" = ' <<<"$state"; then
+            if grep -q $'^\tpid = ' <<<"$state"; then   # the job's own pid, a tab in; one going has it
                 echo "bugflow: $label is going, so it's left as it is: bugflow install once it's done (or the next" \
                     "update) brings it up to date" >&2
                 continue
@@ -893,9 +894,16 @@ cmd_install() {
         return 0
     fi
     [ $# -eq 0 ] || die "usage: bugflow install"
-    load_job "$LABEL" "$PLIST" "$(runner_plist)" \
-        && echo "Installed $PLIST (token from keychain item $KEYCHAIN_ITEM)."
-    load_job "$APPS_LABEL" "$APPS_PLIST" "$(apps_plist)" && echo "Installed $APPS_PLIST."
+    local failed=0
+    if load_job "$LABEL" "$PLIST" "$(runner_plist)"; then
+        echo "Installed $PLIST (token from keychain item $KEYCHAIN_ITEM)."
+    else
+        echo "bugflow: couldn't load $LABEL into launchd (above), so it's as it was: bugflow install again" >&2; failed=1
+    fi
+    if load_job "$APPS_LABEL" "$APPS_PLIST" "$(apps_plist)"; then echo "Installed $APPS_PLIST."
+    else echo "bugflow: couldn't load $APPS_LABEL into launchd (above), so it's as it was: bugflow install again" >&2
+        failed=1
+    fi
 
     # The notifier, so a click on a notification opens what it's about (osascript's open Script Editor).
     # It posts one now, while the owner is here: the first asks whether Bugflow may post at all.
@@ -914,6 +922,7 @@ cmd_install() {
                    "Bugflow): until then notifications go through osascript." >&2 ;;
         esac
     fi
+    return $failed
 }
 
 cmd_uninstall() {

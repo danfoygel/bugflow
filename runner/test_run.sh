@@ -542,14 +542,16 @@ grep -q "didn't build, so it's left off" <<<"$out" || fail "update's failed buil
 # `run --wake`, which every pause let through), keeping the BUGFLOW_HOME and keychain item it was installed with, and
 # reloads it while the fixer's still paused. One that isn't installed stays that way; one that's current isn't touched.
 agents="$U/me/Library/LaunchAgents"; mkdir -p "$agents"
-# The stand-in launchctl: a job named in $U/unloaded isn't loaded, one in $U/going has a process (list shows its PID);
+# The stand-in launchctl: a job named in $U/unloaded isn't loaded, one in $U/going has a process (print shows its pid);
 # bootout and bootstrap are recorded, with whether both of launchd's jobs were paused; with $U/no-wake a bootstrap of a
 # plist with --wake in it fails, and with $U/no-load every bootstrap does.
 cat >"$U/bin/launchctl" <<EOF
 #!/bin/bash
-if [ "\$1" = list ]; then
-    grep -qx "\$2" "$U/unloaded" 2>/dev/null && exit 113
-    grep -qx "\$2" "$U/going" 2>/dev/null && printf '\t"PID" = 123;\n'
+if [ "\$1" = print ]; then
+    grep -qx "\${2##*/}" "$U/unloaded" 2>/dev/null && exit 113
+    printf 'gui/501/%s = {\n\tstate = not running\n' "\${2##*/}"
+    grep -qx "\${2##*/}" "$U/going" 2>/dev/null && printf '\tpid = 123\n'
+    printf '\tendpoints = {\n\t\tpid = 9\n\t}\n}\n'
     exit 0
 fi
 [ -e "$U/home/fixer.paused" ] && [ -e "$U/home/apps.paused" ] && p=", paused"
