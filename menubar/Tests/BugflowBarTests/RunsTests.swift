@@ -91,6 +91,46 @@ final class RunsTests: XCTestCase {
         XCTAssertEqual(runs.queued, [])
     }
 
+    /// The local review and its risk check go side by side (bin/bugflow local_review): while the run holding the lock
+    /// goes, both show as going, not only the last start line; a session an earlier run left without an end, before
+    /// this run took the lock, still shows as cut short.
+    func testReviewAndRiskSideBySide() throws {
+        let earlier = "57541f6c-0000-4000-8000-000000000000", fix = "c83dc034-db8f-46c2-833a-14d23b20f82b"
+        let review = "4f719efa-7853-4fad-825b-7cce2dc8d262", risk = "9a0e1b6c-1d2e-4f3a-8b4c-5d6e7f8a9b0c"
+        try FileManager.default.createDirectory(atPath: stateDir + "/run.lock", withIntermediateDirectories: true)
+        let pid = stateDir + "/run.lock/pid"
+        try "\(getpid())\n".write(toFile: pid, atomically: true, encoding: .utf8)
+        let stamp = DateFormatter()
+        stamp.locale = Locale(identifier: "en_US_POSIX")
+        stamp.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        // The lock was taken mid-second, after the earlier run's start and before this run's first.
+        let taken = try XCTUnwrap(stamp.date(from: "2026-12-04 10:15:00")).addingTimeInterval(0.6)
+        try FileManager.default.setAttributes([.modificationDate: taken], ofItemAtPath: pid)
+        let lines = [
+            "2026-12-04 09:50:00 start \(earlier) (large: opus, high): #88: approved",
+            "2026-12-04 10:15:00 start \(fix) (small: sonnet, medium): #90: approved",
+            "2026-12-04 10:31:12 end   \(fix) (exit 0): $1.20 Opened PR #200 for #90.",
+            "2026-12-04 10:31:20 start \(review) (review: opus, high): #90: review of PR #200 at 1abc2c2",
+            "2026-12-04 10:31:20 start \(risk) (risk: opus, high): #90: review of PR #200 at 1abc2c2",
+        ]
+        var runs = try read(lines)
+        XCTAssertEqual(runs.run(earlier)?.state, .stopped)
+        XCTAssertEqual(runs.run(fix)?.state, .finished)
+        XCTAssertEqual(runs.run(review)?.state, .running)
+        XCTAssertEqual(runs.run(risk)?.state, .running)
+
+        // The review ends first: the risk check is still going.
+        runs = try read(lines + ["2026-12-04 10:31:48 end   \(review) (exit 0): $0.14 Looks good to merge."])
+        XCTAssertEqual(runs.run(review)?.state, .finished)
+        XCTAssertEqual(runs.run(risk)?.state, .running)
+
+        // The run died with both going: both were cut short.
+        try "999999\n".write(toFile: pid, atomically: true, encoding: .utf8)
+        runs = try read(lines)
+        XCTAssertEqual(runs.run(review)?.state, .stopped)
+        XCTAssertEqual(runs.run(risk)?.state, .stopped)
+    }
+
     /// launchd's run (run.lock/launchd), which a pause stops, told apart from one by hand, which goes on; only while
     /// its lock is held.
     func testByLaunchd() throws {
