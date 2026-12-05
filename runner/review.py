@@ -177,10 +177,11 @@ def pr_text(pr):
 def reviewer_wrote(log, own):
     """Whether the stream-json `log` of the fixer session shows its bugflow-reviewer subagent wrote the answer in
     `own` (self-<sha>/review) as it is now: summary.md, and comments.json if it's there, each the content of that
-    subagent's last Write to it, and the subagent started with step 4b's one-line prompt naming this review's prompt
-    file, nothing else. So an answer the fixer wrote or edited itself, or a reviewer it briefed, isn't taken as the
+    subagent's last Write to it that succeeded (its tool result, after it, not an error), made after the Agent call
+    that started the subagent, with step 4b's one-line prompt naming this review's prompt file, nothing else. Events
+    are taken in the stream's order. So an answer the fixer wrote or edited itself, or a reviewer it briefed, isn't taken as the
     review: the runner reviews the push instead."""
-    agents, writes = {}, {}
+    agents, pending, writes = {}, {}, {}
     try:
         with open(log, errors="replace") as f:
             lines = f.readlines()
@@ -191,16 +192,26 @@ def reviewer_wrote(log, own):
             event = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(event, dict) or event.get("type") != "assistant":
+        if not isinstance(event, dict) or event.get("type") not in ("assistant", "user"):
             continue
-        for part in (event.get("message") or {}).get("content") or []:
-            if not isinstance(part, dict) or part.get("type") != "tool_use":
+        parent = event.get("parent_tool_use_id")
+        content = (event.get("message") or {}).get("content")
+        for part in content if isinstance(content, list) else []:
+            if not isinstance(part, dict):
+                continue
+            if event["type"] == "user":
+                # A Write's result: it took, from the same subagent.
+                found = pending.pop(part.get("tool_use_id"), None) if part.get("type") == "tool_result" else None
+                if found and found[1] == parent and part.get("is_error") is not True:
+                    writes[found[0]] = (found[1], found[2])
+                continue
+            if part.get("type") != "tool_use":
                 continue
             given = part.get("input") or {}
             if part.get("name") in ("Agent", "Task") and given.get("subagent_type") == "bugflow-reviewer":
                 agents[part.get("id")] = given.get("prompt") or ""
-            elif part.get("name") == "Write" and event.get("parent_tool_use_id"):
-                writes[given.get("file_path")] = (event["parent_tool_use_id"], given.get("content"))
+            elif part.get("name") == "Write" and parent in agents:  # a subagent started earlier in the stream
+                pending[part.get("id")] = (given.get("file_path"), parent, given.get("content"))
     prompt = os.path.join(os.path.dirname(own), "review.prompt")
     expected = re.sub(r"[\s`'\"]", "", f"Review the change as {prompt} says: read it first, and follow it exactly.")
     for name in ("summary.md", "comments.json"):

@@ -214,7 +214,8 @@ of the fixer for each round. Now a round is a few minutes inside the session tha
   session's, so with `review.local` a fix or review session's budget is its tier's plus `review`'s `budget_usd`. The runner posts its answer only for the exact commit it reviewed, as the reviewer wrote it, marked
   `<!-- bugflow-self-review -->`: the fixer has weighed those findings already, so findings left in it go to you, not
   back to the fixer. It's taken only when the stream of the session that pushed shows the `bugflow-reviewer` subagent
-  wrote that answer exactly, started with step 4b's one-line prompt and nothing more; otherwise the runner reviews the
+  wrote that answer exactly (a Write after the Agent call that started it, with a successful result), started with
+  step 4b's one-line prompt and nothing more; otherwise the runner reviews the
   push itself. So does a push a later check picks up rather than the run that pushed it (one paused between the push
   and its review, say): there's no session stream to check then, so the fixer's review isn't taken, at the cost of a
   second review. That still trusts the fixer not to change the review's inputs before starting the reviewer, or to

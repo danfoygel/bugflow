@@ -484,8 +484,10 @@ agent = {"type": "tool_use", "id": "toolu_a", "name": "Agent", "input": {"subage
 write = {"type": "tool_use", "id": "toolu_w", "name": "Write",
          "input": {"file_path": d + "/review/summary.md", "content": summary}}
 print(json.dumps({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [agent]}}))
+done = {"type": "tool_result", "tool_use_id": "toolu_w", "content": "File created successfully"}
 if not forged:
     print(json.dumps({"type": "assistant", "parent_tool_use_id": "toolu_a", "message": {"content": [write]}}))
+    print(json.dumps({"type": "user", "parent_tool_use_id": "toolu_a", "message": {"content": [done]}}))
 PY
     fi
     # The owner pausing the fixer as a fix session pushes.
