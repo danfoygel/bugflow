@@ -160,7 +160,11 @@ class MergeTests(unittest.TestCase):
         for said, state in [("", "thumbs"),  # no line: fails closed
                             ("**On screen:** yes\n", "hold"),
                             ("It quotes **On screen:** yes mid-line.\n", "thumbs"),  # not the review's line
-                            ("**On screen:** no\nThe description says **On screen:** yes\n", "ready")]:
+                            ("**On screen:** no\nThe description says **On screen:** yes\n", "ready"),
+                            ("**On screen:** No, nothing visible changes\n", "ready"),
+                            ("  **On screen**: Yes, the settings row\n", "hold"),  # indented, colon outside the bold
+                            ("**On screen:** maybe\n", "thumbs"),  # neither yes nor no: fails closed
+                            ("**On screen:**\nyes\n", "thumbs")]:  # the word on the next line: not read
             summary = LOOKS_GOOD | {"body": f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n{said}"
                                             "**Reviewed:** `abc1234`"}
             self.assertEqual(bugflow.merge_state(cfg, ready | {"comments": [summary, RATED_LOW]}, [], []), state, said)

@@ -74,8 +74,9 @@ REVIEWED = re.compile(r"\*\*Reviewed:\*\*\s*`?([0-9a-f]{7,40})")
 SCREENSHOTS = "screenshots"
 NO_SCREENSHOTS = "needs-screenshots"
 AWAITING = "awaiting-approval"
-# The review's line, at the start of a line (a quote of it mid-line isn't one): its first word, yes or no.
-ON_SCREEN = re.compile(r"^\*\*On screen:\*\*\s*(\w*)", re.I | re.M)
+# The review's line, at the start of a line (a quote of it mid-line isn't one), with the colon in or after the bold:
+# its first word, yes or no.
+ON_SCREEN = re.compile(r"^[ \t]*\*\*On screen:?\*\*:?[ \t]*(\w*)", re.I | re.M)
 # The owner's 👍: a comment of only that (any skin tone, :+1: or :thumbsup:), or a 👍 reaction on the PR. Anything
 # more in a comment is feedback for the fixer. The fixer posts as the owner too, so a 👍 made while one of the runner's
 # sessions was going, for any repo (their runs.log, give or take SESSION_MARGIN), doesn't count: only a session could
@@ -591,10 +592,11 @@ def pr_reactions(cfg, number):
 
 
 def screen_said(summary):
-    """What a review summary's **On screen:** line says: True (yes), False (no), or None (no such line: an older
-    review, or one that left it out)."""
+    """What a review summary's **On screen:** line says: True (yes), False (no), or None (no such line, an older
+    review or one that left it out, or a first word that's neither). Only a plain "no" lets a fix merge by itself."""
     found = ON_SCREEN.search(body(summary)) if summary else None
-    return found.group(1).lower() == "yes" if found else None
+    word = found.group(1).lower() if found else ""
+    return True if word == "yes" else False if word == "no" else None
 
 
 def thumbs_wait(labels, summary):
