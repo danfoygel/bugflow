@@ -70,7 +70,9 @@ line. Everything else works the same, with these differences:
 An app whose reports have a repository of their own can take some of the code repo's own issues as reports too: the
 ones a nightly audit files, say. `"code_issues": {"label": "audit"}` in `bugflow.json` makes the code repo's issues
 with that label reports (`{}`: every issue, in a private code repo only: a public one needs the label, since anyone
-can open an issue there), beside the bug repository's:
+can open an issue there), beside the bug repository's. Only collaborators (triage access or more) can label an issue, so
+the label is what keeps strangers' issues out of triage and the fixer: never use one an issue template (`labels:`) or
+another workflow adds to anyone's issue.
 
 - Triage: put the triage workflow in the code repo too, as for [bugs in the code repo](#bugs-in-the-code-repo)
   (`claude-triage.yml`, without `code-repo`). Called from the code repo, it triages only the issues with

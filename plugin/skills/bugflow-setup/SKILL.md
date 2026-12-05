@@ -64,7 +64,8 @@ without the `code-repo` line, and commit it with step 7's PR. Tell the owner tha
 without `bug_label`) approves it for the fixer.
 Bugs in both (the README's "Bugs in both": a bug repository, plus the code repo's own issues with a label, such as a
 nightly audit's): `code_issues` in `bugflow.json`, and the triage workflow in both repos, the code repo's without
-`code-repo`.
+`code-repo`. The label must be one only collaborators add: not one an issue template (`labels:`) or a
+workflow puts on anyone's issue (check `.github/ISSUE_TEMPLATE/`).
 If the app files reports with BugFiler, its README covers the in-app side and its close-notification workflow.
 
 ## 4. Review in the code repo
