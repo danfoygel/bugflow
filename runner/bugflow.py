@@ -566,7 +566,7 @@ def repo_windows(state):
 
 def approved(cfg, pr, reactions):
     """Whether the owner gave the PR a 👍 since its head was first reviewed (THUMBS_UP): `pr` with commits, comments
-    and (but in the status) headRefOid, `reactions` the PR's (REST issues/N/reactions: user, content, created_at).
+    and headRefOid, `reactions` the PR's (REST issues/N/reactions: user, content, created_at).
     Since the later of its last commit and the first review summary of its head (the latest summary, without the
     head): the summary's time is GitHub's, after the push it reviewed, so a 👍 given to earlier code doesn't carry
     over to a commit dated before it (a clock behind, or a date set by hand), and a second review of the same commit
