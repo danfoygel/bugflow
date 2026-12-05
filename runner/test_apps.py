@@ -311,6 +311,10 @@ class DeviceTests(Base):
                                      "  The operation failed because the device was still locked. (error 10003)"),
                          "its developer disk image isn't mounted (restarted?), which needs it unlocked: "
                          "unlock it once on Wi-Fi")
+        # Any other disk-image trouble (the tunnel dropped mid-mount) isn't fixed by unlocking it.
+        self.assertEqual(apps.reason("ERROR: The developer disk image could not be mounted on this device. (12040)\n"
+                                     "  NWError: connection reset"), "connection dropped")
+        self.assertEqual(apps.reason("Failed to load the developer disk image services"), "connection dropped")
         self.assertEqual(apps.reason("error 4016"), "not answering: wake it, same Wi-Fi, or a cable")
         self.assertEqual(apps.reason("Connection reset by peer"), "connection dropped")
         self.assertEqual(apps.reason("something\nInstall failed: no space"), "Install failed: no space")
@@ -868,7 +872,8 @@ class UpdateTests(Base):
     def test_a_device_that_does_not_answer_says_why_until_it_does(self):
         sam = "00008130-BBBB0000000000000"
         self.log("sam", "main", self.a)
-        ddi = "ERROR: The developer disk image could not be mounted on this device. (error 12040)\n  still locked."
+        ddi = ("ERROR: The developer disk image could not be mounted on this device. (error 12040)\n"
+               "  The operation failed because the device was still locked. (error 10003)")
         answers = {}
         apps.installed_version = lambda udid, bundle: answers.get(udid, (None, ddi))
         out = self.run_update()
@@ -895,6 +900,25 @@ class UpdateTests(Base):
         self.assertEqual(self.installs, [sam])
         self.assertFalse(os.path.exists(os.path.join(apps.state_dir("me/demo"), "unanswered-sam")))
         self.assertEqual(apps.status_json()[0]["devices"][0]["state"], "current")
+
+    def test_not_answering_is_for_mains_commit(self):
+        # Asked again only once main builds: a newer main that doesn't build shows as behind (and the build failure),
+        # not as the last commit's not answering.
+        self.log("sam", "main", self.a)
+        apps.installed_version = lambda udid, bundle: (None, "error 4016")
+        self.run_update()
+        self.assertEqual(apps.status_json()[0]["devices"][0]["state"], "unanswered")
+        path = os.path.join(apps.state_dir("me/demo"), "unanswered-sam")
+        lines = apps.read_lines(path)
+        apps.write_lines(path, [lines[0], "0" * 40, lines[2]])
+        self.assertEqual(apps.status_json()[0]["devices"][0]["state"], "update")
+        out = self.run_update(dry=True)
+        self.assertTrue(any(line.startswith("  sam        update") for line in out), out)
+        # Asked for the new commit: still the start it had, and no second log line for the same reason.
+        self.run_update()
+        self.assertEqual(apps.read_lines(path)[:2], [lines[0], self.target])
+        logged = [line for line in apps.read_lines(os.path.join(apps.HOME, "apps.log")) if "didn't say" in line]
+        self.assertEqual(len(logged), 1, logged)
 
     def test_waiting_is_for_mains_commit_and_reminded_after_days(self):
         sam = "00008130-BBBB0000000000000"

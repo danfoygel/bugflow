@@ -356,7 +356,7 @@ commit, build number, and `update` or `hand`), `apps.log` (the updates' events),
 each device when a pass last looked), and per app `<owner>--<name>/` with
 `app.json`, `checkout/`, `hold-<device>` / `release-<device>`, `waiting-<device>` (since when, for which commit of
 main and on which days the updates have waited for it to be locked), `unanswered-<device>` (since when a device due
-main hasn't said which build it has, and why), `first-<device>` (when a device with no install from
+main hasn't said which build it has, for which commit of main, and why), `first-<device>` (when a device with no install from
 here was first met, for its reminder), `failed-<commit>` and `build.log`. Errors from the
 launchd job go to `apps-launchd.log`.
 
