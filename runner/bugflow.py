@@ -526,6 +526,9 @@ RISK = "### 🛡 Risk (Claude):"
 CHECKED = re.compile(r"\*\*Checked:\*\*\s*`?([0-9a-f]{7,40})")
 
 
+WARNED = set()   # the runs.logs session_windows has said it can't read
+
+
 def session_windows(cfg):
     """When the runner's sessions were going, in every repo on this Mac (each fixer session's `gh` is the owner's for
     all of them, and repos' runs go side by side): each state directory's runs.log start and end lines (local time), as
@@ -540,7 +543,9 @@ def session_windows(cfg):
             # A log it can't read through (a damaged line, a stream gone mid-read): any time may have been in a
             # session, so no 👍 counts until it's sorted, rather than the check failing. Said on stderr (the
             # runner's log, a merge's review log), so a PR stuck waiting for its 👍 can be traced to the file.
-            print(f"warning: no 👍 counts until {log} can be read: {error}", file=sys.stderr)
+            if log not in WARNED:   # once per process: an ask reads the windows twice
+                WARNED.add(log)
+                print(f"warning: no 👍 counts until {log} can be read: {error}", file=sys.stderr)
             return [(datetime.min.replace(tzinfo=timezone.utc), datetime.max.replace(tzinfo=timezone.utc))]
     return [(start - SESSION_MARGIN, end + SESSION_MARGIN) for start, end in windows]
 

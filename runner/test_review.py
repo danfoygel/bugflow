@@ -214,7 +214,9 @@ class MergeTests(unittest.TestCase):
         said = io.StringIO()
         with contextlib.redirect_stderr(said):
             self.assertEqual(bugflow.merge_state(cfg, ready, [], [liked]), "thumbs")
-        self.assertIn(os.path.join(other, "runs.log"), said.getvalue())  # says which file, so it can be sorted
+            self.assertEqual(bugflow.merge_state(cfg, ready, [], [liked]), "thumbs")
+        # Says which file, so it can be sorted; once, though an ask reads the windows twice.
+        self.assertEqual(said.getvalue().count(os.path.join(other, "runs.log")), 1)
         os.remove(os.path.join(other, "runs.log"))
         # A start with no end, while a run holds the lock: going now.
         with open(os.path.join(state, "runs.log"), "a") as f:
