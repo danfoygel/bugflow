@@ -515,13 +515,15 @@ CHECKED = re.compile(r"\*\*Checked:\*\*\s*`?([0-9a-f]{7,40})")
 
 
 def approved(cfg, pr, reactions):
-    """Whether the owner gave the PR a 👍 since its last commit (THUMBS_UP): `pr` with commits and comments,
-    `reactions` the PR's (REST issues/N/reactions: user, content, created_at). One from before a push approved
-    something else."""
-    last = max(when(c["committedDate"]) for c in pr["commits"])
-    return (any(author(c) == cfg.owner and THUMBS_UP.match(body(c)) and when(c["createdAt"]) > last
+    """Whether the owner gave the PR a 👍 since its latest review (THUMBS_UP): `pr` with commits and comments,
+    `reactions` the PR's (REST issues/N/reactions: user, content, created_at). Since the later of its last commit and
+    its latest review summary: the summary's time is GitHub's, after the push it reviewed, so a 👍 given to earlier
+    code doesn't carry over to a commit dated before it (a clock behind, or a date set by hand)."""
+    since = max([when(c["committedDate"]) for c in pr["commits"]]
+                + [when(c["createdAt"]) for c in pr["comments"] if is_summary(cfg.owner, c)])
+    return (any(author(c) == cfg.owner and THUMBS_UP.match(body(c)) and when(c["createdAt"]) > since
                 for c in pr["comments"])
-            or any(author(r) == cfg.owner and r.get("content") == "+1" and when(r["created_at"]) > last
+            or any(author(r) == cfg.owner and r.get("content") == "+1" and when(r["created_at"]) > since
                    for r in reactions))
 
 
@@ -537,15 +539,14 @@ def on_screen(labels, summary):
     return bool(labels & {SCREENSHOTS, NO_SCREENSHOTS}) or bool(summary and ON_SCREEN.search(body(summary)))
 
 
-def thumbs_wait(labels, summary, low):
-    """Why a fixer PR whose review looks good waits for the owner's 👍 rather than merging by itself, or None:
-    "screenshots" when it changes the screen without showing it (labeled `needs-screenshots`, or the review says
-    it's on screen and it has no `screenshots` label), "screen" when it shows it, "risk" when it isn't rated low."""
+def thumbs_wait(labels, summary):
+    """Why a low-risk fixer PR whose review looks good waits for the owner's 👍 rather than merging by itself, or
+    None: "screenshots" when it changes the screen without showing it (labeled `needs-screenshots`, or the review
+    says it's on screen and it has no `screenshots` label), "screen" when it shows it. A high-risk one never merges
+    by itself, 👍 or not: the fixer posts as the owner, so a 👍 can't prove the owner looked."""
     if NO_SCREENSHOTS in labels or (on_screen(labels, summary) and SCREENSHOTS not in labels):
         return "screenshots"
-    if on_screen(labels, summary):
-        return "screen"
-    return None if low else "risk"
+    return "screen" if on_screen(labels, summary) else None
 
 
 def merge_state(cfg, pr, inline, reactions):
@@ -554,11 +555,11 @@ def merge_state(cfg, pr, inline, reactions):
     merge_blocker's, with headRefOid, author and isCrossRepository; `reactions` as approved's. Ready: what the Review
     workflow's review or the local review found ready but for its checks, still running then. The owner's, from a
     branch in the repo, the fixer's, its latest review and risk rating, both of the head commit, say looks good and
-    rate it, and the review's status agrees; then either the owner gave it a 👍 since its last commit, or it's rated
-    low and nothing is on screen (thumbs_wait)."""
+    rate it low, and the review's status agrees; then either nothing is on screen (thumbs_wait), or the owner gave it a
+    👍 since its latest review. A 👍 never lifts a high rating: the fixer posts as the owner too."""
     sha = pr.get("headRefOid") or ""
     labels = {label["name"] for label in pr["labels"]}
-    if not sha or "fixer" not in labels:
+    if not sha or "fixer" not in labels or "risk-low" not in labels:
         return None
     # The fixer's PRs are the owner's, from a branch in the repo (as the local review's prepare wants).
     if author(pr) != cfg.owner or pr.get("isCrossRepository") is not False:
@@ -570,6 +571,8 @@ def merge_state(cfg, pr, inline, reactions):
     risks = [c for c in comments if RISK in body(c) and from_review(cfg.owner, c)]
     if not risks or not any(sha.startswith(found) for found in CHECKED.findall(body(risks[-1]))):
         return None
+    if not re.search(re.escape(RISK) + r"\s*low\b", body(risks[-1])):
+        return None
     # The same round: both reviews post the summary first, then the rating.
     if when(risks[-1]["createdAt"]) < when(summaries[-1]["createdAt"]):
         return None
@@ -579,11 +582,10 @@ def merge_state(cfg, pr, inline, reactions):
         return None
     if merge_blocker(cfg.owner, pr, inline) is not None:
         return None
-    if approved(cfg, pr, reactions):
+    wait = thumbs_wait(labels, summaries[-1])
+    if not wait or approved(cfg, pr, reactions):
         return "ready"
-    low = "risk-low" in labels and bool(re.search(re.escape(RISK) + r"\s*low\b", body(risks[-1])))
-    wait = thumbs_wait(labels, summaries[-1], low)
-    return "hold" if wait == "screenshots" else "thumbs" if wait else "ready"
+    return "hold" if wait == "screenshots" else "thumbs"
 
 
 def merge_ready(cfg, pr, inline, reactions=()):
@@ -635,7 +637,7 @@ def open_pr_work(cfg, issue, number):
     if state in ("thumbs", "hold"):  # only then can a 👍 reaction change it: asked for only then
         state = merge_state(cfg, pr, inline, pr_reactions(cfg, number))
     if state == "ready":
-        return "merge", f"#{issue}: PR #{number} is ready to merge (looks good, checks passed, low risk or a 👍)"
+        return "merge", f"#{issue}: PR #{number} is ready to merge (low risk, looks good, checks passed)"
     labels = {label["name"] for label in pr["labels"]}
     # Ready but for the owner's 👍: labeled so (and told, once); the label comes off again if that changes.
     if (state == "thumbs") != (AWAITING in labels):
@@ -799,16 +801,12 @@ def pr_state(cfg, pr, fix_prs):
     if issue and any(feedback(cfg, c) and when(c["createdAt"]) > last_commit for c in comments):
         return "fixer", f"{cfg.owner_name}'s comment, for bugs #{issue}"
     if verdict_looks_good(summaries[-1]):
-        # bugflow's runner merges the fixer's low-risk PRs with nothing on screen itself (unless labeled hold), and
-        # any other on the owner's 👍 (a 👍 reaction shows only once it's merged).
-        if "fixer" in labels and "hold" not in labels:
-            if approved(cfg, pr, ()):
-                return "automerge", ""
-            wait = thumbs_wait(labels, summaries[-1], "risk-low" in labels)
-            if wait == "screenshots":
-                return "screenshots", ""
-            if wait:
-                return "thumbs", "high risk" if wait == "risk" else "screenshots"
+        # bugflow's runner merges the fixer's low-risk PRs itself (unless labeled hold): with nothing on screen at
+        # once, one on screen on the owner's 👍 (a 👍 reaction shows only once it's merged).
+        if "fixer" in labels and "risk-low" in labels and "hold" not in labels:
+            wait = thumbs_wait(labels, summaries[-1])
+            if wait and not approved(cfg, pr, ()):
+                return ("screenshots", "") if wait == "screenshots" else ("thumbs", "")
             return "automerge", ""
         return "merge", ("high risk" if "risk-high" in labels else "on hold" if "hold" in labels else "")
     if issue:
@@ -832,10 +830,11 @@ ISSUE_GROUPS = (
     ("pr", "Waiting on their PR (pr-open)", False),
 )
 PR_GROUPS = (
-    ("thumbs", "Waiting on {who}'s 👍 to merge (the fixer's: screenshots or high risk, review looks good)", True),
+    ("thumbs", "Waiting on {who}'s 👍 to merge (the fixer's, low risk, on screen with screenshots, review looks good)",
+     True),
     ("screenshots", "Waiting on {who}: on hold, no screenshots of what it changes on screen", True),
     ("merge", "Waiting on {who} to merge (review looks good)", True),
-    ("automerge", "Merging automatically (the fixer's: low risk with nothing on screen, or a 👍; review looks good)", False),
+    ("automerge", "Merging automatically (the fixer's, low risk, nothing on screen or a 👍, review looks good)", False),
     ("findings", "Waiting on {who}: review findings to fix", True),
     ("fixer", "Waiting on the fixer: review findings, {who}'s comments, conflicts or failing checks", False),
     ("review", "Waiting on Claude's review (pushed since the last one)", False),

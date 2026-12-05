@@ -374,8 +374,7 @@ def after_rating(cfg, fixer, rating):
         return ("If Claude's review says it looks good to merge, it's merged automatically once its checks pass, unless "
                 f"it changes what's on screen (then it waits for {cfg.owner_name}'s 👍), or it changes `.github/` or "
                 "deletes or skips a test (add the `hold` label to stop that).")
-    return (f"It waits for {cfg.owner_name}: once Claude's review looks good and its checks pass, a 👍 from "
-            f"{cfg.owner_name} merges it.")
+    return f"It waits for {cfg.owner_name} to merge."
 
 
 def held(cfg, number, issue):
@@ -457,6 +456,8 @@ def post_review(cfg, d, meta):
         return f"findings {meta['rounds']}"
     if not meta["fixer"]:
         return "left not the fixer's"
+    if rating != "low":
+        return "left high risk"
     pr = gh("pr", "view", number, "--repo", repo, "--json",
             "headRefOid,state,mergeable,labels,commits,comments,reviews,statusCheckRollup")
     inline = [c for page in gh("api", f"repos/{repo}/pulls/{number}/comments", "--paginate", "--slurp") for c in page]
@@ -469,14 +470,12 @@ def post_review(cfg, d, meta):
         return f"left couldn't vet its changes: {error}"
     if hold:
         return f"left {hold}"
-    # Something on screen, or a high rating, waits for the owner's 👍 (the runner's ask job says so on the PR).
-    thumbs = bugflow.approved(cfg, pr, reactions(cfg, number))
-    wait = None if thumbs else bugflow.thumbs_wait({label["name"] for label in pr["labels"]}, {"body": summary},
-                                                   rating == "low")
+    # Something on screen waits for the owner's 👍 (the runner's ask job says so on the PR). The summary was just
+    # posted, so no 👍 can be newer than it yet: a 👍 merges it through the merge job.
+    wait = bugflow.thumbs_wait({label["name"] for label in pr["labels"]}, {"body": summary})
     if wait:
         return "left " + {"screenshots": "on hold: it changes what's on screen, but shows it in no screenshots",
-                          "screen": f"waiting for {cfg.owner_name}'s 👍: it changes what's on screen",
-                          "risk": "high risk"}[wait]
+                          "screen": f"waiting for {cfg.owner_name}'s 👍: it changes what's on screen"}[wait]
     why = bugflow.merge_blocker(cfg.owner, pr, inline)
     if why:
         return f"left {why}"
@@ -487,7 +486,7 @@ def post_review(cfg, d, meta):
         return f"left couldn't merge: {error}"
     try:
         gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-",
-                input=f"{REVIEW_MARK}\nMerged automatically: {merged_why(cfg, thumbs)} (`{sha[:7]}`).\n")
+                input=f"{REVIEW_MARK}\nMerged automatically: {merged_why(cfg, False)} (`{sha[:7]}`).\n")
     except (RuntimeError, subprocess.TimeoutExpired):
         return "merged (its note didn't post)"
     return "merged"
@@ -502,7 +501,7 @@ def reactions(cfg, number):
 def merged_why(cfg, thumbs):
     """What the note after an automatic merge says it was."""
     if thumbs:
-        return f"a fix from the bug fixer whose review looks good to merge, with {cfg.owner_name}'s 👍"
+        return f"a low-risk fix from the bug fixer whose review looks good to merge, with {cfg.owner_name}'s 👍"
     return "a low-risk fix from the bug fixer whose review looks good to merge"
 
 
@@ -528,8 +527,8 @@ def merge_later(cfg, issue):
     if not number:
         return f"#{issue}: no fix PR to merge"
     if not bugflow.merge_ready(cfg, pr, inline, liked):
-        why = bugflow.merge_blocker(cfg.owner, pr, inline) or ("not a fix whose review of its last commit looks good, "
-                                                               "low risk with nothing on screen or with a 👍")
+        why = bugflow.merge_blocker(cfg.owner, pr, inline) or ("not a low-risk fix whose review of its last commit "
+                                                               "looks good, with nothing on screen or a 👍 since")
         return f"#{issue}: left PR #{number}: {why}"
     hold = held(cfg, number, issue)
     if hold:
@@ -568,10 +567,7 @@ def ask(cfg, issue):
     except RuntimeError:
         pass  # there already
     gh_text("pr", "edit", number, "--repo", cfg.code_repo, "--add-label", bugflow.AWAITING)
-    summaries = [c for c in pr["comments"] if bugflow.is_summary(cfg.owner, c)]
-    wait = bugflow.thumbs_wait(labels, summaries[-1], "risk-low" in labels)
-    what = ("It changes what's on screen: check the screenshots in its description." if wait == "screen"
-            else "It's rated high risk: read the 🛡 Risk comment for what to check.")
+    what = "It changes what's on screen: check the screenshots in its description."
     gh_text("pr", "comment", number, "--repo", cfg.code_repo, "--body-file", "-",
             input=f"{REVIEW_MARK}\n### 👀 Waiting for {cfg.owner_name}'s 👍\n{what} Claude's review looks good and "
                   "its checks have passed. React 👍 to the PR, or comment just 👍, and bugflow merges it within a few "

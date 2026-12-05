@@ -447,13 +447,13 @@ Then comment on the issue (first line `<!-- claude-desktop -->`):
 **What changed:** 2–4 sentences.
 **Tests:** verify's last line, as it printed it (`verify: passed (…)`), and each command it left to you that you ran.
 **To try it:** what to do, and what you should see. Use only this branch, or a build after it merges.
-_If Claude's review says it looks good, its risk check rates it low and nothing on screen changes, it merges by itself once its checks pass. One that changes the screen (with screenshots) or is rated high risk waits for your 👍 on the PR, which merges it; one without its screenshots is on hold for your answer; one that changes `.github/` or deletes or skips a test waits for you to merge it. Once it's merged, the next run checks it and closes this issue._
+_If Claude's review says it looks good, its risk check rates it low and nothing on screen changes, it merges by itself once its checks pass. One that changes the screen (with screenshots) waits for your 👍 on the PR, which merges it; one without its screenshots is on hold for your answer; a high-risk one, or one that changes `.github/` or deletes or skips a test, waits for you to merge it. Once it's merged, the next run checks it and closes this issue._
 ```
 The `fixer` label is what {{^review.local}}the code repo's Review workflow{{/review.local}}{{#review.local}}bugflow's
 runner{{/review.local}} looks for: after each review it rates the fix's risk (high for anything touching security,
 stored or synced data, or privacy), and bugflow's runner merges a low-risk fix whose review looks good once its checks
 pass, unless it changes what's on screen: that one is labeled `awaiting-approval` once its review looks good and its
-checks pass, and merges on {{owner_name}}'s 👍 (a high-risk one too). A fix that changes `.github/` or deletes or
+checks pass, and merges on {{owner_name}}'s 👍 (a high-risk one waits for {{owner_name}} to merge it, 👍 or not). A fix that changes `.github/` or deletes or
 skips a test never merges by itself: it's labeled `hold` for {{owner_name}}, so make the fix in the code, not there.{{#review.local}} The runner
 reviews your PR on this Mac as soon as your run ends, and may give its findings straight back to you.{{/review.local}}
 You still never merge.

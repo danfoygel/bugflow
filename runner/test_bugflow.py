@@ -501,7 +501,7 @@ class WorkTests(unittest.TestCase):
         view["labels"].append({"name": "risk-low"})
         jobs = bugflow.find_work(self.cfg)[0]
         self.assertEqual([(j["kind"], j["issue"], j["tier"], j["reason"]) for j in jobs][0],
-                         ("merge", 3, "none", "#3: PR #7 is ready to merge (looks good, checks passed, low risk or a 👍)"))
+                         ("merge", 3, "none", "#3: PR #7 is ready to merge (low risk, looks good, checks passed)"))
         view["statusCheckRollup"] = [dict(ok, status="IN_PROGRESS", conclusion="")]
         self.assertEqual(self.reasons(), ["#5: approved", "#6: approved"])
 
@@ -529,6 +529,13 @@ class WorkTests(unittest.TestCase):
         self.assertEqual(first(["screenshots"], reactions=[liked])[0], "merge")
         self.assertEqual(first(["screenshots"], reactions=[liked | {"user": {"login": "someone"}}])[0], "ask")
         self.assertEqual(first(["screenshots"], reactions=[liked | {"created_at": "2026-01-01T00:00:00Z"}])[0], "ask")
+        # After the last commit's date but before the review of it: given to other code (a clock behind, a date set).
+        self.assertEqual(first(["screenshots"], reactions=[liked | {"created_at": "2026-01-02T12:00:00Z"}])[0], "ask")
+        # A high rating isn't lifted by a 👍.
+        self.pr(comments=[good, comment("github-actions", "### 🛡 Risk (Claude): high\n**Checked:** `abc1234`",
+                                        "2026-01-03T00:00:01Z"), thumbs], checks=[ok, reviewed])
+        self.answers[("pr", "view", "7")]["labels"] += [{"name": "risk-high"}, {"name": "screenshots"}]
+        self.assertEqual(self.reasons(), ["#5: approved", "#6: approved"])
         # Without screenshots it's on hold, not waiting for a 👍: the label comes off.
         self.assertEqual(first(["needs-screenshots", "awaiting-approval"]),
                          ("ask", "#3: PR #7 no longer waits for Sam's 👍"))
@@ -659,7 +666,7 @@ class StatusTests(unittest.TestCase):
         self.assertIn("- Waiting on Sam to approve (recommend-fix): 1 (#1)", text)
         self.assertIn("- Waiting on triage: 1 (#2)", text)
         self.assertIn("- Waiting on their PR (pr-open): 1 (#3 (PR #7))", text)
-        self.assertIn("- Merging automatically (the fixer's: low risk with nothing on screen, or a 👍; review looks good): "
+        self.assertIn("- Merging automatically (the fixer's, low risk, nothing on screen or a 👍, review looks good): "
                       "1 (#7)", text)
         self.assertIn("- Waiting on Claude's review (pushed since the last one): 1 (#8)", text)
 
@@ -688,14 +695,17 @@ class StatusTests(unittest.TestCase):
             return [(p["group"], p["note"]) for p in bugflow.status_data(cfg, issues, [pr])["prs"]][0]
 
         self.assertEqual(state(["risk-low"]), ("automerge", ""))
-        self.assertEqual(state(["risk-low", "screenshots"]), ("thumbs", "screenshots"))
-        self.assertEqual(state(["risk-high"]), ("thumbs", "high risk"))
+        self.assertEqual(state(["risk-low", "screenshots"]), ("thumbs", ""))
+        self.assertEqual(state(["risk-high"]), ("merge", "high risk"))
+        self.assertEqual(state(["risk-high", "screenshots"]), ("merge", "high risk"))
         self.assertEqual(state(["risk-low", "needs-screenshots"]), ("screenshots", ""))
         self.assertEqual(state(["risk-low"], [on_screen]), ("screenshots", ""))  # the review says so; no screenshots
-        self.assertEqual(state(["risk-low", "screenshots"], [on_screen]), ("thumbs", "screenshots"))
+        self.assertEqual(state(["risk-low", "screenshots"], [on_screen]), ("thumbs", ""))
         self.assertEqual(state(["risk-low", "screenshots", "hold"]), ("merge", "on hold"))
         thumbs = comment("me", "👍", "2026-01-03T00:00:01Z")
-        self.assertEqual(state(["risk-high", "screenshots"], [good, thumbs]), ("automerge", ""))
+        self.assertEqual(state(["risk-low", "screenshots"], [good, thumbs]), ("automerge", ""))
+        # A 👍 never lifts a high rating: the fixer posts as the owner too.
+        self.assertEqual(state(["risk-high", "screenshots"], [good, thumbs]), ("merge", "high risk"))
         # A 👍 isn't feedback for the fixer; anything more is.
         self.assertEqual(state(["risk-low", "screenshots"], [good, comment("me", "👍 but bigger", "2026-01-03T00:00:01Z")]),
                          ("fixer", "Sam's comment, for bugs #3"))

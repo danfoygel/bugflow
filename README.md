@@ -18,7 +18,7 @@ issue filed ──▶ triage (Action):             fixer (launchd, every 1-5 min
 | Part | Where | What |
 |---|---|---|
 | [`triage.yml`](.github/workflows/triage.yml) | reusable workflow, called from the bug repository (or the code repo) | Claude reads the report and the code, posts a plan, labels `recommend-fix` / `-investigate` / `-close` and sizes it `size-small` / `size-large`; a 👍 or `/approve` from the owner labels it `approved` and `recommend-fix`. When the answer is on a device, it [hands the report to the fixer](#device-data) for the data first (`needs-device`) |
-| [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs and, separately, rates its risk (`risk-low` / `risk-high`, in a comment that says, for a high one, what the impact is, why, and how to verify and mitigate it); the fixer's PRs are merged by bugflow's runner when low risk, the review looks good and the other checks have passed (never one that changes `.github/` or deletes or skips a test), or, when they change what's on screen or are rated high, [on your 👍](#screenshots-and-your-); your own never do (or, with `review.local`, the fixer's PRs are [reviewed on the Mac](#local-review-of-the-fixers-prs)) |
+| [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs and, separately, rates its risk (`risk-low` / `risk-high`, in a comment that says, for a high one, what the impact is, why, and how to verify and mitigate it); the fixer's PRs are merged by bugflow's runner when low risk, the review looks good and the other checks have passed (never one that changes `.github/` or deletes or skips a test), or, when they change what's on screen, [on your 👍](#screenshots-and-your-); your own never do (or, with `review.local`, the fixer's PRs are [reviewed on the Mac](#local-review-of-the-fixers-prs)) |
 | [`bin/bugflow`](bin/bugflow) | this Mac, from launchd | checks GitHub for work (no tokens spent) and starts Claude headless with the fixer's instructions, a session per job on its tier's model, one at a time per repo |
 | [`fix-approved-bugs`](plugin/skills/fix-approved-bugs/SKILL.md) | the plugin's skill, and the fixer's instructions | close out merged fixes, address reviews, pull device data for triage, implement approved plans in worktrees |
 | [`bugflow-setup`](plugin/skills/bugflow-setup/SKILL.md) | the plugin's skill | onboards a repo: config, bug repository, labels, workflows, secrets, the fixer |
@@ -165,11 +165,12 @@ didn't label is caught too (it goes back to the fixer once).
 - **Waiting for you:** once a PR on screen has its screenshots, its review looks good and its checks have passed, the
   runner labels it `awaiting-approval` and comments "👀 Waiting for your 👍" (`bugflow status` and the menubar show
   it as waiting on you). React 👍 to the PR, or comment just 👍, and the runner merges it within minutes; anything
-  more in a comment ("👍 but bigger") goes to the fixer instead. A 👍 counts only after the PR's last commit: after a
-  push (a merge of main, say), comment 👍 again.
-- The same 👍 merges a high-risk fix, which used to wait for you to merge it by hand. `hold` still wins (a change to
-  `.github/`, a skipped test, a fix of a broken main): merge those yourself. Low-risk fixes with nothing on screen
-  merge by themselves, as before.
+  more in a comment ("👍 but bigger") goes to the fixer instead. After a push (a merge of main, say), comment 👍
+  again once it's been reviewed.
+- A 👍 counts only after the review of the PR's latest commit (GitHub's time, not the commit's date), and never on a
+  high-risk fix: the fixer posts as you, so a 👍 can't prove you looked, and it may merge only what a low rating
+  would have let through anyway. High-risk fixes and `hold` (a change to `.github/`, a skipped test, a fix of a
+  broken main) stay yours to merge. Low-risk fixes with nothing on screen merge by themselves, as before.
 
 ### Verify
 

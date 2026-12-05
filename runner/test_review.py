@@ -296,13 +296,19 @@ class MergeLaterTests(unittest.TestCase):
                                       "2026-01-01T00:00:00Z"), other]}
         self.assertEqual(bugflow.fix_pr(self.cfg, found), "9")
 
-    def test_a_thumbs_up_merges_a_high_risk_fix(self):
-        self.pr["labels"] = [{"name": "fixer"}, {"name": "risk-high"}]
-        self.pr["comments"] = [LOOKS_GOOD, RATED_LOW | {"body": RATED_LOW["body"].replace(": low", ": high")}]
-        self.assertTrue(review.merge_later(self.cfg, 5).startswith("#5: left PR #9: not a fix whose review"))
+    def test_a_thumbs_up_merges_one_on_screen_but_never_a_high_risk_fix(self):
+        self.pr["labels"].append({"name": "screenshots"})
+        self.assertTrue(review.merge_later(self.cfg, 5).startswith("#5: left PR #9: not a low-risk fix"))
         self.pr["comments"].append(comment("me", ":+1:", "2026-01-03T00:00:05Z"))
         self.assertEqual(review.merge_later(self.cfg, 5), "#5: merged PR #9 (abc1234)")
         self.assertIn("with Sam's 👍, once its checks passed", self.calls[-1])
+        # The fixer posts as the owner, so its 👍 would look the same: a high rating stays the owner's to merge.
+        self.calls.clear()
+        self.pr["labels"] = [{"name": "fixer"}, {"name": "risk-high"}, {"name": "screenshots"}]
+        self.pr["comments"] = [LOOKS_GOOD, RATED_LOW | {"body": RATED_LOW["body"].replace(": low", ": high")},
+                               comment("me", "👍", "2026-01-03T00:00:05Z")]
+        self.assertTrue(review.merge_later(self.cfg, 5).startswith("#5: left PR #9: not a low-risk fix"))
+        self.assertEqual(self.calls, [])
 
     def test_ask_labels_it_once(self):
         self.pr["labels"].append({"name": "screenshots"})
@@ -465,11 +471,7 @@ class PostFailureTests(unittest.TestCase):
                      f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** yes, with no screenshots\n")
         self.assertEqual(review.post(self.cfg, self.dir),
                          "left on hold: it changes what's on screen, but shows it in no screenshots")
-        # A 👍 since the last commit merges it.
-        liked = {"user": {"login": "me"}, "content": "+1", "created_at": "2026-01-03T00:00:00Z"}
-        review.gh = lambda *args: ([[liked]] if args[1].endswith("/reactions") else [[]]) if args[0] == "api" else pr
-        self.assertEqual(review.post(self.cfg, self.dir), "merged")
-        self.assertIn("with Sam's 👍", "\n".join(self.calls))
+        self.assertNotIn("pr merge", "\n".join(self.calls))
 
     def test_another_pr_is_rated_but_never_merged(self):
         import json
@@ -510,8 +512,7 @@ class PostFailureTests(unittest.TestCase):
         self.assertEqual(review.post(self.cfg, self.dir), "left high risk")
         calls = "\n".join(self.calls)
         self.assertIn("--add-label risk-high --remove-label risk-low", calls)
-        self.assertIn("It waits for Sam: once Claude's review looks good and its checks pass, a 👍 from Sam merges it.",
-                      calls)
+        self.assertIn("It waits for Sam to merge.", calls)
         self.assertNotIn("pr merge", calls)
 
     def test_a_failed_merge_leaves_the_review_standing(self):

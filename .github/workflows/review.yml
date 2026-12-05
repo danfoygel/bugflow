@@ -11,8 +11,8 @@
 # owner's Mac merges a low-risk fix whose review says "looks good to merge" once its checks have passed (it reads them
 # as the owner; this workflow's token can't), unless it changes `.github/` or deletes or skips a test (then it's
 # labeled `hold` for the owner). One that changes what's on screen (the review's **On screen:** line, or the fixer's
-# `screenshots` or `needs-screenshots` label), or a high-risk one, waits for the owner's 👍, which merges it; one
-# labeled `hold` waits for the owner to merge it. On the owner's own PRs the rating is for information, and they
+# `screenshots` or `needs-screenshots` label) waits for the owner's 👍, which merges it if it's low risk; a high-risk
+# one, or one labeled `hold`, waits for the owner to merge it. On the owner's own PRs the rating is for information, and they
 # never merge by themselves.
 #
 # What Claude is told about the app comes from .github/bugflow.json and the "About", "Review", "Risk" and "Privacy"
@@ -497,7 +497,7 @@ jobs:
           elif [ "$risk" = low ]; then
             next="If Claude's review says it looks good to merge, it's merged automatically once its checks pass, unless it changes what's on screen (then it waits for $OWNER_NAME's 👍), or it changes \`.github/\` or deletes or skips a test (add the \`hold\` label to stop that)."
           else
-            next="It waits for $OWNER_NAME: once Claude's review looks good and its checks pass, a 👍 from $OWNER_NAME merges it."
+            next="It waits for $OWNER_NAME to merge."
           fi
           printf '### 🛡 Risk (Claude): %s\n%s\n\n%s\n**Checked:** `%s`\n' "$risk" "$reasons" "$next" "$sha" \
             | gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file - >/dev/null
