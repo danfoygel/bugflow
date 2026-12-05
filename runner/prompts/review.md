@@ -4,14 +4,14 @@ fixer's low-risk fixes, an automatic merge) merges it.
 {{about}}
 
 Repo: {{repo}}
-PR: #{{pr}}, at commit {{sha}}
+PR: {{pr}}, at commit {{sha}}
 This is {{which}}.
 
 ## Read
 Everything is in files: you have Read, Glob and Grep, and Write for your answer, nothing else.
-1. `{{in}}/pr.md`: the PR's title, description and comments. `{{in}}/diff.patch`: its whole diff against main. The
-   working directory is a checkout of the PR's head: read any file around the change.
-2. Read `CLAUDE.md` if there is one (layout, conventions, gotchas), and any design docs it points to for the parts the
+1. `{{in}}/pr.md`: the PR's title, description and comments. `{{in}}/diff.patch`: its whole diff against main.
+   `{{head}}` is a checkout of the PR's head: read any file around the change there, by its full path.
+2. Read `{{head}}/CLAUDE.md` if there is one (layout, conventions, gotchas), and any design docs it points to for the parts the
    change touches.
 3. `{{in}}/earlier.md`: the commit the last review looked at, and every earlier inline comment with its replies. On a
    re-review, `{{in}}/since.patch` is the diff since that commit: focus on it, say in the summary which earlier

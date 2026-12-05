@@ -34,7 +34,8 @@ Each code repo has two files, read from `main` by every part (a PR can't change 
   reports), `owner` (the GitHub login whose comments count) and `owner_name`, `public`, `verify` (the commands a fix
   must pass: see [verify](#verify)), `checks_after_merge`, `fixer.large` / `fixer.small` / `fixer.housekeeping`, each a `model`, `effort` and
   `budget_usd` (see [the fixer](#the-fixer-on-the-mac)), and `review`: `local` (the fixer's PRs reviewed on the Mac:
-  [see below](#local-review-of-the-fixers-prs)) and each of its sessions' `model`, `effort` and `budget_usd`
+  [see below](#local-review-of-the-fixers-prs)) and each of its sessions' `model`, `effort` and `budget_usd` (the
+  fixer's own reviewer takes the `model` and `effort`, and spends from the fixer session's budget)
   (`claude-opus-5-5`, `high`, $10). Start from
   [`templates/bugflow.json`](templates/bugflow.json).
 - **`.github/bugflow.md`**: short notes per prompt, under `## About`, `## Triage`, `## Review`, `## Risk`, `## Fix`
@@ -219,12 +220,25 @@ one, triage only says in its plan what to pull.
 ### Local review of the fixer's PRs
 
 With `"review": {"local": true}` in `bugflow.json` (on main), the fixer's PRs are reviewed and risk-checked on the Mac
-instead of in GitHub Actions, as soon as the fixer session that pushed ends, and their findings go straight back to
-that session. Before, each round went through GitHub: the Action's review, then up to five minutes until the next
-check, then a new session reading the issue, PR and code all over again. Now a round takes the review's own minute
-or two, and the fixer resumes with everything still in mind.
+instead of in GitHub Actions. The review happens inside the fixer session, before it pushes: once its fix is
+committed, it has a reviewer subagent read the change afresh, fixes what it judges real (up to two rounds of fixes,
+each reviewed again, so the last review is of the commit it pushes), and only then pushes. As soon as that session ends, the runner posts the review and runs the risk check, in a session of its
+own. Before, each round went through GitHub: the Action's review, then up to five minutes until the next check, then
+a new session reading the issue, PR and code all over again; then, a separate review session on the Mac and a resume
+of the fixer for each round. Now a round is a few minutes inside the session that wrote the fix.
 
-- **What runs:** the review and the risk check, side by side, each its own `claude -p` session with the Review
+- **The fixer's review** ([SKILL.md](plugin/skills/fix-approved-bugs/SKILL.md)'s step 4b): `bugflow self-review
+  <worktree>` prepares the same inputs and the Review workflow's prompt as the runner's review (the PR's text, or the
+  branch's commit messages before there's a PR; its diff; earlier findings, and a round's own earlier review) under
+  `~/Library/Caches/bugflow/reviews/<repo>/self-<sha>/`, and the fixer starts the `bugflow-reviewer` subagent on it:
+  defined by the runner (`--agents`) with only Read, Glob, Grep and Write, on `review`'s model and effort, and told
+  nothing but the prompt file, so it judges the change rather than the fixer's account of it. Its cost is the fixer
+  session's, so with `review.local` a fix or review session's budget is its tier's plus `review`'s `budget_usd`. The runner posts its answer only for the exact commit it reviewed, as the reviewer wrote it, marked
+  `<!-- bugflow-self-review -->`: the fixer has weighed those findings already, so findings left in it go to you, not
+  back to the fixer. The fixer could edit that answer (it has Bash, and it has read the bug report), so the merge
+  doesn't rest on it alone: the risk rating that also decides it comes from a session that never sees the fixer's.
+- **What the runner runs:** the risk check, and, for a push the fixer didn't review (yours, or a session that
+  stopped short), the review too, side by side, each its own `claude -p` session with the Review
   workflow's prompts ([`runner/prompts/`](runner/prompts)), in a detached checkout of the PR's head under
   `~/Library/Caches/bugflow/reviews/` (outside `~/.claude`, where Claude Code guards writes). Each is `--restricted`: Read, Glob and Grep confined to that checkout
   and its inputs (the PR's text, its diff and the earlier review, prepared as files), Write only to its own answer,
@@ -238,7 +252,8 @@ or two, and the fixer resumes with everything still in mind.
   its review (or one the Review workflow reviewed: it no longer merges) is merged by the runner's next check once
   they've passed (`reviews.log` says so); failing ones go to the fixer. A fix that changes `.github/` or deletes or
   skips a test is labeled `hold` for you instead, with a comment saying why.
-- **Rounds:** findings go back to the fixer session up to its two rounds; after that the PR is yours, as before. A
+- **Rounds:** the fixer's own review has its two rounds inside the session; the runner's review's findings go back
+  to the fixer session (resumed) up to its two rounds; after that the PR is yours, as before. A
   push the review hasn't seen (yours, or a run that stopped before its review) gets a review at the next check. A
   review that fails twice on the same commit is left to you (`check.log` says so): comment `/review` for the
   Action's. Once a review is posted it stands: a merge that fails afterwards leaves the PR to you, with its status.
@@ -246,8 +261,9 @@ or two, and the fixer resumes with everything still in mind.
   label) but still reviews your own PRs,
   and any PR you comment `/review` on. Nothing reviews the fixer's PRs while the Mac is off, but nothing fixes them
   then either.
-- Each review's outcome is in `reviews.log`; its two sessions are runs of their own (tiers `review` and `risk`) in
-  `runs.log` and the menubar app, though they can't be opened in the desktop app.
+- Each review's outcome is in `reviews.log`; the runner's sessions are runs of their own (tiers `risk`, and `review`
+  when it reviews) in `runs.log`, shown in the menubar app's Fixer runs under the run whose push they checked, though
+  they can't be opened in the desktop app. The fixer's reviewer is part of the fixer's run.
 
 **Watching a run:** each run's stream is written to `runs/<time>-<session>.jsonl` as it happens, so
 `tail -f` follows it, and the prompt it started with to `runs/<time>-<session>.prompt.txt`; the menubar app below

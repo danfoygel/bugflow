@@ -61,6 +61,9 @@ SUMMARY = "### 🤖 Review (Claude)"
 # What the local review's comments carry (runner/review.py posts them as the owner, through `gh`), so they don't count
 # as the owner's own words. The same string is in the fixer's SKILL.md and the Review workflow.
 REVIEW_MARK = "<!-- bugflow-review -->"
+# On a summary of the fixer's own review (it ran it in its session before pushing; the local review posts it): the
+# fixer has weighed its findings already, so they're the owner's, not another run's. The same string is in SKILL.md.
+SELF_MARK = "<!-- bugflow-self-review -->"
 REVIEWED = re.compile(r"\*\*Reviewed:\*\*\s*`?([0-9a-f]{7,40})")
 
 # A PR that changes what's on screen shows it in screenshots (or a recording), and merges only on the owner's 👍.
@@ -656,12 +659,15 @@ def open_pr_work(cfg, issue, number):
     if not summaries or when(summaries[-1]["createdAt"]) <= cutoff or verdict_looks_good(summaries[-1]):
         return None
     rounds = sum(ADDRESSED in body(c) for c in comments)
-    if rounds < 2:
+    own = SELF_MARK in body(summaries[-1])
+    if rounds < 2 and not own:
         return "review", f"#{issue}: review of PR #{number} has findings (round {rounds + 1})"
-    # After two rounds the run leaves it to the owner, saying so once on the issue.
+    # After two rounds, or the fixer's own review (it weighed those findings before it pushed), the run leaves it to
+    # the owner, saying so once on the issue.
     notes = gh("issue", "view", str(issue), "--repo", cfg.bugs_repo, "--json", "comments")["comments"]
     if not any(STILL_FINDINGS in body(c) for c in notes):
-        return "notify", f"#{issue}: PR #{number} still has findings after two rounds; {cfg.owner_name} needs telling"
+        after = "the fixer's own review" if own else "two rounds"
+        return "notify", f"#{issue}: PR #{number} still has findings after {after}; {cfg.owner_name} needs telling"
     return None
 
 
