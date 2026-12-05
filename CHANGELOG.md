@@ -34,6 +34,15 @@ about a tenth). Three changes:
   the app's sign that the screen is up where the `Fix` notes give one, not a fixed `sleep`, and `bugflow-setup` asks
   for that sign along with the launch argument that opens a screen.
 
+Builds take each Swift package's newest version: an app that depends on a package of its own by `upToNextMajor`
+(BugFiler, say) gets each new minor and patch version at its next build, as it means to. Before, the updates'
+checkout and the fixer's worktree, kept from build to build, stayed on the versions their first build resolved: the
+untracked `Package.resolved` pinned them, and with that gone, the build folder's `workspace-state.json` still did.
+Before each update's test and build, and each `apps install` build, both are moved aside and the packages resolved
+anew (`apps.log` says which changed); when they can't be resolved (no network, GitHub down), the old ones go back
+and it builds with those, so an update never makes main look broken. The fixer's worktree has them deleted after its
+reset before each session. A `Package.resolved` the repo commits is its own choice of versions and stays.
+
 In the Fixer runs window, a fix's review round shows as its own run. A fix whose local review has findings is resumed
 in the same session, and the window took both for one: the round that was going showed the fix's start time,
 duration, cost and summary, not "Running…". Each start in `runs.log` is its own row now, with its own end. A run's

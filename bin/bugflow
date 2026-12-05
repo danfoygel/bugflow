@@ -185,6 +185,9 @@ fixer_worktree() {
         fi
     } >/dev/null 2>"$state/worktree.err"; then
         rm -f "$stuck"
+        # Its Swift packages: the newest versions their requirements allow, not the ones its first build resolved (a
+        # new BugFiler, say). The session's builds resolve them anew (runner/bugflow.py's unpin_packages).
+        python3 -I "$PY" unpin-packages "$w" >/dev/null 2>&1
         prune_leftovers
         return 0
     else

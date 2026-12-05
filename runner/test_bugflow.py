@@ -733,6 +733,78 @@ class StatusTests(unittest.TestCase):
         self.assertIn("**Bug reports: 0 open** (me/demo, label bug)", text)
 
 
+class PackagesTests(unittest.TestCase):
+    """unpin_packages: a checkout's untracked Package.resolved files and its builds' package states go, so its next
+    build resolves each package to the newest allowed version; a tracked one, and packages' own, stay."""
+
+    def setUp(self):
+        import subprocess
+        self.saved = bugflow.XCODE_DERIVED
+        bugflow.XCODE_DERIVED = tempfile.mkdtemp()
+        self.path = tempfile.mkdtemp()
+        self.git = lambda *a: subprocess.run(["git", "-C", self.path, *a], check=True, capture_output=True)
+        self.git("init", "-q")
+
+    def tearDown(self):
+        bugflow.XCODE_DERIVED = self.saved
+
+    def write(self, rel, text="{}"):
+        path = os.path.join(self.path, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    def test_what_goes_and_what_stays(self):
+        project = self.write("App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved")
+        state = self.write("build/SourcePackages/workspace-state.json")
+        kit = self.write("Kit/.build/workspace-state.json")
+        chosen = self.write("Tool/Package.resolved")
+        self.git("add", "Tool/Package.resolved")
+        # A package's own pins in the build folder, a nested repo or worktree, node_modules: none of the checkout's.
+        self.write("build/SourcePackages/checkouts/dep/Package.resolved")
+        self.write(".claude/worktrees/x/.git", "gitdir: elsewhere")
+        self.write(".claude/worktrees/x/Package.resolved")
+        self.write("vendor/.git/HEAD", "ref: refs/heads/main")
+        self.write("vendor/Package.resolved")
+        self.write("relay/node_modules/p/Package.resolved")
+        self.assertEqual(bugflow.package_pins(self.path), [project, kit, state])
+        self.assertEqual(bugflow.unpin_packages(self.path), [project, kit, state])
+        self.assertFalse(any(os.path.exists(p) for p in (project, state, kit)))
+        self.assertTrue(os.path.exists(chosen))
+        self.assertEqual(bugflow.unpin_packages(self.path), [])
+
+    def test_xcodes_own_derived_data_for_a_project_here(self):
+        import plistlib
+        for name, workspace in (("App-abc", os.path.join(self.path, "App.xcodeproj")), ("Other-def", "/elsewhere/O")):
+            folder = os.path.join(bugflow.XCODE_DERIVED, name)
+            os.makedirs(os.path.join(folder, "SourcePackages"))
+            with open(os.path.join(folder, "info.plist"), "wb") as f:
+                plistlib.dump({"WorkspacePath": workspace}, f)
+            with open(os.path.join(folder, "SourcePackages", "workspace-state.json"), "w") as f:
+                f.write("{}")
+        self.assertEqual(bugflow.package_pins(self.path),
+                         [os.path.join(bugflow.XCODE_DERIVED, "App-abc", "SourcePackages", "workspace-state.json")])
+
+    def test_kept_aside_and_put_back(self):
+        pins = self.write("App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved", "old")
+        state = self.write("build/SourcePackages/workspace-state.json", "old state")
+        keep = tempfile.mkdtemp()
+        moved = bugflow.unpin_packages(self.path, keep)
+        self.assertEqual(moved, [pins, state])
+        self.write("build/SourcePackages/workspace-state.json", "half a failed resolve")
+        bugflow.restore_packages(moved, keep)
+        with open(pins) as f, open(state) as g:
+            self.assertEqual((f.read(), g.read()), ("old", "old state"))
+
+    def test_pinned_versions_of_each_format(self):
+        v2 = self.write("a", json.dumps({"pins": [{"identity": "bugfiler", "state": {"version": "1.0.0"}},
+                                                  {"identity": "edge", "state": {"revision": "abcdef123456"}}]}))
+        v1 = self.write("b", json.dumps({"object": {"pins": [{"package": "Old", "state": {"version": "2.0.0"}}]}}))
+        self.assertEqual(bugflow.pinned_versions([v2, v1, self.write("c", "not json")]),
+                         {"bugfiler": "1.0.0", "edge": "abcdef1", "Old": "2.0.0"})
+
+
 class ResultTests(unittest.TestCase):
     def test_summary_and_title(self):
         path = os.path.join(tempfile.mkdtemp(), "run.jsonl")

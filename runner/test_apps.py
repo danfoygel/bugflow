@@ -328,6 +328,64 @@ class SchemeTests(unittest.TestCase):
             apps.json_in("xcodebuild: error: no such scheme [Foo]\n", "[")
 
 
+class PrepareTests(Base):
+    """prepare: the app's Swift packages updated before a build, or left as they were when they can't be resolved."""
+
+    def setUp(self):
+        super().setUp()
+        self.pins = os.path.join(self.co, "Demo.xcodeproj", "project.xcworkspace", "xcshareddata", "swiftpm",
+                                 "Package.resolved")
+        os.makedirs(os.path.dirname(self.pins))
+        self.write(self.pins, "1.0.0")
+        self.kit_state = os.path.join(self.co, "Kit", ".build", "workspace-state.json")
+        os.makedirs(os.path.dirname(self.kit_state))
+        self.write(self.kit_state, "old")
+        self.write(os.path.join(self.co, "Kit", "Package.swift"), "// swift-tools-version:5.9")
+        self.calls, self.fail = [], None
+
+        def run(cmd, cwd=None, timeout=600):
+            self.calls.append((cmd[:2], os.path.relpath(cwd, self.co)))
+            if cmd[:2] == self.fail:
+                return 1, "Failed to resolve dependencies: couldn't fetch"
+            if cmd[0] == "xcodebuild":
+                self.write(self.pins, "1.1.0")
+            return 0, ""
+        apps.run = run
+
+    def write(self, path, version):
+        with open(path, "w") as f:
+            f.write(json.dumps({"pins": [{"identity": "bugfiler", "state": {"version": version}}]})
+                    if path.endswith(".resolved") else version)
+
+    def version(self):
+        with open(self.pins) as f:
+            return json.load(f)["pins"][0]["state"]["version"]
+
+    def test_updates_the_app_and_its_own_packages(self):
+        out = []
+        self.assertEqual(apps.prepare(self.app, self.co, say=out.append), ["bugfiler 1.0.0 → 1.1.0"])
+        self.assertEqual(self.calls, [(["xcodebuild", "-resolvePackageDependencies"], "."),
+                                      (["swift", "package"], "Kit")])
+        self.assertEqual(self.version(), "1.1.0")
+        self.assertFalse(os.path.exists(self.kit_state))
+        self.assertEqual(out, ["Swift packages updated: bugfiler 1.0.0 → 1.1.0"])
+
+    def test_a_resolve_that_fails_leaves_the_versions_it_had(self):
+        self.fail = ["swift", "package"]
+        out = []
+        self.assertEqual(apps.prepare(self.app, self.co, say=out.append), [])
+        self.assertEqual(self.version(), "1.0.0")
+        with open(self.kit_state) as f:
+            self.assertEqual(f.read(), "old")
+        self.assertIn("building with the versions it had", out[0])
+
+    def test_a_tracked_package_resolved_is_the_repos_choice(self):
+        sh(self.co, "git", "add", "-f", self.pins)
+        os.remove(self.kit_state)
+        self.assertEqual(apps.prepare(self.app, self.co, say=lambda _: None), [])
+        self.assertEqual((self.calls, self.version()), ([], "1.0.0"))
+
+
 class VerdictTests(Base):
     def test_no_record_is_held_until_released(self):
         # It may have a build being tested from Xcode or another tool.
@@ -423,7 +481,7 @@ class UpdateTests(Base):
         self.builds, self.installs, self.versions = [], [], {}
         self.here = {"00008130-BBBB0000000000000"}
 
-        def build(app, src, say=print):
+        def build(app, src, say=print, prepared=False):
             head = sh(src, "git", "rev-parse", "HEAD")   # in full, as apps.build records it
             self.builds.append(head[:7])
             os.makedirs(apps.product_path(app, src), exist_ok=True)
@@ -644,7 +702,7 @@ class UpdateTests(Base):
         failed = os.path.join(state, f"failed-{self.target[:7]}")
         working, tries = apps.build, []   # setUp's fake build
 
-        def unsigned(app, src, say=print):
+        def unsigned(app, src, say=print, prepared=False):
             tries.append(1)
             raise apps.Failure("build failed:\n/x/Demo.xcodeproj: error: No Accounts: Add a new account in Accounts "
                                "settings. (in target 'Demo' from project 'Demo')\n/x/Demo.xcodeproj: error: "
@@ -678,7 +736,7 @@ class UpdateTests(Base):
         failed = os.path.join(state, f"failed-{self.target[:7]}")
         errors = ["/x/Demo.xcodeproj: error: No Accounts: Add a new account in Accounts settings."]
 
-        def failing(app, src, say=print):
+        def failing(app, src, say=print, prepared=False):
             raise apps.Failure("build failed:\n" + "\n".join(errors))
         apps.build = failing
         self.run_update()
@@ -890,7 +948,7 @@ class BrokenMainTests(Base):
                 return 0, "https://github.com/me/demo-bugs/issues/9\n"
             return 0, ""
 
-        def broken(app, src, say=print):
+        def broken(app, src, say=print, prepared=False):
             say(f"Building {app['name']} at {self.target[:7]}…")
             raise apps.Failure(f"build failed:\n{src}/App/Shot.swift:187:43: error: cannot find 'Gone' in scope\n"
                                f"{os.path.expanduser('~')}/Library/x.swift: error: also")
@@ -954,7 +1012,7 @@ class BrokenMainTests(Base):
         self.assertIn("not handed to the fixer again", apps.read_file(os.path.join(apps.HOME, "apps.log")))
         # main builds again, then breaks: that's a new stretch.
         working = apps.build
-        apps.build = lambda app, src, say=print: (os.makedirs(apps.product_path(app, src), exist_ok=True), {
+        apps.build = lambda app, src, say=print, prepared=False: (os.makedirs(apps.product_path(app, src), exist_ok=True), {
             "commit": "x", "version": "1"})[1]
         commit(self.co, "d")
         sh(self.co, "git", "push", "-q", "origin", "main")
@@ -989,7 +1047,7 @@ class BrokenMainTests(Base):
             self.assertIn("couldn't hand main at", f.read())
 
     def test_signing_failure_is_not_filed(self):
-        def unsigned(app, src, say=print):
+        def unsigned(app, src, say=print, prepared=False):
             raise apps.Failure("build failed:\n/x: error: No Accounts: Add a new account in Accounts settings.")
         apps.build = unsigned
         self.run_update()

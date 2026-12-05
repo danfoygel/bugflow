@@ -497,6 +497,12 @@ git -C "$fw" symbolic-ref -q HEAD >/dev/null && fail "fixer worktree on a branch
 echo build/ >>"$L/repo/.git/info/exclude"
 git -C "$fw" switch -qc claude/bug-7-left && echo edited >"$fw/app.txt" && echo new >"$fw/new.txt"
 mkdir -p "$fw/build" && echo warm >"$fw/build/cache"
+# The Swift packages its last build resolved (an ignored project's pins, the build folder's state): gone, so the next
+# session's build takes the newest versions allowed.
+echo '*.xcodeproj' >>"$L/repo/.git/info/exclude"
+pins="$fw/Demo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+mkdir -p "$(dirname "$pins")" "$fw/build/SourcePackages" && echo '{}' >"$pins"
+echo '{}' >"$fw/build/SourcePackages/workspace-state.json"
 # Paused between a fix session's push and its local review (launchd's run): no review starts, and once resumed the
 # next check finds the push to review.
 touch "$L/pause-during"; echo 0 >"$L/home/runner.next"
@@ -508,6 +514,8 @@ third=$(cat "$L/head")
 [ -z "$(git -C "$fw" status --short)" ] || fail "the fixer worktree wasn't cleaned for the next session"
 git -C "$fw" symbolic-ref -q HEAD >/dev/null && fail "the fixer worktree was left on the last session's branch"
 [ "$(cat "$fw/build/cache")" = warm ] || fail "the fixer worktree's build folder was cleaned"
+[ -e "$pins" ] && fail "the fixer worktree kept its package pins"
+[ -e "$fw/build/SourcePackages/workspace-state.json" ] && fail "the fixer worktree kept its build's package state"
 # ...but not lost: the edits and new file are kept under refs/bugflow-left/, and check.log says where; the branch's
 # commits stay on it.
 left=$(git -C "$L/repo" for-each-ref --format='%(refname)' refs/bugflow-left/)
