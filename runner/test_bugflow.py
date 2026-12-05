@@ -714,6 +714,14 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(state(["risk-low"], [unsaid]), ("thumbs", ""))  # the review didn't say: fails closed
         thumbs = comment("me", "👍", "2026-01-03T00:00:01Z")
         self.assertEqual(state(["risk-low", "screenshots"], [good, thumbs]), ("automerge", ""))
+        # Measured from the head's first review: a second review of it after the 👍 (a /review) doesn't cancel it.
+        reviewed = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** yes\n"
+                           "**Reviewed:** `abc1234`", "2026-01-03T00:00:00Z")
+        again = reviewed | {"createdAt": "2026-01-03T00:00:05Z"}
+        pr = {"number": 7, "isDraft": False, "mergeable": "MERGEABLE", "headRefOid": "abc1234def",
+              "comments": [reviewed, thumbs, again], "labels": [{"name": n} for n in ("fixer", "risk-low", "screenshots")],
+              "commits": [{"committedDate": "2026-01-02T00:00:00Z"}]}
+        self.assertEqual(bugflow.status_data(cfg, issues, [pr])["prs"][0]["group"], "automerge")
         # A 👍 never lifts a high rating: the fixer posts as the owner too.
         self.assertEqual(state(["risk-high", "screenshots"], [good, thumbs]), ("merge", "high risk"))
         # A 👍 isn't feedback for the fixer; anything more is.

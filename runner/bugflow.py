@@ -831,7 +831,8 @@ def checks_state(pr):
 
 
 def pr_state(cfg, pr, fix_prs):
-    """What an open PR (gh pr view's number,isDraft,mergeable,commits,comments,labels,statusCheckRollup) waits for: a
+    """What an open PR (gh pr view's number,isDraft,mergeable,commits,comments,labels,statusCheckRollup,
+    headRefOid) waits for: a
     key and a note. Nothing waits on the owner while its checks are still running."""
     labels = {label["name"] for label in pr["labels"]}
     if pr["isDraft"]:
@@ -902,7 +903,7 @@ PR_GROUPS = (
 
 def status_data(cfg, issues, prs):
     """The status as data (`status --json`): `issues` from gh issue list (number,title,url,labels,comments), `prs`
-    from gh pr view (number,title,url,isDraft,mergeable,commits,comments,labels,statusCheckRollup)."""
+    from gh pr view (number,title,url,isDraft,mergeable,commits,comments,labels,statusCheckRollup,headRefOid)."""
     groups, fix_prs = issue_groups(cfg, issues)
     group_of = {n: key for key, numbers in groups.items() for n in numbers}
     pr_of = {issue: pr for pr, issue in fix_prs.items()}
@@ -955,7 +956,7 @@ def fetch_status(cfg):
     numbers = sorted(p["number"] for p in gh("pr", "list", "--repo", cfg.code_repo, "--state", "open",
                                              "--limit", "200", "--json", "number"))
     prs = [gh("pr", "view", str(n), "--repo", cfg.code_repo,
-              "--json", "number,title,url,isDraft,mergeable,commits,comments,labels,statusCheckRollup")
+              "--json", "number,title,url,isDraft,mergeable,commits,comments,labels,statusCheckRollup,headRefOid")
            for n in numbers]
     return issues, prs
 
