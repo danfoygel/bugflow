@@ -470,6 +470,18 @@ class PostFailureTests(unittest.TestCase):
         self.assertEqual(self.failures(), 0)
         self.assertNotIn("state=error", " ".join(self.calls))
 
+    def test_the_fixers_own_review_is_posted_as_its_own(self):
+        import json
+        review.write(os.path.join(self.dir, "meta.json"), json.dumps(
+            {"issue": 5, "pr": "9", "sha": "abc1234", "base": "000", "fixer": True, "rounds": 0, "self": True}))
+        self.assertEqual(review.post(self.cfg, self.dir), "merged")
+        summary = next(c for c in self.calls if bugflow.SUMMARY in c)
+        self.assertIn(bugflow.SELF_MARK, summary)
+        self.assertIn("Reviewed in the bug fixer's session before it pushed", summary)
+        # Its findings go to the owner, not back to the fixer, which weighed them before pushing.
+        review.write(os.path.join(self.dir, "review", "summary.md"), f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n")
+        self.assertEqual(review.post(self.cfg, self.dir), "left findings the fixer weighed before pushing")
+
     def test_a_summary_github_refuses_is_counted(self):
         self.refuse = "Review (Claude)"
         self.assertTrue(review.post(self.cfg, self.dir).startswith("failed couldn't post"))
@@ -478,12 +490,74 @@ class PostFailureTests(unittest.TestCase):
         self.assertIn("state=error", " ".join(self.calls))
 
 
+class SelfReviewTests(unittest.TestCase):
+    """The fixer's own review: its inputs, from a real branch."""
+
+    def setUp(self):
+        import subprocess
+        import tempfile
+        self.work = checkout(dict(VALUES, review={"local": True}))
+        run = lambda *args: subprocess.run(["git", "-C", self.work, *args], check=True, capture_output=True)  # noqa: E731
+        self.run = run
+        run("init", "-q", "-b", "main")
+        run("-c", "user.name=t", "-c", "user.email=t@t", "add", "-A")
+        run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "config")
+        run("update-ref", "refs/remotes/origin/main", "HEAD")
+        run("switch", "-qc", "claude/bug-5-x")
+        with open(os.path.join(self.work, "app.py"), "w") as f:
+            f.write("x = 1\n")
+        run("add", "-A")
+        run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "Fix the thing", "-m", "Because.")
+        self.root = tempfile.mkdtemp()
+        saved = review.gh
+        self.addCleanup(lambda: setattr(review, "gh", saved))
+        review.gh = lambda *args: []  # no PR yet
+
+    def sha(self):
+        return review.git(self.work, "rev-parse", "HEAD").strip()
+
+    def test_before_the_pr(self):
+        cfg = bugflow.load(self.work)
+        prompt = review.self_review(cfg, self.work, self.root)
+        d = os.path.join(self.root, f"self-{self.sha()}")
+        self.assertEqual(prompt, os.path.join(d, "review.prompt"))
+        text = review.read(prompt)
+        self.assertIn(f"`{self.work}` is a checkout of the PR's head", text)
+        self.assertIn("not opened yet", text)
+        self.assertIn(os.path.join(d, "review") + "/summary.md", text)
+        self.assertIn("## Fix the thing", review.read(os.path.join(d, "in", "pr.md")))
+        self.assertIn("+x = 1", review.read(os.path.join(d, "in", "diff.patch")))
+        self.assertFalse(os.path.exists(os.path.join(d, "in", "since.patch")))
+
+    def test_a_second_round_sees_the_first(self):
+        cfg = bugflow.load(self.work)
+        first = self.sha()
+        review.self_review(cfg, self.work, self.root)
+        review.write(os.path.join(self.root, f"self-{first}", "review", "summary.md"),
+                     f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Findings:** 1. app.py:1 x is wrong\n")
+        with open(os.path.join(self.work, "app.py"), "w") as f:
+            f.write("x = 2\n")
+        self.run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "Review: x")
+        prompt = review.self_review(cfg, self.work, self.root, first[:7])
+        d = os.path.dirname(prompt)
+        self.assertIn(f"a re-review: the last review looked at {first[:7]}", review.read(prompt))
+        self.assertIn("x is wrong", review.read(os.path.join(d, "in", "earlier.md")))
+        self.assertIn("+x = 2", review.read(os.path.join(d, "in", "since.patch")))
+
+    def test_uncommitted_work_is_refused(self):
+        with open(os.path.join(self.work, "app.py"), "w") as f:
+            f.write("x = 3\n")
+        with self.assertRaises(review.Skip):
+            review.self_review(bugflow.load(self.work), self.work, self.root)
+
+
 class PromptTests(unittest.TestCase):
     def test_prompts_fill_completely(self):
         for values, same, public in [(VALUES, False, True), (dict(VALUES, bugs_repo="me/demo"), True, True),
                                      (dict(VALUES, public=False), False, False)]:
             cfg = bugflow.load(checkout(values))
-            filled = dict(review.context(cfg), pr="7", sha="abc", which="the first review", out="/o", **{"in": "/i"})
+            filled = dict(review.context(cfg), pr="#7", sha="abc", which="the first review", head="/h", out="/o",
+                          **{"in": "/i"})
             for name in ("review", "risk"):
                 text = review.fill(name, filled)
                 self.assertNotIn("{{", text)

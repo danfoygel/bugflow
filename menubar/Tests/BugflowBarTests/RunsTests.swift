@@ -131,6 +131,26 @@ final class RunsTests: XCTestCase {
         XCTAssertEqual(runs.run(risk)?.state, .stopped)
     }
 
+    /// The local review's sessions sit under the fixer run whose push they checked (the history table's rows); one
+    /// with no such run just before it stands on its own.
+    func testChecksUnderTheirRun() throws {
+        let fix = "c83dc034-db8f-46c2-833a-14d23b20f82b", risk = "9a0e1b6c-1d2e-4f3a-8b4c-5d6e7f8a9b0c"
+        let other = "57541f6c-0000-4000-8000-000000000000", later = "4f719efa-7853-4fad-825b-7cce2dc8d262"
+        let runs = try read([
+            "2026-12-04 10:15:00 start \(fix) (small: sonnet, medium): #90: approved",
+            "2026-12-04 10:31:12 end   \(fix) (exit 0): $1.20 Opened PR #200 for #90.",
+            "2026-12-04 10:31:20 start \(other) (small: sonnet, medium): #91: approved",
+            "2026-12-04 10:31:25 start \(risk) (risk: opus, high): #90: risk check of PR #200 at 1abc2c2",
+            "2026-12-04 10:32:00 end   \(risk) (exit 0): $0.30 low",
+            "2026-12-04 10:50:00 end   \(other) (exit 0): $1.00 Opened PR #201 for #91.",
+            // An hour later: a push of the owner's, checked on its own.
+            "2026-12-04 11:50:00 start \(later) (risk: opus, high): #90: review of PR #200 at 2def3d3",
+        ])
+        let grouped = Runs.grouped(runs.all)
+        XCTAssertEqual(grouped.map(\.run.session), [fix, other, later])
+        XCTAssertEqual(grouped.map { $0.checks.map(\.session) }, [[risk], [], []])
+    }
+
     /// launchd's run (run.lock/launchd), which a pause stops, told apart from one by hand, which goes on; only while
     /// its lock is held.
     func testByLaunchd() throws {

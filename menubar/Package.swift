@@ -5,7 +5,7 @@ import PackageDescription
 
 let package = Package(
     name: "BugflowBar",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS(.v14)],  // 14: the runs table's rows nest (Table(_:children:))
     targets: [
         .executableTarget(name: "BugflowBar", path: "Sources/BugflowBar"),
         .testTarget(name: "BugflowBarTests", dependencies: ["BugflowBar"], path: "Tests/BugflowBarTests"),
