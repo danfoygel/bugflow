@@ -16,7 +16,7 @@ PRs that change what's on screen show it, and merge only on the owner's 👍:
   used to wait for a merge by hand, and a fix on hold without its screenshots. A 👍 counts only after the PR's last
   commit, and `hold` (a change to `.github/`, a skipped test, a fix of a broken main) still wins over it. Low-risk
   fixes with nothing on screen merge by themselves as before.
-- `bugflow status` and the menubar show the two new waits on the owner, "👍 to merge" and "No screenshots", and
+- `bugflow status` and the menubar show the two new waits on the owner, "👍 to merge" and "On hold" (no screenshots), and
   `bugflow labels` makes the two labels.
 
 Fixer sessions cost less and wait less:
