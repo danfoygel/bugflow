@@ -518,12 +518,17 @@ CHECKED = re.compile(r"\*\*Checked:\*\*\s*`?([0-9a-f]{7,40})")
 
 
 def approved(cfg, pr, reactions):
-    """Whether the owner gave the PR a 👍 since its latest review (THUMBS_UP): `pr` with commits and comments,
-    `reactions` the PR's (REST issues/N/reactions: user, content, created_at). Since the later of its last commit and
-    its latest review summary: the summary's time is GitHub's, after the push it reviewed, so a 👍 given to earlier
-    code doesn't carry over to a commit dated before it (a clock behind, or a date set by hand)."""
-    since = max([when(c["committedDate"]) for c in pr["commits"]]
-                + [when(c["createdAt"]) for c in pr["comments"] if is_summary(cfg.owner, c)])
+    """Whether the owner gave the PR a 👍 since its head was first reviewed (THUMBS_UP): `pr` with commits, comments
+    and (but in the status) headRefOid, `reactions` the PR's (REST issues/N/reactions: user, content, created_at).
+    Since the later of its last commit and the first review summary of its head (the latest summary, without the
+    head): the summary's time is GitHub's, after the push it reviewed, so a 👍 given to earlier code doesn't carry
+    over to a commit dated before it (a clock behind, or a date set by hand), and a second review of the same commit
+    (a `/review`) doesn't cancel it."""
+    summaries = [c for c in pr["comments"] if is_summary(cfg.owner, c)]
+    sha = pr.get("headRefOid") or ""
+    of_head = [c for c in summaries if sha and reviewed(cfg.owner, [c], sha)]
+    anchor = of_head[:1] or summaries[-1:]
+    since = max([when(c["committedDate"]) for c in pr["commits"]] + [when(c["createdAt"]) for c in anchor])
     return (any(author(c) == cfg.owner and THUMBS_UP.match(body(c)) and when(c["createdAt"]) > since
                 for c in pr["comments"])
             or any(author(r) == cfg.owner and r.get("content") == "+1" and when(r["created_at"]) > since

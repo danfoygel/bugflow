@@ -302,6 +302,11 @@ class MergeLaterTests(unittest.TestCase):
         self.pr["comments"].append(comment("me", ":+1:", "2026-01-03T00:00:05Z"))
         self.assertEqual(review.merge_later(self.cfg, 5), "#5: merged PR #9 (abc1234)")
         self.assertIn("with Sam's 👍, once its checks passed", self.calls[-1])
+        # A second review of the same commit (a `/review`) after the 👍 doesn't cancel it.
+        self.calls.clear()
+        again = LOOKS_GOOD | {"createdAt": "2026-01-03T00:00:06Z"}
+        self.pr["comments"] += [again, RATED_LOW | {"createdAt": "2026-01-03T00:00:07Z"}]
+        self.assertEqual(review.merge_later(self.cfg, 5), "#5: merged PR #9 (abc1234)")
         # The fixer posts as the owner, so its 👍 would look the same: a high rating stays the owner's to merge.
         self.calls.clear()
         self.pr["labels"] = [{"name": "fixer"}, {"name": "risk-high"}, {"name": "screenshots"}]
