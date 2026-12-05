@@ -62,6 +62,9 @@ Copy `BUGFLOW/templates/triage.yml` to the bug repository's `.github/workflows/t
 Bugs in the code repo: no new repository; copy it to the code repo's `.github/workflows/claude-triage.yml` instead,
 without the `code-repo` line, and commit it with step 7's PR. Tell the owner that a 👍 on any bug report (any issue,
 without `bug_label`) approves it for the fixer.
+Bugs in both (the README's "Bugs in both": a bug repository, plus the code repo's own issues with a label, such as a
+nightly audit's): `code_issues` in `bugflow.json`, and the triage workflow in both repos, the code repo's without
+`code-repo`.
 If the app files reports with BugFiler, its README covers the in-app side and its close-notification workflow.
 
 ## 4. Review in the code repo

@@ -204,7 +204,7 @@ final class Store: ObservableObject {
     }
 
     func title(of issue: Int, in checkout: String) -> String? {
-        repos.first { $0.checkout == checkout }?.allIssues.first { $0.number == issue }?.title
+        repos.first { $0.checkout == checkout }?.allIssues.first { $0.inBugsRepo && $0.number == issue }?.title
     }
 }
 

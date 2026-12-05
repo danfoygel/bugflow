@@ -44,10 +44,10 @@ struct HistoryView: View {
         let taken = Set(runs.queued.flatMap(\.issues)
                         + runs.all.filter { $0.state == .running || ($0.started ?? .distantPast) >= since }.flatMap(\.issues))
         let waiting = status.allIssues
-            .filter { $0.group == "fixer" && !taken.contains($0.number) }
-            .sorted { $0.number < $1.number }
-            .map { QueuedRun(app: status.name, tier: $0.size ?? "large", reasons: ["#\($0.number): approved"],
-                             issues: [$0.number], state: .nextCheck) }
+            .filter { $0.group == "fixer" && !($0.inBugsRepo && taken.contains($0.number)) }
+            .sorted { ($0.inBugsRepo ? 0 : 1, $0.number) < ($1.inBugsRepo ? 0 : 1, $1.number) }
+            .map { QueuedRun(app: status.name, tier: $0.size ?? "large", reasons: ["\($0.name): approved"],
+                             issues: $0.inBugsRepo ? [$0.number] : [], state: .nextCheck) }
         return runs.queued + waiting
     }
 

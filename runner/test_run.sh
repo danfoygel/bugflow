@@ -33,6 +33,7 @@ cat >"$T/bin/claude" <<SH
 #!/bin/bash
 [ "\$1" = "--desktop" ] && { echo "\$PWD \$*" >>"$T/desktop"; exit 0; }
 printf '%s\n' "\$@" >>"$T/claude-args"
+echo "source=\${BUGFLOW_SOURCE:-}" >>"$T/claude-sources"
 # The owner pausing the fixer while this session goes; and whether its run is launchd's.
 [ -e "$T/pause-during" ] && touch "$T/home/fixer.paused"
 [ -e "$T/home/me--demo/run.lock/launchd" ] && echo launchd >>"$T/launchd-marks"
@@ -394,6 +395,54 @@ grep -q "#3: PR #7 is ready but for Sam's 👍: #3: PR #7 labeled awaiting-appro
     || fail "reviews.log ask"
 [ -s "$T/claude-args" ] && fail "started Claude to ask"
 rm "$T/more-labels"
+# With code_issues, the code repo's own issues are bug reports too: a pass of their own after the bug repository's,
+# its sessions told so (BUGFLOW_SOURCE=code), on issue-N branches, and named demo#N in the logs and session names.
+: >"$T/claude-args"; : >"$T/gh-calls"; : >"$T/claude-sources"; rm -f "$state"/jobs*.last
+cp "$T/repo/.github/bugflow.json" "$T/bugflow.json.saved"
+python3 -c 'import json, sys; v = json.load(open(sys.argv[1])); v["code_issues"] = {"label": "audit"}
+json.dump(v, open(sys.argv[1], "w"))' "$T/repo/.github/bugflow.json"
+cat >"$T/bin/gh" <<SH
+#!/bin/bash
+echo "\$*" >>"$T/gh-calls"
+case "\$*" in
+  *"--repo me/demo --state open --label approved"*) echo '[{"number": 6, "labels": [{"name": "size-small"}]}]' ;;
+  "issue view 6 --repo me/demo "*) printf 'approved\npr-open\n' ;;
+  "issue edit "*|"issue comment "*) ;;
+  *) echo '[]' ;;
+esac
+SH
+[ "$("$ROOT/bin/bugflow" check "$T/repo" | tail -n +2)" = "demo#6: approved" ] \
+    || fail "check of both sources: $("$ROOT/bin/bugflow" check "$T/repo")"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "code issues run"
+grep -q 'issue list --repo me/demo-bugs --state open --label approved' "$T/gh-calls" || fail "bug repository's pass"
+grep -q 'start .* (small: haiku, medium): demo#6: approved' "$state/runs.log" || fail "runs.log start demo#6"
+grep -q 'Your job this run: fix demo#6 (steps 3 to 6' "$T/claude-args" || fail "code issue's job"
+grep -qx 'Demo · .* · demo#6' "$T/claude-args" || fail "code issue's session name"
+grep -q 'claude/issue-N-<short-slug>' "$T/claude-args" || fail "code issue's instructions"
+grep -q 'gh issue list --repo me/demo ' "$T/claude-args" || fail "code issue's instructions name the code repo"
+grep -qx 'issue edit 6 --repo me/demo --add-label fixing' "$T/gh-calls" || fail "claimed demo#6"
+grep -q 'issue edit 6 --repo me/demo-bugs' "$T/gh-calls" && fail "claimed the bug repository's #6"
+[ "$(sort -u "$T/claude-sources")" = "source=code" ] || fail "sessions' BUGFLOW_SOURCE: $(cat "$T/claude-sources")"
+[ -s "$state/jobs.code.last" ] || fail "the code repo's pass keeps its own jobs.last"
+[ -e "$state/jobs.last" ] && fail "the bug repository's pass had jobs"
+# A session the update stopped in the code repo's pass: its issue is the code repo's (here no longer wanting it).
+resume_file() {
+    printf 'session=s1\nlog=%s\ntier=small\nkind=fix\nissue=6\nreasons=demo#6: approved\ncheckout=%s\nstopped=%s\nsource=code\n' \
+        "$T/none.jsonl" "$(cd "$T/repo" && pwd -P)" "$(date +%s)" >"$state/resume"
+}
+resume_file; : >"$T/gh-calls"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with the code repo's resume"
+grep -q '^issue view 6 --repo me/demo --json state,labels' "$T/gh-calls" || fail "asked the wrong repo about demo#6"
+grep -qx 'issue edit 6 --repo me/demo --remove-label fixing' "$T/gh-calls" || fail "demo#6's claim not dropped"
+grep -q "demo#6: didn't resume the fix session" "$state/check.log" || fail "check.log about demo#6's resume"
+cp "$T/bugflow.json.saved" "$T/repo/.github/bugflow.json"
+# And one with code_issues taken out since: dropped, said once, and nothing resumed.
+resume_file; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with a resume from a source gone"
+[ -e "$state/resume" ] && fail "kept a resume whose source is gone"
+grep -q "dropped the session bugflow's update stopped (s1): it was for the code source" "$state/check.log" \
+    || fail "check.log about the resume whose source is gone"
+grep -qx -- --resume "$T/claude-args" && fail "resumed a session whose source is gone"
 "$ROOT/bin/bugflow" unregister "$T/repo" >/dev/null || fail unregister
 [ -z "$("$ROOT/bin/bugflow" list)" ] || fail "still listed after unregister"
 

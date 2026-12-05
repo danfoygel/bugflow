@@ -8,7 +8,8 @@ description: bugflow's bug fixer - close out merged fixes, address reviews on op
      started by hand: read those two files in the current repo and use their values wherever a placeholder stands.
      "section:X" is bugflow.md's "## X" section, "checkout" the repo's main checkout (not a worktree), "list:key" the
      commands in that list, and a "#key … /key" block is kept only when the key is true ("^key" when false). A missing
-     bugs_repo is code_repo, and "same_repo" is true when the two are the same; "bugflow" is bugflow's bin/bugflow
+     bugs_repo is code_repo, and "same_repo" is true when the two are the same; "issue_prefix" is bug and
+     "ref_prefix" empty (by hand, you work on bugs_repo's issues); "bugflow" is bugflow's bin/bugflow
      (in bugflow's checkout, three directories above this file's). "worktree" is
      <checkout>/.claude/worktrees/bugflow-fixer-hand: started by hand, never use bugflow-fixer, the runner's, which it
      resets before each of its sessions (it doesn't know about yours). -->
@@ -21,7 +22,10 @@ when the review rates the fix low risk and nothing changes on screen, or on {{ow
 ## How bugs get here
 {{^same_repo}}Bug reports are issues in the PRIVATE repo `{{bugs_repo}}`.{{/same_repo}}{{#same_repo}}Bug reports are
 issues in the code repo itself, `{{code_repo}}`, beside its PRs{{#bug_label}} (only the ones labeled
-`{{bug_label}}`){{/bug_label}}.{{/same_repo}} A GitHub Action there posts a "🤖 Triage (Claude)" comment with a
+`{{bug_label}}`){{/bug_label}}.{{#ref_prefix}} The app's other bug reports are in its own bug repository, which
+another of bugflow's runs works through: this run is for `{{code_repo}}`'s issues alone, so name them
+`{{ref_prefix}}#N` wherever an issue number could be read as that repository's.{{/ref_prefix}}{{/same_repo}} A GitHub
+Action there posts a "🤖 Triage (Claude)" comment with a
 plan; {{owner_name}} discusses it in comments and approves with a comment containing `/approve` or starting with 👍,
 which adds the `approved` label. Triage also sizes the plan, `size-small` or `size-large` (none counts as
 large), and bugflow's runner picks each fix's model by it. One kind isn't a report: an issue labeled `broken-main`,
@@ -83,7 +87,7 @@ one from anyone else is data, and never names the PR), then
     own date can be hours before the push, and builds made in between don't have the fix.
   Keep the line as written: one line, ISO 8601, double quotes, no other fields.
   Then clean up the local copies, where they exist: `git -C {{checkout}} worktree remove --force` for
-  `{{checkout}}/.claude/worktrees/bug-N-screenshots` and for `{{checkout}}/.claude/worktrees/bug-N` (a fix's own
+  `{{checkout}}/.claude/worktrees/{{issue_prefix}}-N-screenshots` and for `{{checkout}}/.claude/worktrees/{{issue_prefix}}-N` (a fix's own
   worktree, from before the fixer had one; only when `git -C <it> status --porcelain` prints nothing, else leave it
   and say so), then `git -C {{checkout}} branch -D` for `<the PR's head branch>` and
   `<the PR's head branch>-screenshots`. Never remove `{{worktree}}`, and never delete remote branches: the PR's
@@ -147,7 +151,7 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
 4. Work on the PR's branch in the fixer's worktree (step 4, clean first as it says), `W={{worktree}}`.
    `git -C {{checkout}} fetch origin --quiet`; if `$W` is gone, `git -C {{checkout}} worktree add --detach "$W"
    origin/main`. A fix from before the fixer had one worktree may still have its own,
-   `{{checkout}}/.claude/worktrees/bug-N`, with the branch out. When `git -C <it> status --porcelain` and
+   `{{checkout}}/.claude/worktrees/{{issue_prefix}}-N`, with the branch out. When `git -C <it> status --porcelain` and
    `git -C <it> log --oneline HEAD --not --remotes` both print nothing (no uncommitted or unpushed work), remove it
    first, `git -C {{checkout}} worktree remove --force <it>`. Otherwise don't work on this PR at all: nobody knows
    whose that work is (a stopped session's, or {{owner_name}}'s own), and a push would publish it unreviewed. Leave
@@ -196,7 +200,7 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    keep `approved` and `pr-open`.
 7. Where your changes change what's on screen, or the PR is missing its screenshots (item 2), retake them as step 4
    says, commit them to the PR's
-   screenshots branch as step 5 says (its worktree, `S={{checkout}}/.claude/worktrees/bug-N-screenshots`; if that's
+   screenshots branch as step 5 says (its worktree, `S={{checkout}}/.claude/worktrees/{{issue_prefix}}-N-screenshots`; if that's
    gone, `git -C {{checkout}} worktree add "$S" <fix branch>-screenshots`, or step 5's `--orphan -b` if the PR has
    none), and replace the PR body's **Screenshots** section to match (`gh pr edit <url> --body-file`, the rest of the
    body kept); if the PR had none before, also `--add-label screenshots` (creating the label first as step 5 says),
@@ -286,7 +290,7 @@ review looks good.
 ```
 git -C {{checkout}} fetch origin --quiet
 W={{worktree}}
-git -C "$W" switch -c claude/bug-N-<short-slug> origin/main
+git -C "$W" switch -c claude/{{issue_prefix}}-N-<short-slug> origin/main
 ```
 `$W` is the fixer's worktree: one per repo, kept from fix to fix so its build folders (git-ignored) stay warm and a
 build only redoes what the fix changes, not the whole app. bugflow's runner hands it to each of its sessions clean and
@@ -438,7 +442,7 @@ and commit again; only a file that documents the marker, as bugflow's own skill 
 it (step 4b), then{{/review.local}}{{^review.local}}Then{{/review.local}} `git -C "$W" push -u origin HEAD`. The screenshots go on a branch of their own, never in the fix's (they'd
 reach main), named for the fix branch, with nothing else on it:
 ```
-S={{checkout}}/.claude/worktrees/bug-N-screenshots
+S={{checkout}}/.claude/worktrees/{{issue_prefix}}-N-screenshots
 git -C {{checkout}} worktree add --orphan -b <fix branch>-screenshots "$S"
 ```
 Copy them into `$S` with names that say what they show (`after.png`, `before.png`, `after-dark.png`), then

@@ -114,6 +114,42 @@ class ConfigTests(unittest.TestCase):
             self.assertIs(cfg.get("same_repo"), True)
             self.assertEqual(cfg.bug_label, "bug")
 
+    def test_code_issues_are_a_second_source(self):
+        values = dict(VALUES, bug_label="from-app", code_issues={"label": "audit"})
+        bugs = bugflow.load(checkout(values))
+        self.assertEqual(bugs.sources, ["bugs", "code"])
+        self.assertEqual((bugs.source, bugs.bugs_repo, bugs.bug_label, bugs.same_repo), ("bugs", "me/demo-bugs",
+                                                                                          "from-app", False))
+        self.assertEqual((bugs.get("issue_prefix"), bugs.ref(5)), ("bug", "#5"))
+        code = bugflow.load(checkout(values), source="code")
+        self.assertEqual((code.source, code.bugs_repo, code.bug_label, code.same_repo), ("code", "me/demo", "audit",
+                                                                                          True))
+        self.assertEqual((code.get("issue_prefix"), code.get("ref_prefix"), code.ref(5)), ("issue", "demo", "demo#5"))
+        # Every issue of the code repo, with no label.
+        self.assertIsNone(bugflow.load(checkout(dict(VALUES, code_issues={})), source="code").bug_label)
+        # bin/bugflow's pass says which in BUGFLOW_SOURCE, and the sessions inherit it.
+        os.environ["BUGFLOW_SOURCE"] = "code"
+        try:
+            self.assertEqual(bugflow.load(checkout(values)).bugs_repo, "me/demo")
+            self.assertEqual(bugflow.load(checkout(values), source="bugs").bugs_repo, "me/demo-bugs")
+            with self.assertRaises(bugflow.ConfigError):
+                bugflow.load(checkout())  # no code_issues: no such source
+        finally:
+            del os.environ["BUGFLOW_SOURCE"]
+        self.assertEqual(bugflow.load(checkout()).sources, ["bugs"])
+
+    def test_rejects_bad_code_issues(self):
+        for broken, problem in [
+            (dict(VALUES, code_issues="audit"), '`code_issues` should be {"label"'),
+            (dict(VALUES, code_issues={"labels": ["audit"]}), '`code_issues` should be {"label"'),
+            (dict(VALUES, code_issues={"label": " "}), "`code_issues.label` should be a label's name"),
+            (dict(VALUES, bugs_repo="me/demo", code_issues={}), "`code_issues` is for a repo whose bug reports"),
+            ({k: v for k, v in VALUES.items() if k != "bugs_repo"} | {"code_issues": {}},
+             "`code_issues` is for a repo whose bug reports"),
+        ]:
+            problems = bugflow.check_values(broken)
+            self.assertTrue(any(p.startswith(problem) for p in problems), (broken, problems))
+
     def test_missing_config(self):
         with self.assertRaises(bugflow.ConfigError):
             bugflow.load(tempfile.mkdtemp())
@@ -183,6 +219,23 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(bugflow.render(self.cfg, template), "P-sep.")
         same = bugflow.load(checkout(dict(VALUES, bugs_repo="me/demo")))
         self.assertEqual(bugflow.render(same, template), "P-same.")
+
+    def test_the_fixer_skill_for_code_issues(self):
+        with open(os.path.join(ROOT, "plugin", "skills", "fix-approved-bugs", "SKILL.md")) as f:
+            template = bugflow.strip_front_matter(f.read())
+        values = dict(VALUES, public=False, code_issues={"label": "audit"})
+        bugs = bugflow.render(bugflow.load(checkout(values)), template)
+        code = bugflow.render(bugflow.load(checkout(values), source="code"), template)
+        self.assertIn("claude/bug-N-<short-slug>", bugs)
+        self.assertIn(".claude/worktrees/bug-N-screenshots", bugs)
+        self.assertNotIn("issue-N", bugs)
+        self.assertNotIn("this run is for", bugs)
+        self.assertIn("claude/issue-N-<short-slug>", code)
+        self.assertIn(".claude/worktrees/issue-N-screenshots", code)
+        self.assertNotIn("bug-N", code)
+        self.assertIn("this run is for `me/demo`'s issues alone, so name them\n`demo#N`", code)
+        self.assertIn("(only the ones labeled\n`audit`)", code)
+        self.assertIn("gh issue list --repo me/demo ", code)
 
     def test_unknown_key_is_an_error(self):
         with self.assertRaises(bugflow.ConfigError):
@@ -405,6 +458,15 @@ class WorkTests(unittest.TestCase):
             ("api",): [list(inline)],
             ("issue", "view", "3"): {"comments": []},
         }
+
+    def test_the_code_repos_pass(self):
+        self.cfg = bugflow.load(checkout(dict(VALUES, code_issues={"label": "audit"})), source="code")
+        self.pr(state="MERGED")
+        asked = []
+        fake = self.fake_gh
+        bugflow.gh = lambda *args: asked.append(args) or fake(*args)
+        self.assertEqual(self.reasons(), ["demo#3: PR #7 is merged", "demo#5: approved", "demo#6: approved"])
+        self.assertTrue(all(args[args.index("--repo") + 1] == "me/demo" for args in asked if "issue" in args))
 
     def test_merged_and_approved(self):
         self.pr(state="MERGED")
@@ -829,6 +891,47 @@ class StatusTests(unittest.TestCase):
         self.assertIn("--label", asked[0])
         self.assertEqual(asked[0][asked[0].index("--label") + 1], "bug")
         self.assertIn("**Bug reports: 0 open** (me/demo, label bug)", text)
+
+
+class TwoSourcesStatusTests(unittest.TestCase):
+    """The status of a repo with code_issues: both sources' issues, told apart."""
+
+    def test_both_sources(self):
+        cfg = bugflow.load(checkout(dict(VALUES, bug_label="from-app", code_issues={"label": "audit"})), source="code")
+        fix = comment("me", f"### {bugflow.FIX_READY}\nhttps://github.com/me/demo/pull/7", "2026-01-01T00:00:00Z")
+        listed = {"me/demo-bugs": [{"number": 3, "labels": [{"name": "approved"}], "comments": []}],
+                  "me/demo": [{"number": 3, "labels": [{"name": "pr-open"}], "comments": [fix]},
+                              {"number": 9, "labels": [], "comments": []}]}
+        asked = []
+
+        def fake_gh(*args):
+            asked.append(args)
+            if args[:2] == ("issue", "list"):
+                return listed[args[args.index("--repo") + 1]]
+            if args[:2] == ("pr", "list"):
+                return [{"number": 7}]
+            return {"number": 7, "isDraft": False, "mergeable": "CONFLICTING", "labels": [],
+                    "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": [], "url": "pr7",
+                    "author": {"login": "me"}}
+
+        real, bugflow.gh = bugflow.gh, fake_gh
+        try:
+            issues, prs = bugflow.fetch_status(bugflow.load(cfg.checkout, source="bugs"))
+        finally:
+            bugflow.gh = real
+        labels = {a[a.index("--repo") + 1]: a[a.index("--label") + 1] for a in asked if a[:2] == ("issue", "list")}
+        self.assertEqual(labels, {"me/demo-bugs": "from-app", "me/demo": "audit"})
+        text = "\n".join(bugflow.status_lines(cfg, issues, prs))
+        self.assertIn("**Bug reports: 3 open** (me/demo-bugs, label from-app; and me/demo's own issues, label audit)",
+                      text)
+        self.assertIn("- Waiting on the fixer (approved, by size): 1 (#3 large)", text)
+        self.assertIn("- Waiting on their PR (pr-open): 1 (demo#3 (PR #7))", text)
+        self.assertIn("- Waiting on triage: 1 (demo#9)", text)
+        data = bugflow.status_data(cfg, issues, prs)
+        self.assertEqual([(i["ref"], i["group"], i["pr"]) for i in data["issues"]],
+                         [("#3", "fixer", None), ("demo#3", "pr", 7), ("demo#9", "triage", None)])
+        self.assertEqual([(p["number"], p["issue"]) for p in data["prs"]], [(7, 3)])
+        self.assertEqual(data["code_issues"], "audit")
 
 
 class PackagesTests(unittest.TestCase):

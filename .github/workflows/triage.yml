@@ -20,7 +20,8 @@
 # What Claude is told about the app comes from the code repo's .github/bugflow.json and the "About", "Triage" and
 # "Devices" sections of its .github/bugflow.md, at main. With `bug_label` set there, only issues with that label are bug
 # reports: the rest (and PRs, when the code repo's own issues are the bug reports) get no triage and no approval, and
-# an issue is triaged once it's given the label.
+# an issue is triaged once it's given the label. With `code_issues` there too, the code repo's own issues are bug
+# reports beside the bug repository's: called from the code repo, triage takes those with code_issues' label.
 #
 # Secrets: CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`); CODE_REPO_TOKEN, a token that can read the code repo, only
 # if the code repo is private and another repository.
@@ -130,6 +131,11 @@ jobs:
           event = json.load(open(env["GITHUB_EVENT_PATH"]))
           kind, action = env["GITHUB_EVENT_NAME"], event.get("action", "")
           bug_label = values.get("bug_label") or ""
+          # Called from the code repo while the bug reports have a repository of their own: its issues are bug reports
+          # only with bugflow.json's code_issues (and its label, if it names one).
+          second = code == repo and (values.get("bugs_repo") or code) != code
+          if second:
+              bug_label = (values.get("code_issues") or {}).get("label") or ""
           labels = {label["name"] for label in (event.get("issue") or {}).get("labels", [])}
           body = (event.get("comment") or {}).get("body") or ""
 
@@ -142,7 +148,9 @@ jobs:
               return any("### 🤖 Triage (Claude)" in (c.get("body") or "") for c in comments)
 
           approve = triage = reopen = False
-          if kind == "workflow_dispatch":
+          if second and not isinstance(values.get("code_issues"), dict):
+              print(f"Bug reports are in {values['bugs_repo']}, and bugflow.json has no code_issues: no triage here.")
+          elif kind == "workflow_dispatch":
               triage = True
           elif bug_label and bug_label not in labels:
               print(f"Not labeled {bug_label}: not a bug report.")
@@ -164,7 +172,15 @@ jobs:
               triage = not triaged()
 
           public = bool(values.get("public"))
-          if code == repo:
+          if second:
+              where = (f"These bug reports are issues in {repo}, the code's own repo (you triage its issues"
+                       + (f" labeled {bug_label}" if bug_label else "") + ", not its PRs); the app's other reports"
+                       f" are in {values['bugs_repo']}, triaged there.")
+              rule = "Never touch the code, its branches or its PRs."
+              if public:
+                  rule += (" This repo is public, and so is your comment: leave out personal details that the"
+                           " triage doesn't need.")
+          elif code == repo:
               where = f"Bug reports are issues in {repo}, the code's own repo (you triage its issues, not its PRs)."
               rule = "Never touch the code, its branches or its PRs."
               if public:

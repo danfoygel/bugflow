@@ -16,7 +16,15 @@ struct StatusIssue: Codable, Hashable, Identifiable {
     let pr: Int?
     /// Triage's size of an approved issue, small or large (the fixer's model and budget follow it).
     let size: String?
-    var id: Int { number }
+    /// How the status names it: #N, or <code repo's name>#N for one of the code repo's own issues when bugflow.json's
+    /// code_issues makes them bug reports too (none from a bugflow before that: #N).
+    var ref: String? = nil
+    /// Its URL: two sources can each have an issue N.
+    var id: String { url }
+    var name: String { ref ?? "#\(number)" }
+    /// In the bug repository, whose issues the runner's reasons and runs.log name #N (a code repo issue's are
+    /// <name>#N, so the runs list no number for it).
+    var inBugsRepo: Bool { name == "#\(number)" }
 }
 
 struct StatusPR: Codable, Hashable, Identifiable {

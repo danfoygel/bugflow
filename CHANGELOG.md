@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+**Bug reports in both repos.** An app with a bug repository can take some of its code repo's own issues as reports
+too (the issues a nightly audit files, say): `"code_issues": {"label": "audit"}` in `bugflow.json`. Triage, called from
+the code repo (`claude-triage.yml`), takes the issues with that label; the fixer's runs go through the bug repository's
+reports and then the code repo's, each pass as if it were the only source (`bugflow sources`, `BUGFLOW_SOURCE`). The
+code repo's issues are `<repo>#N` in the logs, session names, `bugflow status` and the menubar, and their fixes go on
+`claude/issue-N-…` branches, so their numbers never meet the bug repository's. `bugflow labels` and `bugflow check`
+cover both.
+
 **A device the updates can't ask says why.** A phone restarted and not unlocked since can't be asked anything
 (its developer disk image mounts only while it's unlocked), so the updates never installed on it, and said only
 "needs an update": why went to launchd's `/dev/null`. It now shows as **not answering**, with the reason
