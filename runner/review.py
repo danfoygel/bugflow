@@ -2,8 +2,8 @@
 bugflow.json (on main) has `"review": {"local": true}`. The Review workflow skips the fixer's PRs then (it still
 reviews the owner's own, and any PR on `/review`). The fixer reviews its own change before it pushes, with a reviewer
 subagent in its session (`self`); right after the run that pushed, bin/bugflow's local_review posts that review and
-runs the risk check, a Claude session of its own (and the review too, for a push the fixer didn't review). This is
-everything around the Claude sessions, with no Claude:
+runs the risk check, a Claude session of its own (and the review too, for a push whose own review it can't take).
+This is everything around the Claude sessions, with no Claude:
 
   review.py self <worktree> <reviews dir> [<since>]
         the fixer's own review of its branch's head (everything committed), for a subagent of its session: a directory

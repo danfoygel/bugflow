@@ -643,8 +643,9 @@ check_session() {
 
 # The local review of issue $1's fix PR, when bugflow.json's review.local is on (else nothing): local_review <issue>
 # [resume]. The fixer reviews its own change before it pushes (SKILL.md's step 4b), so for its push only the risk check
-# runs, in a session of its own that never sees the fixer's (it decides the merge); a push it didn't review (the
-# owner's, or a run that stopped short) gets the review too, side by side, each in its own session so neither sways
+# runs, in a session of its own that never sees the fixer's (it decides the merge); a push whose own review isn't
+# taken (the owner's, a run that stopped short, or, without `resume`, any: there's no session stream to show the
+# reviewer wrote it) gets the review too, side by side, each in its own session so neither sways
 # the other. runner/review.py posts them and merges a low-risk fix that looks good, as the Review workflow does. With
 # `resume`, the findings of a review run here go straight back to the fixer session that just pushed (run_session's
 # last_*), which still has the fix in mind, and its push is reviewed again, up to the fixer's two rounds; without, the

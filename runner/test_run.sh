@@ -601,7 +601,8 @@ rm "$L/pause-during"
 touch "$L/pr-open"
 "$ROOT/bin/bugflow" check "$L/repo" | grep -qF "#5: PR #9 has a push to review (${third:0:7})" \
     || fail "the next check doesn't find the paused push to review"
-# That push gets the runner's review (no session of its own reviewed it); then a fix session pushes after reviewing its
+# That push gets the runner's review (a later check picked it up: no session stream shows a reviewer wrote a review of
+# it); then a fix session pushes after reviewing its
 # change itself (step 4b), and its reviewer's answer is the review: the runner posts it as it is, marked as the
 # fixer's own, and runs only the risk check.
 touch "$L/self-during"; : >"$L/posted"
