@@ -166,7 +166,7 @@ command is a string, or an object:
 "verify": [
   { "run": "(cd Kit && swift test)", "parallel": true },
   "xcodegen generate",
-  "xcodebuild -project App.xcodeproj -scheme App -destination 'generic/platform=iOS Simulator' -derivedDataPath build build",
+  "xcodebuild -project App.xcodeproj -scheme App -destination 'generic/platform=iOS Simulator' -derivedDataPath build ARCHS=arm64 build",
   { "run": "(cd relay && npm ci && npm test)", "if": "^relay/", "note": "the relay's own checks" }
 ]
 ```
@@ -176,6 +176,9 @@ the change touches a path matching that regex (against `origin/main`, including 
 moved file's old path; when git can't tell what changed, it runs); `note` is for the fixer. A string runs as it is,
 in order, unless its `# note` says when it applies (`# if the change touched relay/`, `# when menubar/ changes`):
 `verify` can't judge that, so it leaves that command to the session, and says so.
+
+A build for `generic/platform=iOS Simulator` compiles every simulator architecture, x86_64 as well as arm64, so on an
+Apple silicon Mac `ARCHS=arm64` compiles half as much; the fixer's screenshots run that build in the Mac's own (arm64) simulator.
 
 ### Device data
 

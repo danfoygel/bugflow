@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+Fixer sessions cost less and wait less:
+- **The instructions are read from the prompt cache.** Each session's ~11,000 tokens of instructions came after the
+  lines that name its job, so the cache never matched them, and every session wrote them (and its tools) afresh:
+  about 32,000 tokens at the cache-write price before its first step. They now go at the end of the system prompt,
+  with its per-machine parts (git status, the date) moved to the first message (`--exclude-dynamic-system-prompt-sections`),
+  so a session within the hour of another reads them. A resume keeps them: Claude Code reuses a session's system
+  prompt (`--system-prompt-snapshot on`, so a setting can't turn that off) until the conversation is compacted, and the
+  resumes pass them again, from the session's `.instructions.txt` beside its log, for after that. The saved
+  `.prompt.txt` still has both.
+- **A session stopped twice for bugflow's update kept its budget.** Its spending added the second go's cost to the
+  first's, but Claude's figure for a resumed session is its total so far, so the first go counted twice and the next
+  resume got too little of its budget, or none.
+- **No MCP servers in fixer sessions** (`--strict-mcp-config`, as the local review's already had): they work through
+  Bash, and the owner's connectors (mail, drive, calendar, the Xcode server) only lengthened the prompt and made its
+  tools vary from session to session, which broke the cache too.
+- **The simulator stays booted from fix to fix.** The fixer left `bugflow-<app>` shut down after each fix's
+  screenshots, so the next booted it again; the runner now shuts it down once the run ends.
+- **No disk-wide searches.** The fixer is told where dependencies' code already is (the build folder's
+  `SourcePackages/checkouts`, `node_modules`); a fix had spent four minutes on two `find /` runs looking for a Swift
+  package's source.
+- The README's `verify` example, and `bugflow-setup`, build the simulator app with `ARCHS=arm64`: a build for
+  `generic/platform=iOS Simulator` compiles x86_64 as well.
+
+The menubar's Fixer runs counted a resumed session's cost again at every round: Claude's result gives a session's
+total so far, so a fix with two review rounds at $0.49, $0.55 and $0.62 added up to $1.66 for a session that cost
+$0.62. Each round now shows what it added ($0.49, $0.06, $0.07), and the totals, past runs' included, add those.
+
 Fixes take less time: most of a fix's was waiting on builds, not on Claude (in a small fix, Claude's own share was
 about a tenth). Three changes:
 - **Warm builds.** The fixer works in one worktree per repo, `.claude/worktrees/bugflow-fixer`, kept from run to run,

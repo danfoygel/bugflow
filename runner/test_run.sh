@@ -46,12 +46,15 @@ if [ -e "$T/interrupt-at" ] && [[ "\$*" == *"\$(cat "$T/interrupt-at")"* ]]; the
   while [ \$# -gt 0 ] && [ "\$1" != --settings ]; do shift; done
   python3 -c 'import json, sys; print(json.loads(sys.argv[1])["hooks"]["PostToolUse"][0]["hooks"][0]["command"])' \
     "\$2" | sh >>"$T/hook-out"
-  echo '{"type": "result", "total_cost_usd": 0.1, "result": ""}'
+  # What the session has cost so far (Claude's total_cost_usd, a running total across its goes): \$0.10 unless set.
+  echo "{\"type\": \"result\", \"total_cost_usd\": \$(cat "$T/interrupt-cost" 2>/dev/null || echo 0.1), \"result\": \"\"}"
   exit 0
 fi
 echo '{"type": "result", "total_cost_usd": 0.25, "result": "Opened a PR.\nTitle: PR #9 for #5"}'
 SH
-chmod +x "$T/bin/gh" "$T/bin/claude"
+# The app's simulator, shut down once a run's sessions are done (sim_down).
+printf '#!/bin/sh\necho "$*" >>"%s/xcrun-calls"\n' "$T" >"$T/bin/xcrun"
+chmod +x "$T/bin/gh" "$T/bin/claude" "$T/bin/xcrun"
 export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_KEYCHAIN_ITEM=bugflow-test-none
 fail() { echo "FAIL: $*"; exit 1; }
 # next_in <min> <max>: the next `run --wake` is that many seconds from now.
@@ -71,6 +74,11 @@ grep -qF "(exit 0): \$0.25 Opened a PR." "$state/runs.log" || fail "runs.log end
 prompts=("$state"/runs/*.prompt.txt)
 [ "${#prompts[@]}" -eq 3 ] || fail "a prompt file per session"
 grep -qF 'Your job this run:' "${prompts[0]}" || fail "prompt file has the prompt"
+grep -q 'gh issue list --repo me/demo-bugs' "${prompts[0]}" || fail "prompt file has the instructions"
+kept=("$state"/runs/*.instructions.txt)
+[ "${#kept[@]}" -eq 3 ] || fail "the instructions kept per session, for its resumes"
+grep -q 'Your job this run:' "${kept[0]}" && fail "instructions file has the first message"
+grep -q '^You fix approved bug reports for Demo' "${kept[0]}" || fail "instructions file has the instructions"
 args=$(cat "$T/claude-args")
 [[ $args == *$'haiku\n--effort\nmedium'*$'\n2\n'*$'sonnet\n--effort\nhigh'*$'\n3\n'* ]] || fail "models and budgets"
 grep -qx 'Demo · .* · #5' "$T/claude-args" || fail "session name"
@@ -78,8 +86,19 @@ grep -q 'Your job this run: fix #5 (.*a small run)' "$T/claude-args" || fail "jo
 grep -q 'Your job this run: device data for #4 (step 7' "$T/claude-args" || fail "device job"
 grep -qx 'Run phones.sh pull.' "$T/claude-args" || fail "Devices notes in the instructions"
 grep -q 'gh issue list --repo me/demo-bugs' "$T/claude-args" || fail "rendered skill"
+# The instructions in the system prompt, the same prefix from session to session: the prompt cache keeps it.
+grep -A8 -x -- --append-system-prompt "$T/claude-args" | grep -q '^You fix approved bug reports for Demo' \
+    || fail "instructions in the system prompt"
+[ "$(grep -A1 -F 'Closed #56 · PR #141 for #57' "$T/claude-args" | grep -cx -- --model)" = 3 ] \
+    || fail "the first message ends with the title line, not the instructions"
+[ "$(grep -A1 -x -- --system-prompt-snapshot "$T/claude-args" | grep -cx on)" = 3 ] \
+    || fail "every session keeps its system prompt for its resumes"
+for flag in --strict-mcp-config --exclude-dynamic-system-prompt-sections; do
+    [ "$(grep -cx -- "$flag" "$T/claude-args")" = 3 ] || fail "every session has $flag"
+done
 grep -q '/rename Demo · .* · PR #9 for #5' "$T/claude-args" || fail rename
 grep -q '{{' "$T/claude-args" && fail "unrendered placeholder"
+[ "$(cat "$T/xcrun-calls")" = "simctl shutdown bugflow-Demo" ] || fail "simulator shut down once at the run's end"
 grep -qx 'issue edit 5 --repo me/demo-bugs --add-label fixing' "$T/gh-calls" || fail "claimed #5"
 grep -q '^issue comment 5' "$T/gh-calls" && fail "commented on a finished fix"
 grep -qx 'issue comment 6 --repo me/demo-bugs --body <!-- claude-desktop -->' "$T/gh-calls" || fail "comment on #6"
@@ -180,6 +199,12 @@ grep -q "start ${stopped% *} (small: haiku, medium): #5: approved (resumed after
     || fail "runs.log resumed start"
 grep -A1 -x -- --resume "$T/claude-args" | grep -qx "${stopped% *}" || fail "didn't resume the stopped session"
 grep -q 'bugflow stopped this session to update itself' "$T/claude-args" || fail "resume prompt"
+grep -A12 -x -- --resume "$T/claude-args" | grep -qx -- --strict-mcp-config || fail "resume without MCP servers"
+grep -A20 -x -- --resume "$T/claude-args" | grep -A1 -x -- --system-prompt-snapshot | grep -qx on \
+    || fail "resume without its kept system prompt"
+# And the instructions again, for after a compaction, when the system prompt is built from this launch's flags.
+grep -A24 -x -- --resume "$T/claude-args" | grep -A8 -x -- --append-system-prompt \
+    | grep -q '^You fix approved bug reports for Demo' || fail "resume without its instructions"
 grep -q '/rename Demo · .* · PR #9 for #5' "$T/claude-args" || fail "resumed session not renamed"
 [ "$(grep -c '"result"' "${stopped#* }")" = 2 ] || fail "resumed session not in its log"
 grep -q '^issue view 5 ' "$T/gh-calls" || fail "#5's fix not checked once it ended"
@@ -225,6 +250,18 @@ grep -qx -- --resume "$T/claude-args" && fail "resumed a session with its budget
 grep -q "not resumed after bugflow's update, its budget spent (\$2.00 of \$2)" "$state/runs.log" \
     || fail "runs.log budget spent line"
 grep -q '^issue view 5 ' "$T/gh-calls" || fail "#5's fix not checked once its budget was spent"
+# Stopped again as it resumed: what it's spent is the session's total so far ($0.30), not that added to the $0.10 it
+# had spent before, and the next resume gets the rest of its budget.
+echo 'fix #5' >"$T/interrupt-at"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "interrupted run (to stop twice)"
+grep -qx 'spent=0.10' "$state/resume" || fail "spent after the first stop"
+echo 0.30 >"$T/interrupt-cost"; echo 'bugflow stopped this session to update itself' >"$T/interrupt-at"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "resumed run, stopped again"
+rm "$T/interrupt-cost"
+grep -qx 'spent=0.30' "$state/resume" || fail "spent counted the first go twice: $(grep spent= "$state/resume")"
+: >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "resumed after the second stop"
+grep -A1 -x -- --max-budget-usd "$T/claude-args" | grep -qx 1.70 || fail "resumed on the rest of its budget"
 # Saved by hand (resume <key>=<value> lines): read as data, never run.
 resume() {
     printf 'session=s-1\nlog=%s\ntier=small\nmodel=haiku\neffort=low\nbudget=2\nkind=%s\nissue=5\n' "$T/s-1.jsonl" "$1"
@@ -464,6 +501,7 @@ fixer=$(grep -m1 -oE 'start [0-9a-f-]+ \(small' "$state/runs.log" | cut -d' ' -f
 grep -q "start $fixer (small: sonnet, medium): #5: review of PR #9 has findings (round 1)" "$state/runs.log" \
     || fail "resume in runs.log"
 { grep -qx -- "--resume" <<<"$args" && grep -qx "$fixer" <<<"$args"; } || fail "resumed the fixer's session"
+grep -A24 -x -- --resume <<<"$args" | grep -qx -- --append-system-prompt || fail "review round without its instructions"
 grep -q 'this is round 1 of 2' <<<"$args" || fail "resume prompt"
 grep -q 'app.txt:1`: wrong value' <<<"$args" || fail "resume prompt has the findings"
 calls=$(cat "$L/gh-calls")

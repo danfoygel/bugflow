@@ -1258,6 +1258,8 @@ def result(what, path):
         if not event:
             return "no result"
         words = (text or event.get("subtype") or "").replace("\n", " ")
+        # A resumed session's total_cost_usd is all it has cost so far, not this round's: the menubar takes each
+        # round's own from the difference (Runs.parse).
         return f"${event.get('total_cost_usd') or 0:.2f} {words[:300]}"
     titles = re.findall(r"^\W*Title:\s*(.+)$", text, re.M)
     return titles[-1].strip(" `*")[:80] if titles else ""
