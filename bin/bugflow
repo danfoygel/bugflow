@@ -34,7 +34,8 @@
 #   bugflow self-review <worktree> [<since>]
 #                                          prepare the fixer's own review of its branch's head, for a reviewer subagent
 #                                          in its session (runner/review.py self; with review.local): prints the
-#                                          prompt file. <since>: the commit an earlier round's review looked at
+#                                          line to give the reviewer as its prompt, naming the review's prompt file.
+#                                          <since>: the commit an earlier round's review looked at
 #   bugflow open <checkout> <session>      a run's session in the Claude desktop app, to read or continue
 #   bugflow update [--force | --interrupt] bugflow itself: this checkout to origin's main (a fast-forward only), then
 #                                          the menubar app rebuilt and reopened. The app is quit first, so a step that
@@ -402,7 +403,7 @@ reviewer_flags() {
     mkdir -p "$dir" && chmod 700 "$dir"
     reviewer=(--add-dir "$dir" --agents "$(python3 -c 'import json, sys
 print(json.dumps({"bugflow-reviewer": {
-    "description": "Reviews the fixer'"'"'s change before it pushes (SKILL.md step 4b): give it only the prompt file.",
+    "description": "Reviews the fixer'"'"'s change before it pushes (SKILL.md step 4b): give it only the line bugflow self-review prints.",
     "prompt": sys.argv[1], "tools": ["Read", "Glob", "Grep", "Write"], "model": sys.argv[2], "effort": sys.argv[3]}}))' \
         "$REVIEWER_PROMPT" "$model" "$effort")")
 }
@@ -643,8 +644,9 @@ check_session() {
 
 # The local review of issue $1's fix PR, when bugflow.json's review.local is on (else nothing): local_review <issue>
 # [resume]. The fixer reviews its own change before it pushes (SKILL.md's step 4b), so for its push only the risk check
-# runs, in a session of its own that never sees the fixer's (it decides the merge); a push it didn't review (the
-# owner's, or a run that stopped short) gets the review too, side by side, each in its own session so neither sways
+# runs, in a session of its own that never sees the fixer's (it decides the merge); a push whose own review isn't
+# taken (the owner's, a run that stopped short, or, without `resume`, any: there's no session stream to show the
+# reviewer wrote it) gets the review too, side by side, each in its own session so neither sways
 # the other. runner/review.py posts them and merges a low-risk fix that looks good, as the Review workflow does. With
 # `resume`, the findings of a review run here go straight back to the fixer session that just pushed (run_session's
 # last_*), which still has the fix in mind, and its push is reviewed again, up to the fixer's two rounds; without, the
@@ -660,7 +662,8 @@ local_review() {
         # Paused: no review or resumed fixer starts. The push no review has looked at gets one (a localreview job)
         # from the first run after the resume.
         paused && return 0
-        dir=$(rpy prepare "$checkout" "$issue" "$REVIEW_DIR/${state##*/}" \
+        # With `resume`, the session that pushed: its stream shows whether its reviewer wrote its own review.
+        dir=$(rpy prepare "$checkout" "$issue" "$REVIEW_DIR/${state##*/}" ${resume:+"$last_log"} \
             2> >(sed "s/^/$(stamp) /" >>"$state/reviews.log")) \
             || return 0
         reason=$(cat "$dir/reason")
@@ -1525,8 +1528,8 @@ case "$command" in
     open) cmd_open "$@" ;;
     self-review) if [ $# -lt 1 ] || [ $# -gt 2 ]; then die "usage: bugflow self-review <worktree> [<since>]"; fi
         dir=$(abs "$1") || exit 1
-        repo=$(py config "$dir" code_repo) || exit 1
-        rpy self "$dir" "$REVIEW_DIR/${repo//\//--}" ${2:+"$2"} ;;
+        state=$(state_dir "$dir") || exit 1
+        rpy self "$dir" "$REVIEW_DIR/${state##*/}" ${2:+"$2"} ;;
     verify) [ $# -le 1 ] || die "usage: bugflow verify [<dir>]"
         dir=$(abs "${1:-.}") || exit 1
         PATH=$CALLER_PATH python3 -I "$PY" verify "$dir" ;;
