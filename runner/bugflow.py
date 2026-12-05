@@ -606,10 +606,11 @@ def pr_reactions(cfg, number):
 
 def screen_said(summary):
     """What a review summary's **On screen:** line says: True (yes), False (no), or None (no such line, an older
-    review or one that left it out, or a first word that's neither). Only a plain "no" lets a fix merge by itself."""
-    found = ON_SCREEN.search(body(summary)) if summary else None
-    word = found.group(1).lower() if found else ""
-    return True if word == "yes" else False if word == "no" else None
+    review or one that left it out, or a first word that's neither). Only a plain "no" lets a fix merge by itself, so
+    with more than one such line (one quoted from the PR, say) it's no only when every one says no, and yes when any
+    does."""
+    words = {word.lower() for word in ON_SCREEN.findall(body(summary))} if summary else set()
+    return True if "yes" in words else False if words == {"no"} else None
 
 
 def thumbs_wait(labels, summary):

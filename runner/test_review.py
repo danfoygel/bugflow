@@ -161,6 +161,9 @@ class MergeTests(unittest.TestCase):
                             ("**On screen:** yes\n", "hold"),
                             ("It quotes **On screen:** yes mid-line.\n", "thumbs"),  # not the review's line
                             ("**On screen:** no\nThe description says **On screen:** yes\n", "ready"),
+                            ("**On screen:** no\n**On screen:** yes\n", "hold"),  # two lines: any yes is yes
+                            ("**On screen:** no\n**On screen:** partly\n", "thumbs"),  # not all no: fails closed
+                            ("**On screen:** no\n- **On screen:** no\n", "ready"),
                             ("**On screen:** No, nothing visible changes\n", "ready"),
                             ("  **On screen**: Yes, the settings row\n", "hold"),  # indented, colon outside the bold
                             ("- **On screen:** yes\n", "hold"),  # as a bullet
