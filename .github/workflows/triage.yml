@@ -529,12 +529,12 @@ jobs:
           title=$(head -n 1 triage-title | tr -d '\r' | sed -e 's/^[[:space:]`"]*//' -e 's/[[:space:]`"]*$//')
           [ -n "$title" ] || exit 0
           # Letters (any language), digits, spaces and plain punctuation only, and nothing like a link or a domain
-          # (a letter, a dot, a letter: file names too, which belong in the comment).
+          # (a letter or digit, a dot, a letter: file names too, which belong in the comment).
           if ! python3 - "$title" <<'EOF'
           import re, sys
           t = sys.argv[1]
           sys.exit(0 if len(t) <= 100 and all(c.isalnum() or c in " .,:;'‘’\"“”()/&+-–—!?`%" for c in t)
-                   and not re.search(r"://|[^\W\d_]\.[^\W\d_]", t) else 1)
+                   and not re.search(r"://|[^\W_]\.[^\W\d_]", t) else 1)
           EOF
           then
             echo "::warning::Triage's title is over 100 characters, or has more than words and plain punctuation, so the issue keeps its own: \"$title\""
