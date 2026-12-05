@@ -170,8 +170,9 @@ didn't label is caught too (it goes back to the fixer once).
   again once it's been reviewed.
 - A 👍 counts only after the first review of the PR's latest commit (GitHub's time, not the commit's date), never
   one made while one of the runner's sessions was going, for any repo (from their `runs.log`, give or take a minute:
-  the fixer posts as you everywhere, so only it could have made that one; 👍 again; a fixer you start by hand isn't
-  logged, so only its instructions keep it from a 👍), and never on a high-risk fix: a 👍 merges only what a low
+  the fixer posts as you everywhere, so only it could have made that one; 👍 again; only the runner's sessions are
+  logged: a fixer you start by hand, `shipit` or any other Claude session of yours isn't, so only its instructions
+  keep it from a 👍), and never on a high-risk fix: a 👍 merges only what a low
   rating would have let through anyway.
 - A review whose summary doesn't say **On screen:** (an older one, or one that left it out) fails closed: the PR
   waits for your 👍 as if it changed the screen. High-risk fixes and `hold` (a change to `.github/`, a skipped test, a fix of a

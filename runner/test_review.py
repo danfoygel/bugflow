@@ -206,6 +206,11 @@ class MergeTests(unittest.TestCase):
                     f"{local('2026-01-03T00:21:00')} end   o-1 (exit 0): $0.10 done\n")
         self.assertEqual(bugflow.merge_state(cfg, ready, [], [liked]), "thumbs")
         os.remove(os.path.join(other, "runs.log"))
+        # A damaged line (a month 13) can't be read through: no 👍 counts, rather than the check failing.
+        with open(os.path.join(other, "runs.log"), "w") as f:
+            f.write("2026-13-03 00:19:00 start o-2 (small: sonnet, medium): #9: approved\n")
+        self.assertEqual(bugflow.merge_state(cfg, ready, [], [liked]), "thumbs")
+        os.remove(os.path.join(other, "runs.log"))
         # A start with no end, while a run holds the lock: going now.
         with open(os.path.join(state, "runs.log"), "a") as f:
             f.write(f"{local('2026-01-03T00:15:00')} start s-2 (small: sonnet, medium): #3: approved\n")

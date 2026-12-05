@@ -33,7 +33,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from glob import glob
 
 CONFIG = ".github/bugflow.json"
@@ -534,7 +534,12 @@ def session_windows(cfg):
     (runs/*-<session>.jsonl) was last written."""
     windows = []
     for log in glob(os.path.join(os.path.dirname(state_dir(cfg)), "*", "runs.log")):
-        windows += repo_windows(os.path.dirname(log))
+        try:
+            windows += repo_windows(os.path.dirname(log))
+        except (OSError, ValueError, OverflowError):
+            # A log it can't read through (a damaged line, a stream gone mid-read): any time may have been in a
+            # session, so no 👍 counts until it's sorted, rather than the check failing.
+            return [(datetime.min.replace(tzinfo=timezone.utc), datetime.max.replace(tzinfo=timezone.utc))]
     return [(start - SESSION_MARGIN, end + SESSION_MARGIN) for start, end in windows]
 
 
