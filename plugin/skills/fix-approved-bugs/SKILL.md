@@ -395,9 +395,10 @@ yourself: push anyway, and the runner reviews the push in a session of its own.
 Judge each finding as step 1b's item 5 says, and fix the real ones in a commit of their own. Verify again (step 4) when
 the fix changed code, then review again, naming the commit the last review looked at:
 `"{{bugflow}}" self-review "$W" <its sha>`, so the reviewer checks what you did about its findings. At most 2 rounds
-of fixes; then push what you have, the findings you left standing on the PR for {{owner_name}}.
-Push only the commit the last review looked at (`git -C "$W" rev-parse HEAD` is its sha): anything committed after it
-gets a review from the runner instead, from the start. Once your run ends, the runner posts that last review on the
+of fixes: after the second round's fixes, review once more and fix nothing after it (whatever it still finds stands
+on the PR for {{owner_name}}), then push. So you always push the commit the last review looked at
+(`git -C "$W" rev-parse HEAD` is its sha); anything committed after it gets the runner's own review instead, with
+rounds of its own, which is the slow way this step replaces. Once your run ends, the runner posts that last review on the
 PR as the reviewer wrote it (its summary, inline comments and the "Claude review" status), and a risk check that never
 sees your session rates the fix; a low-risk one merges on that review, so never edit the reviewer's answer. The
 reviewer runs on this session's budget: a round is a few minutes, not a new session.

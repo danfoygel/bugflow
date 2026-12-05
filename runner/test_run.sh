@@ -510,6 +510,8 @@ grep -q 'app.txt:1`: wrong value' <<<"$args" || fail "resume prompt has the find
 grep -q '"bugflow-reviewer": {.*"tools": \["Read", "Glob", "Grep", "Write"\], "model": "claude-opus-5-5"' <<<"$args" \
     || fail "the fixer session has no reviewer subagent"
 [ "$(grep -c '^{"bugflow-reviewer": ' <<<"$args")" = 2 ] || fail "the fix session and its resume both have the reviewer"
+# ...and its budget has the review's in it, since the reviewer spends from it: small's $20 and the review's $10.
+grep -A1 -x -- --max-budget-usd <<<"$args" | grep -qx 30.00 || fail "the fix session's budget lacks the review's"
 calls=$(cat "$L/gh-calls")
 grep -q "^api repos/me/demo/statuses/$first -f state=pending" <<<"$calls" || fail "pending status"
 grep -q "^api repos/me/demo/statuses/$first -f state=failure .*merge after fixes" <<<"$calls" || fail "failure status"

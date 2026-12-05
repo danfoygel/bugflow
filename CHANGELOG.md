@@ -6,7 +6,8 @@
 fixer's ended, and a round of findings resumed the fixer to address them. Now the fixer session prepares the review
 (`bugflow self-review <worktree>`: the same inputs and prompt) and has a `bugflow-reviewer` subagent read the change
 afresh (defined with `--agents`: only the file tools, on `review`'s model and effort, given nothing but the prompt
-file), fixes what's real, up to two rounds, and then pushes. The runner posts that review for the commit it looked at,
+file), fixes what's real, up to two rounds of fixes with a review after each, and pushes the commit the last review
+looked at. Those sessions' budget is their tier's plus `review`'s `budget_usd`, since the reviewer spends from it. The runner posts that review for the commit it looked at,
 marked `<!-- bugflow-self-review -->` (its findings left go to the owner, not back to the fixer), and runs only the risk
 check, still a restricted session that never sees the fixer's, since its rating decides the merge. A push the fixer
 didn't review (the owner's, a session cut short) gets the runner's review as before. The menubar's Fixer runs shows

@@ -387,16 +387,18 @@ instructions_again() {
     return 0
 }
 
-# The fixer sessions' --agents, in `reviewer`: the bugflow-reviewer subagent (REVIEWER_PROMPT) on the review's model
+# The fixer sessions' --agents, in `reviewer` (and the review's budget, in `reviewer_budget`, which run_session adds to
+# a session that may push): the bugflow-reviewer subagent (REVIEWER_PROMPT) on the review's model
 # and effort, when review.local is on, and the repo's review directory (where `self-review` puts the review and the
 # reviewer writes its answer) added to what the session may write; nothing otherwise. The same on every session of
 # the repo (and its resumes), so the system prompt stays cached.
 reviewer_flags() {
     reviewer=()
     local settings model effort dir="$REVIEW_DIR/${state##*/}"
+    reviewer_budget=""
     [ "$local_reviews" = true ] || return 0
     settings=$(py fixer "$checkout" review) || return 0
-    read -r model effort _ <<<"$settings"
+    read -r model effort reviewer_budget <<<"$settings"
     mkdir -p "$dir" && chmod 700 "$dir"
     reviewer=(--add-dir "$dir" --agents "$(python3 -c 'import json, sys
 print(json.dumps({"bugflow-reviewer": {
@@ -572,6 +574,11 @@ run_session() {
     settings=$(py fixer "$checkout" "$tier") \
         || { echo "$(stamp) no settings for tier $tier" >>"$state/check.log"; return 2; }
     read -r model effort budget <<<"$settings"
+    # A session that may push reviews its push first (step 4b), on its own budget: the review's is added to it.
+    case $kind in
+        fix|review) [ -n "${reviewer_budget:-}" ] \
+            && budget=$(awk -v a="$budget" -v b="$reviewer_budget" 'BEGIN { printf "%.2f", a + b }') ;;
+    esac
     session=$(new_session)
     log="$state/runs/$(date +%Y%m%d-%H%M%S)-$session.jsonl"
     echo "$(stamp) start $session ($tier: $model, $effort): $(echo "$reasons" | paste -sd ';' -)" >>"$state/runs.log"
@@ -737,7 +744,7 @@ end with the Finish line."
 
 run_one() {
     local checkout=$1 force=$2 state lock jobs status token app owner_name bugs instructions last_status code hooks
-    local local_reviews reviewer last_session last_log last_tier last_model last_effort last_budget
+    local local_reviews reviewer reviewer_budget last_session last_log last_tier last_model last_effort last_budget
     state=$(state_dir "$checkout") || return 1
     lock="$state/run.lock"
     mkdir -p "$state/runs"

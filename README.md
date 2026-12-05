@@ -199,8 +199,8 @@ one, triage only says in its plan what to pull.
 
 With `"review": {"local": true}` in `bugflow.json` (on main), the fixer's PRs are reviewed and risk-checked on the Mac
 instead of in GitHub Actions. The review happens inside the fixer session, before it pushes: once its fix is
-committed, it has a reviewer subagent read the change afresh, fixes what it judges real (up to two rounds), and only
-then pushes. As soon as that session ends, the runner posts the review and runs the risk check, in a session of its
+committed, it has a reviewer subagent read the change afresh, fixes what it judges real (up to two rounds of fixes,
+each reviewed again, so the last review is of the commit it pushes), and only then pushes. As soon as that session ends, the runner posts the review and runs the risk check, in a session of its
 own. Before, each round went through GitHub: the Action's review, then up to five minutes until the next check, then
 a new session reading the issue, PR and code all over again; then, a separate review session on the Mac and a resume
 of the fixer for each round. Now a round is a few minutes inside the session that wrote the fix.
@@ -211,7 +211,7 @@ of the fixer for each round. Now a round is a few minutes inside the session tha
   `~/Library/Caches/bugflow/reviews/<repo>/self-<sha>/`, and the fixer starts the `bugflow-reviewer` subagent on it:
   defined by the runner (`--agents`) with only Read, Glob, Grep and Write, on `review`'s model and effort, and told
   nothing but the prompt file, so it judges the change rather than the fixer's account of it. Its cost is the fixer
-  session's. The runner posts its answer only for the exact commit it reviewed, as the reviewer wrote it, marked
+  session's, so with `review.local` a fix or review session's budget is its tier's plus `review`'s `budget_usd`. The runner posts its answer only for the exact commit it reviewed, as the reviewer wrote it, marked
   `<!-- bugflow-self-review -->`: the fixer has weighed those findings already, so findings left in it go to you, not
   back to the fixer. The fixer could edit that answer (it has Bash, and it has read the bug report), so the merge
   doesn't rest on it alone: the risk rating that also decides it comes from a session that never sees the fixer's.
