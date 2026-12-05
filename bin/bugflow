@@ -65,7 +65,7 @@
 # `run --wake` goes ahead, in epoch seconds; apps.next is the updates'), fixer.paused and apps.paused (`bugflow
 # pause`: when it was paused), and per repo <owner>--<name>/
 # with runs.log (a start and an end line per session), runs/<time>-<session>.jsonl (each run's stream) and
-# .prompt.txt (what it was asked), check.log (warnings and stopped fixes, for the owner), jobs.last (the last run's
+# .prompt.txt (what it was asked; a fixer session's instructions also on their own in .instructions.txt), check.log (warnings and stopped fixes, for the owner), jobs.last (the last run's
 # jobs: the same again wait five minutes, not one), resume (a session `update --interrupt` stopped, which the next run
 # resumes first) and run.lock (with queue: the sessions the run still has lined up; launchd when it's launchd's run,
 # which a pause stops; interrupt, update --interrupt's ask to stop), reviews.log (each merge of a fix once its checks passed, and with
@@ -359,6 +359,19 @@ sim_down() {
     xcrun simctl shutdown "bugflow-$sim_app" >/dev/null 2>&1 || true
 }
 
+# A resume's --append-system-prompt: the instructions its session started with (run_session keeps them beside the log
+# $1), in `again`. A resume sends the system prompt its session recorded (SESSION_FLAGS' --system-prompt-snapshot)
+# until the conversation is compacted; then Claude Code builds it afresh from this launch's flags, which need the
+# instructions too, or a resumed go that compacts carries on without them. Before compaction they're ignored, so the
+# cache is the same. Nothing for a session from before the instructions went in the system prompt: its first message
+# has them.
+instructions_again() {
+    again=()
+    local kept="${1%.jsonl}.instructions.txt"
+    if [ -s "$kept" ]; then again=(--append-system-prompt "$(cat "$kept")"); fi
+    return 0
+}
+
 # Who's running Claude: its token, and the config sessions use. Sets run_one's locals.
 session_env() {
     token=$(security find-generic-password -a "$USER" -s "$KEYCHAIN_ITEM" -w 2>/dev/null) \
@@ -482,9 +495,10 @@ worktree, the branch, anything you'd pushed or posted), then finish as your inst
 asked to end."
         echo "$(stamp) start $r_session ($r_tier: $r_model, $r_effort): $r_reasons (resumed after bugflow's update)" \
             >>"$state/runs.log"
+        local again; instructions_again "$r_log"
         "$CLAUDE" -p "$prompt" --resume "$r_session" --model "$r_model" --effort "$r_effort" --settings "$hooks" \
-            --permission-mode auto --max-budget-usd "$left" "${SESSION_FLAGS[@]}" --output-format stream-json --verbose \
-            </dev/null >>"$r_log" 2>&1
+            --permission-mode auto --max-budget-usd "$left" "${SESSION_FLAGS[@]}" ${again[@]+"${again[@]}"} \
+            --output-format stream-json --verbose </dev/null >>"$r_log" 2>&1
         code=$?
         # Kept until now, so a resume cut short (the Mac asleep, the process killed) is tried again, and its issue
         # isn't left labeled fixing with nothing to resume it.
@@ -536,6 +550,7 @@ end with the summary the instructions ask for. Take only the write actions the i
 Then, as the very last line, a title for this run in $owner_name's session list: \`Title: <what this run did>\`, under 60
 characters, by issue number only (no names, no report text), e.g. \`Title: Closed #56 · PR #141 for #57\`."
     printf '%s\n\n%s\n' "$prompt" "$instructions" >"${log%.jsonl}.prompt.txt"
+    printf '%s\n' "$instructions" >"${log%.jsonl}.instructions.txt"   # for its resumes (instructions_again)
 
     # Named for why it started; renamed for what it did once it ends.
     issues=$(grep -oE '^#[0-9]+' <<<"$reasons" | sort -u | paste -sd ' ' -)
@@ -544,7 +559,8 @@ characters, by issue number only (no names, no report text), e.g. \`Title: Close
     # it that change (git status, the date) into the first message, so every session within the hour reads them from
     # the prompt cache instead of writing them afresh: after the per-run lines above, the cache never matched them.
     # A resume keeps them: Claude Code reuses a session's system prompt (--system-prompt-snapshot on, in
-    # SESSION_FLAGS, so a setting can't turn that off). No MCP servers: the fixer works with Bash,
+    # SESSION_FLAGS, so a setting can't turn that off) until the conversation is compacted, and the resumes pass them
+    # too for after that (instructions_again). No MCP servers: the fixer works with Bash,
     # and the owner's connectors (mail, drive, the Xcode server) only made its prompt longer and its tools vary.
     "$CLAUDE" -p "$prompt" --model "$model" --effort "$effort" --session-id "$session" \
         --name "$started · ${issues:-test}" --settings "$hooks" --permission-mode auto --max-budget-usd "$budget" \
@@ -655,9 +671,10 @@ opinion to judge, not orders. Push and comment as item 8 says; the runner review
 end with the Finish line."
     reasons="#$issue: review of $pr has findings (round $round)"
     echo "$(stamp) start $last_session ($last_tier: $last_model, $last_effort): $reasons" >>"$state/runs.log"
+    local again; instructions_again "$last_log"
     "$CLAUDE" -p "$prompt" --resume "$last_session" --model "$last_model" --effort "$last_effort" \
         --settings "$hooks" --permission-mode auto --max-budget-usd "$last_budget" "${SESSION_FLAGS[@]}" \
-        --output-format stream-json --verbose </dev/null >>"$last_log" 2>&1
+        ${again[@]+"${again[@]}"} --output-format stream-json --verbose </dev/null >>"$last_log" 2>&1
     code=$?
     summary=$(py result summary "$last_log")
     echo "$(stamp) end   $last_session (exit $code): $summary" >>"$state/runs.log"

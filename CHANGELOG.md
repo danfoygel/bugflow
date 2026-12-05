@@ -8,8 +8,9 @@ Fixer sessions cost less and wait less:
   about 32,000 tokens at the cache-write price before its first step. They now go at the end of the system prompt,
   with its per-machine parts (git status, the date) moved to the first message (`--exclude-dynamic-system-prompt-sections`),
   so a session within the hour of another reads them. A resume keeps them: Claude Code reuses a session's system
-  prompt, and `--system-prompt-snapshot on` keeps a setting from turning that off. The saved `.prompt.txt` still has
-  both.
+  prompt (`--system-prompt-snapshot on`, so a setting can't turn that off) until the conversation is compacted, and the
+  resumes pass them again, from the session's `.instructions.txt` beside its log, for after that. The saved
+  `.prompt.txt` still has both.
 - **A session stopped twice for bugflow's update kept its budget.** Its spending added the second go's cost to the
   first's, but Claude's figure for a resumed session is its total so far, so the first go counted twice and the next
   resume got too little of its budget, or none.

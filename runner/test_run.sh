@@ -75,6 +75,10 @@ prompts=("$state"/runs/*.prompt.txt)
 [ "${#prompts[@]}" -eq 3 ] || fail "a prompt file per session"
 grep -qF 'Your job this run:' "${prompts[0]}" || fail "prompt file has the prompt"
 grep -q 'gh issue list --repo me/demo-bugs' "${prompts[0]}" || fail "prompt file has the instructions"
+kept=("$state"/runs/*.instructions.txt)
+[ "${#kept[@]}" -eq 3 ] || fail "the instructions kept per session, for its resumes"
+grep -q 'Your job this run:' "${kept[0]}" && fail "instructions file has the first message"
+grep -q '^You fix approved bug reports for Demo' "${kept[0]}" || fail "instructions file has the instructions"
 args=$(cat "$T/claude-args")
 [[ $args == *$'haiku\n--effort\nmedium'*$'\n2\n'*$'sonnet\n--effort\nhigh'*$'\n3\n'* ]] || fail "models and budgets"
 grep -qx 'Demo · .* · #5' "$T/claude-args" || fail "session name"
@@ -198,6 +202,9 @@ grep -q 'bugflow stopped this session to update itself' "$T/claude-args" || fail
 grep -A12 -x -- --resume "$T/claude-args" | grep -qx -- --strict-mcp-config || fail "resume without MCP servers"
 grep -A20 -x -- --resume "$T/claude-args" | grep -A1 -x -- --system-prompt-snapshot | grep -qx on \
     || fail "resume without its kept system prompt"
+# And the instructions again, for after a compaction, when the system prompt is built from this launch's flags.
+grep -A24 -x -- --resume "$T/claude-args" | grep -A8 -x -- --append-system-prompt \
+    | grep -q '^You fix approved bug reports for Demo' || fail "resume without its instructions"
 grep -q '/rename Demo · .* · PR #9 for #5' "$T/claude-args" || fail "resumed session not renamed"
 [ "$(grep -c '"result"' "${stopped#* }")" = 2 ] || fail "resumed session not in its log"
 grep -q '^issue view 5 ' "$T/gh-calls" || fail "#5's fix not checked once it ended"
@@ -494,6 +501,7 @@ fixer=$(grep -m1 -oE 'start [0-9a-f-]+ \(small' "$state/runs.log" | cut -d' ' -f
 grep -q "start $fixer (small: sonnet, medium): #5: review of PR #9 has findings (round 1)" "$state/runs.log" \
     || fail "resume in runs.log"
 { grep -qx -- "--resume" <<<"$args" && grep -qx "$fixer" <<<"$args"; } || fail "resumed the fixer's session"
+grep -A24 -x -- --resume <<<"$args" | grep -qx -- --append-system-prompt || fail "review round without its instructions"
 grep -q 'this is round 1 of 2' <<<"$args" || fail "resume prompt"
 grep -q 'app.txt:1`: wrong value' <<<"$args" || fail "resume prompt has the findings"
 calls=$(cat "$L/gh-calls")
