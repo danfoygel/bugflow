@@ -13,14 +13,19 @@ Claude sessions; this is everything around them, with no Claude:
         be read
   review.py post <checkout> <dir>
         posts what the sessions wrote (the inline comments, the summary, the risk rating, its label and the status),
-        merges a low-risk fix from the fixer (label `fixer`) whose review looks good, removes head/, and prints the
+        merges a fix from the fixer (label `fixer`) whose review looks good, when it's low risk with nothing on screen
+        or the owner gave it a 👍 (bugflow.merge_state), removes head/, and prints the
         outcome: `merged`, `findings <rounds addressed so far>`, `left <why>` or `failed <why>` (counted: only a review
         that wasn't posted). findings.md in <dir> holds the review, for the fixer session that addresses it. A fix
         whose checks haven't finished (or passed) isn't merged: `left Checks still running…`
   review.py merge <checkout> <issue>
         the runner's merge job, with review.local on or off: merges the issue's fix PR once its checks have passed,
-        when it's the fixer's, rated low and its review of the head commit looks good (bugflow.merge_ready), and
-        prints what it did. Exit 2 when GitHub can't be read or the merge fails
+        when it's the fixer's, its review of the head commit looks good, and it's rated low with nothing on screen or
+        the owner gave it a 👍 (bugflow.merge_ready), and prints what it did. Exit 2 when GitHub can't be read or the
+        merge fails
+  review.py ask <checkout> <issue>
+        the runner's ask job, with review.local on or off: labels the issue's fix PR `awaiting-approval` and says so
+        on it when it's ready but for the owner's 👍 (bugflow.merge_state), or takes the label off one no longer so
 
 The sessions get only Read, Glob, Grep and Write, confined to head/, in/ and their own answer directory, and Claude
 posts nothing itself: this posts, as the owner through `gh`, with bugflow.REVIEW_MARK on each comment so the checks
@@ -367,8 +372,10 @@ def after_rating(cfg, fixer, rating):
         return "For information: only the bug fixer's PRs merge by themselves."
     if rating == "low":
         return ("If Claude's review says it looks good to merge, it's merged automatically once its checks pass, unless "
-                "it changes `.github/` or deletes or skips a test (add the `hold` label to stop that).")
-    return f"It waits for {cfg.owner_name} to merge."
+                f"it changes what's on screen (then it waits for {cfg.owner_name}'s 👍), or it changes `.github/` or "
+                "deletes or skips a test (add the `hold` label to stop that).")
+    return (f"It waits for {cfg.owner_name}: once Claude's review looks good and its checks pass, a 👍 from "
+            f"{cfg.owner_name} merges it.")
 
 
 def held(cfg, number, issue):
@@ -449,19 +456,25 @@ def post_review(cfg, d, meta):
         return f"findings {meta['rounds']}"
     if not meta["fixer"]:
         return "left not the fixer's"
-    if rating != "low":
-        return "left high risk"
+    pr = gh("pr", "view", number, "--repo", repo, "--json",
+            "headRefOid,state,mergeable,labels,commits,comments,reviews,statusCheckRollup")
+    inline = [c for page in gh("api", f"repos/{repo}/pulls/{number}/comments", "--paginate", "--slurp") for c in page]
+    if pr["headRefOid"] != sha:
+        return "left pushed again since the review"
+    # Something on screen, or a high rating, waits for the owner's 👍 (the runner's ask job says so on the PR).
+    thumbs = bugflow.approved(cfg, pr, reactions(cfg, number))
+    wait = None if thumbs else bugflow.thumbs_wait({label["name"] for label in pr["labels"]}, {"body": summary},
+                                                   rating == "low")
+    if wait:
+        return "left " + {"screenshots": "on hold: it changes what's on screen, but shows it in no screenshots",
+                          "screen": f"waiting for {cfg.owner_name}'s 👍: it changes what's on screen",
+                          "risk": "high risk"}[wait]
     try:
         hold = held(cfg, number, meta["issue"])
     except (RuntimeError, subprocess.TimeoutExpired) as error:
         return f"left couldn't vet its changes: {error}"
     if hold:
         return f"left {hold}"
-    pr = gh("pr", "view", number, "--repo", repo, "--json",
-            "headRefOid,state,mergeable,labels,commits,comments,reviews,statusCheckRollup")
-    inline = [c for page in gh("api", f"repos/{repo}/pulls/{number}/comments", "--paginate", "--slurp") for c in page]
-    if pr["headRefOid"] != sha:
-        return "left pushed again since the review"
     why = bugflow.merge_blocker(cfg.owner, pr, inline)
     if why:
         return f"left {why}"
@@ -472,27 +485,49 @@ def post_review(cfg, d, meta):
         return f"left couldn't merge: {error}"
     try:
         gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-",
-                input=f"{REVIEW_MARK}\nMerged automatically: a low-risk fix from the bug fixer whose review looks good "
-                      f"to merge (`{sha[:7]}`).\n")
+                input=f"{REVIEW_MARK}\nMerged automatically: {merged_why(cfg, thumbs)} (`{sha[:7]}`).\n")
     except (RuntimeError, subprocess.TimeoutExpired):
         return "merged (its note didn't post)"
     return "merged"
 
 
-def merge_later(cfg, issue):
-    """Merges issue `issue`'s open fix PR if bugflow.merge_ready says so (the runner's merge job, in either review
-    mode: a fix whose review, here or the Review workflow's, found its checks still running), and says what happened
-    in a line."""
+def reactions(cfg, number):
+    """PR `number`'s reactions, for bugflow.approved."""
+    return [r for page in gh("api", f"repos/{cfg.code_repo}/issues/{number}/reactions", "--paginate", "--slurp")
+            for r in page]
+
+
+def merged_why(cfg, thumbs):
+    """What the note after an automatic merge says it was."""
+    if thumbs:
+        return f"a fix from the bug fixer whose review looks good to merge, with {cfg.owner_name}'s 👍"
+    return "a low-risk fix from the bug fixer whose review looks good to merge"
+
+
+def fix_pr_view(cfg, issue):
+    """(number, pr, inline, reactions) for issue `issue`'s open fix PR, as merge_state wants them; number None when
+    the issue names none."""
     found = gh("issue", "view", str(issue), "--repo", cfg.bugs_repo, "--json", "comments")
     number = bugflow.fix_pr(cfg, found)
     if not number:
-        return f"#{issue}: no fix PR to merge"
+        return None, None, None, None
     pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json",
             "headRefOid,state,mergeable,labels,commits,comments,reviews,statusCheckRollup,author,isCrossRepository")
     inline = [c for page in gh("api", f"repos/{cfg.code_repo}/pulls/{number}/comments", "--paginate", "--slurp")
               for c in page]
-    if not bugflow.merge_ready(cfg, pr, inline):
-        why = bugflow.merge_blocker(cfg.owner, pr, inline) or "not a low-risk fix whose review of its last commit looks good"
+    return number, pr, inline, reactions(cfg, number)
+
+
+def merge_later(cfg, issue):
+    """Merges issue `issue`'s open fix PR if bugflow.merge_ready says so (the runner's merge job, in either review
+    mode: a fix whose review, here or the Review workflow's, found its checks still running, or one the owner gave a
+    👍), and says what happened in a line."""
+    number, pr, inline, liked = fix_pr_view(cfg, issue)
+    if not number:
+        return f"#{issue}: no fix PR to merge"
+    if not bugflow.merge_ready(cfg, pr, inline, liked):
+        why = bugflow.merge_blocker(cfg.owner, pr, inline) or ("not a fix whose review of its last commit looks good, "
+                                                               "low risk with nothing on screen or with a 👍")
         return f"#{issue}: left PR #{number}: {why}"
     hold = held(cfg, number, issue)
     if hold:
@@ -501,21 +536,53 @@ def merge_later(cfg, issue):
     # Only the commit that was reviewed, rated and checked.
     gh_text("pr", "merge", number, "--repo", cfg.code_repo, "--merge", "--match-head-commit", sha)
     gh_text("pr", "comment", number, "--repo", cfg.code_repo, "--body-file", "-",
-            input=f"{REVIEW_MARK}\nMerged automatically: a low-risk fix from the bug fixer whose review looks good to "
-                  f"merge, once its checks passed (`{sha[:7]}`).\n")
+            input=f"{REVIEW_MARK}\nMerged automatically: {merged_why(cfg, bugflow.approved(cfg, pr, liked))}, once "
+                  f"its checks passed (`{sha[:7]}`).\n")
     return f"#{issue}: merged PR #{number} ({sha[:7]})"
+
+
+def ask(cfg, issue):
+    """Labels issue `issue`'s open fix PR `awaiting-approval` when bugflow.merge_state finds it ready but for the
+    owner's 👍, saying on it what to look at and how to approve; takes the label off one no longer so (a push since,
+    or merged by hand). Says what it did in a line (the runner's ask job)."""
+    number, pr, inline, liked = fix_pr_view(cfg, issue)
+    if not number:
+        return f"#{issue}: no fix PR"
+    labels = {label["name"] for label in pr["labels"]}
+    waits = bugflow.merge_state(cfg, pr, inline, liked) == "thumbs"
+    if waits == (bugflow.AWAITING in labels):
+        return f"#{issue}: PR #{number} already labeled as it should be"
+    if not waits:
+        gh_text("pr", "edit", number, "--repo", cfg.code_repo, "--remove-label", bugflow.AWAITING)
+        return f"#{issue}: PR #{number} no longer waits for a 👍: took {bugflow.AWAITING} off"
+    # A repo set up before the label existed may not have it, and gh refuses a label that isn't there.
+    try:
+        gh_text("label", "create", bugflow.AWAITING, "--repo", cfg.code_repo, "--color", "5319e7", "--description",
+                "Ready but for the owner's 👍, which merges it")
+    except RuntimeError:
+        pass  # there already
+    gh_text("pr", "edit", number, "--repo", cfg.code_repo, "--add-label", bugflow.AWAITING)
+    summaries = [c for c in pr["comments"] if bugflow.is_summary(cfg.owner, c)]
+    wait = bugflow.thumbs_wait(labels, summaries[-1], "risk-low" in labels)
+    what = ("It changes what's on screen: check the screenshots in its description." if wait == "screen"
+            else "It's rated high risk: read the 🛡 Risk comment for what to check.")
+    gh_text("pr", "comment", number, "--repo", cfg.code_repo, "--body-file", "-",
+            input=f"{REVIEW_MARK}\n### 👀 Waiting for {cfg.owner_name}'s 👍\n{what} Claude's review looks good and "
+                  "its checks have passed. React 👍 to the PR, or comment just 👍, and bugflow merges it within a few "
+                  "minutes; anything else you comment goes back to the bug fixer. A push after your 👍 needs another.\n")
+    return f"#{issue}: PR #{number} labeled {bugflow.AWAITING}"
 
 
 # -------------------------------------------------------------------------------------------------------------- main
 
 def main(argv):
-    if len(argv) < 4 or argv[1] not in ("prepare", "post", "merge") or (argv[1] == "prepare" and len(argv) < 5):
+    if len(argv) < 4 or argv[1] not in ("prepare", "post", "merge", "ask") or (argv[1] == "prepare" and len(argv) < 5):
         print(__doc__, file=sys.stderr)
         return 64
     try:
         cfg = bugflow.load(argv[2])
-        if argv[1] == "merge":
-            print(merge_later(cfg, int(argv[3])))
+        if argv[1] in ("merge", "ask"):
+            print((merge_later if argv[1] == "merge" else ask)(cfg, int(argv[3])))
             return 0
         if not cfg.local_review:
             print("review.local is off in bugflow.json on main", file=sys.stderr)

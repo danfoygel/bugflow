@@ -45,7 +45,7 @@ Copy `BUGFLOW/templates/bugflow.json` and `BUGFLOW/templates/bugflow.md` to the 
 - `bugflow.md`: keep it short, and point at CLAUDE.md rather than repeating it. `Risk` is all the risk check goes on
   beyond security, data and privacy in general: name the app's sensitive parts (its stored formats, auth, the code that
   guards a rule or runs unattended) by path. `Fix` says how to run the app from a worktree and screenshot it (every
-  fix PR shows the fix in screenshots), with which sample data. If the app can't reach its screens there with sample
+  fix PR that changes the screen must show it in screenshots), with which sample data. If the app can't reach its screens there with sample
   data (a simulator that stops at sign-in or onboarding, say), offer to add a debug-only way in (a launch argument that
   opens a named screen with sample data) and name it in `Fix`: without one, each fix works out its own, which costs
   minutes of builds every time. Have it give a sign once the screen is up (a file it writes in its data container, a
@@ -102,5 +102,5 @@ the test issue goes there (with `bug_label`, if set), once the PR is merged: tri
 `bugflow config`, `bugflow check` and `bugflow status` for the checkout; `gh workflow list --repo` for both repos;
 `gh secret list` for both; `gh label list` for the nine labels in the bug repository (recommend-fix,
 recommend-investigate, recommend-close, approved, fixing, pr-open, size-small, size-large, needs-device; and
-`bug_label`, if set) and five in the code repo
-(fixer, risk-high, risk-low, hold, screenshots), all of them in the code repo when it holds the bugs; `bugflow logs`.
+`bug_label`, if set) and seven in the code repo
+(fixer, risk-high, risk-low, hold, screenshots, needs-screenshots, awaiting-approval), all of them in the code repo when it holds the bugs; `bugflow logs`.

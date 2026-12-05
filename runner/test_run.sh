@@ -362,7 +362,7 @@ case "\$*" in
   "issue view 3 "*) echo "{\"comments\": [\$fix]}" ;;
   "pr view 7 --repo me/demo --json state") echo '{"state": "OPEN"}' ;;
   "pr view 7 "*) echo "{\"headRefOid\": \"abc1234def\", \"state\": \"OPEN\", \"mergeable\": \"MERGEABLE\",
-    \"labels\": [{\"name\": \"fixer\"}, {\"name\": \"risk-low\"}], \"reviews\": [],
+    \"labels\": [{\"name\": \"fixer\"}, {\"name\": \"risk-low\"}\$(cat "$T/more-labels" 2>/dev/null)], \"reviews\": [],
     \"author\": {\"login\": \"me\"}, \"isCrossRepository\": false,
     \"commits\": [{\"committedDate\": \"2026-01-02T00:00:00Z\"}], \"comments\": [\$good, \$low],
     \"statusCheckRollup\": [{\"__typename\": \"CheckRun\", \"name\": \"test\", \"status\": \"COMPLETED\",
@@ -383,6 +383,15 @@ rm "$T/pause-during" "$T/home/fixer.paused"
 grep -qx 'pr merge 7 --repo me/demo --merge --match-head-commit abc1234def' "$T/gh-calls" || fail "merged once checks passed"
 grep -q '#3: PR #7 is ready to merge .*: #3: merged PR #7 (abc1234)' "$state/reviews.log" || fail "reviews.log merge"
 [ -s "$T/claude-args" ] && fail "started Claude to merge"
+# One with screenshots waits for the owner's 👍 instead: labeled awaiting-approval and said so, with no session.
+: >"$T/gh-calls"; printf ', {"name": "screenshots"}' >"$T/more-labels"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "ask run"
+grep -qx 'pr edit 7 --repo me/demo --add-label awaiting-approval' "$T/gh-calls" || fail "labeled awaiting-approval"
+grep -q '^pr merge ' "$T/gh-calls" && fail "merged without a 👍"
+grep -q "#3: PR #7 is ready but for Sam's 👍: #3: PR #7 labeled awaiting-approval" "$state/reviews.log" \
+    || fail "reviews.log ask"
+[ -s "$T/claude-args" ] && fail "started Claude to ask"
+rm "$T/more-labels"
 "$ROOT/bin/bugflow" unregister "$T/repo" >/dev/null || fail unregister
 [ -z "$("$ROOT/bin/bugflow" list)" ] || fail "still listed after unregister"
 
@@ -425,7 +434,7 @@ case "\$*" in
     \"commits\": [{\"committedDate\": \"2026-01-02T00:00:00Z\"}],
     \"statusCheckRollup\": [{\"__typename\": \"CheckRun\", \"name\": \"test\", \"status\": \"COMPLETED\",
     \"conclusion\": \"SUCCESS\"}]}" ;;
-  "api repos/me/demo/pulls/9/comments --paginate --slurp") echo '[[]]' ;;
+  "api repos/me/demo/pulls/9/comments --paginate --slurp"|"api repos/me/demo/issues/9/reactions --paginate --slurp") echo '[[]]' ;;
   "api repos/me/demo/pulls/9/files --paginate --slurp") echo '[[{"filename": "app.txt", "status": "modified", "patch": "@@ -1 +1 @@\n-one\n+two"}]]' ;;
   "api repos/me/demo/pulls/9/reviews "*|"pr comment 9 "*) { echo "== \$*"; cat; echo; } >>"$L/posted" ;;
   "issue list "*) echo '[]' ;;

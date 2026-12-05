@@ -24,6 +24,10 @@ You can't build or run anything here. Reason from the code.
 - Breaking a rule or convention in CLAUDE.md, and new logic without tests where the repo expects them.
 {{privacy}}
 - Whether the PR does what its description says, and nothing unrelated.
+- Whether it changes what the app shows on screen (a screen, text, layout, colour, image or animation), and if so,
+  whether its description shows that in screenshots or a recording. Say it on the **On screen:** line below: a
+  change on screen waits for {{owner_name}}'s 👍 before it merges, and one without screenshots is held. Missing
+  screenshots aren't a finding by themselves.
 
 ## Notes for this app
 {{review}}
@@ -44,6 +48,7 @@ them on the PR{{public_note}}, and adds the commit you reviewed.
   ### 🤖 Review (Claude)
   **Verdict:** looks good to merge / merge after fixes / needs another look
   **Findings:** a numbered list, most serious first, each one line with `path/File:line` (or "None.").
+  **On screen:** yes, with screenshots / yes, with no screenshots / no; then what changes on screen, if anything.
   **Not checked:** what needs a device, build or run to confirm, if anything.
 
 ## Rules

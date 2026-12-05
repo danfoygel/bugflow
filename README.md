@@ -1,7 +1,8 @@
 # bugflow
 
-Bug reports triaged by Claude, approved ones fixed as pull requests, every pull request reviewed, and the low-risk
-fixes merged by themselves. Extracted from ScreenThyme, where it runs.
+Bug reports triaged by Claude, approved ones fixed as pull requests, every pull request reviewed, the low-risk
+fixes merged by themselves, and the ones that change what's on screen shown in screenshots and merged on your 👍.
+Extracted from ScreenThyme, where it runs.
 
 ```
 bug repository (private, or the code repo)   this Mac                               code repository
@@ -11,12 +12,13 @@ issue filed ──▶ triage (Action):             fixer (launchd, every 1-5 min
                 answers the owner            addresses findings, merges main in     "Claude review" status;
                                              closes the issue once merged ◀──────── risk check; fixer PRs:
                                                                                      low risk + looks good = merge
+                                                                                     (on screen: on your 👍)
 ```
 
 | Part | Where | What |
 |---|---|---|
 | [`triage.yml`](.github/workflows/triage.yml) | reusable workflow, called from the bug repository (or the code repo) | Claude reads the report and the code, posts a plan, labels `recommend-fix` / `-investigate` / `-close` and sizes it `size-small` / `size-large`; a 👍 or `/approve` from the owner labels it `approved` and `recommend-fix`. When the answer is on a device, it [hands the report to the fixer](#device-data) for the data first (`needs-device`) |
-| [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs and, separately, rates its risk (`risk-low` / `risk-high`, in a comment that says, for a high one, what the impact is, why, and how to verify and mitigate it); the fixer's PRs are merged by bugflow's runner when low risk, the review looks good and the other checks have passed (never one that changes `.github/` or deletes or skips a test), your own never do (or, with `review.local`, the fixer's PRs are [reviewed on the Mac](#local-review-of-the-fixers-prs)) |
+| [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs and, separately, rates its risk (`risk-low` / `risk-high`, in a comment that says, for a high one, what the impact is, why, and how to verify and mitigate it); the fixer's PRs are merged by bugflow's runner when low risk, the review looks good and the other checks have passed (never one that changes `.github/` or deletes or skips a test), or, when they change what's on screen or are rated high, [on your 👍](#screenshots-and-your-); your own never do (or, with `review.local`, the fixer's PRs are [reviewed on the Mac](#local-review-of-the-fixers-prs)) |
 | [`bin/bugflow`](bin/bugflow) | this Mac, from launchd | checks GitHub for work (no tokens spent) and starts Claude headless with the fixer's instructions, a session per job on its tier's model, one at a time per repo |
 | [`fix-approved-bugs`](plugin/skills/fix-approved-bugs/SKILL.md) | the plugin's skill, and the fixer's instructions | close out merged fixes, address reviews, pull device data for triage, implement approved plans in worktrees |
 | [`bugflow-setup`](plugin/skills/bugflow-setup/SKILL.md) | the plugin's skill | onboards a repo: config, bug repository, labels, workflows, secrets, the fixer |
@@ -144,11 +146,30 @@ runner resets it to a clean, detached `origin/main`, which leaves its git-ignore
 build only redoes what the fix changed instead of the whole app (a new worktree per fix built from nothing: a couple
 of minutes per fix, more on a busy Mac). What a stopped session left there is kept first, for 30 days, under
 `refs/bugflow-left/`, and `check.log` names it (if it can't be kept, the worktree isn't reset, and no session starts
-there until it's clean). Every fix PR shows the fix working in screenshots of the app (a box around the part that
-changed where it's easy to miss, a before and after where it only shows next to how it was, and rarely a short
-video), taken as `bugflow.md`'s `Fix` notes say and kept on a `<fix branch>-screenshots` branch of their own so they
+there until it's clean). Every fix PR that changes what's on screen shows the fix working in screenshots of the app (a
+box around the part that changed where it's easy to miss, a before and after where it only shows next to how it was,
+and rarely a short video; [required](#screenshots-and-your-)), taken as `bugflow.md`'s `Fix` notes say and kept on a `<fix branch>-screenshots` branch of their own so they
 never reach main. `gh` must be logged in as the owner: the fixer's comments post as them, marked `<!-- claude-desktop
 -->` so triage ignores them and the checks can tell them apart.
+
+### Screenshots and your 👍
+
+A PR that changes what the app shows must show it: screenshots (or a short recording) in its description, from the
+fixer and from [`shipit`](#shipping-a-change-shipit) alike. The fixer labels such a PR `screenshots`, and the review
+says on its summary's **On screen:** line whether a PR changes the screen and whether it shows it, so one the fixer
+didn't label is caught too (it goes back to the fixer once).
+
+- **No screenshots:** when the fixer can't get one that shows the change, for whatever reason, it still opens the PR,
+  labeled `needs-screenshots`, with a "⏸ No screenshots" comment saying why and what would help. It's on hold: it
+  never merges by itself. Reply on the PR and the next run takes them as you say; or 👍 it to merge without them.
+- **Waiting for you:** once a PR on screen has its screenshots, its review looks good and its checks have passed, the
+  runner labels it `awaiting-approval` and comments "👀 Waiting for your 👍" (`bugflow status` and the menubar show
+  it as waiting on you). React 👍 to the PR, or comment just 👍, and the runner merges it within minutes; anything
+  more in a comment ("👍 but bigger") goes to the fixer instead. A 👍 counts only after the PR's last commit: after a
+  push (a merge of main, say), comment 👍 again.
+- The same 👍 merges a high-risk fix, which used to wait for you to merge it by hand. `hold` still wins (a change to
+  `.github/`, a skipped test, a fix of a broken main): merge those yourself. Low-risk fixes with nothing on screen
+  merge by themselves, as before.
 
 ### Verify
 
@@ -211,7 +232,7 @@ or two, and the fixer resumes with everything still in mind.
   label and the "Claude review" status, refusing an answer that looks like it holds a token or key.
 - **Through your account:** it posts and merges with `gh`, as you; each of its comments carries
   `<!-- bugflow-review -->`, so the checks and the fixer tell them from your own words. A merge needs a low-risk
-  rating, "looks good to merge", no `hold` label, no conflicts, no comment from you since the last commit, every check
+  rating with nothing on screen (or [your 👍](#screenshots-and-your-)), "looks good to merge", no `hold` label, no conflicts, no comment from you since the last commit, every check
   on the commit finished and passed, and only the commit that was reviewed. A fix whose checks were still running at
   its review (or one the Review workflow reviewed: it no longer merges) is merged by the runner's next check once
   they've passed (`reviews.log` says so); failing ones go to the fixer. A fix that changes `.github/` or deletes or
@@ -342,7 +363,7 @@ launchd job go to `apps-launchd.log`.
 ## The menubar app
 
 [`menubar/`](menubar) is a macOS menubar app (13 or later) over every registered repo: open bug reports and PRs, how
-many wait on you (approve, answer, close, merge, review findings, conflicts, failing checks the fixer couldn't fix or on
+many wait on you (approve, answer, close, 👍 to merge, no screenshots, merge, review findings, conflicts, failing checks the fixer couldn't fix or on
 your own PRs; a PR whose checks are still running waits on them, not you) with a link to each (with anything
 waiting, **Open all** next to the repo's name opens each in its own browser tab, issues then PRs), the rest by what
 they wait for, and each repo's last run. While a fixer run is going the ladybug icon fills in and the menu shows the
@@ -380,8 +401,8 @@ the menu (and `menu-paused.png`, as it shows a pause, without pausing anything),
 | `approved` | the owner approved the plan; a changed plan or a reopen takes it off | `risk-low` / `risk-high` | the risk check's rating (every reviewed PR; only the fixer's act on it) |
 | `fixing` | a fixer run has claimed it | `hold` | never merge automatically |
 | `pr-open` | its fix PR is open | `screenshots` | the fixer put screenshots of the fix in its body |
-| `size-small` / `size-large` | triage's size of the fix: the fixer's model; swap it to override | | |
-| `needs-device` | triage needs data from a device: the fixer pulls it, then triage plans again; add it to retry | | |
+| `size-small` / `size-large` | triage's size of the fix: the fixer's model; swap it to override | `needs-screenshots` | changes what's on screen, but has no screenshots: on hold for the owner |
+| `needs-device` | triage needs data from a device: the fixer pulls it, then triage plans again; add it to retry | `awaiting-approval` | ready but for the owner's 👍, which merges it |
 | `bug_label`, if set | a bug report | | |
 
 ## Versions

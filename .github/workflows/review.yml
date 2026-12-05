@@ -10,8 +10,10 @@
 # privacy. Only the fixer's PRs (label `fixer`) act on it, and nothing here merges them: bugflow's runner on the
 # owner's Mac merges a low-risk fix whose review says "looks good to merge" once its checks have passed (it reads them
 # as the owner; this workflow's token can't), unless it changes `.github/` or deletes or skips a test (then it's
-# labeled `hold` for the owner). A high-risk one, or one labeled `hold`, waits for the owner. On the owner's own PRs
-# the rating is for information, and they never merge by themselves.
+# labeled `hold` for the owner). One that changes what's on screen (the review's **On screen:** line, or the fixer's
+# `screenshots` or `needs-screenshots` label), or a high-risk one, waits for the owner's 👍, which merges it; one
+# labeled `hold` waits for the owner to merge it. On the owner's own PRs the rating is for information, and they
+# never merge by themselves.
 #
 # What Claude is told about the app comes from .github/bugflow.json and the "About", "Review", "Risk" and "Privacy"
 # sections of .github/bugflow.md, read from main: a PR can't change its own review or rating.
@@ -348,6 +350,11 @@ jobs:
             - Breaking a rule or convention in CLAUDE.md, and new logic without tests where the repo expects them.
             ${{ steps.config.outputs.privacy }}
             - Whether the PR does what its description says, and nothing unrelated.
+            - Whether it changes what the app shows on screen (a screen, text, layout, colour, image or
+              animation), and if so, whether its description shows that in screenshots or a recording. Say it on
+              the **On screen:** line below: a change on screen waits for
+              ${{ steps.config.outputs.owner_name }}'s 👍 before it merges, and one without screenshots is held.
+              Missing screenshots aren't a finding by themselves.
 
             ## Notes for this app
             ${{ steps.config.outputs.review }}
@@ -367,6 +374,8 @@ jobs:
               **Verdict:** looks good to merge / merge after fixes / needs another look
               **Findings:** a numbered list, most serious first, each one line with `path/File:line`
               (or "None.").
+              **On screen:** yes, with screenshots / yes, with no screenshots / no; then what changes on
+              screen, if anything.
               **Not checked:** what needs a device, build or run to confirm, if anything.
               **Reviewed:** `<the full sha from git log -1 --format=%H>`
 
@@ -486,9 +495,9 @@ jobs:
           if [ "$FIXER" != true ]; then
             next="For information: only the bug fixer's PRs merge by themselves."
           elif [ "$risk" = low ]; then
-            next="If Claude's review says it looks good to merge, it's merged automatically once its checks pass, unless it changes \`.github/\` or deletes or skips a test (add the \`hold\` label to stop that)."
+            next="If Claude's review says it looks good to merge, it's merged automatically once its checks pass, unless it changes what's on screen (then it waits for $OWNER_NAME's 👍), or it changes \`.github/\` or deletes or skips a test (add the \`hold\` label to stop that)."
           else
-            next="It waits for $OWNER_NAME to merge."
+            next="It waits for $OWNER_NAME: once Claude's review looks good and its checks pass, a 👍 from $OWNER_NAME merges it."
           fi
           printf '### 🛡 Risk (Claude): %s\n%s\n\n%s\n**Checked:** `%s`\n' "$risk" "$reasons" "$next" "$sha" \
             | gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file - >/dev/null

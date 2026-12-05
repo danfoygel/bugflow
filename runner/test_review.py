@@ -296,6 +296,30 @@ class MergeLaterTests(unittest.TestCase):
                                       "2026-01-01T00:00:00Z"), other]}
         self.assertEqual(bugflow.fix_pr(self.cfg, found), "9")
 
+    def test_a_thumbs_up_merges_a_high_risk_fix(self):
+        self.pr["labels"] = [{"name": "fixer"}, {"name": "risk-high"}]
+        self.pr["comments"] = [LOOKS_GOOD, RATED_LOW | {"body": RATED_LOW["body"].replace(": low", ": high")}]
+        self.assertTrue(review.merge_later(self.cfg, 5).startswith("#5: left PR #9: not a fix whose review"))
+        self.pr["comments"].append(comment("me", ":+1:", "2026-01-03T00:00:05Z"))
+        self.assertEqual(review.merge_later(self.cfg, 5), "#5: merged PR #9 (abc1234)")
+        self.assertIn("with Sam's 👍, once its checks passed", self.calls[-1])
+
+    def test_ask_labels_it_once(self):
+        self.pr["labels"].append({"name": "screenshots"})
+        self.assertEqual(review.ask(self.cfg, 5), "#5: PR #9 labeled awaiting-approval")
+        calls = "\n".join(self.calls)
+        self.assertIn("pr edit 9 --repo me/demo --add-label awaiting-approval", calls)
+        self.assertIn("### 👀 Waiting for Sam's 👍\nIt changes what's on screen: check the screenshots", calls)
+        self.assertNotIn("pr merge", calls)
+        self.calls.clear()
+        self.pr["labels"].append({"name": "awaiting-approval"})
+        self.assertEqual(review.ask(self.cfg, 5), "#5: PR #9 already labeled as it should be")
+        self.assertEqual(self.calls, [])
+        # Pushed since: the review of the new commit hasn't come yet.
+        self.pr["headRefOid"] = "fff0000"
+        self.assertEqual(review.ask(self.cfg, 5), "#5: PR #9 no longer waits for a 👍: took awaiting-approval off")
+        self.assertEqual(self.calls, ["pr edit 9 --repo me/demo --remove-label awaiting-approval"])
+
     def test_leaves_it_while_checks_run(self):
         self.pr["statusCheckRollup"] = [RUN | {"status": "QUEUED", "conclusion": ""}]
         self.assertEqual(review.merge_later(self.cfg, 5),
@@ -416,7 +440,26 @@ class PostFailureTests(unittest.TestCase):
         review.post(self.cfg, self.dir)
         calls = "\n".join(self.calls)
         self.assertIn("--add-label risk-low --remove-label risk-high", calls)
-        self.assertIn("merged automatically once its checks pass, unless it changes `.github/`", calls)
+        self.assertIn("merged automatically once its checks pass, unless it changes what's on screen (then it waits for "
+                      "Sam's 👍), or it changes `.github/`", calls)
+
+    def test_a_fix_on_screen_waits_for_a_thumbs_up(self):
+        pr = review.gh("pr", "view")
+        pr["labels"] = [{"name": "screenshots"}]
+        review.gh = lambda *args: [[]] if args[0] == "api" else pr
+        self.assertEqual(review.post(self.cfg, self.dir), "left waiting for Sam's 👍: it changes what's on screen")
+        self.assertNotIn("pr merge", "\n".join(self.calls))
+        # The review says it's on screen, and the PR shows it nowhere: on hold.
+        pr["labels"] = []
+        review.write(os.path.join(self.dir, "review", "summary.md"),
+                     f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** yes, with no screenshots\n")
+        self.assertEqual(review.post(self.cfg, self.dir),
+                         "left on hold: it changes what's on screen, but shows it in no screenshots")
+        # A 👍 since the last commit merges it.
+        liked = {"user": {"login": "me"}, "content": "+1", "created_at": "2026-01-03T00:00:00Z"}
+        review.gh = lambda *args: ([[liked]] if args[1].endswith("/reactions") else [[]]) if args[0] == "api" else pr
+        self.assertEqual(review.post(self.cfg, self.dir), "merged")
+        self.assertIn("with Sam's 👍", "\n".join(self.calls))
 
     def test_another_pr_is_rated_but_never_merged(self):
         import json
@@ -449,7 +492,8 @@ class PostFailureTests(unittest.TestCase):
         self.assertEqual(review.post(self.cfg, self.dir), "left high risk")
         calls = "\n".join(self.calls)
         self.assertIn("--add-label risk-high --remove-label risk-low", calls)
-        self.assertIn("It waits for", calls)
+        self.assertIn("It waits for Sam: once Claude's review looks good and its checks pass, a 👍 from Sam merges it.",
+                      calls)
         self.assertNotIn("pr merge", calls)
 
     def test_a_failed_merge_leaves_the_review_standing(self):

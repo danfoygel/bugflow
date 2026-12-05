@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+PRs that change what's on screen show it, and merge only on the owner's 👍:
+- **Screenshots are required.** A PR that changes what the app shows has screenshots of it working (or a recording),
+  from the fixer and from `shipit` alike. One that can't get any, for whatever reason, isn't opened without them
+  quietly: it's labeled `needs-screenshots` and put on hold with a "⏸ No screenshots" comment saying why and what
+  would help, and waits for the owner. Their reply sends it back to the fixer to take them as it says.
+- **The review says which PRs change the screen**, on a new **On screen:** line in its summary (yes, with
+  screenshots / yes, with no screenshots / no), so a fix the fixer didn't label still waits: one the review calls on
+  screen with neither label goes back to the fixer once, then stays on hold.
+- **A 👍 merges.** A fixer PR on screen, once its review looks good and its checks have passed, is labeled
+  `awaiting-approval` with a "👀 Waiting for your 👍" comment, and the runner merges it once the owner reacts 👍 to
+  the PR or comments just 👍 (anything more is feedback for the fixer). The same 👍 merges a high-risk fix, which
+  used to wait for a merge by hand, and a fix on hold without its screenshots. A 👍 counts only after the PR's last
+  commit, and `hold` (a change to `.github/`, a skipped test, a fix of a broken main) still wins over it. Low-risk
+  fixes with nothing on screen merge by themselves as before.
+- `bugflow status` and the menubar show the two new waits on the owner, "👍 to merge" and "No screenshots", and
+  `bugflow labels` makes the two labels.
+
 Fixer sessions cost less and wait less:
 - **The instructions are read from the prompt cache.** Each session's ~11,000 tokens of instructions came after the
   lines that name its job, so the cache never matched them, and every session wrote them (and its tools) afresh:

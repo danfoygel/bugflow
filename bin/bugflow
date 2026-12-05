@@ -768,6 +768,11 @@ run_one() {
                 paused && continue   # the next run after the resume merges it
                 outcome=$(rpy merge "$checkout" "$issue" 2>&1 </dev/null) || outcome="couldn't merge: $outcome"
                 echo "$(stamp) $reason: $outcome" >>"$state/reviews.log" ;;
+            # A fix ready but for the owner's 👍 (screenshots, or high risk): labeled awaiting-approval and said so on
+            # it; or the label off one no longer so. No Claude.
+            ask)
+                outcome=$(rpy ask "$checkout" "$issue" 2>&1 </dev/null) || outcome="couldn't label: $outcome"
+                echo "$(stamp) $reason: $outcome" >>"$state/reviews.log" ;;
             close|notify) housekeeping+="$reason"$'\n' ;;
             review|localreview|device|fix) others+="$kind"$'\t'"$issue"$'\t'"$tier"$'\t'"$reason"$'\n' ;;
         esac
@@ -1026,11 +1031,13 @@ cmd_labels() {
     label "$bugs" size-large bfd4f2 "Triage: a bigger fix; the fixer uses its large model"
     label "$bugs" needs-device c5def5 "Triage: the answer is on a device; the fixer pulls it, then triage plans"
     label "$bugs" broken-main b60205 "main doesn't build: filed by bugflow's app updates, approved for the fixer"
-    label "$code" fixer 1d76db "Opened by the bug fixer: risk-checked, merged automatically when low risk"
-    label "$code" risk-high d93f0b "Risk check: high (security, data or privacy); a fixer PR waits for $who"
-    label "$code" risk-low 0e8a16 "Risk check: low; a fixer PR merges automatically once the review looks good"
+    label "$code" fixer 1d76db "Opened by the bug fixer: merged when low risk with nothing on screen, or on $who's 👍"
+    label "$code" risk-high d93f0b "Risk check: high (security, data or privacy); a fixer PR waits for $who's 👍"
+    label "$code" risk-low 0e8a16 "Risk check: low; a fixer PR with nothing on screen merges once the review looks good"
     label "$code" hold fbca04 "Don't merge this automatically"
     label "$code" screenshots bfdadc "The fixer added screenshots of the fix working to the PR's body"
+    label "$code" needs-screenshots d93f0b "On hold: changes what's on screen but has no screenshots; waits for $who"
+    label "$code" awaiting-approval 5319e7 "Screenshots in, review good, checks passed: a 👍 from $who merges it"
     # Left as it is if it's there already (a code repo's own "bug" label, say).
     local bug_label
     bug_label=$(py config "$checkout" bug_label) && gh label create "$bug_label" --repo "$bugs" --color d73a4a \
