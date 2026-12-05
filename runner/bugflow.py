@@ -74,13 +74,15 @@ REVIEWED = re.compile(r"\*\*Reviewed:\*\*\s*`?([0-9a-f]{7,40})")
 SCREENSHOTS = "screenshots"
 NO_SCREENSHOTS = "needs-screenshots"
 AWAITING = "awaiting-approval"
-# The review's line, at the start of a line (a quote of it mid-line isn't one), with the colon in or after the bold:
+# The review's line, at the start of a line or a bullet (a quote of it mid-line isn't one), with the colon in or
+# after the bold:
 # its first word, yes or no.
-ON_SCREEN = re.compile(r"^[ \t]*\*\*On screen:?\*\*:?[ \t]*(\w*)", re.I | re.M)
+ON_SCREEN = re.compile(r"^[ \t]*(?:[-*][ \t]+)?\*\*On screen:?\*\*:?[ \t]*(\w*)", re.I | re.M)
 # The owner's 👍: a comment of only that (any skin tone, :+1: or :thumbsup:), or a 👍 reaction on the PR. Anything
 # more in a comment is feedback for the fixer. The fixer posts as the owner too, so a 👍 made while one of the runner's
 # sessions was going, for any repo (their runs.log, give or take SESSION_MARGIN), doesn't count: only a session could
-# have made it.
+# have made it. A fixer session started by hand isn't in runs.log: the owner is there for it, and its instructions
+# say never to 👍.
 THUMBS_UP = re.compile(r"^\s*(\U0001F44D[\U0001F3FB-\U0001F3FF]?|:\+1:|:thumbsup:)\s*$")
 SESSION_MARGIN = timedelta(seconds=60)
 RUN_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (start|end) +(\S+)")

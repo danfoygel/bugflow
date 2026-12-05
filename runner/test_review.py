@@ -163,6 +163,7 @@ class MergeTests(unittest.TestCase):
                             ("**On screen:** no\nThe description says **On screen:** yes\n", "ready"),
                             ("**On screen:** No, nothing visible changes\n", "ready"),
                             ("  **On screen**: Yes, the settings row\n", "hold"),  # indented, colon outside the bold
+                            ("- **On screen:** yes\n", "hold"),  # as a bullet
                             ("**On screen:** maybe\n", "thumbs"),  # neither yes nor no: fails closed
                             ("**On screen:**\nyes\n", "thumbs")]:  # the word on the next line: not read
             summary = LOOKS_GOOD | {"body": f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n{said}"

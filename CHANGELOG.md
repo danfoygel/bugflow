@@ -26,7 +26,8 @@ PRs that change what's on screen show it, and merge only on the owner's 👍:
   `awaiting-approval` with a "👀 Waiting for your 👍" comment, and the runner merges it once the owner reacts 👍 to
   the PR or comments just 👍 (anything more is feedback for the fixer). The same 👍 merges a fix on hold without its
   screenshots. A 👍 counts only after the first review of the PR's latest commit, never one made while a runner
-  session was going, for any repo (the fixer posts as the owner, so only it could have made it), and never on a high-risk fix:
+  session was going, for any repo (the fixer posts as the owner; a session started by hand isn't logged, and only its
+  instructions keep it from a 👍), and never on a high-risk fix:
   those, and `hold` (a change to `.github/`, a skipped
   test, a fix of a broken main), stay the owner's to merge. Low-risk fixes with nothing on screen merge by
   themselves as before.
