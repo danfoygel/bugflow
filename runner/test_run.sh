@@ -668,12 +668,57 @@ grep -q ' two$' <<<"$out" || fail "update doesn't list what came in: $out"
 [ -e "$U/home/fixer.paused" ] && fail "update left the fixer paused"
 [ -e "$U/home/apps.paused" ] && fail "update left the app updates paused"
 ls "$U/home"/*.update >/dev/null 2>&1 && fail "update left its pause marks"
+[ -L "$U/home/update.lock" ] && fail "update left its lock"
 # The owner pausing the app updates while it pulls: that pause stays, the fixer's (the update's alone) goes.
 touch "$U/owner-pauses"; push owner
 out=$(up) || fail "update with the owner pausing meanwhile: $out"
 [ -e "$U/home/apps.paused" ] || fail "update lifted a pause the owner made while it ran"
 [ -e "$U/home/fixer.paused" ] && fail "update left its own pause of the fixer"
 rm "$U/owner-pauses" "$U/home/apps.paused"; : >"$U/calls"
+# A killed update's mark: its pause is kept, and said so; the mark goes.
+echo "2026-01-01 00:00:00" >"$U/home/apps.paused"; : >"$U/home/apps.paused.update"; push killed
+out=$(up) || fail "update after a killed one: $out"
+grep -q "kept apps.paused, left by an update that didn't finish" <<<"$out" || fail "update doesn't say it kept a killed update's pause: $out"
+[ "$(cat "$U/home/apps.paused" 2>/dev/null)" = "2026-01-01 00:00:00" ] || fail "update lifted a killed update's pause"
+[ -e "$U/home/apps.paused.update" ] && fail "update kept a killed update's mark"
+[ -e "$U/home/fixer.paused" ] && fail "update left its own pause of the fixer"
+rm "$U/home/apps.paused"; : >"$U/calls"
+# Another update still going (its lock's pid alive), whatever it has paused (here: nothing of its own, the owner's
+# pauses there already): this one stops, changing nothing.
+# A lock names its update by pid and start time (update_id), whatever its command line.
+id_of() { printf '%s@%s' "$1" "$(ps -o lstart= -p "$1" | tr -s ' ' | sed 's/^ //; s/ $//')"; }
+sleep 60 & other=$!
+ln -s "$(id_of "$other")" "$U/home/update.lock"
+echo "2026-01-01 00:00:00" >"$U/home/apps.paused"; echo "2026-01-01 00:00:00" >"$U/home/fixer.paused"; push overlap
+head=$(git -C "$U/bugflow" rev-parse HEAD)
+out=$(up) && fail "update went ahead beside another one going: $out"
+grep -q "another bugflow update is going (pid $other).*Nothing changed" <<<"$out" || fail "update beside another says: $out"
+[ "$(git -C "$U/bugflow" rev-parse HEAD)" = "$head" ] || fail "update pulled beside another one going"
+[ "$(readlink "$U/home/update.lock")" = "$(id_of "$other")" ] || fail "update took a going update's lock"
+kill "$other"; wait "$other" 2>/dev/null
+ls "$U/home"/*.update >/dev/null 2>&1 && fail "a refused update left pause marks"
+rm "$U/home/apps.paused" "$U/home/fixer.paused"
+# A killed update's lock whose pid is now a process started since (another start time): taken over.
+rm "$U/home/update.lock"; ln -s "$$@Thu Jan 1 00:00:00 1970" "$U/home/update.lock"
+out=$(up) || fail "update after a killed one's lock, its pid reused: $out"
+[ -L "$U/home/update.lock" ] && fail "update left its lock"
+# A killed update's lock (its process gone): taken over, and let go at the end.
+# A folder-style lock (an older bugflow's): cleared, not taken for this update's.
+mkdir -p "$U/home/update.lock" && echo 1 >"$U/home/update.lock/pid"
+out=$(up) || fail "update over a folder-style lock: $out"
+[ -e "$U/home/update.lock" ] && fail "update left a folder-style lock"
+(exit 0) & gone=$!; wait "$gone"; ln -s "$gone@Thu Jan 1 00:00:00 1970" "$U/home/update.lock"
+# Another update taking that lock over at this moment (its update.lock.takeover new): this one stops.
+mkdir "$U/home/update.lock.takeover"
+out=$(up) && fail "update took a lock over beside another taking it over: $out"
+grep -q "another bugflow update is starting.*Nothing changed" <<<"$out" || fail "update beside a takeover says: $out"
+[ "$(readlink "$U/home/update.lock")" = "$gone@Thu Jan 1 00:00:00 1970" ] || fail "update took a lock under another's takeover"
+# A takeover a killed update left (over a minute old): cleared, and the lock taken over and let go.
+touch -t 202001010000 "$U/home/update.lock.takeover"
+out=$(up) || fail "update after a killed one's lock: $out"
+[ -L "$U/home/update.lock" ] && fail "update left its lock"
+[ -e "$U/home/update.lock.takeover" ] && fail "update left a takeover"
+: >"$U/calls"
 : >"$U/calls"
 out=$(up) || fail "update when current: $out"
 grep -q 'already up to date' <<<"$out" || fail "update when current says: $out"
@@ -750,8 +795,17 @@ agents="$U/me/Library/LaunchAgents"; mkdir -p "$agents"
 # plist with --wake in it fails, and with $U/no-load every bootstrap does; with $U/no-gui the gui domain can't be reached.
 cat >"$U/bin/launchctl" <<EOF
 #!/bin/bash
+if [ "\$1" = list ]; then   # the legacy view: a PID only for a job in $U/going-list
+    grep -qx "\$2" "$U/going-list" 2>/dev/null && printf '\t"PID" = 123;\n'
+    printf '\t"Socket" = {\n\t\t"PID" = 9;\n\t};\n'   # a nested one isn't the job's
+    exit 0
+fi
 if [ "\$1" = print ]; then
     [ -e "$U/no-gui" ] && exit 113
+    case "\$2" in gui/*/*) [ -e "$U/print-fails" ] && exit 5 ;; esac
+    if grep -qx "\${2##*/}" "$U/not-found" 2>/dev/null; then   # unloaded, under another exit code
+        printf 'Bad request.\nCould not find service "%s" in domain for user gui: 501\n' "\${2##*/}" >&2; exit 3
+    fi
     grep -qx "\${2##*/}" "$U/unloaded" 2>/dev/null && exit 113
     printf 'gui/501/%s = {\n\tstate = not running\n' "\${2##*/}"
     grep -qx "\${2##*/}" "$U/going" 2>/dev/null && printf '\tpid = 123\n'
@@ -788,6 +842,12 @@ grep -q 'bugflow.runner is going' <<<"$out" || fail "update doesn't say it left 
 grep -q launchctl "$U/calls" && fail "update reloaded a job that was going: $(cat "$U/calls")"
 grep -q '<string>--wake</string>' "$agents/bugflow.runner.plist" && fail "update rewrote a job that was going"
 rm "$U/going"
+# Going by `launchctl list` alone: left too.
+echo bugflow.runner >"$U/going-list"
+out=$(up) || fail "update with a job going by launchctl list: $out"
+grep -q 'bugflow.runner is going' <<<"$out" || fail "update doesn't take launchctl list's PID for a job going: $out"
+grep -q launchctl "$U/calls" && fail "update reloaded a job launchctl list had going: $(cat "$U/calls")"
+rm "$U/going-list"
 # launchd's gui domain out of reach (not logged in at the Mac): an error, not every job taken for unloaded.
 touch "$U/no-gui"
 out=$(up) && fail "update went on without launchd's gui domain: $out"
@@ -795,12 +855,24 @@ grep -q "couldn't reach launchd's gui/" <<<"$out" || fail "update doesn't say it
 grep -q launchctl "$U/calls" && fail "update reloaded a job without launchd's gui domain: $(cat "$U/calls")"
 [ -e "$U/home/fixer.paused" ] || [ -e "$U/home/apps.paused" ] && fail "update left launchd's jobs paused"
 rm "$U/no-gui"; : >"$U/calls"
+# launchd failing otherwise on a job (not 113, "no such service"): an error, not the job taken for unloaded.
+touch "$U/print-fails"
+out=$(up) && fail "update went on when launchd couldn't say about a job: $out"
+grep -q "couldn't ask launchd about bugflow.runner (launchctl print: 5)" <<<"$out" || fail "update doesn't say launchd failed: $out"
+grep -q launchctl "$U/calls" && fail "update reloaded a job launchd couldn't say about: $(cat "$U/calls")"
+rm "$U/print-fails"; : >"$U/calls"
 # Unloaded by the owner: stays unloaded.
 echo bugflow.runner >"$U/unloaded"
 out=$(up) || fail "update with an unloaded job: $out"
 grep -q "left bugflow.runner as it is: it isn't loaded" <<<"$out" || fail "update doesn't say it left an unloaded job: $out"
 grep -q launchctl "$U/calls" && fail "update loaded a job the owner had unloaded: $(cat "$U/calls")"
 rm "$U/unloaded"
+# Unloaded, said by launchd's message under an exit code other than 113: the same.
+echo bugflow.runner >"$U/not-found"
+out=$(up) || fail "update with an unloaded job (by its message): $out"
+grep -q "left bugflow.runner as it is: it isn't loaded" <<<"$out" || fail "update doesn't take launchd's message for unloaded: $out"
+grep -q launchctl "$U/calls" && fail "update loaded a job launchd couldn't find: $(cat "$U/calls")"
+rm "$U/not-found"
 # A new plist that won't load: the old one goes back (and is loaded again), the update says so, and the next tries again.
 touch "$U/no-wake"; : >"$U/calls"
 out=$(up) && fail "update went on after a job wouldn't load: $out"

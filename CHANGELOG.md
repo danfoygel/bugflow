@@ -43,17 +43,20 @@ round of it is going. Rebuild the menubar app (`menubar/build.sh --install`) to 
 In the Fixer runs window, a run that's going shows how long it's been at it in the Took column, ticking each
 second ("6m 12s"), instead of "–".
 
-`bugflow update` brings the Mac's bugflow up to date: it quits the menubar app, fast-forwards the checkout to
-origin's main (never merging: a checkout with commits of its own stops, and says so), lists what came in, and rebuilds
-and reopens the menubar app. If the pull or the build fails, the app stays off, so the failure is visible rather than
-the old app carrying on. It won't update under a fixer run that's going (that run would mix old and new code): it
-says which repo's and changes nothing, unless `--force`. While it pulls, launchd's fixer runs and app updates are paused. It also
-rewrites and reloads each launchd job whose plist differs from what the new version writes, keeping its
-`BUGFLOW_HOME` and keychain item; a job that's going is left for the next update, one that runs another
-checkout's bugflow or that you unloaded is left as it is, and a plist that won't load is put back so the next update
-tries again. A Mac installed before `run --wake` still started every fixer run and app update as
-one by hand, so Pause fixer and Pause installs didn't stop them: run `bugflow install` once (an update from an older
-version can't do it for you), and from then on `bugflow update` keeps the jobs current.
+`bugflow update` brings the Mac's bugflow up to date: it quits the menubar app, fast-forwards the checkout to origin's
+main (never merging: a checkout with commits of its own stops, and says so), lists what came in, and rebuilds and
+reopens the menubar app. If the pull or the build fails, the app stays off, so the failure is visible rather than the
+old app carrying on. It won't update under a fixer run that's going (that run would mix old and new code): it says which
+repo's and changes nothing, unless `--force`. While it pulls, launchd's fixer runs and app updates are paused. It also
+rewrites and reloads each launchd job whose plist differs from what the new version writes, keeping its `BUGFLOW_HOME`
+and keychain item; a job that's going is left for the next update, one that runs another checkout's bugflow or that you
+unloaded is left as it is, and a plist that won't load is put back so the next update tries again. Only launchd's "no
+such service" counts as unloaded: any other failure to ask launchd about a job stops the update. A pause you make while
+it runs stays, as does one an update left when it was killed (it says so: `bugflow resume` lifts it); a second update
+while one is going stops and changes nothing. `bugflow install` now says what a job that won't load was left as: the old
+one back, not loaded (a first install), or off. A Mac installed before `run --wake` still started every fixer run and
+app update as one by hand, so Pause fixer and Pause installs didn't stop them: run `bugflow install` once (an update
+from an older version can't do it for you), and from then on `bugflow update` keeps the jobs current.
 `bugflow update --interrupt` doesn't wait for the run to end on its own: it asks the session going to stop, and a hook
 ends it at the end of its current tool call; once it has, `update` goes ahead, and launchd's next run (within a minute)
 resumes the session where it left off before anything else. The issue stays labeled `fixing` meanwhile, so nothing else

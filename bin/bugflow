@@ -103,6 +103,10 @@ WAKE_IDLE=300
 # launchd's going starts no more sessions. It holds when it was paused. apps.paused is the updates' (runner/apps.py).
 FIXER_PAUSED="$HOME_DIR/fixer.paused"
 APPS_PAUSED="$HOME_DIR/apps.paused"
+# `bugflow update`'s: one at a time, whatever it has paused. A symlink to its update_id, so it's made with it in one
+# step; UPDATE_ID is this update's once it holds the lock.
+UPDATE_LOCK="$HOME_DIR/update.lock"
+UPDATE_ID=""
 # Whether this is launchd's run (`run --wake`), which a pause stops; one by hand goes ahead.
 BY_LAUNCHD=0
 export PATH="${BUGFLOW_PATH:+$BUGFLOW_PATH:}$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -898,13 +902,30 @@ cmd_status() {
 
 # pause|resume [fixer|installs]…: launchd's fixer runs, or app updates (both when neither is named). Paused, a run or
 # pass going finishes the session or app it's on and starts nothing more.
-# unpause_update: lifts the pauses `bugflow update` made, each marked by a <pause>.update beside it (one the owner
-# paused as well has lost its mark, and stays). update's EXIT trap, so they go however it ends.
+# unpause_update: lifts the pauses this `bugflow update` made, each marked by a <pause>.update beside it holding its
+# pid (one the owner paused as well has lost its mark, and stays; another update's is that one's to lift). update's
+# EXIT trap, so they go however it ends. A mark there when an update starts whose pid is gone is a killed update's:
+# its pause is kept (resuming unattended is the owner's call), the mark dropped.
 unpause_update() {
     local pause
     for pause in "$FIXER_PAUSED" "$APPS_PAUSED"; do
-        [ -e "$pause.update" ] && rm -f "$pause" "$pause.update"
+        [ "$(cat "$pause.update" 2>/dev/null)" = "$$" ] && rm -f "$pause" "$pause.update"
     done
+    return 0
+}
+
+# update_id <pid>: "<pid>@<its start time>", which a later process given the same pid doesn't match (whatever its
+# command line, which needn't say bugflow); fails when there's no such process.
+update_id() {
+    local start
+    start=$(ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//')
+    [ -n "$start" ] && printf '%s@%s\n' "$1" "$start"
+}
+
+# end_update: update's EXIT trap: its pauses lifted, its lock let go.
+end_update() {
+    unpause_update
+    [ -n "$UPDATE_ID" ] && [ "$(readlink "$UPDATE_LOCK" 2>/dev/null)" = "$UPDATE_ID" ] && rm -f "$UPDATE_LOCK"
     return 0
 }
 
@@ -1092,6 +1113,22 @@ load_plist() {
     launchctl bootstrap "gui/$(id -u)" "$1"
 }
 
+# install_job <label> <plist> <text>: `bugflow install`'s load_job, saying what a failed load left: the old job back,
+# nothing loaded (a first install), or the job off (load_job has said so).
+install_job() {
+    local had=0 status=0
+    [ -e "$2" ] && had=1
+    load_job "$@" || status=$?
+    case $status in
+        0) return 0 ;;
+        1) if [ $had = 1 ]; then echo "bugflow: couldn't load the new $1 (above), so the old one is back: bugflow install again" >&2
+           else echo "bugflow: couldn't load $1 (above), so it isn't loaded: bugflow install again" >&2
+           fi ;;
+        *) echo "bugflow: bugflow install again to load $1" >&2 ;;
+    esac
+    return 1
+}
+
 # installed_env <plist> <name>: an EnvironmentVariables value of a plist written above (empty if it has none).
 installed_env() { sed -n "/<key>$2<\/key>/{n;s|.*<string>\(.*\)</string>.*|\1|p;q;}" "$1"; }
 # installed_bugflow <plist>: the bugflow a plist written above runs (empty if it names none).
@@ -1105,7 +1142,7 @@ installed_bugflow() { sed -n 's|.*<string>\(.*/bin/bugflow\)</string>.*|\1|p' "$
 # unloaded, and one going now is left for the next update, since reloading it would stop it partway (a build, an
 # install on a device; `update` pauses both jobs, so none starts meanwhile).
 cmd_install() {
-    local label plist text home item runs state
+    local label plist text home item runs state status
     if [ "${1:-}" = --refresh ]; then
         # A job launchd doesn't know is one the owner unloaded only if launchd's gui domain can be reached at all (it
         # can't from a session not logged in at the Mac): otherwise that's an error, not every job unloaded.
@@ -1136,12 +1173,18 @@ cmd_install() {
                 text=$(HOME_DIR=$home apps_plist)
             fi
             [ "$text" = "$(cat "$plist")" ] && continue
-            # In the domain load_job loads it into (`launchctl list` may see another, over SSH say).
-            if ! state=$(launchctl print "gui/$(id -u)/$label" 2>/dev/null); then
+            # In the domain load_job loads it into (`launchctl list` may see another, over SSH say). launchd's "no
+            # such service" (113, "Could not find service"): one the owner unloaded; any other failure is an error.
+            status=0; state=$(launchctl print "gui/$(id -u)/$label" 2>&1) || status=$?
+            if [ $status = 113 ] || { [ $status != 0 ] && grep -q '^Could not find service' <<<"$state"; }; then
                 echo "bugflow: left $label as it is: it isn't loaded in launchd (bugflow install loads it)" >&2
                 continue
+            elif [ $status != 0 ]; then
+                echo "bugflow: couldn't ask launchd about $label (launchctl print: $status): bugflow install" >&2
+                return 1
             fi
-            if grep -q $'^\tpid = ' <<<"$state"; then   # the job's own pid, a tab in; one going has it
+            # Going: its own pid a tab in (nested ones are deeper), or `launchctl list` says so; either keeps it.
+            if grep -q $'^\tpid = ' <<<"$state" || launchctl list "$label" 2>/dev/null | grep -q $'^\t"PID" = '; then
                 echo "bugflow: $label is going, so it's left as it is: bugflow install once it's done (or the next" \
                     "update) brings it up to date" >&2
                 continue
@@ -1155,15 +1198,11 @@ cmd_install() {
     fi
     [ $# -eq 0 ] || die "usage: bugflow install"
     local failed=0
-    if load_job "$LABEL" "$PLIST" "$(runner_plist)"; then
+    if install_job "$LABEL" "$PLIST" "$(runner_plist)"; then
         echo "Installed $PLIST (token from keychain item $KEYCHAIN_ITEM)."
-    else
-        echo "bugflow: couldn't load $LABEL into launchd (above), so it's as it was: bugflow install again" >&2; failed=1
+    else failed=1
     fi
-    if load_job "$APPS_LABEL" "$APPS_PLIST" "$(apps_plist)"; then echo "Installed $APPS_PLIST."
-    else echo "bugflow: couldn't load $APPS_LABEL into launchd (above), so it's as it was: bugflow install again" >&2
-        failed=1
-    fi
+    if install_job "$APPS_LABEL" "$APPS_PLIST" "$(apps_plist)"; then echo "Installed $APPS_PLIST."; else failed=1; fi
 
     # The notifier, so a click on a notification opens what it's about (osascript's open Script Editor).
     # It posts one now, while the owner is here: the first asks whether Bugflow may post at all.
@@ -1237,17 +1276,52 @@ cmd_open() {
 # need no restart: each pass is a new process, with its code read at its start. With --interrupt, the runs going are
 # asked to stop first (interrupt_runs), and once updated, launchd's next run resumes their sessions.
 cmd_update() {
-    local force=0 interrupt=0 before after lock repo busy="" old="" pause locks=()
+    local force=0 interrupt=0 before after lock repo busy="" old="" pause holder locks=()
     case "${1:-}" in
         --force) force=1; shift ;;
         --interrupt) interrupt=1; shift ;;
     esac
     [ $# -eq 0 ] || die "usage: bugflow update [--force | --interrupt]"
     if [ -d "$HOME_DIR" ]; then
+        # One update at a time (one may wait a long while under --interrupt): two would pull, refresh launchd's jobs
+        # and lift each other's pauses at once. A lock whose process is gone, or whose pid now belongs to a process
+        # started since (update_id), is a killed update's.
+        # A directory there is an older, folder-style lock (ln -s would only make its link inside it): gone.
+        [ -d "$UPDATE_LOCK" ] && [ ! -L "$UPDATE_LOCK" ] && rm -rf "$UPDATE_LOCK"
+        local me
+        me=$(update_id $$) || die "couldn't read this process's start time (ps). Nothing changed."
+        if ! ln -s "$me" "$UPDATE_LOCK" 2>/dev/null; then
+            # Taken over only under update.lock.takeover (mkdir), with the holder read again inside it, so two updates
+            # finding a killed one's lock can't both remove and remake it. One a killed takeover left goes after a
+            # minute.
+            [ -n "$(find "$UPDATE_LOCK.takeover" -maxdepth 0 -mmin +1 2>/dev/null)" ] \
+                && rmdir "$UPDATE_LOCK.takeover" 2>/dev/null
+            mkdir "$UPDATE_LOCK.takeover" 2>/dev/null \
+                || die "another bugflow update is starting: try again in a moment. Nothing changed."
+            holder=$(readlink "$UPDATE_LOCK" 2>/dev/null)
+            if [ -n "$holder" ] && [ "$(update_id "${holder%%@*}")" = "$holder" ]; then
+                rmdir "$UPDATE_LOCK.takeover"
+                die "another bugflow update is going (pid ${holder%%@*}): try again once it ends. Nothing changed."
+            fi
+            rm -f "$UPDATE_LOCK"
+            ln -s "$me" "$UPDATE_LOCK" 2>/dev/null; holder=$?
+            rmdir "$UPDATE_LOCK.takeover"
+            [ "$holder" = 0 ] || die "couldn't take $UPDATE_LOCK (another update starting?): try again. Nothing changed."
+        fi
+        UPDATE_ID=$me
+        trap end_update EXIT
+        # A mark there now is a killed update's (the lock says no other is going).
         for pause in "$FIXER_PAUSED" "$APPS_PAUSED"; do
-            [ -e "$pause" ] || { : >"$pause.update" && stamp >"$pause"; }
+            if [ -e "$pause.update" ]; then
+                rm -f "$pause.update"
+                [ -e "$pause" ] && echo "bugflow: kept $(basename "$pause"), left by an update that didn't finish:" \
+                    "bugflow resume once you want it gone" >&2
+            fi
+            # Marked first, then made only if it isn't there (noclobber), so a pause the owner makes meanwhile (which
+            # drops the mark) is never taken for this update's; one there already loses the mark again.
+            echo $$ >"$pause.update"
+            ( set -o noclobber; stamp >"$pause" ) 2>/dev/null || rm -f "$pause.update"
         done
-        trap unpause_update EXIT
     fi
     for lock in "$HOME_DIR"/*/run.lock; do
         { [ -d "$lock" ] && run_going "$lock"; } || continue
