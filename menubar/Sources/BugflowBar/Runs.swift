@@ -97,14 +97,21 @@ enum Runs {
         let held = lockHeld(stateDir: stateDir)
         let queued = held ? queue(app: app, stateDir: stateDir) : []
         let byLaunchd = held && FileManager.default.fileExists(atPath: stateDir + "/run.lock/launchd")
-        guard var last = runs.last, last.ended == nil else {
-            return RepoRuns(all: runs, queued: queued, byLaunchd: byLaunchd)
+        // A start with no end is going if the repo's lock is held by a live process and the run holding it started
+        // it: the last one, and any other since the lock was taken (the local review and its risk check go side by
+        // side, so the review's start is the one before the risk check's). Otherwise it was cut short.
+        let taken = held ? lockTaken(stateDir: stateDir) : nil
+        var streams: [String: String]?
+        for i in runs.indices.reversed() where runs[i].ended == nil {
+            let last = i == runs.count - 1
+            guard last || (taken != nil && (runs[i].started ?? .distantPast) >= taken!) else { continue }
+            // The stream file may show up after the start line does.
+            if runs[i].logPath == nil {
+                if streams == nil { streams = logPaths(stateDir: stateDir) }
+                runs[i].logPath = streams?[runs[i].session]
+            }
+            runs[i].state = held ? .running : .stopped
         }
-        // The stream file may show up after the start line does.
-        if last.logPath == nil { last.logPath = logPaths(stateDir: stateDir)[last.session] }
-        // A start with no end is going if the repo's lock is held by a live process; otherwise it was cut short.
-        last.state = held ? .running : .stopped
-        runs[runs.count - 1] = last
         return RepoRuns(all: runs, queued: queued, byLaunchd: byLaunchd)
     }
 
@@ -176,6 +183,14 @@ enum Runs {
         guard let text = try? String(contentsOfFile: stateDir + "/run.lock/pid", encoding: .utf8),
               let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
         return kill(pid, 0) == 0 || errno == EPERM
+    }
+
+    /// When the run going now took the repo's lock: bin/bugflow run_one writes run.lock/pid once, before any start
+    /// line. To the second, as runs.log's stamps are.
+    static func lockTaken(stateDir: String) -> Date? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: stateDir + "/run.lock/pid"),
+              let modified = attributes[.modificationDate] as? Date else { return nil }
+        return Date(timeIntervalSince1970: modified.timeIntervalSince1970.rounded(.down))
     }
 
     /// Each session's stream, runs/<time>-<session>.jsonl, by session: a resumed round goes on in the same file.
