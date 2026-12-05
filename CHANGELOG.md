@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+**Triage retitles issues that outgrow their titles.** When a report's title is vague ("Crash"), names a symptom
+the cause turned out not to be, or no longer fits after the thread changed the scope, triage writes a better one
+(`./triage-title`) and the workflow retitles the issue. A title that's close enough stays, and so does one that
+anyone with write access set by renaming the issue (a reporter's rename doesn't count). One over 100 characters, or
+with more than words and plain punctuation (an @, a link, a domain), is left out, and the run's log says each old and
+new title.
+
 **A device the updates can't ask says why.** A phone restarted and not unlocked since can't be asked anything
 (its developer disk image mounts only while it's unlocked), so the updates never installed on it, and said only
 "needs an update": why went to launchd's `/dev/null`. It now shows as **not answering**, with the reason
