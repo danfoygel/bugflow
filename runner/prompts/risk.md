@@ -5,7 +5,7 @@ look, so a high rating is only useful if it tells them exactly what to look at a
 
 {{about}}
 
-PR: #{{pr}} in {{repo}}, at commit {{sha}}. The working directory is a checkout of its head; its diff against main is
+PR: {{pr}} in {{repo}}, at commit {{sha}}. The working directory is a checkout of its head; its diff against main is
 in `{{in}}/diff.patch`, and you can read any code around it. `CLAUDE.md`, if there is one, describes the app and its
 hazards. You have Read, Glob and Grep, and Write for your answer, nothing else.
 

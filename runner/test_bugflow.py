@@ -544,6 +544,12 @@ class WorkTests(unittest.TestCase):
         findings = good.replace("looks good to merge", "merge after fixes")
         self.pr(comments=[comment("me", findings, "2026-01-03T00:00:00Z")])
         self.assertIn("#3: review of PR #7 has findings (round 1)", self.reasons())
+        # The fixer's own review, from before it pushed: it weighed those findings then, so they're the owner's.
+        own = findings.replace(bugflow.SUMMARY, f"{bugflow.SELF_MARK}\n{bugflow.SUMMARY}")
+        self.pr(comments=[comment("me", own, "2026-01-03T00:00:00Z")])
+        job = bugflow.find_work(self.cfg)[0][0]
+        self.assertEqual(job["kind"], "notify")
+        self.assertIn("still has findings after the fixer's own review", job["reason"])
         # Posted, by review.py's mark, though GitHub doesn't list the summary yet.
         open(os.path.join(reviews, "done-fff0000"), "w").close()
         self.pr(head="fff0000")

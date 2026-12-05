@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+**With `review.local`, the fixer reviews its own fix before it pushes.** The review was a session of its own after the
+fixer's ended, and a round of findings resumed the fixer to address them. Now the fixer session prepares the review
+(`bugflow self-review <worktree>`: the same inputs and prompt) and has a `bugflow-reviewer` subagent read the change
+afresh (defined with `--agents`: only the file tools, on `review`'s model and effort, given nothing but the prompt
+file), fixes what's real, up to two rounds, and then pushes. The runner posts that review for the commit it looked at,
+marked `<!-- bugflow-self-review -->` (its findings left go to the owner, not back to the fixer), and runs only the risk
+check, still a restricted session that never sees the fixer's, since its rating decides the merge. A push the fixer
+didn't review (the owner's, a session cut short) gets the runner's review as before. The menubar's Fixer runs shows
+the runner's checks under the run whose push they checked, and needs macOS 14 for it.
+
 Fixer sessions cost less and wait less:
 - **The instructions are read from the prompt cache.** Each session's ~11,000 tokens of instructions came after the
   lines that name its job, so the cache never matched them, and every session wrote them (and its tools) afresh:

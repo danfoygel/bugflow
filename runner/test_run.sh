@@ -504,6 +504,10 @@ grep -q "start $fixer (small: sonnet, medium): #5: review of PR #9 has findings 
 grep -A24 -x -- --resume <<<"$args" | grep -qx -- --append-system-prompt || fail "review round without its instructions"
 grep -q 'this is round 1 of 2' <<<"$args" || fail "resume prompt"
 grep -q 'app.txt:1`: wrong value' <<<"$args" || fail "resume prompt has the findings"
+# Every fixer session (and its resumes) has the reviewer subagent for its own review (step 4b), on the review's model.
+grep -q '"bugflow-reviewer": {.*"tools": \["Read", "Glob", "Grep", "Write"\], "model": "claude-opus-5-5"' <<<"$args" \
+    || fail "the fixer session has no reviewer subagent"
+[ "$(grep -c '^{"bugflow-reviewer": ' <<<"$args")" = 2 ] || fail "the fix session and its resume both have the reviewer"
 calls=$(cat "$L/gh-calls")
 grep -q "^api repos/me/demo/statuses/$first -f state=pending" <<<"$calls" || fail "pending status"
 grep -q "^api repos/me/demo/statuses/$first -f state=failure .*merge after fixes" <<<"$calls" || fail "failure status"
@@ -571,6 +575,26 @@ rm "$L/pause-during"
 touch "$L/pr-open"
 "$ROOT/bin/bugflow" check "$L/repo" | grep -qF "#5: PR #9 has a push to review (${third:0:7})" \
     || fail "the next check doesn't find the paused push to review"
+# The fixer reviewed that push itself before pushing (its answer in self-<sha>): the runner posts it as it is, marked
+# as the fixer's own, and runs only the risk check.
+mkdir -p "$L/work/me--demo/self-$third/review"
+printf '### 🤖 Review (Claude)\n**Verdict:** looks good to merge\n**Findings:** None.\n' \
+    >"$L/work/me--demo/self-$third/review/summary.md"
+echo '[]' >"$L/work/me--demo/self-$third/review/comments.json"
+: >"$L/posted"
+"$ROOT/bin/bugflow" run "$L/repo" || fail "run (the fixer's own review)"
+grep -q " start .* (risk: claude-opus-5-5, high): #5: risk check of PR #9 at ${third:0:7}" "$state/runs.log" \
+    || fail "no risk check of the fixer-reviewed push"
+grep -q " start .* (review: .*) .*${third:0:7}" "$state/runs.log" && fail "the runner reviewed a push the fixer had"
+grep -qx '<!-- bugflow-self-review -->' "$L/posted" || fail "the fixer's own review isn't marked as such"
+grep -q "Reviewed in the bug fixer's session before it pushed" "$L/posted" || fail "the summary doesn't say whose"
+grep -q "#5: risk check of PR #9 at ${third:0:7}: merged" "$state/reviews.log" || fail "the fixer-reviewed fix didn't merge"
+# `bugflow self-review` prepares that review for the fixer, in its worktree: the prompt, for the branch's head.
+git -C "$fw" switch -qc claude/bug-8-y origin/main && echo five >"$fw/app.txt" && git -C "$fw" commit -qam five
+own=$("$ROOT/bin/bugflow" self-review "$fw") || fail "self-review"
+[ "$own" = "$L/work/me--demo/self-$(git -C "$fw" rev-parse HEAD)/review.prompt" ] || fail "self-review's prompt: $own"
+grep -qF "\`$(cd "$fw" && pwd -P)\` is a checkout of the PR's head" "$own" || fail "self-review's prompt names the checkout"
+git -C "$fw" switch -q --detach origin/main
 [ -n "${BUGFLOW_TEST_KEEP:-}" ] && cp -R "$L" "$BUGFLOW_TEST_KEEP"
 
 # The fixer's worktree when what a session left isn't simply kept, in a repo of its own with nothing to do: each forced
