@@ -642,9 +642,10 @@ def where_of(app):
 
 
 def prepare(app, src, say=print):
-    """Before a build (and the app's --test command): generates the project when it's XcodeGen's, then updates its
-    Swift packages to the newest versions their requirements allow (bugflow.unpin_packages: a checkout kept from
-    build to build would otherwise stay on the versions of its first). When they can't be resolved now (no network,
+    """Before a build (and the app's --test command): generates the project when it's XcodeGen's, then updates the
+    owner's own Swift packages to the newest versions their requirements allow, every other package staying where it
+    is pinned (bugflow.unpin_packages: a checkout kept from build to build would otherwise stay on the versions of
+    its first). When they can't be resolved now (no network,
     GitHub down), the pins it had go back and it builds with those: an update is never why a build fails. The
     packages whose versions changed, as "BugFiler 1.0.0 → 1.1.0"."""
     if app.get("xcodegen") and os.path.isfile(os.path.join(src, "project.yml")):

@@ -329,61 +329,75 @@ class SchemeTests(unittest.TestCase):
 
 
 class PrepareTests(Base):
-    """prepare: the app's Swift packages updated before a build, or left as they were when they can't be resolved."""
+    """prepare: the owner's Swift packages updated before a build, every other package left where it's pinned, and
+    all of it as it was when they can't be resolved."""
+
+    MINE, THEIRS = "https://github.com/me/bugfiler", "https://github.com/apple/swift-argument-parser"
 
     def setUp(self):
         super().setUp()
+        self.saved_owner = apps.bugflow.repo_owner
+        apps.bugflow.repo_owner = lambda directory: "me"   # the test origin is a local path
         self.pins = os.path.join(self.co, "Demo.xcodeproj", "project.xcworkspace", "xcshareddata", "swiftpm",
                                  "Package.resolved")
         os.makedirs(os.path.dirname(self.pins))
-        self.write(self.pins, "1.0.0")
-        self.kit_state = os.path.join(self.co, "Kit", ".build", "workspace-state.json")
-        os.makedirs(os.path.dirname(self.kit_state))
-        self.write(self.kit_state, "old")
-        self.write(os.path.join(self.co, "Kit", "Package.swift"), "// swift-tools-version:5.9")
-        self.calls, self.fail = [], None
+        self.write(self.pins, {self.MINE: "1.0.0", self.THEIRS: "1.2.0"})
+        self.state = os.path.join(self.co, "build", "SourcePackages", "workspace-state.json")
+        os.makedirs(os.path.dirname(self.state))
+        with open(self.state, "w") as f:
+            f.write("old")
+        self.calls, self.fail = [], False
 
         def run(cmd, cwd=None, timeout=600):
-            self.calls.append((cmd[:2], os.path.relpath(cwd, self.co)))
-            if cmd[:2] == self.fail:
+            self.calls.append(cmd[:2])
+            if self.fail:
                 return 1, "Failed to resolve dependencies: couldn't fetch"
-            if cmd[0] == "xcodebuild":
-                self.write(self.pins, "1.1.0")
+            with open(self.pins) as f:
+                pinned = {p["location"]: p["state"]["version"] for p in json.load(f)["pins"]}
+            self.write(self.pins, dict(pinned, **{self.MINE: "1.1.0"}))   # what a resolve does: the newest of mine
             return 0, ""
         apps.run = run
 
-    def write(self, path, version):
+    def tearDown(self):
+        apps.bugflow.repo_owner = self.saved_owner
+        super().tearDown()
+
+    def write(self, path, versions):
+        pins = [{"identity": loc.rsplit("/", 1)[-1], "location": loc, "state": {"version": v}}
+                for loc, v in versions.items()]
         with open(path, "w") as f:
-            f.write(json.dumps({"pins": [{"identity": "bugfiler", "state": {"version": version}}]})
-                    if path.endswith(".resolved") else version)
+            json.dump({"pins": pins, "version": 3}, f)
 
-    def version(self):
+    def versions(self):
         with open(self.pins) as f:
-            return json.load(f)["pins"][0]["state"]["version"]
+            return {p["identity"]: p["state"]["version"] for p in json.load(f)["pins"]}
 
-    def test_updates_the_app_and_its_own_packages(self):
+    def test_updates_the_owners_packages_only(self):
         out = []
         self.assertEqual(apps.prepare(self.app, self.co, say=out.append), ["bugfiler 1.0.0 → 1.1.0"])
-        self.assertEqual(self.calls, [(["xcodebuild", "-resolvePackageDependencies"], "."),
-                                      (["swift", "package"], "Kit")])
-        self.assertEqual(self.version(), "1.1.0")
-        self.assertFalse(os.path.exists(self.kit_state))
+        self.assertEqual(self.calls, [["xcodebuild", "-resolvePackageDependencies"]])
+        self.assertEqual(self.versions(), {"bugfiler": "1.1.0", "swift-argument-parser": "1.2.0"})
+        self.assertFalse(os.path.exists(self.state))
         self.assertEqual(out, ["Swift packages updated: bugfiler 1.0.0 → 1.1.0"])
 
     def test_a_resolve_that_fails_leaves_the_versions_it_had(self):
-        self.fail = ["swift", "package"]
+        self.fail = True
         out = []
         self.assertEqual(apps.prepare(self.app, self.co, say=out.append), [])
-        self.assertEqual(self.version(), "1.0.0")
-        with open(self.kit_state) as f:
+        self.assertEqual(self.versions(), {"bugfiler": "1.0.0", "swift-argument-parser": "1.2.0"})
+        with open(self.state) as f:
             self.assertEqual(f.read(), "old")
         self.assertIn("building with the versions it had", out[0])
 
+    def test_nothing_of_the_owners_nothing_to_do(self):
+        self.write(self.pins, {self.THEIRS: "1.2.0"})
+        self.assertEqual(apps.prepare(self.app, self.co, say=lambda _: None), [])
+        self.assertEqual((self.calls, os.path.exists(self.state)), ([], True))
+
     def test_a_tracked_package_resolved_is_the_repos_choice(self):
         sh(self.co, "git", "add", "-f", self.pins)
-        os.remove(self.kit_state)
         self.assertEqual(apps.prepare(self.app, self.co, say=lambda _: None), [])
-        self.assertEqual((self.calls, self.version()), ([], "1.0.0"))
+        self.assertEqual((self.calls, self.versions()["bugfiler"]), ([], "1.0.0"))
 
 
 class VerdictTests(Base):

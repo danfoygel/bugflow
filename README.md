@@ -277,11 +277,13 @@ bin/bugflow install                                     # the launchd jobs, bugf
   generate` when there's a `project.yml`); `--scheme` picks one when it can't tell. The updates build in a checkout of
   their own (`~/.claude/bugflow/<owner>--<name>/checkout`), following origin's default branch, and a commit is built
   only after `--test` passes (any shell command; a project's `verify` usually builds for the Simulator, which this
-  doesn't need). Before the test and the build, its Swift packages are updated to the newest versions their
-  requirements allow (`apps install` does the same in your worktree): an untracked `Package.resolved` and the build
-  folder's package state would otherwise keep a checkout on the versions of its first build. A `Package.resolved` the
-  repo commits is its choice and stays; when the packages can't be resolved (no network), it builds with the
-  versions it had. The fixer's worktree is updated the same way before each session. A commit that fails waits for the next one, with one notification. When the repo has the fixer
+  doesn't need). Before the test and the build, your own Swift packages (from the GitHub account the repo is in) are
+  updated to the newest versions their requirements allow (`apps install` does the same in your worktree): an
+  untracked `Package.resolved` and the build folder's package state would otherwise keep a checkout on the versions
+  of its first build. Every other package stays where it's pinned, so a third-party release reaches a build only when
+  you update it in the repo. A `Package.resolved` the repo commits is its choice and stays whole; when the packages
+  can't be resolved (no network), it builds with the versions it had. The fixer's worktree is updated the same way
+  before each session. A commit that fails waits for the next one, with one notification. When the repo has the fixer
   here too (`bugflow register`, and `.github/bugflow.json` on main), the failure goes to it straight away: an issue
   in the bug repo labeled `broken-main` (and `bug_label`, if set), already approved and `size-small`, with the end
   of the build log (paths relative to the checkout; none of it when the bug repo is public, where the issue only
