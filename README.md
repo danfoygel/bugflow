@@ -4,16 +4,10 @@ Bug reports triaged by Claude, approved ones fixed as pull requests, every pull 
 fixes merged by themselves, and the ones that change what's on screen shown in screenshots and merged on your 👍.
 Extracted from ScreenThyme, where it runs.
 
-```
-bug repository (private, or the code repo)   this Mac                               code repository
-────────────────────────                     ────────                               ───────────────
-issue filed ──▶ triage (Action):             fixer (launchd, every 1-5 min):        review (Action):
-                plan + recommend-*  ──👍──▶  approved → fixing → PR (label fixer) ──▶ inline comments + summary,
-                answers the owner            addresses findings, merges main in     "Claude review" status;
-                                             closes the issue once merged ◀──────── risk check; fixer PRs:
-                                                                                     low risk + looks good = merge
-                                                                                     (on screen: on your 👍)
-```
+![bugflow's state machine: a bug report goes from filed to triaged, approved, fixing and PR open, and its fix PR from pushed to reviewed and rated, then needs work, on hold, waiting for your 👍, yours to merge, or merged; each step is marked as yours, GitHub Actions' or the Mac's](docs/state-machine.svg)
+
+Each box is a state, named by its labels; each arrow is a step, coloured by who takes it: you, GitHub Actions in the
+cloud, or bugflow's runner on the Mac (✦ where a Claude session does it).
 
 | Part | Where | What |
 |---|---|---|

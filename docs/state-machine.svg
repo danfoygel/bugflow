@@ -1,0 +1,242 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1712" viewBox="0 0 1200 1712" role="img" aria-labelledby="title desc">
+<title id="title">bugflow's state machine</title>
+<desc id="desc">The states a bug report and its fix pull request go through in bugflow, and who moves each one on: the owner, GitHub Actions in the cloud, or the runner on the owner's Mac.</desc>
+<style>
+  svg { --bg: #ffffff; --panel: #f6f8fa; --edge: #d0d7de; --fg: #1f2328; --muted: #59636e; --box: #ffffff; --boxline: #8c959f;
+        --you: #bc4c00; --cloud: #0969da; --mac: #8250df; --gray: #6e7781; }
+  @media (prefers-color-scheme: dark) {
+    svg { --bg: #0d1117; --panel: #151b23; --edge: #3d444d; --fg: #f0f6fc; --muted: #9198a1; --box: #0d1117; --boxline: #656c76;
+          --you: #f0883e; --cloud: #4493f8; --mac: #ab7df8; --gray: #9198a1; }
+  }
+  text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; font-size: 12px; }
+  .bg { fill: var(--bg); }
+  .panel { fill: var(--panel); stroke: var(--edge); stroke-width: 1; }
+  .state { fill: var(--box); stroke: var(--boxline); stroke-width: 1.3; }
+  .end { fill: var(--box); stroke: var(--fg); stroke-width: 2.2; }
+  .h1 { font-size: 22px; font-weight: 700; fill: var(--fg); }
+  .sub { font-size: 13px; fill: var(--muted); }
+  .hd { font-size: 15px; font-weight: 700; fill: var(--fg); }
+  .st { font-size: 14.5px; font-weight: 600; fill: var(--fg); }
+  .mu { fill: var(--muted); }
+  .fg { fill: var(--fg); }
+  .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; font-size: 11.5px; fill: var(--muted); }
+  .y { fill: var(--you); } .c { fill: var(--cloud); } .m { fill: var(--mac); } .g { fill: var(--gray); }
+  .sm { font-size: 11.5px; }
+  .ly, .lc, .lm, .lg, .ld { fill: none; stroke-width: 1.8; stroke-linejoin: round; }
+  .ly { stroke: var(--you); } .lc { stroke: var(--cloud); } .lm { stroke: var(--mac); } .lg { stroke: var(--gray); }
+  .ld { stroke: var(--gray); stroke-dasharray: 5 4; stroke-width: 1.5; }
+  .dy { fill: var(--you); } .dc { fill: var(--cloud); } .dm { fill: var(--mac); } .dg { fill: var(--gray); }
+</style>
+<defs>
+  <marker id="ay" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="dy" d="M0,0 L10,5 L0,10 z"/></marker>
+  <marker id="ac" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="dc" d="M0,0 L10,5 L0,10 z"/></marker>
+  <marker id="am" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="dm" d="M0,0 L10,5 L0,10 z"/></marker>
+  <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="dg" d="M0,0 L10,5 L0,10 z"/></marker>
+</defs>
+
+<rect class="bg" width="1200" height="1712"/>
+
+<!-- ============================================================ header and legend -->
+<text class="h1" x="40" y="46">bugflow, as a state machine</text>
+<text class="sub" x="40" y="70">A bug report (top) and its fix's pull request (below). Each box is a state, named by its labels; each arrow is a step, coloured by who takes it.</text>
+
+<path class="ly" d="M40 96 H68" marker-end="url(#ay)"/>
+<text x="78" y="100" class="fg">You, the owner (and whoever files a report)</text>
+<path class="lc" d="M440 96 H468" marker-end="url(#ac)"/>
+<text x="478" y="100" class="fg">GitHub Actions, in the cloud: triage.yml, review.yml</text>
+<path class="lm" d="M840 96 H868" marker-end="url(#am)"/>
+<text x="878" y="100" class="fg">This Mac: bin/bugflow's runner (launchd)</text>
+
+<path class="lg" d="M40 120 H68" marker-end="url(#ag)"/>
+<text x="78" y="124" class="fg">Follows from the review's result</text>
+<text x="446" y="125" class="fg" font-size="15">✦</text>
+<text x="478" y="124" class="fg">A Claude session takes the step; without ✦, plain code</text>
+<rect class="state" x="840" y="111" width="28" height="18" rx="4"/>
+<text x="878" y="124" class="fg">A state, and its labels in <tspan class="mono">monospace</tspan></text>
+
+<!-- ============================================================ the bug report -->
+<rect class="panel" x="28" y="146" width="1144" height="704" rx="12"/>
+<text x="44" y="173"><tspan class="hd">Bug report</tspan><tspan class="mu" font-size="13">  ·  an issue in the bug repository (or in the code repo's own issues)</tspan></text>
+
+<!-- states -->
+<rect class="state" x="450" y="192" width="300" height="56" rx="8"/>
+<text class="st" x="600" y="215" text-anchor="middle">Filed</text>
+<text class="mu" x="600" y="235" text-anchor="middle">an open issue (with <tspan class="mono">bug_label</tspan>, if it's set)</text>
+
+<rect class="state" x="440" y="325" width="320" height="70" rx="8"/>
+<text class="st" x="600" y="348" text-anchor="middle">Triaged: waiting for you</text>
+<text class="mono" x="600" y="367" text-anchor="middle">recommend-fix | -investigate | -close</text>
+<text class="mono" x="600" y="384" text-anchor="middle">size-small | size-large</text>
+
+<rect class="state" x="44" y="325" width="210" height="70" rx="8"/>
+<text class="st" x="149" y="348" text-anchor="middle">Needs device data</text>
+<text class="mono" x="149" y="367" text-anchor="middle">recommend-investigate</text>
+<text class="mono" x="149" y="384" text-anchor="middle">+ needs-device</text>
+
+<rect class="state" x="470" y="490" width="260" height="60" rx="8"/>
+<text class="st" x="600" y="514" text-anchor="middle">Approved</text>
+<text class="mono" x="600" y="535" text-anchor="middle">approved + recommend-fix</text>
+
+<rect class="state" x="470" y="630" width="260" height="60" rx="8"/>
+<text class="st" x="600" y="654" text-anchor="middle">Fixing</text>
+<text class="mono" x="600" y="675" text-anchor="middle">fixing</text>
+
+<rect class="state" x="470" y="770" width="260" height="60" rx="8"/>
+<text class="st" x="600" y="794" text-anchor="middle">PR open</text>
+<text class="mono" x="600" y="815" text-anchor="middle">pr-open</text>
+
+<rect class="end" x="960" y="540" width="200" height="70" rx="8"/>
+<text class="st" x="1060" y="567" text-anchor="middle">Closed</text>
+<text class="mu" x="1060" y="588" text-anchor="middle">✅ fixed, or closed by you</text>
+
+<!-- filed -->
+<circle class="dy" cx="64" cy="220" r="6"/>
+<path class="ly" d="M70 220 H448" marker-end="url(#ay)"/>
+<text class="y" x="84" y="211">you, a reporter, or your app (BugFiler) file a report</text>
+
+<!-- filed → triaged -->
+<path class="lc" d="M600 248 V323" marker-end="url(#ac)"/>
+<text class="c" text-anchor="end"><tspan x="588" y="272">✦ triage reads the report and the code,</tspan><tspan x="588" y="287">posts a plan, labels recommend-* and</tspan><tspan x="588" y="302">size-*, and retitles a misleading title</tspan></text>
+
+<!-- triaged ↺ -->
+<path class="lc" d="M720 325 C720 280 812 280 812 316 C812 332 800 337 762 337" marker-end="url(#ac)"/>
+<text><tspan class="y" x="826" y="285">you comment (or take recommend-* off):</tspan><tspan class="c" x="826" y="300">✦ triage answers, or revises the plan</tspan></text>
+
+<!-- triaged ⇄ needs device -->
+<path class="lc" d="M440 345 H256" marker-end="url(#ac)"/>
+<text class="c" x="347" y="338" text-anchor="middle">✦ triage hands it off</text>
+<path class="lm" d="M254 378 H438" marker-end="url(#am)"/>
+<text class="m" text-anchor="middle"><tspan x="347" y="395">✦ the fixer pulls the data,</tspan><tspan x="347" y="410">posts "Device data";</tspan><tspan x="347" y="425">triage plans from it</tspan></text>
+<text class="mu sm"><tspan x="44" y="416">Device not reached: it's yours.</tspan><tspan x="44" y="431">Add <tspan class="mono">needs-device</tspan> to retry;</tspan><tspan x="44" y="446">triage hands off twice at most.</tspan></text>
+
+<!-- triaged ⇄ approved -->
+<path class="ly" d="M560 395 V488" marker-end="url(#ay)"/>
+<text text-anchor="end"><tspan class="y" x="548" y="442">you 👍 or /approve</tspan><tspan class="c" x="548" y="457">→ approve job: approved</tspan><tspan class="c" x="548" y="472">+ recommend-fix</tspan></text>
+<path class="lc" d="M640 490 V397" marker-end="url(#ac)"/>
+<text><tspan x="652" y="442"><tspan class="y">you comment →</tspan><tspan class="c"> ✦ a changed</tspan></tspan><tspan class="c" x="652" y="457">plan takes approved off</tspan></text>
+
+<!-- broken main enters approved (from app updates, below) -->
+<path class="lm" d="M14 520 H468" marker-end="url(#am)"/>
+<text class="m"><tspan x="40" y="499">app updates (below): main doesn't build →</tspan><tspan x="40" y="513">a broken-main issue, filed approved</tspan></text>
+
+<!-- approved ⇄ fixing -->
+<path class="lm" d="M640 550 V628" marker-end="url(#am)"/>
+<text class="m"><tspan x="652" y="580">runner claims it (fixing),</tspan><tspan x="652" y="595">starts a ✦ fix session:</tspan><tspan x="652" y="610">small → sonnet, else opus</tspan></text>
+<path class="lm" d="M560 630 V552" marker-end="url(#am)"/>
+<text class="m" text-anchor="end"><tspan x="548" y="580">✦ a small run finds it bigger:</tspan><tspan x="548" y="595">⬆️ size-large, fixing off;</tspan><tspan x="548" y="610">a large run takes it next</tspan></text>
+
+<!-- fixing → pr open -->
+<path class="lm" d="M600 690 V768" marker-end="url(#am)"/>
+<text class="m" text-anchor="end"><tspan x="588" y="712">✦ fix session: a branch off main, the fix,</tspan><tspan x="588" y="727">verify, screenshots (review.local: its</tspan><tspan x="588" y="742">own review), push; a PR labeled fixer,</tspan><tspan x="588" y="757">🛠 Fix ready, pr-open</tspan></text>
+
+<!-- back to you: blocked, stopped, closed unmerged -->
+<path class="lm" d="M730 660 H835"/>
+<path class="lm" d="M730 785 H835 V418 H740 V397" marker-end="url(#am)"/>
+<circle class="dm" cx="835" cy="660" r="3.5"/>
+<text class="m sm"><tspan x="846" y="440">back to you, unapproved:</tspan><tspan x="846" y="455">✦ 🛠 Fix blocked: needs</tspan><tspan x="846" y="470">your decision; runner:</tspan><tspan x="846" y="485">🛠 Fix stopped (budget);</tspan><tspan x="846" y="500">✦ housekeeping: its PR</tspan><tspan x="846" y="515">closed unmerged, or</tspan><tspan x="846" y="530">merged without fixing it</tspan></text>
+
+<!-- pr open → closed -->
+<path class="lm" d="M730 815 H1060 V612" marker-end="url(#am)"/>
+<text class="m sm"><tspan x="846" y="745">✦ housekeeping, once it's merged:</tspan><tspan x="846" y="760">merge commit on main, the diff</tspan><tspan x="846" y="775">matches the plan, checks pass</tspan><tspan x="846" y="790">→ closes it, ✅ Fixed</tspan></text>
+
+<!-- close / reopen -->
+<path class="ly" d="M760 385 H1010 V538" marker-end="url(#ay)"/>
+<text class="y" x="772" y="402">you close it, as recommend-close</text>
+<path class="ly" d="M1120 540 V360 H762" marker-end="url(#ay)"/>
+<text x="826" y="353"><tspan class="y">you reopen it →</tspan><tspan class="c"> approved, pr-open off</tspan></text>
+
+<!-- ============================================================ the fix PR -->
+<path class="ld" d="M600 830 V918" marker-end="url(#ag)"/>
+<text class="mu" x="612" y="865">its PR</text>
+
+<rect class="panel" x="28" y="872" width="1144" height="788" rx="12"/>
+<text x="44" y="899"><tspan class="hd">Fix PR</tspan><tspan class="mu" font-size="13">  ·  a pull request in the code repository. Your own PRs (and shipit's) are reviewed and rated the same way, but never merge by themselves.</tspan></text>
+
+<!-- states -->
+<rect class="state" x="450" y="920" width="300" height="60" rx="8"/>
+<text class="st" x="600" y="944" text-anchor="middle">Pushed: a new head commit</text>
+<text class="mono" x="600" y="965" text-anchor="middle">fixer + screenshots | needs-screenshots</text>
+
+<rect class="state" x="420" y="1060" width="360" height="70" rx="8"/>
+<text class="st" x="600" y="1084" text-anchor="middle">Reviewed and rated</text>
+<text class="mu" x="600" y="1103" text-anchor="middle">verdict · On screen: yes / no · "Claude review" status</text>
+<text class="mono" x="600" y="1121" text-anchor="middle">risk-low | risk-high</text>
+
+<rect class="state" x="40" y="1215" width="192" height="105" rx="8"/>
+<text class="st" x="136" y="1239" text-anchor="middle">Needs work</text>
+<text class="mu" text-anchor="middle"><tspan x="136" y="1259">review findings, conflicts</tspan><tspan x="136" y="1274">with main, failing checks,</tspan><tspan x="136" y="1289">missing screenshots, or</tspan><tspan x="136" y="1304">your comment on the PR</tspan></text>
+
+<rect class="state" x="300" y="1215" width="200" height="105" rx="8"/>
+<text class="st" x="400" y="1239" text-anchor="middle">On hold: no screenshots</text>
+<text class="mono" x="400" y="1259" text-anchor="middle">needs-screenshots</text>
+<text class="mu" text-anchor="middle"><tspan x="400" y="1279">changes the screen, but the</tspan><tspan x="400" y="1294">fixer couldn't show it</tspan></text>
+
+<rect class="state" x="740" y="1215" width="210" height="105" rx="8"/>
+<text class="st" x="845" y="1239" text-anchor="middle">Waiting for your 👍</text>
+<text class="mono" x="845" y="1259" text-anchor="middle">awaiting-approval</text>
+<text class="mu" text-anchor="middle"><tspan x="845" y="1279">changes the screen (see the</tspan><tspan x="845" y="1294">screenshots), or the review</tspan><tspan x="845" y="1309">didn't say whether it does</tspan></text>
+
+<rect class="state" x="975" y="1215" width="190" height="137" rx="8"/>
+<text class="st" x="1070" y="1239" text-anchor="middle">Yours to merge</text>
+<text class="mono" x="1070" y="1259" text-anchor="middle">risk-high | hold</text>
+<text class="mu" text-anchor="middle"><tspan x="1070" y="1279">high risk; changes .github/</tspan><tspan x="1070" y="1294">or deletes or skips a test;</tspan><tspan x="1070" y="1309">fixes a broken main; or what</tspan><tspan x="1070" y="1324">the fixer couldn't fix in its</tspan><tspan x="1070" y="1339">rounds. A 👍 won't merge it.</tspan></text>
+
+<rect class="end" x="450" y="1437" width="300" height="60" rx="8"/>
+<text class="st" x="600" y="1461" text-anchor="middle">Merged</text>
+<text class="m" x="600" y="1482" text-anchor="middle">✦ the next check closes its issue ✅ (above)</text>
+
+<rect class="end" x="975" y="1540" width="190" height="70" rx="8"/>
+<text class="st" x="1070" y="1564" text-anchor="middle">Closed unmerged</text>
+<text class="m" text-anchor="middle"><tspan x="1070" y="1584">✦ housekeeping hands the</tspan><tspan x="1070" y="1599">issue back to you (above)</tspan></text>
+
+<rect class="end" x="420" y="1572" width="360" height="62" rx="8"/>
+<text class="st" x="600" y="1596" text-anchor="middle">On the devices</text>
+<text class="mu" x="600" y="1616" text-anchor="middle">each gets the new main once it's on the network and locked</text>
+
+<!-- pushed → reviewed: in the cloud, or on the Mac -->
+<path class="lc" d="M560 980 V1058" marker-end="url(#ac)"/>
+<text text-anchor="end"><tspan class="c" x="548" y="1003">✦ review.yml, 2 minutes after a push</tspan><tspan x="548" y="1018"><tspan class="y">or your /review</tspan><tspan class="c">: a review, then a</tspan></tspan><tspan class="c" x="548" y="1033">✦ risk check of the change</tspan></text>
+<path class="lm" d="M640 980 V1058" marker-end="url(#am)"/>
+<text class="m"><tspan x="652" y="1000">review.local: ✦ the fix session's own</tspan><tspan x="652" y="1015">reviewer, before it pushes (2 rounds</tspan><tspan x="652" y="1030">at most); the runner posts it, and a</tspan><tspan x="652" y="1045">✦ risk session rates the change</tspan></text>
+
+<!-- reviewed → needs work → pushed -->
+<path class="lg" d="M420 1095 H136 V1213" marker-end="url(#ag)"/>
+<path class="lm" d="M70 1215 V950 H448" marker-end="url(#am)"/>
+<text class="m"><tspan x="82" y="1003">✦ review session (step 1b):</tspan><tspan x="82" y="1018">fixes the findings, merges</tspan><tspan x="82" y="1033">main, fixes the checks,</tspan><tspan x="82" y="1048">answers you; pushes</tspan></text>
+
+<!-- reviewed → on hold -->
+<path class="lg" d="M470 1130 V1172 H400 V1213" marker-end="url(#ag)"/>
+<path class="ly" d="M300 1268 H234" marker-end="url(#ay)"/>
+<text class="y sm" x="267" y="1261" text-anchor="middle">you reply</text>
+
+<!-- reviewed → merged -->
+<path class="lm" d="M540 1130 V1435" marker-end="url(#am)"/>
+<text class="m"><tspan x="552" y="1228">runner merges it: low risk,</tspan><tspan x="552" y="1243">looks good, nothing on</tspan><tspan x="552" y="1258">screen, checks passed (now,</tspan><tspan x="552" y="1273">or at the next check, once</tspan><tspan x="552" y="1288">they pass)</tspan></text>
+
+<!-- reviewed → waiting -->
+<path class="lm" d="M730 1130 V1172 H845 V1213" marker-end="url(#am)"/>
+<text class="m" x="756" y="1164">runner labels it, comments 👀</text>
+
+<!-- reviewed → yours -->
+<path class="lg" d="M780 1095 H1070 V1213" marker-end="url(#ag)"/>
+
+<!-- → merged -->
+<path class="ly" d="M400 1320 V1452 H448" marker-end="url(#ay)"/>
+<text text-anchor="end"><tspan class="y" x="390" y="1378">you 👍 →</tspan><tspan class="m" x="390" y="1393">runner merges it</tspan></text>
+<path class="ly" d="M845 1320 V1452 H752" marker-end="url(#ay)"/>
+<text><tspan class="y" x="857" y="1366">you 👍 (react, or</tspan><tspan class="y" x="857" y="1381">comment just 👍)</tspan><tspan class="m" x="857" y="1396">→ runner merges it</tspan></text>
+<path class="ly" d="M1005 1352 V1482 H752" marker-end="url(#ay)"/>
+<text class="y" x="1015" y="1410">you merge it</text>
+<path class="ly" d="M1140 1352 V1538" marker-end="url(#ay)"/>
+<text class="y" x="1130" y="1462" text-anchor="end">you close it</text>
+
+<!-- merged → devices, or a broken main -->
+<path class="lm" d="M600 1497 V1570" marker-end="url(#am)"/>
+<text class="m" x="612" y="1545">app updates: build, test, install</text>
+<path class="lm" d="M600 1527 H14 V520"/>
+<circle class="dm" cx="600" cy="1527" r="3.5"/>
+<text class="m"><tspan x="40" y="1505">main doesn't build or pass its test:</tspan><tspan x="40" y="1520">a broken-main issue, approved (above)</tspan></text>
+
+<!-- ============================================================ footnote -->
+<text class="mu"><tspan x="40" y="1684">The labels are the state: bugflow status and the menubar app read them. Any push to a fix PR (yours too) takes awaiting-approval off and is reviewed again.</tspan><tspan x="40" y="1700">The runner checks GitHub every 1 to 5 minutes and starts one Claude session at a time per repo: close-outs, then reviews, then device data, then fixes, oldest first.</tspan></text>
+</svg>
