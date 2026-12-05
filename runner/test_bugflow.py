@@ -492,7 +492,7 @@ class WorkTests(unittest.TestCase):
     def test_merges_once_checks_pass(self):
         ok = {"__typename": "CheckRun", "workflowName": "Test", "name": "test", "status": "COMPLETED",
               "conclusion": "SUCCESS", "startedAt": "2026-01-02T01:00:00Z"}
-        good = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Reviewed:** `abc1234`",
+        good = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** no\n**Reviewed:** `abc1234`",
                        "2026-01-03T00:00:00Z")
         low = comment("github-actions", "### 🛡 Risk (Claude): low\n**Checked:** `abc1234`", "2026-01-03T00:00:01Z")
         reviewed = {"__typename": "StatusContext", "context": "Claude review", "state": "SUCCESS"}
@@ -658,7 +658,8 @@ class StatusTests(unittest.TestCase):
             {"number": 5, "labels": [{"name": "approved"}], "comments": []},
             {"number": 6, "labels": [{"name": "recommend-investigate"}, {"name": "needs-device"}], "comments": []},
         ]
-        summary = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge", "2026-01-03T00:00:00Z")
+        summary = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** no",
+                          "2026-01-03T00:00:00Z")
         prs = [
             {"number": 7, "isDraft": False, "mergeable": "MERGEABLE", "labels": [{"name": "fixer"}, {"name": "risk-low"}],
              "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": [summary]},
@@ -690,7 +691,8 @@ class StatusTests(unittest.TestCase):
         cfg = bugflow.load(checkout())
         fix = comment("me", f"### {bugflow.FIX_READY}\nhttps://github.com/me/demo/pull/7", "2026-01-01T00:00:00Z")
         issues = [{"number": 3, "labels": [{"name": "pr-open"}], "comments": [fix]}]
-        good = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge", "2026-01-03T00:00:00Z")
+        good = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** no",
+                       "2026-01-03T00:00:00Z")
         on_screen = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** yes",
                             "2026-01-03T00:00:00Z")
 
@@ -708,6 +710,8 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(state(["risk-low"], [on_screen]), ("screenshots", ""))  # the review says so; no screenshots
         self.assertEqual(state(["risk-low", "screenshots"], [on_screen]), ("thumbs", ""))
         self.assertEqual(state(["risk-low", "screenshots", "hold"]), ("merge", "on hold"))
+        unsaid = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge", "2026-01-03T00:00:00Z")
+        self.assertEqual(state(["risk-low"], [unsaid]), ("thumbs", ""))  # the review didn't say: fails closed
         thumbs = comment("me", "👍", "2026-01-03T00:00:01Z")
         self.assertEqual(state(["risk-low", "screenshots"], [good, thumbs]), ("automerge", ""))
         # A 👍 never lifts a high rating: the fixer posts as the owner too.

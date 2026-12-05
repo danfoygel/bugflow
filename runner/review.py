@@ -556,7 +556,9 @@ def post_review(cfg, d, meta):
     wait = bugflow.thumbs_wait({label["name"] for label in pr["labels"]}, {"body": summary})
     if wait:
         return "left " + {"screenshots": "on hold: it changes what's on screen, but shows it in no screenshots",
-                          "screen": f"waiting for {cfg.owner_name}'s 👍: it changes what's on screen"}[wait]
+                          "screen": f"waiting for {cfg.owner_name}'s 👍: it changes what's on screen",
+                          "unsure": f"waiting for {cfg.owner_name}'s 👍: the review didn't say whether it changes what's "
+                                    "on screen"}[wait]
     why = bugflow.merge_blocker(cfg.owner, pr, inline)
     if why:
         return f"left {why}"
@@ -648,11 +650,15 @@ def ask(cfg, issue):
     except RuntimeError:
         pass  # there already
     gh_text("pr", "edit", number, "--repo", cfg.code_repo, "--add-label", bugflow.AWAITING)
-    what = "It changes what's on screen: check the screenshots in its description."
+    summaries = [c for c in pr["comments"] if bugflow.is_summary(cfg.owner, c)]
+    what = ("It changes what's on screen: check the screenshots in its description."
+            if bugflow.thumbs_wait(labels, summaries[-1]) == "screen" else
+            "The review didn't say whether it changes what's on screen: check whether it does, and that it's right.")
     gh_text("pr", "comment", number, "--repo", cfg.code_repo, "--body-file", "-",
             input=f"{REVIEW_MARK}\n### 👀 Waiting for {cfg.owner_name}'s 👍\n{what} Claude's review looks good and "
                   "its checks have passed. React 👍 to the PR, or comment just 👍, and bugflow merges it within a few "
-                  "minutes; anything else you comment goes back to the bug fixer. A push after your 👍 needs another.\n")
+                  "minutes; anything else you comment goes back to the bug fixer. A push after your 👍 needs another, and so "
+                  "does a 👍 given while a fixer run was going (it posts as you, so bugflow can't tell them apart).\n")
     return f"#{issue}: PR #{number} labeled {bugflow.AWAITING}"
 
 

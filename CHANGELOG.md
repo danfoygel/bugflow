@@ -20,12 +20,14 @@ PRs that change what's on screen show it, and merge only on the owner's 👍:
   would help, and waits for the owner. Their reply sends it back to the fixer to take them as it says.
 - **The review says which PRs change the screen**, on a new **On screen:** line in its summary (yes, with
   screenshots / yes, with no screenshots / no), so a fix the fixer didn't label still waits: one the review calls on
-  screen with neither label goes back to the fixer once, then stays on hold.
+  screen with neither label goes back to the fixer once, then stays on hold. A summary without the line fails
+  closed: the PR waits for the owner's 👍.
 - **A 👍 merges.** A low-risk fixer PR on screen, once its review looks good and its checks have passed, is labeled
   `awaiting-approval` with a "👀 Waiting for your 👍" comment, and the runner merges it once the owner reacts 👍 to
   the PR or comments just 👍 (anything more is feedback for the fixer). The same 👍 merges a fix on hold without its
-  screenshots. A 👍 counts only after the review of the PR's latest commit, and never on a high-risk fix (the fixer
-  posts as the owner, so a 👍 can't prove the owner looked): those, and `hold` (a change to `.github/`, a skipped
+  screenshots. A 👍 counts only after the first review of the PR's latest commit, never one made while a runner
+  session was going (the fixer posts as the owner, so only it could have made it), and never on a high-risk fix:
+  those, and `hold` (a change to `.github/`, a skipped
   test, a fix of a broken main), stay the owner's to merge. Low-risk fixes with nothing on screen merge by
   themselves as before.
 - `bugflow status` and the menubar show the two new waits on the owner, "👍 to merge" and "On hold" (no

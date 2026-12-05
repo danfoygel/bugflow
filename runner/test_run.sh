@@ -357,7 +357,7 @@ echo "\$*" >>"$T/gh-calls"
 # The owner pausing the fixer while launchd's run checks.
 [ -e "$T/pause-during" ] && touch "$T/home/fixer.paused"
 fix='{"author": {"login": "me"}, "body": "### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/7", "createdAt": "2026-01-01T00:00:00Z"}'
-good='{"author": {"login": "github-actions"}, "body": "### 🤖 Review (Claude)\\n**Verdict:** looks good to merge\\n**Reviewed:** \`abc1234\`", "createdAt": "2026-01-03T00:00:00Z"}'
+good='{"author": {"login": "github-actions"}, "body": "### 🤖 Review (Claude)\\n**Verdict:** looks good to merge\\n**On screen:** no\\n**Reviewed:** \`abc1234\`", "createdAt": "2026-01-03T00:00:00Z"}'
 low='{"author": {"login": "github-actions"}, "body": "### 🛡 Risk (Claude): low\\n**Checked:** \`abc1234\`", "createdAt": "2026-01-03T00:00:01Z"}'
 case "\$*" in
   *"--label pr-open"*) echo "[{\"number\": 3, \"labels\": [], \"comments\": [\$fix]}]" ;;
@@ -461,7 +461,7 @@ case " \$* " in
           printf '### 🤖 Review (Claude)\\n**Verdict:** merge after fixes\\n**Findings:**\\n1. app.txt:1 wrong\\n' >"\$out/summary.md"
           echo '[{"path": "app.txt", "line": 1, "body": "wrong value"}, {"path": "app.txt", "line": 99, "body": "far"}]' >"\$out/comments.json"
         else
-          printf '### 🤖 Review (Claude)\\n**Verdict:** looks good to merge\\n**Findings:** None.\\n' >"\$out/summary.md"
+          printf '### 🤖 Review (Claude)\\n**Verdict:** looks good to merge\\n**Findings:** None.\\n**On screen:** no\\n' >"\$out/summary.md"
           echo '[]' >"\$out/comments.json"
         fi ;;
       */risk) printf 'low\\n- wording only\\n' >"\$out/risk.md" ;;
@@ -591,7 +591,7 @@ touch "$L/pr-open"
 # The fixer reviewed that push itself before pushing (its answer in self-<sha>): the runner posts it as it is, marked
 # as the fixer's own, and runs only the risk check.
 mkdir -p "$L/work/me--demo/self-$third/review"
-printf '### 🤖 Review (Claude)\n**Verdict:** looks good to merge\n**Findings:** None.\n' \
+printf '### 🤖 Review (Claude)\n**Verdict:** looks good to merge\n**Findings:** None.\n**On screen:** no\n' \
     >"$L/work/me--demo/self-$third/review/summary.md"
 echo '[]' >"$L/work/me--demo/self-$third/review/comments.json"
 : >"$L/posted"

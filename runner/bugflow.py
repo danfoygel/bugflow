@@ -33,7 +33,8 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
+from glob import glob
 
 CONFIG = ".github/bugflow.json"
 NOTES = ".github/bugflow.md"
@@ -73,10 +74,14 @@ REVIEWED = re.compile(r"\*\*Reviewed:\*\*\s*`?([0-9a-f]{7,40})")
 SCREENSHOTS = "screenshots"
 NO_SCREENSHOTS = "needs-screenshots"
 AWAITING = "awaiting-approval"
-ON_SCREEN = re.compile(r"\*\*On screen:\*\*\s*yes\b", re.I)
+# The review's line, at the start of a line (a quote of it mid-line isn't one): its first word, yes or no.
+ON_SCREEN = re.compile(r"^\*\*On screen:\*\*\s*(\w*)", re.I | re.M)
 # The owner's 👍: a comment of only that (any skin tone, :+1: or :thumbsup:), or a 👍 reaction on the PR. Anything
-# more in a comment is feedback for the fixer.
+# more in a comment is feedback for the fixer. The fixer posts as the owner too, so a 👍 made while one of the runner's
+# sessions was going (runs.log, give or take SESSION_MARGIN) doesn't count: only a session could have made it.
 THUMBS_UP = re.compile(r"^\s*(\U0001F44D[\U0001F3FB-\U0001F3FF]?|:\+1:|:thumbsup:)\s*$")
+SESSION_MARGIN = timedelta(seconds=60)
+RUN_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (start|end) +(\S+)")
 
 # Each run of the fixer gets a tier, and each tier its model, effort and budget (bugflow.json's fixer.<tier> over these).
 # A fix's tier is its size, from triage's size-* label (none is large); closing out merged fixes is housekeeping;
@@ -517,22 +522,56 @@ RISK = "### 🛡 Risk (Claude):"
 CHECKED = re.compile(r"\*\*Checked:\*\*\s*`?([0-9a-f]{7,40})")
 
 
+def session_windows(cfg):
+    """When the runner's sessions for this repo were going (runs.log's start and end lines, local time), as aware
+    (start, end) pairs widened by SESSION_MARGIN. A start with no end (going now, or killed) lasts until now when it's
+    the log's last start and a run holds the lock, else until its stream (runs/*-<session>.jsonl) was last written."""
+    state = state_dir(cfg)
+    try:
+        with open(os.path.join(state, "runs.log"), errors="replace") as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        return []
+    opened, windows, last = {}, [], None
+    for line in lines:
+        found = RUN_LINE.match(line)
+        if not found:
+            continue
+        at = datetime.strptime(found.group(1), "%Y-%m-%d %H:%M:%S").astimezone()
+        if found.group(2) == "start":
+            opened[found.group(3)] = at
+            last = found.group(3)
+        elif found.group(3) in opened:
+            windows.append((opened.pop(found.group(3)), at))
+    for session, start in opened.items():
+        logs = glob(os.path.join(state, "runs", f"*-{session}.jsonl"))
+        if session == last and os.path.isdir(os.path.join(state, "run.lock")):
+            end = datetime.now().astimezone()
+        else:
+            end = max([start] + [datetime.fromtimestamp(os.path.getmtime(log)).astimezone() for log in logs])
+        windows.append((start, end))
+    return [(start - SESSION_MARGIN, end + SESSION_MARGIN) for start, end in windows]
+
+
 def approved(cfg, pr, reactions):
     """Whether the owner gave the PR a 👍 since its head was first reviewed (THUMBS_UP): `pr` with commits, comments
     and (but in the status) headRefOid, `reactions` the PR's (REST issues/N/reactions: user, content, created_at).
     Since the later of its last commit and the first review summary of its head (the latest summary, without the
     head): the summary's time is GitHub's, after the push it reviewed, so a 👍 given to earlier code doesn't carry
     over to a commit dated before it (a clock behind, or a date set by hand), and a second review of the same commit
-    (a `/review`) doesn't cancel it."""
+    (a `/review`) doesn't cancel it. Never one made while a runner session was going (session_windows)."""
     summaries = [c for c in pr["comments"] if is_summary(cfg.owner, c)]
     sha = pr.get("headRefOid") or ""
     of_head = [c for c in summaries if sha and reviewed(cfg.owner, [c], sha)]
     anchor = of_head[:1] or summaries[-1:]
     since = max([when(c["committedDate"]) for c in pr["commits"]] + [when(c["createdAt"]) for c in anchor])
-    return (any(author(c) == cfg.owner and THUMBS_UP.match(body(c)) and when(c["createdAt"]) > since
-                for c in pr["comments"])
-            or any(author(r) == cfg.owner and r.get("content") == "+1" and when(r["created_at"]) > since
-                   for r in reactions))
+    given = [when(c["createdAt"]) for c in pr["comments"] if author(c) == cfg.owner and THUMBS_UP.match(body(c))]
+    given += [when(r["created_at"]) for r in reactions if author(r) == cfg.owner and r.get("content") == "+1"]
+    given = [at for at in given if at > since]
+    if not given:
+        return False
+    windows = session_windows(cfg)
+    return any(not any(start <= at <= end for start, end in windows) for at in given)
 
 
 def pr_reactions(cfg, number):
@@ -541,20 +580,25 @@ def pr_reactions(cfg, number):
             for r in page]
 
 
-def on_screen(labels, summary):
-    """Whether a PR changes what's on screen: labeled as showing it (or missing its screenshots), or its review's
-    summary says so."""
-    return bool(labels & {SCREENSHOTS, NO_SCREENSHOTS}) or bool(summary and ON_SCREEN.search(body(summary)))
+def screen_said(summary):
+    """What a review summary's **On screen:** line says: True (yes), False (no), or None (no such line: an older
+    review, or one that left it out)."""
+    found = ON_SCREEN.search(body(summary)) if summary else None
+    return found.group(1).lower() == "yes" if found else None
 
 
 def thumbs_wait(labels, summary):
     """Why a low-risk fixer PR whose review looks good waits for the owner's 👍 rather than merging by itself, or
     None: "screenshots" when it changes the screen without showing it (labeled `needs-screenshots`, or the review
-    says it's on screen and it has no `screenshots` label), "screen" when it shows it. A high-risk one never merges
-    by itself, 👍 or not: the fixer posts as the owner, so a 👍 can't prove the owner looked."""
-    if NO_SCREENSHOTS in labels or (on_screen(labels, summary) and SCREENSHOTS not in labels):
+    says it's on screen and it has no `screenshots` label), "screen" when it shows it, "unsure" when the review
+    doesn't say and the fixer labeled it neither way (it fails closed). A high-risk one never merges by itself, 👍 or
+    not."""
+    said = screen_said(summary)
+    if NO_SCREENSHOTS in labels or (said and SCREENSHOTS not in labels):
         return "screenshots"
-    return "screen" if on_screen(labels, summary) else None
+    if SCREENSHOTS in labels:
+        return "screen"
+    return "unsure" if said is None else None
 
 
 def merge_state(cfg, pr, inline, reactions):
@@ -656,9 +700,9 @@ def open_pr_work(cfg, issue, number):
     # can't: back to the fixer once per PR (it answers with screenshots or `needs-screenshots`; whatever it says, it's
     # the owner's after that). Once means no reply of the fixer's since the first review that said so. A review with
     # findings goes the findings' way below, with their two-round cap, and the fixer sees the screenshots there too.
-    first = next((when(c["createdAt"]) for c in summaries if ON_SCREEN.search(body(c))), None)
+    first = next((when(c["createdAt"]) for c in summaries if screen_said(c)), None)
     if (summaries and when(summaries[-1]["createdAt"]) > cutoff and verdict_looks_good(summaries[-1])
-            and ON_SCREEN.search(body(summaries[-1])) and not labels & {SCREENSHOTS, NO_SCREENSHOTS}
+            and screen_said(summaries[-1]) and not labels & {SCREENSHOTS, NO_SCREENSHOTS}
             and not any(MARK in body(c) and when(c["createdAt"]) > first for c in comments)):
         return "review", f"#{issue}: PR #{number} changes what's on screen but has no screenshots"
     if not summaries or when(summaries[-1]["createdAt"]) <= cutoff or verdict_looks_good(summaries[-1]):

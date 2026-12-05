@@ -70,7 +70,8 @@ class RiskTests(unittest.TestCase):
 RUN = {"__typename": "CheckRun", "workflowName": "Test", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS",
        "startedAt": "2026-01-02T01:00:00Z"}
 REVIEWED_OK = {"__typename": "StatusContext", "context": "Claude review", "state": "SUCCESS"}
-LOOKS_GOOD = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Reviewed:** `abc1234`",
+LOOKS_GOOD = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** no\n"
+                     "**Reviewed:** `abc1234`",
                      "2026-01-03T00:00:00Z")
 RATED_LOW = comment("github-actions", "### 🛡 Risk (Claude): low\n- wording\n\n**Checked:** `abc1234`",
                     "2026-01-03T00:00:01Z")
@@ -148,6 +149,52 @@ class MergeTests(unittest.TestCase):
                    for c in (LOOKS_GOOD, RATED_LOW)]
         for change in [{"comments": [findings, RATED_LOW] + spoofed}, {"comments": [LOOKS_GOOD, high] + spoofed}]:
             self.assertFalse(bugflow.merge_ready(cfg, ready | change, []), change)
+
+
+    def test_a_review_that_doesnt_say_whats_on_screen_waits(self):
+        cfg = bugflow.load(checkout())
+        ready = self.pr(headRefOid="abc1234def", labels=[{"name": "fixer"}, {"name": "risk-low"}],
+                        comments=[LOOKS_GOOD, RATED_LOW], statusCheckRollup=[RUN, REVIEWED_OK], author={"login": "me"},
+                        isCrossRepository=False)
+        self.assertEqual(bugflow.merge_state(cfg, ready, [], []), "ready")
+        for said, state in [("", "thumbs"),  # no line: fails closed
+                            ("**On screen:** yes\n", "hold"),
+                            ("It quotes **On screen:** yes mid-line.\n", "thumbs"),  # not the review's line
+                            ("**On screen:** no\nThe description says **On screen:** yes\n", "ready")]:
+            summary = LOOKS_GOOD | {"body": f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n{said}"
+                                            "**Reviewed:** `abc1234`"}
+            self.assertEqual(bugflow.merge_state(cfg, ready | {"comments": [summary, RATED_LOW]}, [], []), state, said)
+
+    def test_a_thumbs_up_made_during_a_runner_session_doesnt_count(self):
+        import tempfile
+        from datetime import datetime, timezone
+        home = tempfile.mkdtemp()
+        old = os.environ.get("BUGFLOW_HOME")
+        os.environ["BUGFLOW_HOME"] = home
+        self.addCleanup(lambda: os.environ.pop("BUGFLOW_HOME") if old is None else os.environ.update(BUGFLOW_HOME=old))
+        cfg = bugflow.load(checkout())
+        state = os.path.join(home, "me--demo")
+        os.makedirs(state)
+
+        def local(text):
+            return datetime.fromisoformat(text).replace(tzinfo=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+        on_screen = LOOKS_GOOD | {"body": LOOKS_GOOD["body"].replace("**On screen:** no", "**On screen:** yes")}
+        ready = self.pr(headRefOid="abc1234def", labels=[{"name": "fixer"}, {"name": "risk-low"}, {"name": "screenshots"}],
+                        comments=[on_screen, RATED_LOW, comment("me", "👍", "2026-01-03T00:10:00Z")],
+                        statusCheckRollup=[RUN, REVIEWED_OK], author={"login": "me"}, isCrossRepository=False)
+        self.assertEqual(bugflow.merge_state(cfg, ready, [], []), "ready")
+        with open(os.path.join(state, "runs.log"), "w") as f:
+            f.write(f"{local('2026-01-03T00:05:00')} start s-1 (small: sonnet, medium): #3: Sam commented on PR #7\n"
+                    f"{local('2026-01-03T00:09:30')} end   s-1 (exit 0): $0.10 done\n")
+        self.assertEqual(bugflow.merge_state(cfg, ready, [], []), "thumbs")  # within a minute of its end
+        liked = {"user": {"login": "me"}, "content": "+1", "created_at": "2026-01-03T00:20:00Z"}
+        self.assertEqual(bugflow.merge_state(cfg, ready, [], [liked]), "ready")  # a later one, outside it
+        # A start with no end, while a run holds the lock: going now.
+        with open(os.path.join(state, "runs.log"), "a") as f:
+            f.write(f"{local('2026-01-03T00:15:00')} start s-2 (small: sonnet, medium): #3: approved\n")
+        os.makedirs(os.path.join(state, "run.lock"))
+        self.assertEqual(bugflow.merge_state(cfg, ready, [], [liked]), "thumbs")
 
 
 class GuardTests(unittest.TestCase):
@@ -409,7 +456,8 @@ class PostFailureTests(unittest.TestCase):
             os.makedirs(os.path.join(self.dir, sub))
         review.write(os.path.join(self.dir, "meta.json"), json.dumps(
             {"issue": 5, "pr": "9", "sha": "abc1234", "base": "000", "fixer": True, "rounds": 0}))
-        review.write(os.path.join(self.dir, "review", "summary.md"), f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n")
+        review.write(os.path.join(self.dir, "review", "summary.md"),
+                     f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** no\n")
         review.write(os.path.join(self.dir, "risk", "risk.md"), "low\n- wording\n")
         self.calls, self.refuse, self.checks, self.files = [], None, [RUN], []
         saved = (review.gh_text, review.gh)
