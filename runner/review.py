@@ -175,17 +175,18 @@ def pr_text(pr):
 
 
 def reviewer_wrote(log, own):
+    """Whether the answer in `own` is the fixer's reviewer's (not_the_reviewers says why not)."""
     return not not_the_reviewers(log, own)
 
 
 def not_the_reviewers(log, own):
-    """Why the answer in `own` isn't taken as the fixer's reviewer's (reviewer_wrote), or None when it is."""
-    """Whether the stream-json `log` of the fixer session shows its bugflow-reviewer subagent wrote the answer in
-    `own` (self-<sha>/review) as it is now: summary.md, and comments.json if it's there, each the content of that
-    subagent's last Write to it that succeeded (its tool result, after it, not an error), made after the Agent call
-    that started the subagent, with step 4b's one-line prompt naming this review's prompt file, nothing else. Events
-    are taken in the stream's order. So an answer the fixer wrote or edited itself, or a reviewer it briefed, isn't taken as the
-    review: the runner reviews the push instead."""
+    """Why the answer in `own` (self-<sha>/review) isn't taken as the fixer's reviewer's, or None when it is: when the
+    stream-json `log` of the session that pushed shows its bugflow-reviewer subagent wrote it as it is now. That's
+    summary.md, and comments.json if it's there, each the content of that subagent's last Write to it that succeeded
+    (its tool result, after it, not an error), made after the Agent call that started the subagent, with step 4b's
+    one-line prompt naming this review's prompt file, nothing else. Events are taken in the stream's order. So an
+    answer the fixer wrote or edited itself, or a reviewer it briefed, isn't taken as the review: the runner reviews
+    the push instead."""
     agents, pending, writes = {}, {}, {}
     if not log:
         return "no stream of the session that pushed (a later check picked the push up)"
