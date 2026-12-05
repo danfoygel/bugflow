@@ -1,4 +1,6 @@
 """Tests for runner/review.py: python3 -m unittest discover runner (no network; runner/test_run.sh runs it end to end)."""
+import contextlib
+import io
 import os
 import sys
 import unittest
@@ -209,7 +211,10 @@ class MergeTests(unittest.TestCase):
         # A damaged line (a month 13) can't be read through: no 👍 counts, rather than the check failing.
         with open(os.path.join(other, "runs.log"), "w") as f:
             f.write("2026-13-03 00:19:00 start o-2 (small: sonnet, medium): #9: approved\n")
-        self.assertEqual(bugflow.merge_state(cfg, ready, [], [liked]), "thumbs")
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            self.assertEqual(bugflow.merge_state(cfg, ready, [], [liked]), "thumbs")
+        self.assertIn(os.path.join(other, "runs.log"), said.getvalue())  # says which file, so it can be sorted
         os.remove(os.path.join(other, "runs.log"))
         # A start with no end, while a run holds the lock: going now.
         with open(os.path.join(state, "runs.log"), "a") as f:

@@ -536,9 +536,11 @@ def session_windows(cfg):
     for log in glob(os.path.join(os.path.dirname(state_dir(cfg)), "*", "runs.log")):
         try:
             windows += repo_windows(os.path.dirname(log))
-        except (OSError, ValueError, OverflowError):
+        except (OSError, ValueError, OverflowError) as error:
             # A log it can't read through (a damaged line, a stream gone mid-read): any time may have been in a
-            # session, so no 👍 counts until it's sorted, rather than the check failing.
+            # session, so no 👍 counts until it's sorted, rather than the check failing. Said on stderr (the
+            # runner's log, a merge's review log), so a PR stuck waiting for its 👍 can be traced to the file.
+            print(f"warning: no 👍 counts until {log} can be read: {error}", file=sys.stderr)
             return [(datetime.min.replace(tzinfo=timezone.utc), datetime.max.replace(tzinfo=timezone.utc))]
     return [(start - SESSION_MARGIN, end + SESSION_MARGIN) for start, end in windows]
 
