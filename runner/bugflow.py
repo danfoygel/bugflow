@@ -832,8 +832,7 @@ def checks_state(pr):
 
 def pr_state(cfg, pr, fix_prs):
     """What an open PR (gh pr view's number,isDraft,mergeable,commits,comments,labels,statusCheckRollup,
-    headRefOid) waits for: a
-    key and a note. Nothing waits on the owner while its checks are still running."""
+    headRefOid) waits for: a key and a note. Nothing waits on the owner while its checks are still running."""
     labels = {label["name"] for label in pr["labels"]}
     if pr["isDraft"]:
         return "draft", ""
