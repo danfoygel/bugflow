@@ -3,6 +3,10 @@
 ## Unreleased
 
 Fixer sessions cost less and wait less:
+- **No skills or Workflow tool in fixer sessions** (`--disable-slash-commands --disallowedTools Workflow`). Every
+  session's first message listed every skill on the Mac, about 10,000 tokens it wrote to the cache afresh each time,
+  and no fix had used one. With skills off, the Workflow tool's description takes in most of that instead, so it goes
+  too (the fixer had never used it): about 9,000 tokens less per session, measured.
 - **The instructions are read from the prompt cache.** Each session's ~11,000 tokens of instructions came after the
   lines that name its job, so the cache never matched them, and every session wrote them (and its tools) afresh:
   about 32,000 tokens at the cache-write price before its first step. They now go at the end of the system prompt,

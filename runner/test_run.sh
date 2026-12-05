@@ -93,7 +93,8 @@ grep -A8 -x -- --append-system-prompt "$T/claude-args" | grep -q '^You fix appro
     || fail "the first message ends with the title line, not the instructions"
 [ "$(grep -A1 -x -- --system-prompt-snapshot "$T/claude-args" | grep -cx on)" = 3 ] \
     || fail "every session keeps its system prompt for its resumes"
-for flag in --strict-mcp-config --exclude-dynamic-system-prompt-sections; do
+[ "$(grep -A1 -x -- --disallowedTools "$T/claude-args" | grep -cx Workflow)" = 3 ] || fail "every session without Workflow"
+for flag in --strict-mcp-config --exclude-dynamic-system-prompt-sections --disable-slash-commands; do
     [ "$(grep -cx -- "$flag" "$T/claude-args")" = 3 ] || fail "every session has $flag"
 done
 grep -q '/rename Demo · .* · PR #9 for #5' "$T/claude-args" || fail rename
@@ -200,6 +201,7 @@ grep -q "start ${stopped% *} (small: haiku, medium): #5: approved (resumed after
 grep -A1 -x -- --resume "$T/claude-args" | grep -qx "${stopped% *}" || fail "didn't resume the stopped session"
 grep -q 'bugflow stopped this session to update itself' "$T/claude-args" || fail "resume prompt"
 grep -A12 -x -- --resume "$T/claude-args" | grep -qx -- --strict-mcp-config || fail "resume without MCP servers"
+grep -A20 -x -- --resume "$T/claude-args" | grep -qx -- --disable-slash-commands || fail "resume with skills"
 grep -A20 -x -- --resume "$T/claude-args" | grep -A1 -x -- --system-prompt-snapshot | grep -qx on \
     || fail "resume without its kept system prompt"
 # And the instructions again, for after a compaction, when the system prompt is built from this launch's flags.
