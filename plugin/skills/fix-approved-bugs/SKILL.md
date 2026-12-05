@@ -401,6 +401,8 @@ on the PR for {{owner_name}}), then push. So you always push the commit the last
 rounds of its own, which is the slow way this step replaces. Once your run ends, the runner posts that last review on the
 PR as the reviewer wrote it (its summary, inline comments and the "Claude review" status), and a risk check that never
 sees your session rates the fix; a low-risk one merges on that review, so never edit the reviewer's answer. The
+runner takes it only when your session's own log shows the reviewer wrote that answer, started with exactly that
+one-line prompt; otherwise it reviews the push itself. The
 reviewer runs on this session's budget: a round is a few minutes, not a new session.
 {{/review.local}}
 ## 5. Open the PR and report back

@@ -660,7 +660,8 @@ local_review() {
         # Paused: no review or resumed fixer starts. The push no review has looked at gets one (a localreview job)
         # from the first run after the resume.
         paused && return 0
-        dir=$(rpy prepare "$checkout" "$issue" "$REVIEW_DIR/${state##*/}" \
+        # With `resume`, the session that pushed: its stream shows whether its reviewer wrote its own review.
+        dir=$(rpy prepare "$checkout" "$issue" "$REVIEW_DIR/${state##*/}" ${resume:+"$last_log"} \
             2> >(sed "s/^/$(stamp) /" >>"$state/reviews.log")) \
             || return 0
         reason=$(cat "$dir/reason")
@@ -1518,8 +1519,8 @@ case "$command" in
     open) cmd_open "$@" ;;
     self-review) if [ $# -lt 1 ] || [ $# -gt 2 ]; then die "usage: bugflow self-review <worktree> [<since>]"; fi
         dir=$(abs "$1") || exit 1
-        repo=$(py config "$dir" code_repo) || exit 1
-        rpy self "$dir" "$REVIEW_DIR/${repo//\//--}" ${2:+"$2"} ;;
+        state=$(state_dir "$dir") || exit 1
+        rpy self "$dir" "$REVIEW_DIR/${state##*/}" ${2:+"$2"} ;;
     verify) [ $# -le 1 ] || die "usage: bugflow verify [<dir>]"
         dir=$(abs "${1:-.}") || exit 1
         PATH=$CALLER_PATH python3 -I "$PY" verify "$dir" ;;
