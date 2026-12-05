@@ -182,6 +182,28 @@ enum Runs {
         return runs
     }
 
+    /// The local review's sessions (tiers review and risk: bin/bugflow local_review), which check a fixer run's push.
+    static let checkTiers: Set<String> = ["review", "risk"]
+
+    /// `runs` with each local review session under the fixer run whose push it checked: the latest run before it of
+    /// the same issues, not itself a check, that ended at most ten minutes before it started (local_review starts as
+    /// soon as the run that pushed ends). A check with no such run (a push of the owner's, reviewed at a later check)
+    /// stands on its own. Oldest first, as `runs`; each run's checks too.
+    static func grouped(_ runs: [FixerRun]) -> [(run: FixerRun, checks: [FixerRun])] {
+        var out: [(run: FixerRun, checks: [FixerRun])] = []
+        for run in runs {
+            let isCheck = { (r: FixerRun) in checkTiers.contains(r.tier ?? "") }
+            if isCheck(run), !run.issues.isEmpty, let start = run.started,
+               let i = out.lastIndex(where: { !isCheck($0.run) && $0.run.issues == run.issues }),
+               let ended = out[i].run.ended, ended <= start, start.timeIntervalSince(ended) <= 600 {
+                out[i].checks.append(run)
+            } else {
+                out.append((run, []))
+            }
+        }
+        return out
+    }
+
     /// A start line's `<tier>: <model>, <effort>`, any part of which may be missing.
     static func settings(_ text: String?) -> (tier: String?, model: String?, effort: String?) {
         guard let text else { return (nil, nil, nil) }

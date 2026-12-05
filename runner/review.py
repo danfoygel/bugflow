@@ -1,29 +1,38 @@
-"""bugflow's local review: Claude's review and risk check of the bug fixer's PRs on this Mac, right after the fixer run
-that pushed, when the repo's bugflow.json (on main) has `"review": {"local": true}`. The Review workflow skips the
-fixer's PRs then (it still reviews the owner's own, and any PR on `/review`). bin/bugflow's local_review runs the two
-Claude sessions; this is everything around them, with no Claude:
+"""bugflow's local review: Claude's review and risk check of the bug fixer's PRs on this Mac, when the repo's
+bugflow.json (on main) has `"review": {"local": true}`. The Review workflow skips the fixer's PRs then (it still
+reviews the owner's own, and any PR on `/review`). The fixer reviews its own change before it pushes, with a reviewer
+subagent in its session (`self`); right after the run that pushed, bin/bugflow's local_review posts that review and
+runs the risk check, a Claude session of its own (and the review too, for a push the fixer didn't review). This is
+everything around the Claude sessions, with no Claude:
+
+  review.py self <worktree> <reviews dir> [<since>]
+        the fixer's own review of its branch's head (everything committed), for a subagent of its session: a directory
+        <reviews dir>/self-<sha> with in/ (as prepare's: the PR's text, or the branch's commit messages before there's
+        a PR) and review/ for the answer, and review.prompt, whose path it prints. <since>: the commit an earlier
+        review in the session looked at, whose findings it has addressed since. Exit 1 when it can't (said on stderr)
 
   review.py prepare <checkout> <issue> <reviews dir>
         whether the issue's fix PR has a push to review. If so, a directory for it (printed): head/, a detached checkout
         of the PR's head (symlinks checked out as plain files); in/, what the sessions read (pr.md, diff.patch,
         earlier.md, since.patch on a re-review); review.prompt and risk.prompt; review/ and risk/, where each session
-        writes its answer; reason, for runs.log. <reviews dir> is outside ~/.claude, where Claude Code guards writes
-        (bin/bugflow's REVIEW_DIR); the done-<sha> and failed-<sha> marks go in the repo's state directory. Sets the
-        "Claude review" status pending. Exit 1 when there's nothing to review (said on stderr), 2 when GitHub can't
+        writes its answer; reason, for runs.log. When the fixer reviewed that commit itself (self-<sha> has its
+        answer), the answer is copied to review/ and `self` is there: only the risk check runs. <reviews dir> is
+        outside ~/.claude, where Claude Code guards writes (bin/bugflow's REVIEW_DIR); the done-<sha> and failed-<sha>
+        marks go in the repo's state directory. Sets the "Claude review" status pending. Exit 1 when there's nothing to review (said on stderr), 2 when GitHub can't
         be read
   review.py post <checkout> <dir>
         posts what the sessions wrote (the inline comments, the summary, the risk rating, its label and the status),
         merges a low-risk fix from the fixer (label `fixer`) whose review looks good, removes head/, and prints the
         outcome: `merged`, `findings <rounds addressed so far>`, `left <why>` or `failed <why>` (counted: only a review
-        that wasn't posted). findings.md in <dir> holds the review, for the fixer session that addresses it. A fix
+        that wasn't posted). The fixer's own review with findings is `left`: it weighed them before it pushed. findings.md in <dir> holds the review, for the fixer session that addresses it. A fix
         whose checks haven't finished (or passed) isn't merged: `left Checks still running…`
   review.py merge <checkout> <issue>
         the runner's merge job, with review.local on or off: merges the issue's fix PR once its checks have passed,
         when it's the fixer's, rated low and its review of the head commit looks good (bugflow.merge_ready), and
         prints what it did. Exit 2 when GitHub can't be read or the merge fails
 
-The sessions get only Read, Glob, Grep and Write, confined to head/, in/ and their own answer directory, and Claude
-posts nothing itself: this posts, as the owner through `gh`, with bugflow.REVIEW_MARK on each comment so the checks
+The runner's sessions get only Read, Glob, Grep and Write, confined to head/, in/ and their own answer directory (the
+fixer's reviewer subagent, Read, Glob, Grep and Write, in the fixer's worktree), and Claude posts nothing itself: this posts, as the owner through `gh`, with bugflow.REVIEW_MARK on each comment so the checks
 and the fixer don't take it for the owner's own words. Like the Review workflow, it reads the config from main, so a
 PR can't change its own review or rating. Python 3.9, no packages.
 """
@@ -37,7 +46,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bugflow  # noqa: E402
-from bugflow import ADDRESSED, REVIEW_MARK, SUMMARY, author, body, gh  # noqa: E402
+from bugflow import ADDRESSED, REVIEW_MARK, SELF_MARK, SUMMARY, author, body, gh  # noqa: E402
 
 PROMPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompts")
 STATUS = bugflow.REVIEW_STATUS
@@ -214,16 +223,80 @@ def prepare(cfg, issue, root):
     which = f"a re-review: the last review looked at {last[:7]}" if last else (
         "a re-review (the commit the last review looked at is unknown)"
         if any(bugflow.is_summary(cfg.owner, c) for c in pr["comments"]) else "the first review of this PR")
-    values = dict(context(cfg), pr=number, sha=sha, which=which, **{"in": os.path.join(d, "in")})
+    values = dict(context(cfg), pr=f"#{number}", sha=sha, which=which, head=os.path.join(d, "head"),
+                  **{"in": os.path.join(d, "in")})
     write(os.path.join(d, "review.prompt"), fill("review", dict(values, out=os.path.join(d, "review"))))
     write(os.path.join(d, "risk.prompt"), fill("risk", dict(values, out=os.path.join(d, "risk"))))
-    write(os.path.join(d, "reason"), f"#{issue}: review of PR #{number} at {sha[:7]}")
     labels = {label["name"] for label in pr["labels"]}
+    # The fixer reviewed this very commit in its session before pushing it: that's the review, and only the risk
+    # check runs.
+    own = os.path.join(root, f"self-{sha}", "review")
+    reviewed_by_fixer = "fixer" in labels and bool(verdict(read(os.path.join(own, "summary.md"))))
+    if reviewed_by_fixer:
+        for name in ("summary.md", "comments.json"):
+            if os.path.exists(os.path.join(own, name)):
+                shutil.copyfile(os.path.join(own, name), os.path.join(d, "review", name))
+        write(os.path.join(d, "self"), "")
+    write(os.path.join(d, "reason"), f"#{issue}: {'risk check' if reviewed_by_fixer else 'review'} of PR #{number} "
+                                     f"at {sha[:7]}")
     meta = {"issue": issue, "pr": number, "sha": sha, "base": base, "fixer": "fixer" in labels,
-            "rounds": sum(ADDRESSED in body(c) for c in pr["comments"])}
+            "rounds": sum(ADDRESSED in body(c) for c in pr["comments"]), "self": reviewed_by_fixer}
     write(os.path.join(d, "meta.json"), json.dumps(meta))
     set_status(cfg, sha, "pending", "Reviewing on the Mac…")
     return d
+
+
+def self_review(cfg, worktree, root, since=None):
+    """The fixer's own review of its branch's head in `worktree` (see the module's docstring): the prompt's path."""
+    if git(worktree, "status", "--porcelain").strip():
+        raise Skip("the worktree has uncommitted changes: commit everything first, so the review sees what's pushed")
+    sha = git(worktree, "rev-parse", "HEAD").strip()
+    branch = git(worktree, "branch", "--show-current").strip()
+    if not branch:
+        raise Skip("the worktree isn't on a branch: switch to the fix's")
+    base = git(worktree, "merge-base", "origin/main", sha).strip()
+    if base == sha:
+        raise Skip(f"{branch} has nothing that main doesn't")
+    open_prs = gh("pr", "list", "--repo", cfg.code_repo, "--head", branch, "--state", "open", "--json", "number")
+    number = str(open_prs[0]["number"]) if open_prs else None
+
+    os.makedirs(root, exist_ok=True)
+    os.chmod(root, 0o700)
+    d = os.path.join(root, f"self-{sha}")
+    shutil.rmtree(d, ignore_errors=True)
+    for sub in ("in", "review"):
+        os.makedirs(os.path.join(d, sub))
+    diff = ("diff", "--no-color", "--no-ext-diff", "--no-textconv")
+    if number:
+        pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "number,title,body,comments")
+        inline = [c for page in gh("api", f"repos/{cfg.code_repo}/pulls/{number}/comments", "--paginate", "--slurp")
+                  for c in page]
+        last, earlier_text = earlier(cfg, pr, inline, worktree)
+        text = pr_text(pr)
+    else:
+        last, earlier_text = None, "Last reviewed commit: none, a first review\n"
+        text = ("# (No PR yet)\n\nThe bug fixer's change, before it opens its PR. Its commits:\n\n"
+                + git(worktree, "log", "--format=## %s%n%n%b", f"{base}..{sha}"))
+    # An earlier review in this session, of a commit since built on: its findings are what this round addressed.
+    since = git(worktree, "rev-parse", since).strip() if since and has_commit(worktree, since) else None
+    own = os.path.join(root, f"self-{since}", "review") if since else ""
+    if since and verdict(read(os.path.join(own, "summary.md"))):
+        last = since
+        before = findings(os.path.join(own, "comments.json"))
+        earlier_text += (f"\nThis session's earlier review, of {since[:7]} (the fixer has worked on its findings "
+                         f"since):\n\n{read(os.path.join(own, 'summary.md')).strip()}\n\nIts inline comments:\n"
+                         + ("\n".join(f"- `{c['path']}:{c['line']}`: {c['body']}" for c in before) or "(none)") + "\n")
+    write(os.path.join(d, "in", "pr.md"), text)
+    write(os.path.join(d, "in", "diff.patch"), git(worktree, *diff, base, sha))
+    write(os.path.join(d, "in", "earlier.md"), earlier_text)
+    if last:
+        write(os.path.join(d, "in", "since.patch"), git(worktree, *diff, last, sha))
+    which = (f"a re-review: the last review looked at {last[:7]}" if last
+             else "the first review of this change")
+    values = dict(context(cfg), pr=f"#{number}" if number else "not opened yet (the fixer reviews before it pushes)",
+                  sha=sha, which=which, head=worktree, out=os.path.join(d, "review"), **{"in": os.path.join(d, "in")})
+    write(os.path.join(d, "review.prompt"), fill("review", values))
+    return os.path.join(d, "review.prompt")
 
 
 # -------------------------------------------------------------------------------------------------------------- post
@@ -349,13 +422,19 @@ def post_inline(cfg, meta, comments):
     return left
 
 
-def summary_text(cfg, summary, off, sha):
+def summary_text(cfg, summary, off, sha, own=False):
     text = re.sub(r"(?m)^\s*\*\*Reviewed:\*\*.*\n?", "", summary).strip()
     if SUMMARY not in text:
         text = f"{SUMMARY}\n{text}"
     if off:
         text += "\n**On lines outside the diff:**\n" + "\n".join(
             f"- `{c['path']}:{c['line']}`: {c['body'].replace(chr(10), ' ')}" for c in off)
+    if own:
+        # SELF_MARK: the fixer has weighed these findings already, so they don't start another run of it.
+        return (f"{REVIEW_MARK}\n{SELF_MARK}\n{text}\n**Reviewed:** `{sha}`\n\n"
+                f"_Reviewed in the bug fixer's session before it pushed, by a reviewer that read only the change; the "
+                f"fixer fixed what it judged worth fixing first, and the risk check ran on its own on "
+                f"{cfg.owner_name}'s Mac. Comment `/review` for the Review workflow's._\n")
     return (f"{REVIEW_MARK}\n{text}\n**Reviewed:** `{sha}`\n\n"
             f"_Reviewed on {cfg.owner_name}'s Mac by bugflow after each push from the bug fixer; comment `/review` "
             "for the Review workflow's._\n")
@@ -422,7 +501,8 @@ def post_review(cfg, d, meta):
     lines = diff_lines(read(os.path.join(d, "in", "diff.patch")))
     on = [c for c in comments if c["line"] in lines.get(c["path"], ())]
     off = [c for c in comments if c not in on] + post_inline(cfg, meta, on)
-    gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-", input=summary_text(cfg, summary, off, sha))
+    gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-",
+            input=summary_text(cfg, summary, off, sha, meta.get("self")))
     write(os.path.join(marks(cfg), f"done-{sha}"), said + "\n")
     looks_good = said.lower().startswith("looks good")
     set_status(cfg, sha, "success" if looks_good else "failure", said)
@@ -446,7 +526,8 @@ def post_review(cfg, d, meta):
             + f"\n\n{after_rating(cfg, meta['fixer'], rating)}\n**Checked:** `{sha}`\n")
 
     if not looks_good:
-        return f"findings {meta['rounds']}"
+        # The fixer's own: it weighed them before pushing, and the PR is the owner's now (bugflow.open_pr_work).
+        return "left findings the fixer weighed before pushing" if meta.get("self") else f"findings {meta['rounds']}"
     if not meta["fixer"]:
         return "left not the fixer's"
     if rating != "low":
@@ -509,7 +590,8 @@ def merge_later(cfg, issue):
 # -------------------------------------------------------------------------------------------------------------- main
 
 def main(argv):
-    if len(argv) < 4 or argv[1] not in ("prepare", "post", "merge") or (argv[1] == "prepare" and len(argv) < 5):
+    commands = ("prepare", "post", "merge", "self")
+    if len(argv) < 4 or argv[1] not in commands or (argv[1] == "prepare" and len(argv) < 5):
         print(__doc__, file=sys.stderr)
         return 64
     try:
@@ -520,7 +602,13 @@ def main(argv):
         if not cfg.local_review:
             print("review.local is off in bugflow.json on main", file=sys.stderr)
             return 1
-        if argv[1] == "prepare":
+        if argv[1] == "self":
+            try:
+                print(self_review(cfg, argv[2], argv[3], argv[4] if len(argv) > 4 else None))
+            except Skip as why:
+                print(f"bugflow: can't review it yet: {why}", file=sys.stderr)
+                return 1
+        elif argv[1] == "prepare":
             try:
                 print(prepare(cfg, int(argv[3]), argv[4]))
             except Skip as why:
