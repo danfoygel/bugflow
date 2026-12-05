@@ -275,7 +275,7 @@ struct LoginToggle: View {
     var body: some View {
         Toggle("Open at login", isOn: $on)
             .toggleStyle(.checkbox)
-            .onChange(of: on) { want in
+            .onChange(of: on) { _, want in
                 do {
                     if want { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
                 } catch {
