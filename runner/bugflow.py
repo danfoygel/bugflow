@@ -78,7 +78,8 @@ AWAITING = "awaiting-approval"
 ON_SCREEN = re.compile(r"^\*\*On screen:\*\*\s*(\w*)", re.I | re.M)
 # The owner's 👍: a comment of only that (any skin tone, :+1: or :thumbsup:), or a 👍 reaction on the PR. Anything
 # more in a comment is feedback for the fixer. The fixer posts as the owner too, so a 👍 made while one of the runner's
-# sessions was going (runs.log, give or take SESSION_MARGIN) doesn't count: only a session could have made it.
+# sessions was going, for any repo (their runs.log, give or take SESSION_MARGIN), doesn't count: only a session could
+# have made it.
 THUMBS_UP = re.compile(r"^\s*(\U0001F44D[\U0001F3FB-\U0001F3FF]?|:\+1:|:thumbsup:)\s*$")
 SESSION_MARGIN = timedelta(seconds=60)
 RUN_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (start|end) +(\S+)")
@@ -523,10 +524,19 @@ CHECKED = re.compile(r"\*\*Checked:\*\*\s*`?([0-9a-f]{7,40})")
 
 
 def session_windows(cfg):
-    """When the runner's sessions for this repo were going (runs.log's start and end lines, local time), as aware
-    (start, end) pairs widened by SESSION_MARGIN. A start with no end (going now, or killed) lasts until now when it's
-    the log's last start and a run holds the lock, else until its stream (runs/*-<session>.jsonl) was last written."""
-    state = state_dir(cfg)
+    """When the runner's sessions were going, in every repo on this Mac (each fixer session's `gh` is the owner's for
+    all of them, and repos' runs go side by side): each state directory's runs.log start and end lines (local time), as
+    aware (start, end) pairs widened by SESSION_MARGIN. A start with no end (going now, or killed) lasts until now when
+    it's its log's last start and a run holds that repo's lock, else until its stream (runs/*-<session>.jsonl) was last
+    written."""
+    windows = []
+    for log in glob(os.path.join(os.path.dirname(state_dir(cfg)), "*", "runs.log")):
+        windows += repo_windows(os.path.dirname(log))
+    return [(start - SESSION_MARGIN, end + SESSION_MARGIN) for start, end in windows]
+
+
+def repo_windows(state):
+    """session_windows for one repo's state directory, unwidened."""
     try:
         with open(os.path.join(state, "runs.log"), errors="replace") as f:
             lines = f.read().splitlines()
@@ -550,7 +560,7 @@ def session_windows(cfg):
         else:
             end = max([start] + [datetime.fromtimestamp(os.path.getmtime(log)).astimezone() for log in logs])
         windows.append((start, end))
-    return [(start - SESSION_MARGIN, end + SESSION_MARGIN) for start, end in windows]
+    return windows
 
 
 def approved(cfg, pr, reactions):

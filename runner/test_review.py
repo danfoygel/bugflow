@@ -190,6 +190,14 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(bugflow.merge_state(cfg, ready, [], []), "thumbs")  # within a minute of its end
         liked = {"user": {"login": "me"}, "content": "+1", "created_at": "2026-01-03T00:20:00Z"}
         self.assertEqual(bugflow.merge_state(cfg, ready, [], [liked]), "ready")  # a later one, outside it
+        # Another repo's session counts too: its `gh` is the owner's for this repo as well.
+        other = os.path.join(home, "me--other")
+        os.makedirs(other)
+        with open(os.path.join(other, "runs.log"), "w") as f:
+            f.write(f"{local('2026-01-03T00:19:00')} start o-1 (small: sonnet, medium): #9: approved\n"
+                    f"{local('2026-01-03T00:21:00')} end   o-1 (exit 0): $0.10 done\n")
+        self.assertEqual(bugflow.merge_state(cfg, ready, [], [liked]), "thumbs")
+        os.remove(os.path.join(other, "runs.log"))
         # A start with no end, while a run holds the lock: going now.
         with open(os.path.join(state, "runs.log"), "a") as f:
             f.write(f"{local('2026-01-03T00:15:00')} start s-2 (small: sonnet, medium): #3: approved\n")
