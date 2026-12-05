@@ -549,6 +549,15 @@ def run_going(lock):
         return False
 
 
+def local_times(stamp):
+    """runs.log's local "%Y-%m-%d %H:%M:%S" as the earliest and latest aware times it can be: the same but in the hour
+    the clocks go back, when it names two moments. A window starts at the earliest and ends at the latest, so it's
+    never too short."""
+    naive = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S")
+    both = [naive.replace(fold=fold).astimezone() for fold in (0, 1)]
+    return min(both), max(both)
+
+
 def repo_windows(state):
     """session_windows for one repo's state directory, unwidened."""
     try:
@@ -561,12 +570,12 @@ def repo_windows(state):
         found = RUN_LINE.match(line)
         if not found:
             continue
-        at = datetime.strptime(found.group(1), "%Y-%m-%d %H:%M:%S").astimezone()
+        earliest, latest = local_times(found.group(1))
         if found.group(2) == "start":
-            opened[found.group(3)] = at
+            opened[found.group(3)] = earliest
             last = found.group(3)
         elif found.group(3) in opened:
-            windows.append((opened.pop(found.group(3)), at))
+            windows.append((opened.pop(found.group(3)), latest))
     for session, start in opened.items():
         logs = glob(os.path.join(state, "runs", f"*-{session}.jsonl"))
         if session == last and run_going(os.path.join(state, "run.lock")):

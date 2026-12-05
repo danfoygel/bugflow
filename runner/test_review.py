@@ -219,6 +219,24 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(bugflow.merge_state(cfg, ready, [], [liked]), "ready")
 
 
+    def test_a_window_in_the_hour_the_clocks_go_back_covers_both_readings(self):
+        import time
+        old = os.environ.get("TZ")
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+
+        def restore():
+            os.environ.pop("TZ") if old is None else os.environ.update(TZ=old)
+            time.tzset()
+
+        self.addCleanup(restore)
+        # 01:30 on 1 November 2026 happens twice in New York: 05:30Z (daylight time), then 06:30Z (standard time).
+        earliest, latest = bugflow.local_times("2026-11-01 01:30:00")
+        self.assertEqual((earliest.isoformat(), latest.isoformat()),
+                         ("2026-11-01T01:30:00-04:00", "2026-11-01T01:30:00-05:00"))
+        self.assertEqual(bugflow.local_times("2026-11-02 01:30:00")[0], bugflow.local_times("2026-11-02 01:30:00")[1])
+
+
 class GuardTests(unittest.TestCase):
     def test_what_needs_the_owner(self):
         def changed(path, patch="@@ -1 +1 @@\n-a\n+b", status="modified", **more):
