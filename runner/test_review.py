@@ -612,6 +612,20 @@ class ReviewerWroteTests(unittest.TestCase):
                 self.stream(*events)
                 self.assertFalse(review.reviewer_wrote(self.log, self.own))
 
+    def test_a_real_stream(self):
+        """fixtures/subagent-write.jsonl: a real `claude -p --output-format stream-json --verbose` run's assistant and
+        user events, in which a subagent defined with --agents was started and wrote a file; the paths and the Agent
+        call's prompt replaced with placeholders, filled in here."""
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "fixtures", "subagent-write.jsonl")) as f:
+            real = f.read()
+        review.write(os.path.join(self.own, "summary.md"), "OK")
+        review.write(self.log, real.replace("{own}", self.own).replace("{prompt}", f"{self.d}/review.prompt")
+                     .replace("{dir}", self.d))
+        self.assertIsNone(review.not_the_reviewers(self.log, self.own))
+        review.write(os.path.join(self.own, "summary.md"), "edited")
+        self.assertEqual(review.not_the_reviewers(self.log, self.own), "summary.md isn't what the reviewer wrote")
+
     def test_comments_it_didnt_write_or_dropped(self):
         review.write(os.path.join(self.own, "comments.json"), "[]")
         self.stream(self.agent(), *self.write("summary.md", self.summary))

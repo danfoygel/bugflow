@@ -175,6 +175,11 @@ def pr_text(pr):
 
 
 def reviewer_wrote(log, own):
+    return not not_the_reviewers(log, own)
+
+
+def not_the_reviewers(log, own):
+    """Why the answer in `own` isn't taken as the fixer's reviewer's (reviewer_wrote), or None when it is."""
     """Whether the stream-json `log` of the fixer session shows its bugflow-reviewer subagent wrote the answer in
     `own` (self-<sha>/review) as it is now: summary.md, and comments.json if it's there, each the content of that
     subagent's last Write to it that succeeded (its tool result, after it, not an error), made after the Agent call
@@ -182,11 +187,13 @@ def reviewer_wrote(log, own):
     are taken in the stream's order. So an answer the fixer wrote or edited itself, or a reviewer it briefed, isn't taken as the
     review: the runner reviews the push instead."""
     agents, pending, writes = {}, {}, {}
+    if not log:
+        return "no stream of the session that pushed (a later check picked the push up)"
     try:
         with open(log, errors="replace") as f:
             lines = f.readlines()
-    except (OSError, TypeError):
-        return False
+    except OSError as error:
+        return f"couldn't read the session's stream: {error}"
     for line in lines:
         try:
             event = json.loads(line)
@@ -220,13 +227,14 @@ def reviewer_wrote(log, own):
         if written is None:
             if name == "comments.json" and not os.path.exists(path):
                 continue
-            return False
+            return (f"the session's stream has no successful Write of {name} by a bugflow-reviewer subagent "
+                    f"({len(agents)} started)")
         parent, content = written
-        if parent not in agents or re.sub(r"[\s`'\"]", "", agents[parent]) != expected:
-            return False
+        if re.sub(r"[\s`'\"]", "", agents[parent]) != expected:
+            return "the bugflow-reviewer subagent was started with more than step 4b's prompt"
         if not os.path.exists(path) or read(path) != content:
-            return False
-    return True
+            return f"{name} isn't what the reviewer wrote"
+    return None
 
 
 def prepare(cfg, issue, root, log=None):
@@ -288,8 +296,14 @@ def prepare(cfg, issue, root, log=None):
     # The fixer reviewed this very commit in its session before pushing it: that's the review, and only the risk
     # check runs.
     own = os.path.join(root, f"self-{sha}", "review")
-    reviewed_by_fixer = ("fixer" in labels and bool(verdict(read(os.path.join(own, "summary.md"))))
-                         and reviewer_wrote(log, own))
+    reviewed_by_fixer = "fixer" in labels and bool(verdict(read(os.path.join(own, "summary.md"))))
+    if reviewed_by_fixer:
+        why = not_the_reviewers(log, own)
+        if why:
+            # In reviews.log (bin/bugflow), so a stream format that never matches shows rather than only costing a
+            # second review every time.
+            print(f"#{issue}: PR #{number} at {sha[:7]}: the fixer's own review isn't taken: {why}", file=sys.stderr)
+            reviewed_by_fixer = False
     if reviewed_by_fixer:
         for name in ("summary.md", "comments.json"):
             if os.path.exists(os.path.join(own, name)):

@@ -624,6 +624,8 @@ touch "$L/self-forged"
 fifth=$(cat "$L/head")
 grep -q " start .* (review: claude-opus-5-5, high): #5: review of PR #9 at ${fifth:0:7}" "$state/runs.log" \
     || fail "a review the fixer wrote itself was taken"
+grep -q "${fifth:0:7}: the fixer's own review isn't taken: the session's stream has no successful Write of summary.md" \
+    "$state/reviews.log" || fail "reviews.log doesn't say why the fixer's own review wasn't taken"
 rm "$L/self-during" "$L/self-forged"
 # `bugflow self-review` prepares that review for the fixer, in its worktree: the prompt, for the branch's head.
 git -C "$fw" switch -qc claude/bug-8-y origin/main && echo five >"$fw/app.txt" && git -C "$fw" commit -qam five
