@@ -44,8 +44,11 @@ the `## Fix` section (what never to touch, slow builds to run in the background)
    screenshots of it working, or a short recording where stills can't show it, in the PR. Take them from this
    worktree's build the way the `## Fix` notes say (or the way the project runs: a simulator's `xcrun simctl io
    <device> screenshot`, `screencapture -l <window id>`, a headless browser), with test or sample data, cropped to the
-   part that changed, and a before beside the after where it only shows next to how it was. Read each one back. Push
-   them on a branch of their own, never this one (they'd reach main): `git worktree add --orphan -b <branch>-screenshots
+   part that changed, and a before beside the after where it only shows next to how it was. Capture the app's window
+   or the simulator, never the whole screen (other windows, notifications). Read each one back for personal data (names,
+   emails, messages, accounts, anything not sample data) as well as for the change: the branch, and in a public repo
+   the world, keeps them even after it's deleted. Retake or crop out what shouldn't be there; if you can't, ask the
+   owner before pushing. Push them on a branch of their own, never this one (they'd reach main): `git worktree add --orphan -b <branch>-screenshots
    <dir>`, copy them in, commit `Screenshots for <branch> [skip ci]` and push. A change with nothing on screen has
    none. If you can't get one that shows the change, for whatever reason, don't leave them out quietly: the PR goes
    up in step 6 with a **Screenshots** section saying what you tried and why it didn't work, labeled
