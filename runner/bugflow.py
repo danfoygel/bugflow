@@ -17,13 +17,16 @@
   bugflow.py verify <dir>                run origin/main's `verify` commands in <dir> (a fix's worktree) in one
                                          go: a line per command, the end of each failing one's log; exit 0 all ran and
                                          passed, 1 one failed, 2 passed but some left to the session (see verify())
+  bugflow.py unpin-packages <dir>        drop the pins of the owner's own Swift packages from <dir>'s untracked
+                                         Package.resolved files, and its builds' package states, so its next build
+                                         takes their newest allowed versions (see unpin_packages); a line per file
   bugflow.py result summary|title|status <log>
                                          a run's stream (claude -p --output-format stream-json): "$cost last
                                          words", its "Title: …" line, or how it ended (success, an error kind)
 
 Every command but `config` alone reads the config from the checkout's origin/main (the working tree's when main has
-none); `config` alone prefers the working tree. Read-only but for `verify`, which runs the repo's own commands: it
-only asks GitHub (through `gh`, logged in as the owner) and reads files. Python 3.9, no packages.
+none); `config` alone prefers the working tree. Read-only but for `verify`, which runs the repo's own commands, and
+`unpin-packages`: it only asks GitHub (through `gh`, logged in as the owner) and reads files. Python 3.9, no packages.
 """
 import json
 import os
@@ -1073,6 +1076,164 @@ def strip_front_matter(text):
     return text
 
 
+# ---------------------------------------------------------------------------------------------------------- packages
+
+# Swift packages are built at the versions Package.resolved pins, and with none, at the versions the build folder's
+# workspace-state.json last checked out: either one keeps a checkout on the versions of its first build. Before a
+# build the runner drops the pins of the owner's own packages (github.com/<owner>/…, the owner of the repo's origin)
+# from each Package.resolved git doesn't track, and the package state of the builds it's for, so the build takes each
+# of the owner's packages at the newest version its requirement allows (an app taking every BugFiler 1.x). Every
+# other package keeps its pin: a third-party release reaches a build only when someone updates it in the repo. A
+# Package.resolved git tracks is the repo's choice and stays whole, as do packages' own (in build folders).
+PRUNE = {".git", ".claude", "node_modules", "Pods", "Carthage", "build", ".build", "DerivedData"}
+XCODE_DERIVED = os.path.expanduser("~/Library/Developer/Xcode/DerivedData")
+
+
+def repo_owner(directory):
+    """The GitHub account of `directory`'s origin, else of its bugflow.json's code_repo, lowercased; or None."""
+    url = subprocess.run(["git", "-C", directory, "remote", "get-url", "origin"], capture_output=True, text=True)
+    found = re.search(r"github\.com[:/]([^/]+)/", url.stdout) if url.returncode == 0 else None
+    if found:
+        return found.group(1).lower()
+    try:
+        with open(os.path.join(directory, CONFIG)) as f:
+            repo = json.load(f).get("code_repo") or ""
+    except (OSError, ValueError, AttributeError):
+        return None
+    return repo.split("/")[0].lower() if "/" in repo else None
+
+
+def owners_package(location, owner):
+    found = re.search(r"github\.com[:/]([^/]+)/", location or "")
+    return bool(found) and found.group(1).lower() == owner
+
+
+def package_pins(directory):
+    """[(Package.resolved, [the workspace-state.json files of the builds it's for])] for each Package.resolved in
+    `directory` git doesn't track. A package's (<folder>/Package.resolved beside its Package.swift) is for its
+    .build/; a project's or workspace's, for the build folders beside it (build/ and DerivedData/, as
+    `-derivedDataPath` names them) and Xcode's own DerivedData folder for it. Nested repos and worktrees are left
+    out."""
+    import plistlib
+
+    directory = os.path.abspath(directory)
+    found = []
+    for root, dirs, files in os.walk(directory):
+        if root != directory and (".git" in dirs or ".git" in files):
+            dirs[:] = []
+            continue
+        if "Package.resolved" in files:
+            found.append(os.path.join(root, "Package.resolved"))
+        dirs[:] = [d for d in dirs if d not in PRUNE]
+    if not found:
+        return []
+    tracked = subprocess.run(["git", "-C", directory, "ls-files", "-z", "--",
+                              *[os.path.relpath(p, directory) for p in found]], capture_output=True, text=True)
+    if tracked.returncode != 0:
+        return []   # no telling which the repo chose: none is touched
+    chosen = {os.path.join(directory, p) for p in tracked.stdout.split("\0") if p}
+    derived = {}
+    try:
+        names = os.listdir(XCODE_DERIVED)
+    except OSError:
+        names = []
+    for name in names:
+        try:
+            with open(os.path.join(XCODE_DERIVED, name, "info.plist"), "rb") as f:
+                workspace = plistlib.load(f).get("WorkspacePath")
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            continue
+        if workspace:
+            derived.setdefault(os.path.realpath(workspace), []).append(os.path.join(XCODE_DERIVED, name))
+    pins = []
+    for resolved in sorted(set(found) - chosen):
+        folder = os.path.dirname(resolved)
+        project = re.match(r"(.*?\.(xcodeproj|xcworkspace))/", resolved)
+        if project:
+            beside = os.path.dirname(project.group(1))
+            builds = [os.path.join(beside, d, "SourcePackages") for d in ("build", "DerivedData")]
+            builds += [os.path.join(d, "SourcePackages") for d in derived.get(os.path.realpath(project.group(1)), [])]
+        elif os.path.isfile(os.path.join(folder, "Package.swift")):
+            builds = [os.path.join(folder, ".build")]
+        else:
+            builds = []
+        states = [os.path.join(b, "workspace-state.json") for b in builds]
+        pins.append((resolved, [s for s in states if os.path.isfile(s)]))
+    return pins
+
+
+def pinned_versions(paths):
+    """{package: version, or a short revision} from the Package.resolved files in `paths`."""
+    found = {}
+    for path in paths:
+        try:
+            with open(path) as f:
+                resolved = json.load(f)
+        except (OSError, ValueError):
+            continue
+        for pin in resolved.get("pins") or resolved.get("object", {}).get("pins") or []:
+            state = pin.get("state") or {}
+            name = pin.get("identity") or pin.get("package") or "?"
+            found[name] = state.get("version") or (state.get("revision") or "?")[:7]
+    return found
+
+
+def unpin_packages(directory, keep=None, owner=None):
+    """Drops the pins of `owner`'s packages (the origin's owner by default) from `directory`'s untracked
+    Package.resolved files, and the package state of the builds each is for (package_pins), so its next build takes
+    each of them at the newest version its requirement allows and keeps the rest. What it changes goes into `keep`,
+    a folder, first, so restore_packages can put it back (when that resolve fails, say). The paths changed: each
+    rewritten Package.resolved, then the states it removed."""
+    import shutil
+
+    owner = (owner or repo_owner(directory) or "").lower()
+    if not owner:
+        return []
+    changed = []
+
+    def kept():
+        return os.path.join(keep, str(len(changed)))
+
+    for resolved, states in package_pins(directory):
+        try:
+            with open(resolved) as f:
+                document = json.load(f)
+        except (OSError, ValueError):
+            continue
+        holder = document if "pins" in document else document.get("object", {})
+        pins = holder.get("pins") or []
+        others = [p for p in pins if not owners_package(p.get("location") or p.get("repositoryURL"), owner)]
+        if len(others) == len(pins):
+            continue
+        try:
+            if keep:
+                shutil.copy2(resolved, kept())
+            changed.append(resolved)
+            holder["pins"] = others
+            with open(resolved, "w") as f:
+                f.write(json.dumps(document, indent=2, separators=(",", " : ")) + "\n")
+            for state in states:
+                if keep:
+                    shutil.move(state, kept())
+                else:
+                    os.remove(state)
+                changed.append(state)
+        except OSError:
+            continue
+    return changed
+
+
+def restore_packages(changed, keep):
+    """Puts back what unpin_packages(…, keep) changed, over anything a failed resolve wrote there."""
+    import shutil
+
+    for n, path in enumerate(changed):
+        kept = os.path.join(keep, str(n))
+        if os.path.exists(kept):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            shutil.move(kept, path)
+
+
 # ------------------------------------------------------------------------------------------------------------ result
 
 def result_event(path):
@@ -1115,6 +1276,10 @@ def main(argv):
             return 0
         if command == "verify":
             return verify(argv[2])
+        if command == "unpin-packages":
+            for path in unpin_packages(argv[2]):
+                print(path)
+            return 0
         if command == "status-json":
             home = os.environ.get("BUGFLOW_HOME") or os.path.expanduser("~/.claude/bugflow")
             print(json.dumps(status_json(argv[2:], home), indent=1))

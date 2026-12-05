@@ -56,6 +56,9 @@ import threading
 import time
 from datetime import datetime
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bugflow  # noqa: E402  (unpin_packages: the fixer's worktree updates packages the same way)
+
 HOME = os.environ.get("BUGFLOW_HOME") or os.path.expanduser("~/.claude/bugflow")
 DAYS = 3           # held, or behind and unseen, this long: a reminder a day
 WAIT_LOCK = 900    # an install waits this long for another to finish
@@ -634,19 +637,67 @@ def retry_due(state, short):
     return failure_of(state, short) == "signing" and now() - os.path.getmtime(path) >= 3600
 
 
-def build(app, src, say=print):
-    """Builds src for devices. CFBundleVersion is HEAD's commit count (Xcode's own builds keep the project's): the
-    install log records it, so the updates can tell from a device when it has a build from somewhere else. The commit
-    is recorded in full (a short hash's length grows with the repo), with "-dirty" for uncommitted changes."""
-    head = git(src, "rev-parse", "HEAD")[1]
-    dirty = git(src, "status", "--porcelain", "--untracked-files=no")[1] != ""
-    count = git(src, "rev-list", "--count", "HEAD")[1]
-    say(f"Building {app['name']} at {head[:7]}{' (with uncommitted changes)' if dirty else ''}…")
+def where_of(app):
+    return ["-workspace", app["workspace"]] if app.get("workspace") else ["-project", app["project"]]
+
+
+def prepare(app, src, say=print):
+    """Before a build (and the app's --test command): generates the project when it's XcodeGen's, then updates the
+    owner's own Swift packages to the newest versions their requirements allow, every other package staying where it
+    is pinned (bugflow.unpin_packages: a checkout kept from build to build would otherwise stay on the versions of
+    its first). When they can't be resolved now (no network,
+    GitHub down), the pins it had go back and it builds with those: an update is never why a build fails. The
+    packages whose versions changed, as "BugFiler 1.0.0 → 1.1.0"."""
     if app.get("xcodegen") and os.path.isfile(os.path.join(src, "project.yml")):
         code, out = run(["xcodegen", "generate", "--quiet"], cwd=src, timeout=300)
         if code != 0:
             raise Failure(f"xcodegen failed: {out.strip()[-500:]}")
-    where = ["-workspace", app["workspace"]] if app.get("workspace") else ["-project", app["project"]]
+    keep = tempfile.mkdtemp(prefix="bugflow-pins-")
+    try:
+        moved = bugflow.unpin_packages(src, keep)
+        if not moved:
+            return []
+        before = bugflow.pinned_versions(os.path.join(keep, str(n)) for n, path in enumerate(moved)
+                                         if os.path.basename(path) == "Package.resolved")
+        resolves = [(["xcodebuild", "-resolvePackageDependencies", *where_of(app), "-scheme", app["scheme"],
+                      "-derivedDataPath", "build"], src)]
+        # A Swift package of the repo's own (its tests, `swift test`), when its pins or its .build state were moved.
+        for path in moved:
+            folder = os.path.dirname(path)
+            if os.path.basename(folder) == ".build":
+                folder = os.path.dirname(folder)
+            if os.path.isfile(os.path.join(folder, "Package.swift")) and (["swift", "package", "resolve"],
+                                                                          folder) not in resolves:
+                resolves.append((["swift", "package", "resolve"], folder))
+        for cmd, cwd in resolves:
+            code, out = run(cmd, cwd=cwd, timeout=900)
+            if code != 0:
+                bugflow.restore_packages(moved, keep)
+                say(f"Couldn't update the Swift packages ({' '.join(cmd[:2])} in "
+                    f"{os.path.relpath(cwd, src)}: {out.strip()[-300:]}): building with the versions it had")
+                return []
+        after = bugflow.pinned_versions(path for path in moved if os.path.basename(path) == "Package.resolved")
+        changed = [f"{name} {before[name]} → {version}" for name, version in sorted(after.items())
+                   if before.get(name) not in (None, version)]
+        if changed:
+            say(f"Swift packages updated: {', '.join(changed)}")
+        return changed
+    finally:
+        shutil.rmtree(keep, ignore_errors=True)
+
+
+def build(app, src, say=print, prepared=False):
+    """Builds src for devices, prepared first (prepare) unless it is already. CFBundleVersion is HEAD's commit count
+    (Xcode's own builds keep the project's): the install log records it, so the updates can tell from a device when
+    it has a build from somewhere else. The commit is recorded in full (a short hash's length grows with the repo),
+    with "-dirty" for uncommitted changes."""
+    head = git(src, "rev-parse", "HEAD")[1]
+    dirty = git(src, "status", "--porcelain", "--untracked-files=no")[1] != ""
+    count = git(src, "rev-list", "--count", "HEAD")[1]
+    say(f"Building {app['name']} at {head[:7]}{' (with uncommitted changes)' if dirty else ''}…")
+    if not prepared:
+        prepare(app, src, say)
+    where = where_of(app)
     code, out = run(["xcodebuild", *where, "-scheme", app["scheme"], "-destination", "generic/platform=iOS",
                      "-derivedDataPath", "build", "-allowProvisioningUpdates", f"CURRENT_PROJECT_VERSION={count}",
                      "build"], cwd=src, timeout=3600)
@@ -1111,12 +1162,16 @@ def build_main(app, target, main):
     event(f"{app['name']}: building {main} at {short}")
     lines = []
     try:
+        # The tests run on the packages the build gets.
+        changed = prepare(app, src, say=lines.append)
+        if changed:
+            event(f"{app['name']}: Swift packages updated: {', '.join(changed)}")
         if app.get("test"):
             code, out = run(["/bin/bash", "-c", app["test"]], cwd=src, timeout=3600)
             lines.append(out)
             if code != 0:
                 raise Failure(f"{app['test']} failed")
-        have = build(app, src, say=lines.append)
+        have = build(app, src, say=lines.append, prepared=True)
     except Failure as failure:
         log = os.path.join(state, "build.log")
         write_lines(log, lines + [str(failure)])
