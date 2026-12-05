@@ -7,8 +7,12 @@ Fixer sessions cost less and wait less:
   lines that name its job, so the cache never matched them, and every session wrote them (and its tools) afresh:
   about 32,000 tokens at the cache-write price before its first step. They now go at the end of the system prompt,
   with its per-machine parts (git status, the date) moved to the first message (`--exclude-dynamic-system-prompt-sections`),
-  so a session within the hour of another reads them. A resume keeps them, since Claude Code reuses a session's
-  system prompt. The saved `.prompt.txt` still has both.
+  so a session within the hour of another reads them. A resume keeps them: Claude Code reuses a session's system
+  prompt, and `--system-prompt-snapshot on` keeps a setting from turning that off. The saved `.prompt.txt` still has
+  both.
+- **A session stopped twice for bugflow's update kept its budget.** Its spending added the second go's cost to the
+  first's, but Claude's figure for a resumed session is its total so far, so the first go counted twice and the next
+  resume got too little of its budget, or none.
 - **No MCP servers in fixer sessions** (`--strict-mcp-config`, as the local review's already had): they work through
   Bash, and the owner's connectors (mail, drive, calendar, the Xcode server) only lengthened the prompt and made its
   tools vary from session to session, which broke the cache too.

@@ -46,7 +46,8 @@ if [ -e "$T/interrupt-at" ] && [[ "\$*" == *"\$(cat "$T/interrupt-at")"* ]]; the
   while [ \$# -gt 0 ] && [ "\$1" != --settings ]; do shift; done
   python3 -c 'import json, sys; print(json.loads(sys.argv[1])["hooks"]["PostToolUse"][0]["hooks"][0]["command"])' \
     "\$2" | sh >>"$T/hook-out"
-  echo '{"type": "result", "total_cost_usd": 0.1, "result": ""}'
+  # What the session has cost so far (Claude's total_cost_usd, a running total across its goes): \$0.10 unless set.
+  echo "{\"type\": \"result\", \"total_cost_usd\": \$(cat "$T/interrupt-cost" 2>/dev/null || echo 0.1), \"result\": \"\"}"
   exit 0
 fi
 echo '{"type": "result", "total_cost_usd": 0.25, "result": "Opened a PR.\nTitle: PR #9 for #5"}'
@@ -84,8 +85,10 @@ grep -q 'gh issue list --repo me/demo-bugs' "$T/claude-args" || fail "rendered s
 # The instructions in the system prompt, the same prefix from session to session: the prompt cache keeps it.
 grep -A8 -x -- --append-system-prompt "$T/claude-args" | grep -q '^You fix approved bug reports for Demo' \
     || fail "instructions in the system prompt"
-[ "$(grep -A1 -F 'e.g. `Title: Closed #56 · PR #141 for #57`.' "$T/claude-args" | grep -cx -- --model)" = 3 ] \
+[ "$(grep -A1 -F 'Closed #56 · PR #141 for #57' "$T/claude-args" | grep -cx -- --model)" = 3 ] \
     || fail "the first message ends with the title line, not the instructions"
+[ "$(grep -A1 -x -- --system-prompt-snapshot "$T/claude-args" | grep -cx on)" = 3 ] \
+    || fail "every session keeps its system prompt for its resumes"
 for flag in --strict-mcp-config --exclude-dynamic-system-prompt-sections; do
     [ "$(grep -cx -- "$flag" "$T/claude-args")" = 3 ] || fail "every session has $flag"
 done
@@ -193,6 +196,8 @@ grep -q "start ${stopped% *} (small: haiku, medium): #5: approved (resumed after
 grep -A1 -x -- --resume "$T/claude-args" | grep -qx "${stopped% *}" || fail "didn't resume the stopped session"
 grep -q 'bugflow stopped this session to update itself' "$T/claude-args" || fail "resume prompt"
 grep -A12 -x -- --resume "$T/claude-args" | grep -qx -- --strict-mcp-config || fail "resume without MCP servers"
+grep -A20 -x -- --resume "$T/claude-args" | grep -A1 -x -- --system-prompt-snapshot | grep -qx on \
+    || fail "resume without its kept system prompt"
 grep -q '/rename Demo · .* · PR #9 for #5' "$T/claude-args" || fail "resumed session not renamed"
 [ "$(grep -c '"result"' "${stopped#* }")" = 2 ] || fail "resumed session not in its log"
 grep -q '^issue view 5 ' "$T/gh-calls" || fail "#5's fix not checked once it ended"
@@ -238,6 +243,18 @@ grep -qx -- --resume "$T/claude-args" && fail "resumed a session with its budget
 grep -q "not resumed after bugflow's update, its budget spent (\$2.00 of \$2)" "$state/runs.log" \
     || fail "runs.log budget spent line"
 grep -q '^issue view 5 ' "$T/gh-calls" || fail "#5's fix not checked once its budget was spent"
+# Stopped again as it resumed: what it's spent is the session's total so far ($0.30), not that added to the $0.10 it
+# had spent before, and the next resume gets the rest of its budget.
+echo 'fix #5' >"$T/interrupt-at"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "interrupted run (to stop twice)"
+grep -qx 'spent=0.10' "$state/resume" || fail "spent after the first stop"
+echo 0.30 >"$T/interrupt-cost"; echo 'bugflow stopped this session to update itself' >"$T/interrupt-at"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "resumed run, stopped again"
+rm "$T/interrupt-cost"
+grep -qx 'spent=0.30' "$state/resume" || fail "spent counted the first go twice: $(grep spent= "$state/resume")"
+: >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "resumed after the second stop"
+grep -A1 -x -- --max-budget-usd "$T/claude-args" | grep -qx 1.70 || fail "resumed on the rest of its budget"
 # Saved by hand (resume <key>=<value> lines): read as data, never run.
 resume() {
     printf 'session=s-1\nlog=%s\ntier=small\nmodel=haiku\neffort=low\nbudget=2\nkind=%s\nissue=5\n' "$T/s-1.jsonl" "$1"

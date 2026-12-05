@@ -91,8 +91,10 @@ fi
 KEYCHAIN_ITEM=${BUGFLOW_KEYCHAIN_ITEM:-bugflow-claude}
 CLAUDE=${BUGFLOW_CLAUDE:-claude}   # a stand-in for tests (runner/test_run.sh)
 # Every fixer session's, and its resumes' (run_session says why): no MCP servers, and the system prompt's per-machine
-# parts moved to the first message, so its prefix is the same from session to session and stays cached.
-SESSION_FLAGS=(--strict-mcp-config --exclude-dynamic-system-prompt-sections)
+# parts moved to the first message, so its prefix is the same from session to session and stays cached. The system
+# prompt kept from the session's start and reused on every resume (on is Claude Code's default, but a setting can turn
+# it off): it holds the instructions, which a resume would otherwise lose.
+SESSION_FLAGS=(--strict-mcp-config --exclude-dynamic-system-prompt-sections --system-prompt-snapshot on)
 LABEL=bugflow.runner
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 APPS_LABEL=bugflow.apps
@@ -337,15 +339,17 @@ RESUME_MAX=86400
 # issue can't hold up the repo's runs for good; check.log says its claim may be left.
 RESUME_DROP=$((3 * RESUME_MAX))
 # Whether the session that just ended was stopped for the update (its hook left `stopped`): then it's saved to resume
-# (save_resume's arguments up to started, then what it had spent before this go, if it's been resumed), with what this
-# go cost added to its spending, and the jobs left count as new work for the next run. A cost the log doesn't give
-# counts as the whole budget. 0 when it was.
+# (save_resume's arguments up to started, then what it had spent before this go, if it's been resumed), with what it
+# has spent so far, and the jobs left count as new work for the next run. Claude's total_cost_usd is a resumed
+# session's running total, not this go's, so it's that or what it had spent before, whichever is more; never the two
+# added. (A resume's --max-budget-usd counts only its own go, so the resume gets the budget less this.) A cost the log
+# doesn't give counts as the whole budget. 0 when it was.
 stopped_for_update() {
     [ -e "$lock/stopped" ] || return 1
     rm -f "$lock/stopped" "$state/jobs.last"
     local cost; cost=$(py result summary "$2"); cost=${cost%% *}
     if [[ $cost =~ ^\$[0-9]+(\.[0-9]+)?$ ]]; then cost=${cost#\$}; else cost=$6; fi
-    save_resume "${@:1:10}" "$(awk -v a="${11:-0}" -v b="$cost" 'BEGIN { printf "%.2f", a + b }')"
+    save_resume "${@:1:10}" "$(awk -v a="${11:-0}" -v b="$cost" 'BEGIN { printf "%.2f", (a > b ? a : b) }')"
     echo "$(stamp) stopped $1 for bugflow's update: the next run resumes it" >>"$state/runs.log"
 }
 # The app's own simulator, "bugflow-<app>" (the skill's), shut down once a run that started sessions ends: its fixes
@@ -539,7 +543,8 @@ characters, by issue number only (no names, no report text), e.g. \`Title: Close
     # The instructions (the same for every session of this repo) go at the end of the system prompt, and the parts of
     # it that change (git status, the date) into the first message, so every session within the hour reads them from
     # the prompt cache instead of writing them afresh: after the per-run lines above, the cache never matched them.
-    # A resume keeps them, as Claude Code reuses a session's system prompt. No MCP servers: the fixer works with Bash,
+    # A resume keeps them: Claude Code reuses a session's system prompt (--system-prompt-snapshot on, in
+    # SESSION_FLAGS, so a setting can't turn that off). No MCP servers: the fixer works with Bash,
     # and the owner's connectors (mail, drive, the Xcode server) only made its prompt longer and its tools vary.
     "$CLAUDE" -p "$prompt" --model "$model" --effort "$effort" --session-id "$session" \
         --name "$started · ${issues:-test}" --settings "$hooks" --permission-mode auto --max-budget-usd "$budget" \
