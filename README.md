@@ -280,7 +280,8 @@ of the fixer for each round. Now a round is a few minutes inside the session tha
   on the commit finished and passed, and only the commit that was reviewed. A fix whose checks were still running at
   its review (or one the Review workflow reviewed: it no longer merges) is merged by the runner's next check once
   they've passed (`reviews.log` says so); failing ones go to the fixer. A fix that changes `.github/` or deletes or
-  skips a test is labeled `hold` for you instead, with a comment saying why.
+  skips a test, or whose branch isn't its issue's (`claude/bug-N-…`, or `claude/issue-N-…` for a code repo issue), is
+  labeled `hold` for you instead, with a comment saying why.
 - **Rounds:** the fixer's own review has its two rounds inside the session; the runner's review's findings go back
   to the fixer session (resumed) up to its two rounds; after that the PR is yours, as before. A
   push the review hasn't seen (yours, or a run that stopped before its review) gets a review at the next check. A

@@ -359,7 +359,7 @@ class MergeLaterTests(unittest.TestCase):
             "headRefOid": "abc1234def", "state": "OPEN", "mergeable": "MERGEABLE",
             "labels": [{"name": "fixer"}, {"name": "risk-low"}], "commits": [{"committedDate": "2026-01-02T00:00:00Z"}],
             "comments": [LOOKS_GOOD, RATED_LOW], "reviews": [], "statusCheckRollup": [RUN, REVIEWED_OK],
-            "author": {"login": "me"}, "isCrossRepository": False}
+            "author": {"login": "me"}, "isCrossRepository": False, "headRefName": "claude/bug-5-fix"}
         fix = comment("me", f"### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/9", "2026-01-01T00:00:00Z")
         saved = (review.gh_text, review.gh)
         self.addCleanup(lambda: setattr(review, "gh_text", saved[0]) or setattr(review, "gh", saved[1]))
@@ -372,6 +372,33 @@ class MergeLaterTests(unittest.TestCase):
         self.assertEqual(review.merge_later(self.cfg, 5), "#5: merged PR #9 (abc1234)")
         self.assertIn("pr merge 9 --repo me/demo --merge --match-head-commit abc1234def", self.calls[0])
         self.assertIn(bugflow.REVIEW_MARK, self.calls[1])
+
+    def test_holds_a_fix_from_another_issues_branch(self):
+        # Another source's #5 (the code repo's issue-5), or no fix of the fixer's at all, is never merged as bug 5's.
+        for branch in ("claude/issue-5-fix", "claude/bug-55-fix", "feature", None):
+            self.calls.clear()
+            self.pr["headRefName"] = branch
+            self.assertEqual(review.merge_later(self.cfg, 5), f"#5: left PR #9: held: its branch `{branch}` isn't a "
+                                                              "fix for #5 (`claude/bug-5-…`)")
+            self.assertIn("pr edit 9 --repo me/demo --add-label hold", self.calls[0])
+            self.assertFalse(any(c.startswith("pr merge") for c in self.calls))
+
+    def test_the_code_repos_pass_merges_only_its_own_issues_fix(self):
+        # BUGFLOW_SOURCE=code: the issue, its PR and the merge are all the code repo's, and its branch is issue-N.
+        values = dict(VALUES, bugs_repo="me/demo-bugs", code_issues={"label": "audit"}, public=False)
+        cfg = bugflow.load(checkout(values), source="code")
+        asked = []
+        gh = review.gh
+        review.gh = lambda *args: asked.append(" ".join(args)) or gh(*args)
+        self.assertEqual(review.merge_later(cfg, 5), "demo#5: left PR #9: held: its branch `claude/bug-5-fix` isn't a "
+                                                     "fix for demo#5 (`claude/issue-5-…`)")
+        self.pr["headRefName"] = "claude/issue-5-fix"
+        self.calls.clear()
+        self.assertEqual(review.merge_later(cfg, 5), "demo#5: merged PR #9 (abc1234)")
+        self.assertIn("pr merge 9 --repo me/demo --merge --match-head-commit abc1234def", self.calls[0])
+        self.assertTrue(all("--repo me/demo " in c + " " for c in asked if "--repo" in c), asked)
+        self.assertIn("issue view 5 --repo me/demo --json comments", asked)
+        self.assertFalse(any("demo-bugs" in c for c in asked + self.calls), asked + self.calls)
 
     def test_holds_a_fix_that_skips_a_test(self):
         self.files = [{"filename": "tests/test_app.py", "status": "modified",
@@ -526,8 +553,8 @@ class PostFailureTests(unittest.TestCase):
         self.addCleanup(lambda: setattr(review, "gh_text", saved[0]) or setattr(review, "gh", saved[1]))
         review.gh_text = self.gh_text
         review.gh = lambda *args: ([self.files] if args[1].endswith("/files") else [[]]) if args[0] == "api" else {
-            "headRefOid": "abc1234", "state": "OPEN", "mergeable": "MERGEABLE", "labels": [],
-            "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": [], "reviews": [],
+            "headRefOid": "abc1234", "headRefName": "claude/bug-5-fix", "state": "OPEN", "mergeable": "MERGEABLE",
+            "labels": [], "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": [], "reviews": [],
             "statusCheckRollup": self.checks}
 
     def gh_text(self, *args, input=None):

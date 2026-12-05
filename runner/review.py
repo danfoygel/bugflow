@@ -553,13 +553,18 @@ def after_rating(cfg, fixer, rating):
     return f"It waits for {cfg.owner_name} to merge."
 
 
-def held(cfg, number, issue):
-    """Why the fix in PR `number`, for issue `issue`, needs the owner to merge it (a fix of a main that didn't build,
-    or bugflow.guarded), after labeling it `hold` and saying so; None when it doesn't. Asked before it merges and
-    before it's offered for the owner's 👍. The label keeps every merge path
+def held(cfg, number, issue, branch):
+    """Why the fix in PR `number` (from `branch`), for issue `issue`, needs the owner to merge it (a branch that isn't
+    this issue's, a fix of a main that didn't build, or bugflow.guarded), after labeling it `hold` and saying so; None
+    when it doesn't. Asked before it merges and before it's offered for the owner's 👍. The label keeps every merge path
     off it, and puts it with the owner's to merge."""
     found = gh("issue", "view", str(issue), "--repo", cfg.bugs_repo, "--json", "labels")
-    if bugflow.BROKEN in {label["name"] for label in found.get("labels") or []}:
+    own = f"claude/{cfg.issue_prefix}-{issue}-"
+    if not (branch or "").startswith(own):
+        # The fixer names every fix's branch for its issue and source (bug-N, or issue-N for the code repo's own
+        # issues): one that isn't may be another source's #N, which no merge here should touch.
+        why = f"its branch `{branch}` isn't a fix for {cfg.ref(issue)} (`{own}…`)"
+    elif bugflow.BROKEN in {label["name"] for label in found.get("labels") or []}:
         # Filed approved by the app updates, not by the owner: nobody has said yes to this work, so a person merges it.
         why = f"it fixes a main that didn't build (`{bugflow.BROKEN}`), work no person approved"
     else:
@@ -637,13 +642,13 @@ def post_review(cfg, d, meta):
     if rating != "low":
         return "left high risk"
     pr = gh("pr", "view", number, "--repo", repo, "--json",
-            "headRefOid,state,mergeable,labels,commits,comments,reviews,statusCheckRollup")
+            "headRefOid,headRefName,state,mergeable,labels,commits,comments,reviews,statusCheckRollup")
     inline = [c for page in gh("api", f"repos/{repo}/pulls/{number}/comments", "--paginate", "--slurp") for c in page]
     if pr["headRefOid"] != sha:
         return "left pushed again since the review"
     # What's for the owner to merge is held first, so it's never offered for a 👍 that couldn't merge it.
     try:
-        hold = held(cfg, number, meta["issue"])
+        hold = held(cfg, number, meta["issue"], pr.get("headRefName"))
     except (RuntimeError, subprocess.TimeoutExpired) as error:
         return f"left couldn't vet its changes: {error}"
     if hold:
@@ -693,7 +698,8 @@ def fix_pr_view(cfg, issue):
     if not number:
         return None, None, None, None
     pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json",
-            "headRefOid,state,mergeable,labels,commits,comments,reviews,statusCheckRollup,author,isCrossRepository")
+            "headRefOid,headRefName,state,mergeable,labels,commits,comments,reviews,statusCheckRollup,author,"
+            "isCrossRepository")
     inline = [c for page in gh("api", f"repos/{cfg.code_repo}/pulls/{number}/comments", "--paginate", "--slurp")
               for c in page]
     return number, pr, inline, reactions(cfg, number)
@@ -710,7 +716,7 @@ def merge_later(cfg, issue):
         why = bugflow.merge_blocker(cfg.owner, pr, inline) or ("not a low-risk fix whose review of its last commit "
                                                                "looks good, with nothing on screen or a 👍 since")
         return f"{cfg.ref(issue)}: left PR #{number}: {why}"
-    hold = held(cfg, number, issue)
+    hold = held(cfg, number, issue, pr.get("headRefName"))
     if hold:
         return f"{cfg.ref(issue)}: left PR #{number}: {hold}"
     sha = pr["headRefOid"]
@@ -737,7 +743,7 @@ def ask(cfg, issue):
         gh_text("pr", "edit", number, "--repo", cfg.code_repo, "--remove-label", bugflow.AWAITING)
         return f"{cfg.ref(issue)}: PR #{number} no longer waits for a 👍: took {bugflow.AWAITING} off"
     # One that's the owner's to merge (held labels it `hold` and says why) isn't offered for a 👍 that couldn't merge it.
-    hold = held(cfg, number, issue)
+    hold = held(cfg, number, issue, pr.get("headRefName"))
     if hold:
         return f"{cfg.ref(issue)}: PR #{number} not labeled {bugflow.AWAITING}: {hold}"
     # A repo set up before the label existed may not have it, and gh refuses a label that isn't there.

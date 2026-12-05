@@ -467,7 +467,10 @@ class WorkTests(unittest.TestCase):
         fake = self.fake_gh
         bugflow.gh = lambda *args: asked.append(args) or fake(*args)
         self.assertEqual(self.reasons(), ["demo#3: PR #7 is merged", "demo#5: approved", "demo#6: approved"])
-        self.assertTrue(all(args[args.index("--repo") + 1] == "me/demo" for args in asked if "issue" in args))
+        # Every issue and PR it reads is the code repo's: none of the bug repository's (me/demo-bugs) numbers.
+        repos = [args[args.index("--repo") + 1] for args in asked if "--repo" in args]
+        self.assertTrue(repos and set(repos) == {"me/demo"}, asked)
+        self.assertTrue(any("issue" in args for args in asked) and any("pr" in args for args in asked), asked)
 
     def test_merged_and_approved(self):
         self.pr(state="MERGED")

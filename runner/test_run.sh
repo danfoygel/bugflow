@@ -364,7 +364,8 @@ case "\$*" in
   *"--label pr-open"*) echo "[{\"number\": 3, \"labels\": [], \"comments\": [\$fix]}]" ;;
   "issue view 3 "*) echo "{\"comments\": [\$fix]}" ;;
   "pr view 7 --repo me/demo --json state") echo '{"state": "OPEN"}' ;;
-  "pr view 7 "*) echo "{\"headRefOid\": \"abc1234def\", \"state\": \"OPEN\", \"mergeable\": \"MERGEABLE\",
+  "pr view 7 "*) echo "{\"headRefOid\": \"abc1234def\", \"headRefName\": \"claude/bug-3-fix\", \"state\": \"OPEN\",
+    \"mergeable\": \"MERGEABLE\",
     \"labels\": [{\"name\": \"fixer\"}, {\"name\": \"risk-low\"}\$(cat "$T/more-labels" 2>/dev/null)], \"reviews\": [],
     \"author\": {\"login\": \"me\"}, \"isCrossRepository\": false,
     \"commits\": [{\"committedDate\": \"2026-01-02T00:00:00Z\"}], \"comments\": [\$good, \$low],
@@ -437,6 +438,7 @@ resume_file; : >"$T/gh-calls"
 grep -q '^issue view 6 --repo me/demo --json state,labels' "$T/gh-calls" || fail "asked the wrong repo about demo#6"
 grep -qx 'issue edit 6 --repo me/demo --remove-label fixing' "$T/gh-calls" || fail "demo#6's claim not dropped"
 grep -q "demo#6: didn't resume the fix session" "$state/check.log" || fail "check.log about demo#6's resume"
+grep -qE '^issue (view|edit|comment) 6 --repo me/demo-bugs' "$T/gh-calls" && fail "touched the bug repository's #6"
 cp "$T/bugflow.json.saved" "$T/repo/.github/bugflow.json"
 # And one with code_issues taken out since: dropped, said once, and nothing resumed.
 resume_file; : >"$T/claude-args"
@@ -482,7 +484,8 @@ case "\$*" in
   "issue view 5 --repo me/demo-bugs --json labels") echo '{"labels": [{"name": "pr-open"}]}' ;;
   "issue view 5 "*) echo "{\"comments\": [\$fix]}" ;;
   "pr view 9 "*) echo "{\"number\": 9, \"state\": \"OPEN\", \"isDraft\": false, \"isCrossRepository\": false,
-    \"author\": {\"login\": \"me\"}, \"headRefOid\": \"\$(cat "$L/head")\", \"labels\": [{\"name\": \"fixer\"}],
+    \"author\": {\"login\": \"me\"}, \"headRefOid\": \"\$(cat "$L/head")\", \"headRefName\": \"claude/bug-5-x\",
+    \"labels\": [{\"name\": \"fixer\"}],
     \"title\": \"Fix\", \"body\": \"Bug #5\", \"comments\": [], \"reviews\": [], \"mergeable\": \"MERGEABLE\",
     \"commits\": [{\"committedDate\": \"2026-01-02T00:00:00Z\"}],
     \"statusCheckRollup\": [{\"__typename\": \"CheckRun\", \"name\": \"test\", \"status\": \"COMPLETED\",
