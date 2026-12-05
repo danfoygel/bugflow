@@ -151,6 +151,10 @@ jobs:
           approve = triage = reopen = False
           if second and not isinstance(values.get("code_issues"), dict):
               print(f"Bug reports are in {values['bugs_repo']}, and bugflow.json has no code_issues: no triage here.")
+          elif second and values.get("public") and not bug_label:
+              # As runner/bugflow.py's check_values: in a public repo anyone can open an issue, so only labeled ones
+              # are reports.
+              print("code_issues has no label, and this repo is public: no triage here (bugflow.json needs one).")
           elif kind == "workflow_dispatch":
               triage = True
           elif bug_label and bug_label not in labels:
