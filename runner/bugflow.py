@@ -265,6 +265,10 @@ def check_values(values):
             problems.append("`code_issues.label` should be a label's name")
         if (values.get("bugs_repo") or values.get("code_repo")) == values.get("code_repo"):
             problems.append("`code_issues` is for a repo whose bug reports are in another repository (`bugs_repo`)")
+        elif values.get("public") and isinstance(code_issues, dict) and not code_issues.get("label"):
+            # Anyone can open an issue in a public repo: without a label, each would start a triage on the owner's
+            # token, and its text would reach the fixer once approved.
+            problems.append("`code_issues` in a public repo needs a `label`: only the issues you label are reports")
     for key in ("verify", "checks_after_merge"):
         if key in values and not (isinstance(values[key], list) and all(command_ok(c) for c in values[key])):
             problems.append(f"`{key}` should be a list of commands, each a string or "

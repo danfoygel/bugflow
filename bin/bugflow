@@ -26,6 +26,8 @@
 #                                          the same repo when the code repo's issues are the bug reports; the reports'
 #                                          labels in both with code_issues)
 #   bugflow config <checkout>              check a repo's config and print what it says
+#   bugflow sources <checkout>             where its bug reports are, a line each: bugs (bugs_repo's issues, or the
+#                                          code repo's when it has none), and code too with code_issues
 #   bugflow install | uninstall            the launchd jobs: the fixer's, and the app updates' (BUGFLOW_KEYCHAIN_ITEM
 #                                          at install names Claude's token); and the notifier (notifier/), whose
 #                                          notifications open what they're about when clicked
@@ -1590,6 +1592,7 @@ case "$command" in
     list) cat "$REPOS" ;;
     labels) cmd_labels "$@" ;;
     config) [ $# -eq 1 ] || die "usage: bugflow config <checkout>"; py config "$(abs "$1")" ;;
+    sources) [ $# -eq 1 ] || die "usage: bugflow sources <checkout>"; py sources "$(abs "$1")" ;;
     install) cmd_install "$@" ;;
     uninstall) cmd_uninstall ;;
     logs) cmd_logs "$@" ;;

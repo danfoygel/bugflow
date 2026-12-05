@@ -67,10 +67,11 @@ jobs:
           on=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/bugflow.json?ref=main" \
             -H "Accept: application/vnd.github.raw" | jq -r '.review.local == true') || on=false
           # The fixer's PR has the `fixer` label (the Mac reviews only those). It comes a moment after the PR opens,
-          # so on one of the fixer's claude/bug-<n>-… branches, wait for it a little; without it, it's reviewed here.
+          # so on one of the fixer's claude/bug-<n>-… branches (claude/issue-<n>-… for a code repo issue, with
+          # bugflow.json's code_issues), wait for it a little; without it, it's reviewed here.
           fixer=false
           tries=1
-          [[ $BRANCH =~ ^claude/bug-[0-9]+- ]] && tries=6
+          [[ $BRANCH =~ ^claude/(bug|issue)-[0-9]+- ]] && tries=6
           for i in $(seq "$tries"); do
             if labels=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name') \
                 && grep -qx fixer <<<"$labels"; then

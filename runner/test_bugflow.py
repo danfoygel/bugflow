@@ -125,8 +125,8 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual((code.source, code.bugs_repo, code.bug_label, code.same_repo), ("code", "me/demo", "audit",
                                                                                           True))
         self.assertEqual((code.get("issue_prefix"), code.get("ref_prefix"), code.ref(5)), ("issue", "demo", "demo#5"))
-        # Every issue of the code repo, with no label.
-        self.assertIsNone(bugflow.load(checkout(dict(VALUES, code_issues={})), source="code").bug_label)
+        # Every issue of the code repo, with no label (a private repo's only).
+        self.assertIsNone(bugflow.load(checkout(dict(VALUES, public=False, code_issues={})), source="code").bug_label)
         # bin/bugflow's pass says which in BUGFLOW_SOURCE, and the sessions inherit it.
         os.environ["BUGFLOW_SOURCE"] = "code"
         try:
@@ -143,6 +143,7 @@ class ConfigTests(unittest.TestCase):
             (dict(VALUES, code_issues="audit"), '`code_issues` should be {"label"'),
             (dict(VALUES, code_issues={"labels": ["audit"]}), '`code_issues` should be {"label"'),
             (dict(VALUES, code_issues={"label": " "}), "`code_issues.label` should be a label's name"),
+            (dict(VALUES, code_issues={}), "`code_issues` in a public repo needs a `label`"),
             (dict(VALUES, bugs_repo="me/demo", code_issues={}), "`code_issues` is for a repo whose bug reports"),
             ({k: v for k, v in VALUES.items() if k != "bugs_repo"} | {"code_issues": {}},
              "`code_issues` is for a repo whose bug reports"),

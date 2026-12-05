@@ -411,6 +411,7 @@ case "\$*" in
   *) echo '[]' ;;
 esac
 SH
+[ "$("$ROOT/bin/bugflow" sources "$T/repo")" = $'bugs\ncode' ] || fail "bugflow sources"
 [ "$("$ROOT/bin/bugflow" check "$T/repo" | tail -n +2)" = "demo#6: approved" ] \
     || fail "check of both sources: $("$ROOT/bin/bugflow" check "$T/repo")"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "code issues run"
@@ -427,8 +428,9 @@ grep -q 'issue edit 6 --repo me/demo-bugs' "$T/gh-calls" && fail "claimed the bu
 [ -e "$state/jobs.last" ] && fail "the bug repository's pass had jobs"
 # A session the update stopped in the code repo's pass: its issue is the code repo's (here no longer wanting it).
 resume_file() {
-    printf 'session=s1\nlog=%s\ntier=small\nkind=fix\nissue=6\nreasons=demo#6: approved\ncheckout=%s\nstopped=%s\nsource=code\n' \
-        "$T/none.jsonl" "$(cd "$T/repo" && pwd -P)" "$(date +%s)" >"$state/resume"
+    printf '%s\n' session=s1 "log=$T/none.jsonl" tier=small model=haiku effort=medium budget=2 kind=fix issue=6 \
+        "reasons=demo#6: approved" started= spent=0 "checkout=$(cd "$T/repo" && pwd -P)" "stopped=$(date +%s)" \
+        source=code >"$state/resume"
 }
 resume_file; : >"$T/gh-calls"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run with the code repo's resume"
