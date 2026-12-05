@@ -79,7 +79,9 @@ can open an issue there), beside the bug repository's:
   only source (`bugflow sources <checkout>` lists them; `BUGFLOW_SOURCE=code` is the code repo's pass, and its sessions
   inherit it). The code repo's pass is a same-repo setup: its PRs say `Bug #N`, and its issues are named
   `<repo>#N` in the logs, the session names and the status, and get `claude/issue-N-…` branches and `issue-N`
-  worktrees, so their numbers never meet the bug repository's `#N` and `bug-N`.
+  worktrees, so their numbers never meet the bug repository's `#N` and `bug-N`. What would act on one source's issues
+  (`runner/bugflow.py` `jobs`, `check`, `render` and `config` of `bugs_repo`, `bug_label` and the like; `review.py`
+  but its self-review) refuses to run unless `BUGFLOW_SOURCE` says which, rather than taking the bug repository's.
 - `bugflow status` and the menubar app list both sources' reports together, the code repo's as `<repo>#N`.
 
 ## Setting up a repo

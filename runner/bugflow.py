@@ -110,6 +110,10 @@ class ConfigError(Exception):
 
 # ---------------------------------------------------------------------------------------------------------- config
 
+# The values that differ between sources (Config.source): which repo's issues, and how they're named.
+SOURCE_KEYS = ("bugs_repo", "same_repo", "bug_label", "source", "issue_prefix", "ref_prefix")
+
+
 class Config:
     def __init__(self, checkout, values, notes, source=None):
         self.checkout = os.path.abspath(checkout)
@@ -154,7 +158,7 @@ class Config:
 
     def get(self, dotted):
         """A value from bugflow.json by its dotted name, or None; the ones with defaults as they apply."""
-        if dotted in ("bugs_repo", "same_repo", "owner_name", "bug_label", "source", "issue_prefix", "ref_prefix"):
+        if dotted in SOURCE_KEYS or dotted == "owner_name":
             return getattr(self, dotted)
         value = self.values
         for part in dotted.split("."):
@@ -1561,6 +1565,13 @@ def main(argv):
         # status is every source's, whichever pass a caller is in.
         cfg = load(argv[2], from_main=not (command == "config" and len(argv) == 3),
                    source="bugs" if command == "status" else None)
+        # What says which repo's #N to act on (the jobs, the fixer's instructions, the values that name the issues'
+        # repo): with two sources, the caller must say which (bin/bugflow's passes export it), never left to default
+        # to the bug repository's.
+        if (command in ("check", "jobs", "render") or command == "config" and len(argv) > 3
+                and argv[3] in SOURCE_KEYS) and len(cfg.sources) > 1 and not os.environ.get("BUGFLOW_SOURCE"):
+            raise ConfigError(f"bugflow.json has {' and '.join(cfg.sources)} sources: set BUGFLOW_SOURCE to say "
+                              f"which one {command} is for")
         if command == "config":
             if len(argv) > 3:
                 found = cfg.get(argv[3])

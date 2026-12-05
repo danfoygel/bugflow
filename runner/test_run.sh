@@ -398,6 +398,7 @@ grep -q "#3: PR #7 is ready but for Sam's 👍: #3: PR #7 labeled awaiting-appro
 rm "$T/more-labels"
 # With code_issues, the code repo's own issues are bug reports too: a pass of their own after the bug repository's,
 # its sessions told so (BUGFLOW_SOURCE=code), on issue-N branches, and named demo#N in the logs and session names.
+# Both repos have an approved #6: each pass claims, fixes and names only its own.
 : >"$T/claude-args"; : >"$T/gh-calls"; : >"$T/claude-sources"; rm -f "$state"/jobs*.last
 cp "$T/repo/.github/bugflow.json" "$T/bugflow.json.saved"
 python3 -c 'import json, sys; v = json.load(open(sys.argv[1])); v["code_issues"] = {"label": "audit"}
@@ -407,13 +408,16 @@ cat >"$T/bin/gh" <<SH
 echo "\$*" >>"$T/gh-calls"
 case "\$*" in
   *"--repo me/demo --state open --label approved"*) echo '[{"number": 6, "labels": [{"name": "size-small"}]}]' ;;
-  "issue view 6 --repo me/demo "*) printf 'approved\npr-open\n' ;;
+  *"--repo me/demo-bugs --state open --label approved"*)
+    if [ -e "$T/bugs-six" ]; then echo '[{"number": 6, "labels": [{"name": "size-small"}]}]'; else echo '[]'; fi ;;
+  "issue view 6 --repo me/demo "*|"issue view 6 --repo me/demo-bugs "*) printf 'approved\npr-open\n' ;;
   "issue edit "*|"issue comment "*) ;;
   *) echo '[]' ;;
 esac
 SH
+touch "$T/bugs-six"
 [ "$("$ROOT/bin/bugflow" sources "$T/repo")" = $'bugs\ncode' ] || fail "bugflow sources"
-[ "$("$ROOT/bin/bugflow" check "$T/repo" | tail -n +2)" = "demo#6: approved" ] \
+[ "$("$ROOT/bin/bugflow" check "$T/repo" | tail -n +2)" = $'#6: approved\ndemo#6: approved' ] \
     || fail "check of both sources: $("$ROOT/bin/bugflow" check "$T/repo")"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "code issues run"
 grep -q 'issue list --repo me/demo-bugs --state open --label approved' "$T/gh-calls" || fail "bug repository's pass"
@@ -423,10 +427,16 @@ grep -qx 'Demo · .* · demo#6' "$T/claude-args" || fail "code issue's session n
 grep -q 'claude/issue-N-<short-slug>' "$T/claude-args" || fail "code issue's instructions"
 grep -q 'gh issue list --repo me/demo ' "$T/claude-args" || fail "code issue's instructions name the code repo"
 grep -qx 'issue edit 6 --repo me/demo --add-label fixing' "$T/gh-calls" || fail "claimed demo#6"
-grep -q 'issue edit 6 --repo me/demo-bugs' "$T/gh-calls" && fail "claimed the bug repository's #6"
-[ "$(sort -u "$T/claude-sources")" = "source=code" ] || fail "sessions' BUGFLOW_SOURCE: $(cat "$T/claude-sources")"
+grep -qx 'issue edit 6 --repo me/demo-bugs --add-label fixing' "$T/gh-calls" || fail "claimed the bug repository's #6"
+[ "$(grep -c '^issue edit 6 .*--add-label fixing' "$T/gh-calls")" = 2 ] || fail "claimed a #6 twice: $(cat "$T/gh-calls")"
+grep -q 'start .* (small: haiku, medium): #6: approved' "$state/runs.log" || fail "runs.log start #6"
+grep -q 'claude/bug-N-<short-slug>' "$T/claude-args" || fail "the bug repository's #6 instructions"
+[ "$(sort -u "$T/claude-sources")" = $'source=bugs\nsource=code' ] \
+    || fail "sessions' BUGFLOW_SOURCE: $(cat "$T/claude-sources")"
+[ "$(head -1 "$T/claude-sources")" = source=bugs ] || fail "the bug repository's pass goes first"
 [ -s "$state/jobs.code.last" ] || fail "the code repo's pass keeps its own jobs.last"
-[ -e "$state/jobs.last" ] && fail "the bug repository's pass had jobs"
+[ -s "$state/jobs.last" ] || fail "the bug repository's pass keeps its own jobs.last"
+rm "$T/bugs-six"
 # A session the update stopped in the code repo's pass: its issue is the code repo's (here no longer wanting it).
 resume_file() {
     printf '%s\n' session=s1 "log=$T/none.jsonl" tier=small model=haiku effort=medium budget=2 kind=fix issue=6 \

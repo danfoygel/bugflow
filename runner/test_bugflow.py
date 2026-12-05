@@ -114,6 +114,35 @@ class ConfigTests(unittest.TestCase):
             self.assertIs(cfg.get("same_repo"), True)
             self.assertEqual(cfg.bug_label, "bug")
 
+    def test_with_two_sources_what_names_the_issues_must_say_which(self):
+        import contextlib
+        import io
+        work = checkout(dict(VALUES, code_issues={"label": "audit"}, public=False))
+        old = os.environ.pop("BUGFLOW_SOURCE", None)
+        self.addCleanup(lambda: os.environ.pop("BUGFLOW_SOURCE", None) or old is not None
+                        and os.environ.update(BUGFLOW_SOURCE=old))
+
+        def run(*args):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = bugflow.main(["bugflow.py", *args])
+            return code, out.getvalue(), err.getvalue()
+
+        for args in (("jobs", work), ("check", work), ("render", work, "x"), ("config", work, "bugs_repo"),
+                     ("config", work, "issue_prefix"), ("config", work, "bug_label")):
+            code, _, err = run(*args)
+            self.assertEqual(code, 3, args)
+            self.assertIn("set BUGFLOW_SOURCE", err)
+        # What's the same for both, or covers both, still answers.
+        self.assertEqual(run("config", work, "code_repo")[:2], (0, "me/demo\n"))
+        self.assertEqual(run("sources", work)[:2], (0, "bugs\ncode\n"))
+        self.assertEqual(run("config", work)[0], 0)
+        os.environ["BUGFLOW_SOURCE"] = "code"
+        self.assertEqual(run("config", work, "bugs_repo")[:2], (0, "me/demo\n"))
+        # One source: as before, the bug repository's.
+        os.environ.pop("BUGFLOW_SOURCE")
+        self.assertEqual(run("config", checkout(), "bugs_repo")[:2], (0, "me/demo-bugs\n"))
+
     def test_code_issues_are_a_second_source(self):
         values = dict(VALUES, bug_label="from-app", code_issues={"label": "audit"})
         bugs = bugflow.load(checkout(values))

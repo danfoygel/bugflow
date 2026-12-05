@@ -1131,7 +1131,7 @@ cmd_labels() {
     [ $# -eq 1 ] || die "usage: bugflow labels <checkout>"
     local checkout bugs code who
     checkout=$(abs "$1")
-    bugs=$(py config "$checkout" bugs_repo) || exit 1
+    bugs=$(BUGFLOW_SOURCE=bugs py config "$checkout" bugs_repo) || exit 1
     code=$(py config "$checkout" code_repo)
     who=$(py config "$checkout" owner_name)
     label() { gh label create "$2" --repo "$1" --force --color "$3" --description "$4" >/dev/null && echo "$1: $2"; }
