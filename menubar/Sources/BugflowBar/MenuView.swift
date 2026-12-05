@@ -4,6 +4,7 @@ import SwiftUI
 /// group's full label is the tooltip.
 private let ownerVerbs = [
     "approve": "Approve", "answer": "Answer", "close": "Close",
+    "thumbs": "👍 to merge", "screenshots": "On hold",
     "merge": "Merge", "findings": "Fix findings", "conflicts": "Conflicts", "failing": "Failing checks",
 ]
 

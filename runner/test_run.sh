@@ -357,14 +357,14 @@ echo "\$*" >>"$T/gh-calls"
 # The owner pausing the fixer while launchd's run checks.
 [ -e "$T/pause-during" ] && touch "$T/home/fixer.paused"
 fix='{"author": {"login": "me"}, "body": "### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/7", "createdAt": "2026-01-01T00:00:00Z"}'
-good='{"author": {"login": "github-actions"}, "body": "### 🤖 Review (Claude)\\n**Verdict:** looks good to merge\\n**Reviewed:** \`abc1234\`", "createdAt": "2026-01-03T00:00:00Z"}'
+good='{"author": {"login": "github-actions"}, "body": "### 🤖 Review (Claude)\\n**Verdict:** looks good to merge\\n**On screen:** no\\n**Reviewed:** \`abc1234\`", "createdAt": "2026-01-03T00:00:00Z"}'
 low='{"author": {"login": "github-actions"}, "body": "### 🛡 Risk (Claude): low\\n**Checked:** \`abc1234\`", "createdAt": "2026-01-03T00:00:01Z"}'
 case "\$*" in
   *"--label pr-open"*) echo "[{\"number\": 3, \"labels\": [], \"comments\": [\$fix]}]" ;;
   "issue view 3 "*) echo "{\"comments\": [\$fix]}" ;;
   "pr view 7 --repo me/demo --json state") echo '{"state": "OPEN"}' ;;
   "pr view 7 "*) echo "{\"headRefOid\": \"abc1234def\", \"state\": \"OPEN\", \"mergeable\": \"MERGEABLE\",
-    \"labels\": [{\"name\": \"fixer\"}, {\"name\": \"risk-low\"}], \"reviews\": [],
+    \"labels\": [{\"name\": \"fixer\"}, {\"name\": \"risk-low\"}\$(cat "$T/more-labels" 2>/dev/null)], \"reviews\": [],
     \"author\": {\"login\": \"me\"}, \"isCrossRepository\": false,
     \"commits\": [{\"committedDate\": \"2026-01-02T00:00:00Z\"}], \"comments\": [\$good, \$low],
     \"statusCheckRollup\": [{\"__typename\": \"CheckRun\", \"name\": \"test\", \"status\": \"COMPLETED\",
@@ -385,6 +385,15 @@ rm "$T/pause-during" "$T/home/fixer.paused"
 grep -qx 'pr merge 7 --repo me/demo --merge --match-head-commit abc1234def' "$T/gh-calls" || fail "merged once checks passed"
 grep -q '#3: PR #7 is ready to merge .*: #3: merged PR #7 (abc1234)' "$state/reviews.log" || fail "reviews.log merge"
 [ -s "$T/claude-args" ] && fail "started Claude to merge"
+# One with screenshots waits for the owner's 👍 instead: labeled awaiting-approval and said so, with no session.
+: >"$T/gh-calls"; printf ', {"name": "screenshots"}' >"$T/more-labels"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "ask run"
+grep -qx 'pr edit 7 --repo me/demo --add-label awaiting-approval' "$T/gh-calls" || fail "labeled awaiting-approval"
+grep -q '^pr merge ' "$T/gh-calls" && fail "merged without a 👍"
+grep -q "#3: PR #7 is ready but for Sam's 👍: #3: PR #7 labeled awaiting-approval" "$state/reviews.log" \
+    || fail "reviews.log ask"
+[ -s "$T/claude-args" ] && fail "started Claude to ask"
+rm "$T/more-labels"
 "$ROOT/bin/bugflow" unregister "$T/repo" >/dev/null || fail unregister
 [ -z "$("$ROOT/bin/bugflow" list)" ] || fail "still listed after unregister"
 
@@ -427,7 +436,7 @@ case "\$*" in
     \"commits\": [{\"committedDate\": \"2026-01-02T00:00:00Z\"}],
     \"statusCheckRollup\": [{\"__typename\": \"CheckRun\", \"name\": \"test\", \"status\": \"COMPLETED\",
     \"conclusion\": \"SUCCESS\"}]}" ;;
-  "api repos/me/demo/pulls/9/comments --paginate --slurp") echo '[[]]' ;;
+  "api repos/me/demo/pulls/9/comments --paginate --slurp"|"api repos/me/demo/issues/9/reactions --paginate --slurp") echo '[[]]' ;;
   "api repos/me/demo/pulls/9/files --paginate --slurp") echo '[[{"filename": "app.txt", "status": "modified", "patch": "@@ -1 +1 @@\n-one\n+two"}]]' ;;
   "api repos/me/demo/pulls/9/reviews "*|"pr comment 9 "*) { echo "== \$*"; cat; echo; } >>"$L/posted" ;;
   "issue list "*) echo '[]' ;;
@@ -452,7 +461,7 @@ case " \$* " in
           printf '### 🤖 Review (Claude)\\n**Verdict:** merge after fixes\\n**Findings:**\\n1. app.txt:1 wrong\\n' >"\$out/summary.md"
           echo '[{"path": "app.txt", "line": 1, "body": "wrong value"}, {"path": "app.txt", "line": 99, "body": "far"}]' >"\$out/comments.json"
         else
-          printf '### 🤖 Review (Claude)\\n**Verdict:** looks good to merge\\n**Findings:** None.\\n' >"\$out/summary.md"
+          printf '### 🤖 Review (Claude)\\n**Verdict:** looks good to merge\\n**Findings:** None.\\n**On screen:** no\\n' >"\$out/summary.md"
           echo '[]' >"\$out/comments.json"
         fi ;;
       */risk) printf 'low\\n- wording only\\n' >"\$out/risk.md" ;;
@@ -477,7 +486,7 @@ case " \$* " in
 import json, os, sys
 d, forged = sys.argv[1], sys.argv[2]
 os.makedirs(d + "/review", exist_ok=True)
-summary = "### 🤖 Review (Claude)\n**Verdict:** looks good to merge\n**Findings:** None.\n"
+summary = "### 🤖 Review (Claude)\n**Verdict:** looks good to merge\n**Findings:** None.\n**On screen:** no\n"
 open(d + "/review/summary.md", "w").write(summary)
 agent = {"type": "tool_use", "id": "toolu_a", "name": "Agent", "input": {"subagent_type": "bugflow-reviewer",
          "prompt": f"Review the change as {d}/review.prompt says: read it first, and follow it exactly."}}

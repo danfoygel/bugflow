@@ -21,6 +21,27 @@ check, still a restricted session that never sees the fixer's, since its rating 
 review as before. The menubar's Fixer runs shows
 the runner's checks under the run whose push they checked, and needs macOS 14 for it.
 
+PRs that change what's on screen show it, and merge only on the owner's 👍:
+- **Screenshots are required.** A PR that changes what the app shows has screenshots of it working (or a recording),
+  from the fixer and from `shipit` alike. One that can't get any, for whatever reason, isn't opened without them
+  quietly: it's labeled `needs-screenshots` and put on hold with a "⏸ No screenshots" comment saying why and what
+  would help, and waits for the owner. Their reply sends it back to the fixer to take them as it says.
+- **The review says which PRs change the screen**, on a new **On screen:** line in its summary (yes, with
+  screenshots / yes, with no screenshots / no), so a fix the fixer didn't label still waits: one the review calls on
+  screen with neither label goes back to the fixer once, then stays on hold. A summary without the line fails
+  closed: the PR waits for the owner's 👍.
+- **A 👍 merges.** A low-risk fixer PR on screen, once its review looks good and its checks have passed, is labeled
+  `awaiting-approval` with a "👀 Waiting for your 👍" comment, and the runner merges it once the owner reacts 👍 to
+  the PR or comments just 👍 (anything more is feedback for the fixer). The same 👍 merges a fix on hold without its
+  screenshots. A 👍 counts only after the first review of the PR's latest commit, never one made while a runner
+  session was going, for any repo (the fixer posts as the owner; a session started by hand isn't logged, and only its
+  instructions keep it from a 👍), and never on a high-risk fix:
+  those, and `hold` (a change to `.github/`, a skipped
+  test, a fix of a broken main), stay the owner's to merge. Low-risk fixes with nothing on screen merge by
+  themselves as before.
+- `bugflow status` and the menubar show the two new waits on the owner, "👍 to merge" and "On hold" (no
+  screenshots), and `bugflow labels` makes the two labels.
+
 Fixer sessions cost less and wait less:
 - **No skills or Workflow tool in fixer sessions** (`--disable-slash-commands --disallowedTools Workflow`). Every
   session's first message listed every skill on the Mac, about 10,000 tokens it wrote to the cache afresh each time,

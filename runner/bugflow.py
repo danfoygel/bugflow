@@ -6,7 +6,7 @@
   bugflow.py check <checkout>            is there work for the fixer? One reason per line; exit 0 work, 1 none, 2
                                          GitHub unreadable. Warnings (things only the owner can sort out) go to stderr
   bugflow.py jobs <checkout>             the same check as the runner's jobs, one per line, tab-separated: kind
-                                         (merge, close, notify, review, localreview, device or fix), issue
+                                         (merge, ask, close, notify, review, localreview, device or fix), issue
                                          number, tier and reason
   bugflow.py fixer <checkout> <tier>     a tier's (small, large, housekeeping) settings: "model effort budget_usd";
                                          the tier `review` is the local review's (review.model and so on)
@@ -33,7 +33,8 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
+from glob import glob
 
 CONFIG = ".github/bugflow.json"
 NOTES = ".github/bugflow.md"
@@ -65,6 +66,26 @@ REVIEW_MARK = "<!-- bugflow-review -->"
 # fixer has weighed its findings already, so they're the owner's, not another run's. The same string is in SKILL.md.
 SELF_MARK = "<!-- bugflow-self-review -->"
 REVIEWED = re.compile(r"\*\*Reviewed:\*\*\s*`?([0-9a-f]{7,40})")
+
+# A PR that changes what's on screen shows it in screenshots (or a recording), and merges only on the owner's 👍.
+# The fixer labels it `screenshots`, or, when it can't take any, `needs-screenshots`: on hold for the owner. The
+# review says which PRs change the screen, in its summary's **On screen:** line, so one the fixer didn't label still
+# waits. Once one is ready but for the 👍, the runner labels it `awaiting-approval` (review.py ask).
+SCREENSHOTS = "screenshots"
+NO_SCREENSHOTS = "needs-screenshots"
+AWAITING = "awaiting-approval"
+# The review's line, at the start of a line or a bullet (a quote of it mid-line isn't one), with the colon in or
+# after the bold:
+# its first word, yes or no.
+ON_SCREEN = re.compile(r"^[ \t]*(?:[-*][ \t]+)?\*\*On screen:?\*\*:?[ \t]*(\w*)", re.I | re.M)
+# The owner's 👍: a comment of only that (any skin tone, :+1: or :thumbsup:), or a 👍 reaction on the PR. Anything
+# more in a comment is feedback for the fixer. The fixer posts as the owner too, so a 👍 made while one of the runner's
+# sessions was going, for any repo (their runs.log, give or take SESSION_MARGIN), doesn't count: only a session could
+# have made it. A fixer session started by hand isn't in runs.log: the owner is there for it, and its instructions
+# say never to 👍.
+THUMBS_UP = re.compile(r"^\s*(\U0001F44D[\U0001F3FB-\U0001F3FF]?|:\+1:|:thumbsup:)\s*$")
+SESSION_MARGIN = timedelta(seconds=60)
+RUN_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (start|end) +(\S+)")
 
 # Each run of the fixer gets a tier, and each tier its model, effort and budget (bugflow.json's fixer.<tier> over these).
 # A fix's tier is its size, from triage's size-* label (none is large); closing out merged fixes is housekeeping;
@@ -306,6 +327,11 @@ def from_owner(cfg, item):
     return author(item) == cfg.owner and MARK not in text and REVIEW_MARK not in text and text.strip() != "/review"
 
 
+def feedback(cfg, item):
+    """The owner's own words (from_owner) that ask for something: not a bare 👍, which approves a merge."""
+    return from_owner(cfg, item) and not THUMBS_UP.match(body(item))
+
+
 def from_review(owner, item):
     """Posted by a review: the Review workflow (github-actions), or the local review (as the owner, marked). The mark
     alone proves nothing: anyone who can comment can type it."""
@@ -390,7 +416,7 @@ def merge_blocker(owner, pr, inline):
         text = body(item)
         bare = re.sub(r"\s", "", text)
         return (author(item) == owner and bare != "" and at is not None and when(at) > last
-                and MARK not in text and REVIEW_MARK not in text and bare != "/review")
+                and MARK not in text and REVIEW_MARK not in text and bare != "/review" and not THUMBS_UP.match(text))
 
     if pr["state"] != "OPEN":
         return "Not open."
@@ -500,42 +526,166 @@ RISK = "### 🛡 Risk (Claude):"
 CHECKED = re.compile(r"\*\*Checked:\*\*\s*`?([0-9a-f]{7,40})")
 
 
-def merge_ready(cfg, pr, inline):
-    """Whether the runner should merge an open fix PR now (`pr` as merge_blocker's, with headRefOid): what the Review
-    workflow's review or the local review found ready but for its checks, still running then (`pr` also
-    with author,isCrossRepository). The owner's, from a branch in the repo, the fixer's,
-    labeled risk-low, and its latest review and risk rating, both of the head commit, say looks good and low."""
+def session_windows(cfg):
+    """When the runner's sessions were going, in every repo on this Mac (each fixer session's `gh` is the owner's for
+    all of them, and repos' runs go side by side): each state directory's runs.log start and end lines (local time), as
+    aware (start, end) pairs widened by SESSION_MARGIN. A start with no end (going now, or killed) lasts until now when
+    it's its log's last start and a live run holds that repo's lock (run_going), else until its stream
+    (runs/*-<session>.jsonl) was last written."""
+    windows = []
+    for log in glob(os.path.join(os.path.dirname(state_dir(cfg)), "*", "runs.log")):
+        windows += repo_windows(os.path.dirname(log))
+    return [(start - SESSION_MARGIN, end + SESSION_MARGIN) for start, end in windows]
+
+
+def run_going(lock):
+    """Whether a run holds `lock`: its pid file names a process that's alive (bin/bugflow's run_going), so a lock a
+    killed run left doesn't keep a session open for good."""
+    try:
+        with open(os.path.join(lock, "pid")) as f:
+            os.kill(int(f.read().strip()), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def local_times(stamp):
+    """runs.log's local "%Y-%m-%d %H:%M:%S" as the earliest and latest aware times it can be: the same but in the hour
+    the clocks go back, when it names two moments. A window starts at the earliest and ends at the latest, so it's
+    never too short."""
+    naive = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S")
+    both = [naive.replace(fold=fold).astimezone() for fold in (0, 1)]
+    return min(both), max(both)
+
+
+def repo_windows(state):
+    """session_windows for one repo's state directory, unwidened."""
+    try:
+        with open(os.path.join(state, "runs.log"), errors="replace") as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        return []
+    opened, windows, last = {}, [], None
+    for line in lines:
+        found = RUN_LINE.match(line)
+        if not found:
+            continue
+        earliest, latest = local_times(found.group(1))
+        if found.group(2) == "start":
+            opened[found.group(3)] = earliest
+            last = found.group(3)
+        elif found.group(3) in opened:
+            windows.append((opened.pop(found.group(3)), latest))
+    for session, start in opened.items():
+        logs = glob(os.path.join(state, "runs", f"*-{session}.jsonl"))
+        if session == last and run_going(os.path.join(state, "run.lock")):
+            end = datetime.now().astimezone()
+        else:
+            end = max([start] + [datetime.fromtimestamp(os.path.getmtime(log)).astimezone() for log in logs])
+        windows.append((start, end))
+    return windows
+
+
+def approved(cfg, pr, reactions):
+    """Whether the owner gave the PR a 👍 since its head was first reviewed (THUMBS_UP): `pr` with commits, comments
+    and headRefOid, `reactions` the PR's (REST issues/N/reactions: user, content, created_at).
+    Since the later of its last commit and the first review summary of its head (the latest summary, without the
+    head): the summary's time is GitHub's, after the push it reviewed, so a 👍 given to earlier code doesn't carry
+    over to a commit dated before it (a clock behind, or a date set by hand), and a second review of the same commit
+    (a `/review`) doesn't cancel it. Never one made while a runner session was going (session_windows)."""
+    summaries = [c for c in pr["comments"] if is_summary(cfg.owner, c)]
+    sha = pr.get("headRefOid") or ""
+    of_head = [c for c in summaries if sha and reviewed(cfg.owner, [c], sha)]
+    anchor = of_head[:1] or summaries[-1:]
+    since = max([when(c["committedDate"]) for c in pr["commits"]] + [when(c["createdAt"]) for c in anchor])
+    given = [when(c["createdAt"]) for c in pr["comments"] if author(c) == cfg.owner and THUMBS_UP.match(body(c))]
+    given += [when(r["created_at"]) for r in reactions if author(r) == cfg.owner and r.get("content") == "+1"]
+    given = [at for at in given if at > since]
+    if not given:
+        return False
+    windows = session_windows(cfg)
+    return any(not any(start <= at <= end for start, end in windows) for at in given)
+
+
+def pr_reactions(cfg, number):
+    """The PR's reactions, for `approved`."""
+    return [r for page in gh("api", f"repos/{cfg.code_repo}/issues/{number}/reactions", "--paginate", "--slurp")
+            for r in page]
+
+
+def screen_said(summary):
+    """What a review summary's **On screen:** line says: True (yes), False (no), or None (no such line, an older
+    review or one that left it out, or a first word that's neither). Only a plain "no" lets a fix merge by itself, so
+    with more than one such line (one quoted from the PR, say) it's no only when every one says no, and yes when any
+    does."""
+    words = {word.lower() for word in ON_SCREEN.findall(body(summary))} if summary else set()
+    return True if "yes" in words else False if words == {"no"} else None
+
+
+def thumbs_wait(labels, summary):
+    """Why a low-risk fixer PR whose review looks good waits for the owner's 👍 rather than merging by itself, or
+    None: "screenshots" when it changes the screen without showing it (labeled `needs-screenshots`, or the review
+    says it's on screen and it has no `screenshots` label), "screen" when it shows it, "unsure" when the review
+    doesn't say and the fixer labeled it neither way (it fails closed). A high-risk one never merges by itself, 👍 or
+    not."""
+    said = screen_said(summary)
+    if NO_SCREENSHOTS in labels or (said and SCREENSHOTS not in labels):
+        return "screenshots"
+    if SCREENSHOTS in labels:
+        return "screen"
+    return "unsure" if said is None else None
+
+
+def merge_state(cfg, pr, inline, reactions):
+    """"ready" when the runner should merge an open fix PR now; when it would but for the owner's 👍, "thumbs", or
+    "hold" for one that changes the screen without showing it (thumbs_wait's "screenshots"); else None. `pr` as
+    merge_blocker's, with headRefOid, author and isCrossRepository; `reactions` as approved's. Ready: what the Review
+    workflow's review or the local review found ready but for its checks, still running then. The owner's, from a
+    branch in the repo, the fixer's, its latest review and risk rating, both of the head commit, say looks good and
+    rate it low, and the review's status agrees; then either nothing is on screen (thumbs_wait), or the owner gave it a
+    👍 since its latest review. A 👍 never lifts a high rating: the fixer posts as the owner too."""
     sha = pr.get("headRefOid") or ""
     labels = {label["name"] for label in pr["labels"]}
     if not sha or "fixer" not in labels or "risk-low" not in labels:
-        return False
+        return None
     # The fixer's PRs are the owner's, from a branch in the repo (as the local review's prepare wants).
     if author(pr) != cfg.owner or pr.get("isCrossRepository") is not False:
-        return False
+        return None
     comments = pr["comments"]
     summaries = [c for c in comments if is_summary(cfg.owner, c)]
     if not summaries or not verdict_looks_good(summaries[-1]) or not reviewed(cfg.owner, summaries[-1:], sha):
-        return False
+        return None
     risks = [c for c in comments if RISK in body(c) and from_review(cfg.owner, c)]
     if not risks or not any(sha.startswith(found) for found in CHECKED.findall(body(risks[-1]))):
-        return False
+        return None
     if not re.search(re.escape(RISK) + r"\s*low\b", body(risks[-1])):
-        return False
+        return None
     # The same round: both reviews post the summary first, then the rating.
     if when(risks[-1]["createdAt"]) < when(summaries[-1]["createdAt"]):
-        return False
+        return None
     # And the review's status on the head says so: unlike a comment, only the Review workflow or the owner can set it.
     if not any(c.get("__typename") == "StatusContext" and c.get("context") == REVIEW_STATUS and c.get("state") == "SUCCESS"
                for c in pr.get("statusCheckRollup") or []):
-        return False
-    return merge_blocker(cfg.owner, pr, inline) is None
+        return None
+    if merge_blocker(cfg.owner, pr, inline) is not None:
+        return None
+    wait = thumbs_wait(labels, summaries[-1])
+    if not wait or approved(cfg, pr, reactions):
+        return "ready"
+    return "hold" if wait == "screenshots" else "thumbs"
+
+
+def merge_ready(cfg, pr, inline, reactions=()):
+    """Whether the runner should merge an open fix PR now (merge_state)."""
+    return merge_state(cfg, pr, inline, reactions) == "ready"
 
 
 def open_pr_work(cfg, issue, number):
     """Why the fix PR for `issue`, still open, needs a run (the skill's step 1b), or None: (kind, reason), the kind
-    review (feedback to address, conflicts with main to resolve or failing checks to fix), merge (a low-risk fix
-    that looks good, its checks passed since its review: the runner merges it, no Claude), localreview (a push the local review hasn't
-    looked at), notify (only telling the owner it's theirs now) or warning (only telling the owner, in check.log)."""
+    review (feedback to address, conflicts with main to resolve, failing checks to fix, or screenshots the review
+    says it needs), merge (a fix merge_state finds ready: the runner merges it, no Claude), ask (one ready but for
+    the owner's 👍 to label `awaiting-approval`, or one no longer so to unlabel: the runner does it, no Claude),
+    localreview (a push the local review hasn't looked at), notify (only telling the owner it's theirs now) or warning (only telling the owner, in check.log)."""
     pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json",
             "headRefOid,state,mergeable,labels,commits,comments,reviews,statusCheckRollup,author,isCrossRepository")
     inline = gh("api", f"repos/{cfg.code_repo}/pulls/{number}/comments", "--paginate", "--slurp")
@@ -547,10 +697,10 @@ def open_pr_work(cfg, issue, number):
     marks += [when(c["created_at"]) for c in inline if MARK in body(c)]
     cutoff = max([when(c["committedDate"]) for c in pr["commits"]] + marks)
 
-    newer = [c for c in comments if when(c["createdAt"]) > cutoff and from_owner(cfg, c)]
+    newer = [c for c in comments if when(c["createdAt"]) > cutoff and feedback(cfg, c)]
     newer += [r for r in reviews
-              if r.get("submittedAt") and when(r["submittedAt"]) > cutoff and from_owner(cfg, r) and body(r).strip()]
-    newer += [c for c in inline if when(c["created_at"]) > cutoff and from_owner(cfg, c)]
+              if r.get("submittedAt") and when(r["submittedAt"]) > cutoff and feedback(cfg, r) and body(r).strip()]
+    newer += [c for c in inline if when(c["created_at"]) > cutoff and feedback(cfg, c)]
     if newer:
         return "review", f"#{issue}: {cfg.owner_name} commented on PR #{number}"
     # A sibling fix merged first and touched the same lines: the fixer merges main in, and the push is reviewed and
@@ -569,10 +719,27 @@ def open_pr_work(cfg, issue, number):
                                "comment /review on it for the Review workflow's")
         return "localreview", f"#{issue}: PR #{number} has a push to review ({sha[:7]})"
 
-    # A low-risk fix that looks good, left unmerged while its checks ran: merged now they've passed.
-    if merge_ready(cfg, pr, inline):
+    # A low-risk fix that looks good, left unmerged while its checks ran, or one the owner gave a 👍: merged now.
+    state = merge_state(cfg, pr, inline, ())
+    if state in ("thumbs", "hold"):  # only then can a 👍 reaction change it: asked for only then
+        state = merge_state(cfg, pr, inline, pr_reactions(cfg, number))
+    if state == "ready":
         return "merge", f"#{issue}: PR #{number} is ready to merge (low risk, looks good, checks passed)"
+    labels = {label["name"] for label in pr["labels"]}
+    # Ready but for the owner's 👍: labeled so (and told, once); the label comes off again if that changes.
+    if (state == "thumbs") != (AWAITING in labels):
+        return "ask", (f"#{issue}: PR #{number} " + ("is ready but for" if state == "thumbs" else "no longer waits for")
+                       + f" {cfg.owner_name}'s 👍")
     summaries = [c for c in comments if is_summary(cfg.owner, c)]
+    # The review looks good and says it changes what's on screen, but the fixer neither showed it nor said why it
+    # can't: back to the fixer once per PR (it answers with screenshots or `needs-screenshots`; whatever it says, it's
+    # the owner's after that). Once means no reply of the fixer's since the first review that said so. A review with
+    # findings goes the findings' way below, with their two-round cap, and the fixer sees the screenshots there too.
+    first = next((when(c["createdAt"]) for c in summaries if screen_said(c)), None)
+    if (summaries and when(summaries[-1]["createdAt"]) > cutoff and verdict_looks_good(summaries[-1])
+            and screen_said(summaries[-1]) and not labels & {SCREENSHOTS, NO_SCREENSHOTS}
+            and not any(MARK in body(c) and when(c["createdAt"]) > first for c in comments)):
+        return "review", f"#{issue}: PR #{number} changes what's on screen but has no screenshots"
     if not summaries or when(summaries[-1]["createdAt"]) <= cutoff or verdict_looks_good(summaries[-1]):
         return None
     rounds = sum(ADDRESSED in body(c) for c in comments)
@@ -613,7 +780,7 @@ def find_work(cfg):
                 warnings.append(why[1])
             elif why:
                 kind, reason = why
-                tier = {"review": size(labels_of(issue)), "localreview": "review", "merge": "none"}.get(
+                tier = {"review": size(labels_of(issue)), "localreview": "review", "merge": "none", "ask": "none"}.get(
                     kind, "housekeeping")
                 job(kind, n, tier, reason)
     for issue in sorted(gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", NEEDS_DEVICE,
@@ -630,7 +797,7 @@ def find_work(cfg):
     for issue in gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "fixing",
                     "--json", "number", "--limit", "50"):
         warnings.append(f"#{issue['number']} is labeled fixing (fine while a run is going; stuck otherwise)")
-    order = ("merge", "close", "notify", "review", "localreview", "device", "fix")
+    order = ("merge", "ask", "close", "notify", "review", "localreview", "device", "fix")
     return sorted(jobs, key=lambda j: order.index(j["kind"])), warnings
 
 
@@ -699,8 +866,8 @@ def checks_state(pr):
 
 
 def pr_state(cfg, pr, fix_prs):
-    """What an open PR (gh pr view's number,isDraft,mergeable,commits,comments,labels,statusCheckRollup) waits for: a
-    key and a note. Nothing waits on the owner while its checks are still running."""
+    """What an open PR (gh pr view's number,isDraft,mergeable,commits,comments,labels,statusCheckRollup,
+    headRefOid) waits for: a key and a note. Nothing waits on the owner while its checks are still running."""
     labels = {label["name"] for label in pr["labels"]}
     if pr["isDraft"]:
         return "draft", ""
@@ -721,11 +888,15 @@ def pr_state(cfg, pr, fix_prs):
     last_commit = max(when(c["committedDate"]) for c in pr["commits"])
     if not summaries or when(summaries[-1]["createdAt"]) < last_commit:
         return "review", ""
-    if issue and any(from_owner(cfg, c) and when(c["createdAt"]) > last_commit for c in comments):
+    if issue and any(feedback(cfg, c) and when(c["createdAt"]) > last_commit for c in comments):
         return "fixer", f"{cfg.owner_name}'s comment, for bugs #{issue}"
     if verdict_looks_good(summaries[-1]):
-        # The Review workflow (or the local review) merges the fixer's low-risk PRs itself (unless labeled hold).
+        # bugflow's runner merges the fixer's low-risk PRs itself (unless labeled hold): with nothing on screen at
+        # once, one on screen on the owner's 👍 (a 👍 reaction shows only once it's merged).
         if "fixer" in labels and "risk-low" in labels and "hold" not in labels:
+            wait = thumbs_wait(labels, summaries[-1])
+            if wait and not approved(cfg, pr, ()):
+                return ("screenshots", "") if wait == "screenshots" else ("thumbs", "")
             return "automerge", ""
         return "merge", ("high risk" if "risk-high" in labels else "on hold" if "hold" in labels else "")
     if issue:
@@ -749,8 +920,11 @@ ISSUE_GROUPS = (
     ("pr", "Waiting on their PR (pr-open)", False),
 )
 PR_GROUPS = (
+    ("thumbs", "Waiting on {who}'s 👍 to merge (the fixer's, low risk, on screen with screenshots, review looks good)",
+     True),
+    ("screenshots", "Waiting on {who}: on hold, no screenshots of what it changes on screen", True),
     ("merge", "Waiting on {who} to merge (review looks good)", True),
-    ("automerge", "Merging automatically (the fixer's, low risk, review looks good)", False),
+    ("automerge", "Merging automatically (the fixer's, low risk, nothing on screen or a 👍, review looks good)", False),
     ("findings", "Waiting on {who}: review findings to fix", True),
     ("fixer", "Waiting on the fixer: review findings, {who}'s comments, conflicts or failing checks", False),
     ("review", "Waiting on Claude's review (pushed since the last one)", False),
@@ -763,7 +937,7 @@ PR_GROUPS = (
 
 def status_data(cfg, issues, prs):
     """The status as data (`status --json`): `issues` from gh issue list (number,title,url,labels,comments), `prs`
-    from gh pr view (number,title,url,isDraft,mergeable,commits,comments,labels,statusCheckRollup)."""
+    from gh pr view (number,title,url,isDraft,mergeable,commits,comments,labels,statusCheckRollup,headRefOid)."""
     groups, fix_prs = issue_groups(cfg, issues)
     group_of = {n: key for key, numbers in groups.items() for n in numbers}
     pr_of = {issue: pr for pr, issue in fix_prs.items()}
@@ -816,7 +990,7 @@ def fetch_status(cfg):
     numbers = sorted(p["number"] for p in gh("pr", "list", "--repo", cfg.code_repo, "--state", "open",
                                              "--limit", "200", "--json", "number"))
     prs = [gh("pr", "view", str(n), "--repo", cfg.code_repo,
-              "--json", "number,title,url,isDraft,mergeable,commits,comments,labels,statusCheckRollup")
+              "--json", "number,title,url,isDraft,mergeable,commits,comments,labels,statusCheckRollup,headRefOid")
            for n in numbers]
     return issues, prs
 

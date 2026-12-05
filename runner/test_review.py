@@ -70,7 +70,8 @@ class RiskTests(unittest.TestCase):
 RUN = {"__typename": "CheckRun", "workflowName": "Test", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS",
        "startedAt": "2026-01-02T01:00:00Z"}
 REVIEWED_OK = {"__typename": "StatusContext", "context": "Claude review", "state": "SUCCESS"}
-LOOKS_GOOD = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Reviewed:** `abc1234`",
+LOOKS_GOOD = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** no\n"
+                     "**Reviewed:** `abc1234`",
                      "2026-01-03T00:00:00Z")
 RATED_LOW = comment("github-actions", "### 🛡 Risk (Claude): low\n- wording\n\n**Checked:** `abc1234`",
                     "2026-01-03T00:00:01Z")
@@ -148,6 +149,92 @@ class MergeTests(unittest.TestCase):
                    for c in (LOOKS_GOOD, RATED_LOW)]
         for change in [{"comments": [findings, RATED_LOW] + spoofed}, {"comments": [LOOKS_GOOD, high] + spoofed}]:
             self.assertFalse(bugflow.merge_ready(cfg, ready | change, []), change)
+
+
+    def test_a_review_that_doesnt_say_whats_on_screen_waits(self):
+        cfg = bugflow.load(checkout())
+        ready = self.pr(headRefOid="abc1234def", labels=[{"name": "fixer"}, {"name": "risk-low"}],
+                        comments=[LOOKS_GOOD, RATED_LOW], statusCheckRollup=[RUN, REVIEWED_OK], author={"login": "me"},
+                        isCrossRepository=False)
+        self.assertEqual(bugflow.merge_state(cfg, ready, [], []), "ready")
+        for said, state in [("", "thumbs"),  # no line: fails closed
+                            ("**On screen:** yes\n", "hold"),
+                            ("It quotes **On screen:** yes mid-line.\n", "thumbs"),  # not the review's line
+                            ("**On screen:** no\nThe description says **On screen:** yes\n", "ready"),
+                            ("**On screen:** no\n**On screen:** yes\n", "hold"),  # two lines: any yes is yes
+                            ("**On screen:** no\n**On screen:** partly\n", "thumbs"),  # not all no: fails closed
+                            ("**On screen:** no\n- **On screen:** no\n", "ready"),
+                            ("**On screen:** No, nothing visible changes\n", "ready"),
+                            ("  **On screen**: Yes, the settings row\n", "hold"),  # indented, colon outside the bold
+                            ("- **On screen:** yes\n", "hold"),  # as a bullet
+                            ("**On screen:** maybe\n", "thumbs"),  # neither yes nor no: fails closed
+                            ("**On screen:**\nyes\n", "thumbs")]:  # the word on the next line: not read
+            summary = LOOKS_GOOD | {"body": f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n{said}"
+                                            "**Reviewed:** `abc1234`"}
+            self.assertEqual(bugflow.merge_state(cfg, ready | {"comments": [summary, RATED_LOW]}, [], []), state, said)
+
+    def test_a_thumbs_up_made_during_a_runner_session_doesnt_count(self):
+        import tempfile
+        from datetime import datetime, timezone
+        home = tempfile.mkdtemp()
+        old = os.environ.get("BUGFLOW_HOME")
+        os.environ["BUGFLOW_HOME"] = home
+        self.addCleanup(lambda: os.environ.pop("BUGFLOW_HOME") if old is None else os.environ.update(BUGFLOW_HOME=old))
+        cfg = bugflow.load(checkout())
+        state = os.path.join(home, "me--demo")
+        os.makedirs(state)
+
+        def local(text):
+            return datetime.fromisoformat(text).replace(tzinfo=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+        on_screen = LOOKS_GOOD | {"body": LOOKS_GOOD["body"].replace("**On screen:** no", "**On screen:** yes")}
+        ready = self.pr(headRefOid="abc1234def", labels=[{"name": "fixer"}, {"name": "risk-low"}, {"name": "screenshots"}],
+                        comments=[on_screen, RATED_LOW, comment("me", "👍", "2026-01-03T00:10:00Z")],
+                        statusCheckRollup=[RUN, REVIEWED_OK], author={"login": "me"}, isCrossRepository=False)
+        self.assertEqual(bugflow.merge_state(cfg, ready, [], []), "ready")
+        with open(os.path.join(state, "runs.log"), "w") as f:
+            f.write(f"{local('2026-01-03T00:05:00')} start s-1 (small: sonnet, medium): #3: Sam commented on PR #7\n"
+                    f"{local('2026-01-03T00:09:30')} end   s-1 (exit 0): $0.10 done\n")
+        self.assertEqual(bugflow.merge_state(cfg, ready, [], []), "thumbs")  # within a minute of its end
+        liked = {"user": {"login": "me"}, "content": "+1", "created_at": "2026-01-03T00:20:00Z"}
+        self.assertEqual(bugflow.merge_state(cfg, ready, [], [liked]), "ready")  # a later one, outside it
+        # Another repo's session counts too: its `gh` is the owner's for this repo as well.
+        other = os.path.join(home, "me--other")
+        os.makedirs(other)
+        with open(os.path.join(other, "runs.log"), "w") as f:
+            f.write(f"{local('2026-01-03T00:19:00')} start o-1 (small: sonnet, medium): #9: approved\n"
+                    f"{local('2026-01-03T00:21:00')} end   o-1 (exit 0): $0.10 done\n")
+        self.assertEqual(bugflow.merge_state(cfg, ready, [], [liked]), "thumbs")
+        os.remove(os.path.join(other, "runs.log"))
+        # A start with no end, while a run holds the lock: going now.
+        with open(os.path.join(state, "runs.log"), "a") as f:
+            f.write(f"{local('2026-01-03T00:15:00')} start s-2 (small: sonnet, medium): #3: approved\n")
+        os.makedirs(os.path.join(state, "run.lock"))
+        with open(os.path.join(state, "run.lock", "pid"), "w") as f:
+            f.write(f"{os.getpid()}\n")
+        self.assertEqual(bugflow.merge_state(cfg, ready, [], [liked]), "thumbs")
+        # A lock a killed run left (its process gone) doesn't keep the session open.
+        with open(os.path.join(state, "run.lock", "pid"), "w") as f:
+            f.write("999999999\n")
+        self.assertEqual(bugflow.merge_state(cfg, ready, [], [liked]), "ready")
+
+
+    def test_a_window_in_the_hour_the_clocks_go_back_covers_both_readings(self):
+        import time
+        old = os.environ.get("TZ")
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+
+        def restore():
+            os.environ.pop("TZ") if old is None else os.environ.update(TZ=old)
+            time.tzset()
+
+        self.addCleanup(restore)
+        # 01:30 on 1 November 2026 happens twice in New York: 05:30Z (daylight time), then 06:30Z (standard time).
+        earliest, latest = bugflow.local_times("2026-11-01 01:30:00")
+        self.assertEqual((earliest.isoformat(), latest.isoformat()),
+                         ("2026-11-01T01:30:00-04:00", "2026-11-01T01:30:00-05:00"))
+        self.assertEqual(bugflow.local_times("2026-11-02 01:30:00")[0], bugflow.local_times("2026-11-02 01:30:00")[1])
 
 
 class GuardTests(unittest.TestCase):
@@ -296,6 +383,61 @@ class MergeLaterTests(unittest.TestCase):
                                       "2026-01-01T00:00:00Z"), other]}
         self.assertEqual(bugflow.fix_pr(self.cfg, found), "9")
 
+    def test_a_thumbs_up_merges_one_on_screen_but_never_a_high_risk_fix(self):
+        self.pr["labels"].append({"name": "screenshots"})
+        self.assertTrue(review.merge_later(self.cfg, 5).startswith("#5: left PR #9: not a low-risk fix"))
+        self.pr["comments"].append(comment("me", ":+1:", "2026-01-03T00:00:05Z"))
+        self.assertEqual(review.merge_later(self.cfg, 5), "#5: merged PR #9 (abc1234)")
+        self.assertIn("with Sam's 👍, once its checks passed", self.calls[-1])
+        # A second review of the same commit (a `/review`) after the 👍 doesn't cancel it.
+        self.calls.clear()
+        again = LOOKS_GOOD | {"createdAt": "2026-01-03T00:00:06Z"}
+        self.pr["comments"] += [again, RATED_LOW | {"createdAt": "2026-01-03T00:00:07Z"}]
+        self.assertEqual(review.merge_later(self.cfg, 5), "#5: merged PR #9 (abc1234)")
+        # The fixer posts as the owner, so its 👍 would look the same: a high rating stays the owner's to merge.
+        self.calls.clear()
+        self.pr["labels"] = [{"name": "fixer"}, {"name": "risk-high"}, {"name": "screenshots"}]
+        self.pr["comments"] = [LOOKS_GOOD, RATED_LOW | {"body": RATED_LOW["body"].replace(": low", ": high")},
+                               comment("me", "👍", "2026-01-03T00:00:05Z")]
+        self.assertTrue(review.merge_later(self.cfg, 5).startswith("#5: left PR #9: not a low-risk fix"))
+        self.assertEqual(self.calls, [])
+
+    def test_ask_labels_it_once(self):
+        self.pr["labels"].append({"name": "screenshots"})
+        self.assertEqual(review.ask(self.cfg, 5), "#5: PR #9 labeled awaiting-approval")
+        calls = "\n".join(self.calls)
+        self.assertIn("pr edit 9 --repo me/demo --add-label awaiting-approval", calls)
+        self.assertIn("### 👀 Waiting for Sam's 👍\nIt changes what's on screen: check the screenshots", calls)
+        self.assertNotIn("pr merge", calls)
+        self.calls.clear()
+        self.pr["labels"].append({"name": "awaiting-approval"})
+        self.assertEqual(review.ask(self.cfg, 5), "#5: PR #9 already labeled as it should be")
+        self.assertEqual(self.calls, [])
+        # Off and on again for the same commit: labeled, but not said again.
+        self.calls.clear()
+        self.pr["labels"].remove({"name": "awaiting-approval"})
+        self.pr["comments"].append(comment("me", f"{bugflow.REVIEW_MARK}\n### 👀 Waiting for Sam's 👍\nIt changes",
+                                           "2026-01-03T00:00:10Z"))
+        self.assertEqual(review.ask(self.cfg, 5),
+                         "#5: PR #9 labeled awaiting-approval again (already said so for this commit)")
+        self.assertFalse(any(c.startswith("pr comment") for c in self.calls))
+        self.pr["labels"].append({"name": "awaiting-approval"})
+        self.calls.clear()
+        # Pushed since: the review of the new commit hasn't come yet.
+        self.pr["headRefOid"] = "fff0000"
+        self.assertEqual(review.ask(self.cfg, 5), "#5: PR #9 no longer waits for a 👍: took awaiting-approval off")
+        self.assertEqual(self.calls, ["pr edit 9 --repo me/demo --remove-label awaiting-approval"])
+
+    def test_ask_holds_what_the_owner_must_merge_instead(self):
+        self.pr["labels"].append({"name": "screenshots"})
+        self.files = [{"filename": ".github/workflows/test.yml", "status": "modified", "patch": "@@ -1 +1 @@\n-a\n+b"}]
+        self.assertEqual(review.ask(self.cfg, 5),
+                         "#5: PR #9 not labeled awaiting-approval: held: it changes `.github/workflows/test.yml`")
+        calls = "\n".join(self.calls)
+        self.assertIn("--add-label hold", calls)
+        self.assertNotIn("awaiting-approval", calls)
+        self.assertNotIn("Waiting for", calls)
+
     def test_leaves_it_while_checks_run(self):
         self.pr["statusCheckRollup"] = [RUN | {"status": "QUEUED", "conclusion": ""}]
         self.assertEqual(review.merge_later(self.cfg, 5),
@@ -364,7 +506,8 @@ class PostFailureTests(unittest.TestCase):
             os.makedirs(os.path.join(self.dir, sub))
         review.write(os.path.join(self.dir, "meta.json"), json.dumps(
             {"issue": 5, "pr": "9", "sha": "abc1234", "base": "000", "fixer": True, "rounds": 0}))
-        review.write(os.path.join(self.dir, "review", "summary.md"), f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n")
+        review.write(os.path.join(self.dir, "review", "summary.md"),
+                     f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** no\n")
         review.write(os.path.join(self.dir, "risk", "risk.md"), "low\n- wording\n")
         self.calls, self.refuse, self.checks, self.files = [], None, [RUN], []
         saved = (review.gh_text, review.gh)
@@ -416,7 +559,22 @@ class PostFailureTests(unittest.TestCase):
         review.post(self.cfg, self.dir)
         calls = "\n".join(self.calls)
         self.assertIn("--add-label risk-low --remove-label risk-high", calls)
-        self.assertIn("merged automatically once its checks pass, unless it changes `.github/`", calls)
+        self.assertIn("merged automatically once its checks pass, unless it changes what's on screen (then it waits for "
+                      "Sam's 👍), or it changes `.github/`", calls)
+
+    def test_a_fix_on_screen_waits_for_a_thumbs_up(self):
+        pr = review.gh("pr", "view")
+        pr["labels"] = [{"name": "screenshots"}]
+        review.gh = lambda *args: [[]] if args[0] == "api" else pr
+        self.assertEqual(review.post(self.cfg, self.dir), "left waiting for Sam's 👍: it changes what's on screen")
+        self.assertNotIn("pr merge", "\n".join(self.calls))
+        # The review says it's on screen, and the PR shows it nowhere: on hold.
+        pr["labels"] = []
+        review.write(os.path.join(self.dir, "review", "summary.md"),
+                     f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** yes, with no screenshots\n")
+        self.assertEqual(review.post(self.cfg, self.dir),
+                         "left on hold: it changes what's on screen, but shows it in no screenshots")
+        self.assertNotIn("pr merge", "\n".join(self.calls))
 
     def test_another_pr_is_rated_but_never_merged(self):
         import json
@@ -444,12 +602,20 @@ class PostFailureTests(unittest.TestCase):
         self.assertTrue(review.post(self.cfg, self.dir).startswith("left couldn't finish after posting the review"))
         self.assertNotIn("pr merge", "\n".join(self.calls))
 
+    def test_a_guarded_fix_on_screen_is_held_not_offered_for_a_thumbs_up(self):
+        pr = review.gh("pr", "view")
+        pr["labels"] = [{"name": "screenshots"}]
+        files = [{"filename": ".github/workflows/test.yml", "status": "modified", "patch": "@@ -1 +1 @@\n-a\n+b"}]
+        review.gh = lambda *args: ([files] if args[1].endswith("/files") else [[]]) if args[0] == "api" else pr
+        self.assertEqual(review.post(self.cfg, self.dir), "left held: it changes `.github/workflows/test.yml`")
+        self.assertIn("This fix's review looks good, but it changes", "\n".join(self.calls))
+
     def test_a_high_risk_fix_waits(self):
         review.write(os.path.join(self.dir, "risk", "risk.md"), "high\n- touches the store\n")
         self.assertEqual(review.post(self.cfg, self.dir), "left high risk")
         calls = "\n".join(self.calls)
         self.assertIn("--add-label risk-high --remove-label risk-low", calls)
-        self.assertIn("It waits for", calls)
+        self.assertIn("It waits for Sam to merge.", calls)
         self.assertNotIn("pr merge", calls)
 
     def test_a_failed_merge_leaves_the_review_standing(self):
