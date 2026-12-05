@@ -79,7 +79,7 @@ struct WatchView: View {
                     .padding(16)
                     .textSelection(.enabled)
                 }
-                .onChange(of: tail.entries.count) { _ in
+                .onChange(of: tail.entries.count) {
                     guard follow else { return }
                     withAnimation(.easeOut(duration: 0.2)) {
                         proxy.scrollTo(isRunning ? -1 : (tail.entries.last?.id ?? 0), anchor: .bottom)
