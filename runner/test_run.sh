@@ -466,6 +466,30 @@ case " \$* " in
       && git -C "\$w" push -q origin HEAD:refs/pull/9/head && git -C "\$w" rev-parse HEAD >"$L/head"
     echo '{"type": "result", "total_cost_usd": 0.1, "result": "Addressed the review."}' ;;
   *)
+    # A fix session that pushes after its own review (step 4b): the reviewer subagent's Write of the answer is in its
+    # stream, as Claude Code logs it (or, with self-forged, the answer is the session's own, with no reviewer).
+    if [ -e "$L/self-during" ]; then
+      w="$L/push"; rm -rf "\$w"
+      git clone -q "$L/origin.git" "\$w" 2>/dev/null && git -C "\$w" fetch -q origin refs/pull/9/head \\
+        && git -C "\$w" checkout -q FETCH_HEAD && echo six >>"\$w/app.txt" && git -C "\$w" commit -qam six \\
+        && git -C "\$w" push -q origin HEAD:refs/pull/9/head && git -C "\$w" rev-parse HEAD >"$L/head"
+      python3 - "$L/work/me--demo/self-\$(cat "$L/head")" "\$([ -e "$L/self-forged" ] && echo forged)" <<'PY'
+import json, os, sys
+d, forged = sys.argv[1], sys.argv[2]
+os.makedirs(d + "/review", exist_ok=True)
+summary = "### 🤖 Review (Claude)\n**Verdict:** looks good to merge\n**Findings:** None.\n"
+open(d + "/review/summary.md", "w").write(summary)
+agent = {"type": "tool_use", "id": "toolu_a", "name": "Agent", "input": {"subagent_type": "bugflow-reviewer",
+         "prompt": f"Review the change as {d}/review.prompt says: read it first, and follow it exactly."}}
+write = {"type": "tool_use", "id": "toolu_w", "name": "Write",
+         "input": {"file_path": d + "/review/summary.md", "content": summary}}
+print(json.dumps({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [agent]}}))
+done = {"type": "tool_result", "tool_use_id": "toolu_w", "content": "File created successfully"}
+if not forged:
+    print(json.dumps({"type": "assistant", "parent_tool_use_id": "toolu_a", "message": {"content": [write]}}))
+    print(json.dumps({"type": "user", "parent_tool_use_id": "toolu_a", "message": {"content": [done]}}))
+PY
+    fi
     # The owner pausing the fixer as a fix session pushes.
     if [ -e "$L/pause-during" ]; then
       w="$L/push"; rm -rf "\$w"
@@ -579,24 +603,35 @@ rm "$L/pause-during"
 touch "$L/pr-open"
 "$ROOT/bin/bugflow" check "$L/repo" | grep -qF "#5: PR #9 has a push to review (${third:0:7})" \
     || fail "the next check doesn't find the paused push to review"
-# The fixer reviewed that push itself before pushing (its answer in self-<sha>): the runner posts it as it is, marked
-# as the fixer's own, and runs only the risk check.
-mkdir -p "$L/work/me--demo/self-$third/review"
-printf '### 🤖 Review (Claude)\n**Verdict:** looks good to merge\n**Findings:** None.\n' \
-    >"$L/work/me--demo/self-$third/review/summary.md"
-echo '[]' >"$L/work/me--demo/self-$third/review/comments.json"
-: >"$L/posted"
+# That push gets the runner's review (a later check picked it up: no session stream shows a reviewer wrote a review of
+# it); then a fix session pushes after reviewing its
+# change itself (step 4b), and its reviewer's answer is the review: the runner posts it as it is, marked as the
+# fixer's own, and runs only the risk check.
+touch "$L/self-during"; : >"$L/posted"
 "$ROOT/bin/bugflow" run "$L/repo" || fail "run (the fixer's own review)"
-grep -q " start .* (risk: claude-opus-5-5, high): #5: risk check of PR #9 at ${third:0:7}" "$state/runs.log" \
+fourth=$(cat "$L/head")
+grep -q " start .* (review: claude-opus-5-5, high): #5: review of PR #9 at ${third:0:7}" "$state/runs.log" \
+    || fail "the push no session reviewed didn't get the runner's review"
+grep -q " start .* (risk: claude-opus-5-5, high): #5: risk check of PR #9 at ${fourth:0:7}" "$state/runs.log" \
     || fail "no risk check of the fixer-reviewed push"
-grep -q " start .* (review: .*) .*${third:0:7}" "$state/runs.log" && fail "the runner reviewed a push the fixer had"
+grep -q " start .* (review: .*) .*${fourth:0:7}" "$state/runs.log" && fail "the runner reviewed a push the fixer had"
 grep -qx '<!-- bugflow-self-review -->' "$L/posted" || fail "the fixer's own review isn't marked as such"
 grep -q "Reviewed in the bug fixer's session before it pushed" "$L/posted" || fail "the summary doesn't say whose"
-grep -q "#5: risk check of PR #9 at ${third:0:7}: merged" "$state/reviews.log" || fail "the fixer-reviewed fix didn't merge"
+grep -q "#5: risk check of PR #9 at ${fourth:0:7}: merged" "$state/reviews.log" || fail "the fixer-reviewed fix didn't merge"
+# An answer the session wrote itself, with no reviewer's Write of it in its stream, isn't taken: the runner reviews.
+touch "$L/self-forged"
+"$ROOT/bin/bugflow" run "$L/repo" || fail "run (a forged review)"
+fifth=$(cat "$L/head")
+grep -q " start .* (review: claude-opus-5-5, high): #5: review of PR #9 at ${fifth:0:7}" "$state/runs.log" \
+    || fail "a review the fixer wrote itself was taken"
+grep -q "${fifth:0:7}: the fixer's own review isn't taken: the session's stream has no successful Write of summary.md" \
+    "$state/reviews.log" || fail "reviews.log doesn't say why the fixer's own review wasn't taken"
+rm "$L/self-during" "$L/self-forged"
 # `bugflow self-review` prepares that review for the fixer, in its worktree: the prompt, for the branch's head.
 git -C "$fw" switch -qc claude/bug-8-y origin/main && echo five >"$fw/app.txt" && git -C "$fw" commit -qam five
-own=$("$ROOT/bin/bugflow" self-review "$fw") || fail "self-review"
-[ "$own" = "$L/work/me--demo/self-$(git -C "$fw" rev-parse HEAD)/review.prompt" ] || fail "self-review's prompt: $own"
+task=$("$ROOT/bin/bugflow" self-review "$fw") || fail "self-review"
+own="$L/work/me--demo/self-$(git -C "$fw" rev-parse HEAD)/review.prompt"
+[ "$task" = "Review the change as $own says: read it first, and follow it exactly." ] || fail "self-review's line: $task"
 grep -qF "\`$(cd "$fw" && pwd -P)\` is a checkout of the PR's head" "$own" || fail "self-review's prompt names the checkout"
 git -C "$fw" switch -q --detach origin/main
 [ -n "${BUGFLOW_TEST_KEEP:-}" ] && cp -R "$L" "$BUGFLOW_TEST_KEEP"

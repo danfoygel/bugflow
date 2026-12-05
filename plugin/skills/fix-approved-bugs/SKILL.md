@@ -385,11 +385,11 @@ show its effect another way in the PR (the command's output, a log line) and say
 {{#review.local}}## 4b. Review it before you push
 Every push to a fixer PR gets Claude's review, and you run it, here in your session, so its findings are dealt with
 before anything is pushed. Once everything is committed on the fix branch (step 5's checks: no `BUGFLOW-SHOT`, a clean
-tree), prepare it: `"{{bugflow}}" self-review "$W"`. It prints the review's prompt file. Then have a reviewer read the
-change afresh: the Agent tool with `subagent_type: "bugflow-reviewer"` (started by hand, where there's none,
-`general-purpose`) and the prompt `Review the change as <that file> says: read it first, and follow it exactly.`, and
-nothing else: not the plan, not the bug report, not what you think of the change. It has only the file tools, writes
-its answer beside the prompt file (`review/summary.md` and `review/comments.json`) and says when it's done: read both.
+tree), prepare it: `"{{bugflow}}" self-review "$W"`. It prints one line, naming the review's prompt file. Then have a
+reviewer read the change afresh: the Agent tool with `subagent_type: "bugflow-reviewer"` (started by hand, where
+there's none, `general-purpose`) and that line, exactly as printed, as the whole prompt: nothing else, not the plan,
+not the bug report, not what you think of the change. It has only the file tools, writes its answer beside the prompt
+file (`review/summary.md` and `review/comments.json`) and says when it's done: read both.
 If either step fails (`self-review` refuses, or the reviewer couldn't write its answer), never write the answer
 yourself: push anyway, and the runner reviews the push in a session of its own.
 Judge each finding as step 1b's item 5 says, and fix the real ones in a commit of their own. Verify again (step 4) when
@@ -401,6 +401,8 @@ on the PR for {{owner_name}}), then push. So you always push the commit the last
 rounds of its own, which is the slow way this step replaces. Once your run ends, the runner posts that last review on the
 PR as the reviewer wrote it (its summary, inline comments and the "Claude review" status), and a risk check that never
 sees your session rates the fix; a low-risk one merges on that review, so never edit the reviewer's answer. The
+runner takes it only when your session's own log shows the reviewer wrote that answer, started with exactly that
+one-line prompt; otherwise it reviews the push itself. The
 reviewer runs on this session's budget: a round is a few minutes, not a new session.
 {{/review.local}}
 ## 5. Open the PR and report back

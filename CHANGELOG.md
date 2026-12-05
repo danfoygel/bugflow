@@ -8,9 +8,11 @@ fixer's ended, and a round of findings resumed the fixer to address them. Now th
 afresh (defined with `--agents`: only the file tools, on `review`'s model and effort, given nothing but the prompt
 file), fixes what's real, up to two rounds of fixes with a review after each, and pushes the commit the last review
 looked at. Those sessions' budget is their tier's plus `review`'s `budget_usd`, since the reviewer spends from it. The runner posts that review for the commit it looked at,
-marked `<!-- bugflow-self-review -->` (its findings left go to the owner, not back to the fixer), and runs only the risk
-check, still a restricted session that never sees the fixer's, since its rating decides the merge. A push the fixer
-didn't review (the owner's, a session cut short) gets the runner's review as before. The menubar's Fixer runs shows
+marked `<!-- bugflow-self-review -->` (its findings left go to the owner, not back to the fixer), once the pushing
+session's stream shows the reviewer wrote that answer exactly from step 4b's one-line prompt, and runs only the risk
+check, still a restricted session that never sees the fixer's, since its rating decides the merge. Any other push
+(the owner's, a session cut short, or one a later check picks up, with no session stream to check) gets the runner's
+review as before. The menubar's Fixer runs shows
 the runner's checks under the run whose push they checked, and needs macOS 14 for it.
 
 Fixer sessions cost less and wait less:
