@@ -776,15 +776,22 @@ class PackagesTests(unittest.TestCase):
 
     def test_xcodes_own_derived_data_for_a_project_here(self):
         import plistlib
-        for name, workspace in (("App-abc", os.path.join(self.path, "App.xcodeproj")), ("Other-def", "/elsewhere/O")):
+        nested = os.path.join(self.path, "Sub")
+        self.write("Sub/.git", "gitdir: elsewhere")   # a nested worktree, not under a pruned folder
+        for name, workspace in (("App-abc", os.path.join(self.path, "App.xcodeproj")), ("Other-def", "/elsewhere/O"),
+                                ("Fixer-ghi", os.path.join(self.path, ".claude/worktrees/bugflow-fixer/App.xcodeproj")),
+                                ("Sub-jkl", os.path.join(nested, "App.xcodeproj")),
+                                ("Kit-mno", os.path.join(self.path, "Packages/Kit/Kit.xcodeproj"))):
             folder = os.path.join(bugflow.XCODE_DERIVED, name)
             os.makedirs(os.path.join(folder, "SourcePackages"))
             with open(os.path.join(folder, "info.plist"), "wb") as f:
                 plistlib.dump({"WorkspacePath": workspace}, f)
             with open(os.path.join(folder, "SourcePackages", "workspace-state.json"), "w") as f:
                 f.write("{}")
+        # Only the checkout's own projects: not a worktree's in it (the fixer's may be building), nor elsewhere.
         self.assertEqual(bugflow.package_pins(self.path),
-                         [os.path.join(bugflow.XCODE_DERIVED, "App-abc", "SourcePackages", "workspace-state.json")])
+                         [os.path.join(bugflow.XCODE_DERIVED, name, "SourcePackages", "workspace-state.json")
+                          for name in ("App-abc", "Kit-mno")])
 
     def test_kept_aside_and_put_back(self):
         pins = self.write("App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved", "old")

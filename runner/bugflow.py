@@ -1127,10 +1127,22 @@ def package_pins(directory):
         except (OSError, ValueError, plistlib.InvalidFileException):
             continue
         state = os.path.join(XCODE_DERIVED, name, "SourcePackages", "workspace-state.json")
-        if workspace and os.path.realpath(workspace).startswith(os.path.realpath(directory) + os.sep) \
-                and os.path.isfile(state):
+        if workspace and own_project(directory, workspace) and os.path.isfile(state):
             states.append(state)
     return sorted(pins) + sorted(states)
+
+
+def own_project(directory, workspace):
+    """Whether the project at `workspace` is `directory`'s own, as the walk in package_pins sees it: under it, and in
+    no folder that walk leaves out (a nested repo or worktree, .claude's worktrees, node_modules…)."""
+    root, folder = os.path.realpath(directory), os.path.dirname(os.path.realpath(workspace))
+    if not (folder + os.sep).startswith(root + os.sep):
+        return False
+    while folder != root:
+        if os.path.basename(folder) in PRUNE or os.path.exists(os.path.join(folder, ".git")):
+            return False
+        folder = os.path.dirname(folder)
+    return True
 
 
 def pinned_versions(paths):
