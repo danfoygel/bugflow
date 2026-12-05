@@ -780,6 +780,11 @@ def main(argv):
         return 64
     try:
         cfg = bugflow.load(argv[2])
+        # Each acts on one issue's fix PR: with two sources, which repo's #N must be said (bin/bugflow's passes export
+        # it), never taken to be the bug repository's. The self-review reads only the worktree.
+        if argv[1] != "self" and len(cfg.sources) > 1 and not os.environ.get("BUGFLOW_SOURCE"):
+            raise bugflow.ConfigError(f"bugflow.json has {' and '.join(cfg.sources)} sources: set BUGFLOW_SOURCE "
+                                      f"to say which one's #{argv[3]} this is")
         if argv[1] in ("merge", "ask"):
             print((merge_later if argv[1] == "merge" else ask)(cfg, int(argv[3])))
             return 0

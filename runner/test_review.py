@@ -400,6 +400,21 @@ class MergeLaterTests(unittest.TestCase):
         self.assertIn("issue view 5 --repo me/demo --json comments", asked)
         self.assertFalse(any("demo-bugs" in c for c in asked + self.calls), asked + self.calls)
 
+    def test_with_two_sources_the_source_must_be_said(self):
+        work = checkout(dict(VALUES, code_issues={"label": "audit"}))
+        old = os.environ.pop("BUGFLOW_SOURCE", None)
+        self.addCleanup(lambda: old is not None and os.environ.update(BUGFLOW_SOURCE=old))
+        self.assertEqual(review.main(["review.py", "merge", work, "5"]), 3)
+        self.assertEqual(review.main(["review.py", "ask", work, "5"]), 3)
+        self.assertEqual(self.calls, [])
+        os.environ["BUGFLOW_SOURCE"] = "bugs"
+        self.addCleanup(lambda: os.environ.pop("BUGFLOW_SOURCE", None))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(review.main(["review.py", "merge", work, "5"]), 0)
+        self.assertEqual(out.getvalue(), "#5: merged PR #9 (abc1234)\n")
+        self.assertIn("pr merge 9 --repo me/demo", self.calls[0])
+
     def test_holds_a_fix_that_skips_a_test(self):
         self.files = [{"filename": "tests/test_app.py", "status": "modified",
                        "patch": "@@ -1,2 +1,3 @@\n+@unittest.skip('flaky')\n def test_x(self):"}]
