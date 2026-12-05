@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+**A device the updates can't ask says why.** A phone restarted and not unlocked since can't be asked anything
+(its developer disk image mounts only while it's unlocked), so the updates never installed on it, and said only
+"needs an update": why went to launchd's `/dev/null`. It now shows as **not answering**, with the reason
+(`bugflow apps`, `apps status --json`'s `unanswered` state, the menubar's App installs, with an orange dot), and
+`apps.log` gets a line when it starts or its reason changes. A restarted phone's reason says to unlock it once on Wi-Fi.
+
 **With `review.local`, the fixer reviews its own fix before it pushes.** The review was a session of its own after the
 fixer's ended, and a round of findings resumed the fixer to address them. Now the fixer session prepares the review
 (`bugflow self-review <worktree>`: the same inputs and prompt) and has a `bugflow-reviewer` subagent read the change

@@ -335,7 +335,11 @@ bin/bugflow install                                     # the launchd jobs, bugf
   the network, and gets it at the first pass that finds it locked. A device with no passcode never says it's locked,
   so once it's been found unlocked on 3 different days a daily notification says so (days away don't count, and
   after 3 days away the wait starts over); `release --install` (the menubar's **Install now** on a waiting device)
-  installs now anyway, as do installs by hand. The app isn't launched. The Mac has to be awake and on the same network.
+  installs now anyway, as do installs by hand. A device that can't say which build it has shows as **not answering**,
+  with why, and `apps.log` says so when it starts: most often a phone that restarted (an iOS update overnight, say)
+  and hasn't been unlocked since. Until it's unlocked once, its developer disk image isn't mounted, and it answers
+  nothing, locked or not; unlocked once on the Mac's Wi-Fi, it answers until its next restart. The app isn't
+  launched. The Mac has to be awake and on the same network.
 - **What it won't overwrite:** a device whose last install came from a branch is **held** while that branch is being
   tested: until the branch is in main, its PR merges or closes, the branch is deleted, or `bugflow apps release`. So
   install branch builds with `bugflow apps install` (it refuses a branch behind main, which would undo main's work on
@@ -357,7 +361,8 @@ bin/bugflow install                                     # the launchd jobs, bugf
 commit, build number, and `update` or `hand`), `apps.log` (the updates' events), `devices.seen`, `devices.apps` (the developer builds on
 each device when a pass last looked), and per app `<owner>--<name>/` with
 `app.json`, `checkout/`, `hold-<device>` / `release-<device>`, `waiting-<device>` (since when, for which commit of
-main and on which days the updates have waited for it to be locked), `first-<device>` (when a device with no install from
+main and on which days the updates have waited for it to be locked), `unanswered-<device>` (since when a device due
+main hasn't said which build it has, for which commit of main, and why), `first-<device>` (when a device with no install from
 here was first met, for its reminder), `failed-<commit>` and `build.log`. Errors from the
 launchd job go to `apps-launchd.log`.
 
