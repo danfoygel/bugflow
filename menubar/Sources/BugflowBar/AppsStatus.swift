@@ -6,7 +6,9 @@ import Foundation
 struct AppDevice: Codable, Hashable, Identifiable {
     let name: String
     /// current, update, held (runner/apps.py verdict), absent (no developer build of the app on it), or waiting: due
-    /// main, but unlocked when the updates went to install it, so they wait for it to be locked.
+    /// main, but unlocked when the updates went to install it, so they wait for it to be locked; or unanswered: due
+    /// main, but it couldn't say which build it has when they went to (why says what's in the way: a phone restarted
+    /// and still locked answers nothing until it's unlocked once).
     let state: String
     let why: String
     /// Whether a developer build of the app is on it: as last looked, or true after an install since (or with no look
@@ -27,6 +29,7 @@ struct AppDevice: Codable, Hashable, Identifiable {
     var behind: Bool { installed == true && state == "update" }
     var held: Bool { installed == true && state == "held" }
     var waiting: Bool { installed == true && state == "waiting" }
+    var unanswered: Bool { installed == true && state == "unanswered" }
 }
 
 struct AppInstall: Codable, Hashable {
@@ -82,6 +85,7 @@ struct AppStatus: Codable, Identifiable {
         let behind = devices.filter(\.behind).count
         let held = devices.filter(\.held).count
         let waiting = devices.filter(\.waiting).count
+        let unanswered = devices.filter(\.unanswered).count
         let unknown = devices.filter { $0.installed == nil }.count
         var parts = ["Installed on \(on) of \(devices.count) device\(devices.count == 1 ? "" : "s")"]
         if behind > 0, let failed {
@@ -89,9 +93,10 @@ struct AppStatus: Codable, Identifiable {
         } else if behind > 0 {
             parts.append("\(behind) need\(behind == 1 ? "s" : "") an update")
         }
+        if unanswered > 0 { parts.append("\(unanswered) not answering") }
         if waiting > 0 { parts.append("\(waiting) waiting for the device to be locked") }
         if held > 0 { parts.append("\(held) held") }
-        if on > 0 && behind == 0 && held == 0 && waiting == 0 { parts.append(on == 1 ? "up to date" : "all up to date") }
+        if on > 0 && behind == 0 && held == 0 && waiting == 0 && unanswered == 0 { parts.append(on == 1 ? "up to date" : "all up to date") }
         if unknown > 0 { parts.append("\(unknown) not looked at yet") }
         return parts.joined(separator: " · ")
     }
@@ -117,12 +122,14 @@ struct AppStatus: Codable, Identifiable {
         case "update": return "needs an update"
         case "held": return "held"
         case "waiting": return "waiting for device to be locked"
+        case "unanswered": return "not answering"
         case "absent": return "not installed"
         default: return device.state
         }
     }
 
-    var needsAttention: Bool { devices.contains(where: \.behind) }
+    /// Behind, or not answering (only the owner can get it to: unlock it, wake it).
+    var needsAttention: Bool { devices.contains { $0.behind || $0.unanswered } }
 }
 
 extension RepoStatus {

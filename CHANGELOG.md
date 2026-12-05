@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+**A device the updates can't ask says why.** A phone restarted and not unlocked since can't be asked anything
+(its developer disk image mounts only while it's unlocked), so the updates never installed on it, and said only
+"needs an update": why went to launchd's `/dev/null`. It now shows as **not answering**, with the reason
+(`bugflow apps`, `apps status --json`'s `unanswered` state, the menubar's App installs, with an orange dot), and
+`apps.log` gets a line when it starts or its reason changes. A restarted phone's reason says to unlock it once on Wi-Fi.
+
 Fixer sessions cost less and wait less:
 - **No skills or Workflow tool in fixer sessions** (`--disable-slash-commands --disallowedTools Workflow`). Every
   session's first message listed every skill on the Mac, about 10,000 tokens it wrote to the cache afresh each time,

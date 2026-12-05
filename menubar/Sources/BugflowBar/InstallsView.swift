@@ -131,8 +131,8 @@ struct InstallRow: Identifiable {
     }
 }
 
-/// Where each of an app's devices stands: up to date, needs an update, waiting for it to be locked, held, not
-/// installed, or not looked at yet.
+/// Where each of an app's devices stands: up to date, needs an update, not answering, waiting for it to be locked,
+/// held, not installed, or not looked at yet.
 private struct DeviceList: View {
     let app: AppStatus
     let named: Bool
@@ -159,7 +159,8 @@ private struct DeviceList: View {
                             Text(device.name).font(.callout)
                             Text(device.installed == nil ? "not looked at yet" : app.stateText(device))
                                 .font(.callout)
-                                .foregroundStyle(device.behind ? .orange : device.installed == true ? .primary : .secondary)
+                                .foregroundStyle(device.behind || device.unanswered ? .orange
+                                                 : device.installed == true ? .primary : .secondary)
                             Text(device.version.map { "build \($0)" } ?? "")
                                 .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                             Text(device.why).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -240,6 +241,9 @@ private struct InstallMainButton: View {
                 + "\(testing) build once \(main) moves past it) and replaces it with \(main)\(commit) now."
         }
         switch device.state {
+        case "unanswered":
+            return "It didn't say which build it has when the updates went to install \(main): \(device.why). "
+                + "This tries to replace \(build) with \(main)\(commit) now, quitting the app if it's open."
         case "waiting":
             return "It's waiting for the device to be locked, so the install doesn't quit the app under whoever's "
                 + "using it. This replaces \(build) with \(main)\(commit) now."
@@ -275,6 +279,8 @@ private struct DeviceIcon: View {
             Image(systemName: "pause.circle").foregroundStyle(.secondary)
         case (_, "waiting"):
             Image(systemName: "lock.circle").foregroundStyle(.secondary)
+        case (_, "unanswered"):
+            Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
         default:
             Image(systemName: "circle").foregroundStyle(.secondary)
         }

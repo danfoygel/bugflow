@@ -28,7 +28,9 @@ The updates: for each app with devices, its own checkout ($BUGFLOW_HOME/<owner>-
 default branch; each new commit is built once, after the app's --test command passes, and installed on each of its
 devices that's behind whenever devicectl sees it on the network and locked, if a developer build of the app is on it
 already: a device without it, or with the App Store's copy, is left alone. One that's unlocked (someone may be using
-the app) waits for a pass that finds it locked: `apps status` says "waiting for it to be locked". The app isn't
+the app) waits for a pass that finds it locked: `apps status` says "waiting for it to be locked". One that can't say which build it has (a phone
+restarted and still locked can't be asked anything until it's unlocked once) shows as "unanswered", with why, and
+apps.log says so when it starts. The app isn't
 launched. A device whose last install
 came from a branch is held while that branch is being tested: until the branch is in main, its PR closes or the
 branch is gone, or `release`. So is a build with uncommitted changes (until `release` or the next install), a
@@ -40,7 +42,8 @@ once a day about a device held, or behind and unseen, for 3 days.
 State in $BUGFLOW_HOME (default ~/.claude/bugflow): devices (private: never in a repo), installs.log (every install
 from here: time, app, device, branch, commit, build number, and `update` or `hand`), apps.log (the updates' events),
 apps.paused (`bugflow pause installs`, or the menubar app's Pause installs: when it was paused), and per app
-<owner>--<name>/ with app.json, checkout/, hold-<device>, release-<device>, waiting-<device>, built and build.log.
+<owner>--<name>/ with app.json, checkout/, hold-<device>, release-<device>, waiting-<device>, unanswered-<device>,
+built and build.log.
 Python 3.9, no packages; macOS's xcrun devicectl, xcodebuild and xcodegen, and `gh` for a branch's PR.
 """
 import argparse
@@ -277,13 +280,14 @@ def developer_apps(data):
 
 
 def installed_version(udid, bundle_id):
-    """The CFBundleVersion of the app's developer build on a device, "none" when there isn't one (not installed, or
-    only from the App Store), None when the device doesn't answer."""
-    code, _, data = devicectl_json(["device", "info", "apps", "--device", udid, "--bundle-id", bundle_id,
-                                    "--timeout", "60"], 120)
+    """(version, devicectl's output): the CFBundleVersion of the app's developer build on a device, "none" when there
+    isn't one (not installed, or only from the App Store), None when the device doesn't answer (the output says why:
+    reason())."""
+    code, out, data = devicectl_json(["device", "info", "apps", "--device", udid, "--bundle-id", bundle_id,
+                                      "--timeout", "60"], 120)
     if code != 0 or not data:
-        return None
-    return developer_apps(data).get(bundle_id, "none")
+        return None, out
+    return developer_apps(data).get(bundle_id, "none"), out
 
 
 def device_apps(udid):
@@ -348,6 +352,10 @@ def inventory(targets, here, dry, max_age=3600):
 
 def reason(out):
     """Why a devicectl run failed, in a few words."""
+    if re.search(r"developer disk image|12040", out, re.I):
+        # Mounted from Xcode's copy on the device's first use after a restart, and only while it's unlocked; it stays
+        # until the next restart. Locked till then, the device answers nothing (its own error says "locked" too).
+        return "its developer disk image isn't mounted (restarted?), which needs it unlocked: unlock it once on Wi-Fi"
     if re.search(r"locked|10003", out, re.I):
         return "locked: unlock it"
     if re.search(r"4016|unavailable|not (be )?found|no device|timed out|timeout", out, re.I):
@@ -963,6 +971,7 @@ def install_main(app, names, main, target, say=print):
             if os.path.exists(release):
                 os.remove(release)
             done_waiting(app, name)
+            answered(app, name)
     return 0 if all(r.startswith("installed") for r in results.values()) else 1
 
 
@@ -1057,6 +1066,35 @@ def waiting_why(since):
     return f"waiting for it to be locked, since {stamp(since)[5:16]}: an install would interrupt whoever's using it"
 
 
+def unanswered(app, name, seen_at):
+    """When the updates first found a device on the network with main due but unable to say which build it has, and
+    why (reason()'s), while it's been on the network lately (seen_at, devices.seen's): (since, why), else None.
+    unanswered-<device>: that time, then the reason. Kept from pass to pass until it answers (or installs, or is
+    current or held: update()), so `apps status` and the menubar say what's in the way, not just that it's behind:
+    a phone restarted and still locked can't answer anything until it's unlocked once."""
+    lines = read_lines(os.path.join(state_dir(app["repo"]), f"unanswered-{name}"))
+    if len(lines) < 2 or not seen_at or now() - seen_at > RECENT:
+        return None
+    return epoch(lines[0]), lines[1]
+
+
+def no_answer(app, name, why):
+    """Records a device that didn't say which build it has. apps.log gets a line when that starts, or its reason
+    changes, not at every pass while it lasts."""
+    path = os.path.join(state_dir(app["repo"]), f"unanswered-{name}")
+    lines = read_lines(path)
+    if len(lines) >= 2 and lines[1] == why:
+        return
+    write_lines(path, [lines[0] if lines else stamp(), why])
+    event(f"{app['name']}: {name} didn't say which build it has, so main can't go on: {why}")
+
+
+def answered(app, name):
+    path = os.path.join(state_dir(app["repo"]), f"unanswered-{name}")
+    if os.path.exists(path):
+        os.remove(path)
+
+
 def update(app, known, dry, say=print, apps_on=None):
     """One pass for one app: where each of its devices stands; unless dry, build main and install it where due. True
     when it built (or tried to) or installed, so the next pass comes sooner.
@@ -1091,14 +1129,19 @@ def update(app, known, dry, say=print, apps_on=None):
         # Said as the report says it (a build the log doesn't know is held); what's done below goes by the verdict,
         # and install_due asks the device itself before an install.
         shown, shown_why = unlogged_hold(app, name, known_build(app, name, on)[1], state, why)
-        since_wait = waiting(app, name, target, last_seen.get(name)) if shown == "update" else None
-        if since_wait:
+        # Not answering comes first: a device that's answered since has had it cleared, so it's the newer news.
+        stuck = unanswered(app, name, last_seen.get(name)) if shown == "update" else None
+        since_wait = waiting(app, name, target, last_seen.get(name)) if shown == "update" and not stuck else None
+        if stuck:
+            shown, shown_why = "unanswered", f"{shown_why} · not answering since {stamp(stuck[0])[5:16]}: {stuck[1]}"
+        elif since_wait:
             shown, shown_why = "waiting", f"{shown_why} · {waiting_why(since_wait)}"
         say(f"  {name:<10} {shown:<8} {shown_why}{' · on the network' if name in here else ''}{unknown}")
         if not dry and (state != "update" or name not in here and now() - last_seen[name] >= DAYS * 86400):
             # Current or held now, nothing to wait for; or away so long the unseen reminder has taken over: the wait
             # starts over when it's back. A shorter trip (a day out, a locked phone off Wi-Fi) keeps its days.
             done_waiting(app, name)
+            answered(app, name)
         behind = behind or state == "update"
         if dry or has is None:
             # Not looked at: nothing known of what's on it, so no reminders, and no install until a pass has looked.
@@ -1297,10 +1340,13 @@ def install_due(app, src, due, target, main, lock, say):
         state_now, why, _ = verdict(app, name, target, main)
         if state_now != "update":
             continue
-        version = installed_version(udid, app["bundle_id"])
+        version, out = installed_version(udid, app["bundle_id"])
         if version is None:
-            say(f"  {name}: didn't say which build it has: next time")
+            why = reason(out)
+            no_answer(app, name, why)
+            say(f"  {name}: didn't say which build it has ({why}): next time")
             continue
+        answered(app, name)
         if version == "none":
             # Deleted since the pass looked, or only the App Store's copy (the updates don't put a developer build
             # on), or devicectl's empty answer (inventory()). Nothing is kept of it: the next pass asks again, and once
@@ -1335,6 +1381,7 @@ def install_due(app, src, due, target, main, lock, say):
             if os.path.exists(release):
                 os.remove(release)
             done_waiting(app, name)
+            answered(app, name)
             notify(f"{app['name']} on {title(name)}'s device: {main} at {short}")
         else:
             event(f"{app['name']} on {name}: {result or 'no result'}")
@@ -1437,7 +1484,8 @@ def report(app, apps_on, last_seen, known=None):
     on each device, every few minutes), and its installs. A device's state is verdict()'s, or "absent" when the last
     look found no developer build of the app on it, or "held" when its build is one the install log doesn't know (the
     updates leave it: install_due), or "waiting" when it's due but was unlocked when the updates went to install
-    main (`since`: when they first found it so). `installed` and `version` are known_build()'s. `reachable`: on the
+    main (`since`: when they first found it so), or "unanswered" when it's due but couldn't say which build it has
+    when they went to (`why`: what's in the way, reason()'s; `since`: when that began). `installed` and `version` are known_build()'s. `reachable`: on the
     network now (`known`, paired()'s, asked as the report is made: a pass's view is up to 5 minutes old), so an
     install by hand (`apps release <device> --install`) can likely reach it now; only when devicectl can't say
     (`known` None), whether the updates saw it there within RECENT. `seen` is now when it's on the network now. `branch`: its last install's from here (a current one on a
@@ -1477,8 +1525,11 @@ def report(app, apps_on, last_seen, known=None):
         else:
             state, why, since = verdict(app, name, target, main)
             state, why = unlogged_hold(app, name, version, state, why)
-            since_wait = waiting(app, name, target, seen_at) if state == "update" else None
-            if since_wait:
+            stuck = unanswered(app, name, seen_at) if state == "update" else None
+            since_wait = waiting(app, name, target, seen_at) if state == "update" and not stuck else None
+            if stuck:
+                state, why, since = "unanswered", stuck[1], stuck[0]
+            elif since_wait:
                 state, why, since = "waiting", waiting_why(since_wait), since_wait
             device.update(state=state, why=why, since=since or None)
         entry["devices"].append(device)

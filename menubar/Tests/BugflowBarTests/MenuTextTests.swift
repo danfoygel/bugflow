@@ -104,6 +104,17 @@ final class MenuTextTests: XCTestCase {
         XCTAssertTrue(status.details.contains("sam: waiting for device to be locked"), status.details)
     }
 
+    func testAppSummaryWhenADeviceIsNotAnswering() {
+        // Only the owner can get it to answer (unlock it, wake it): an orange dot, and the reason in the details.
+        let why = "its developer disk image isn't mounted (restarted?), which needs it unlocked: unlock it once on Wi-Fi"
+        let lee = AppDevice(name: "lee", state: "unanswered", why: why, installed: true, version: "300",
+                               checked: nil, seen: nil)
+        let status = app([device("dan", "current", installed: true), lee])
+        XCTAssertEqual(status.summary, "Installed on 2 of 2 devices · 1 not answering")
+        XCTAssertTrue(status.needsAttention)
+        XCTAssertTrue(status.details.contains("lee: not answering · build 300 · \(why)"), status.details)
+    }
+
     func testAppSummaryWhenAllAreCurrent() {
         XCTAssertEqual(app([device("dan", "current", installed: true), device("sam", "absent", installed: false)]).summary,
                        "Installed on 1 of 2 devices · up to date")
