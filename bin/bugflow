@@ -140,6 +140,20 @@ stamp() { date '+%F %T'; }
 py() { python3 -I "$PY" "$@"; }
 rpy() { python3 -I "$REVIEW_PY" "$@"; }
 new_session() { uuidgen | tr '[:upper:]' '[:lower:]'; }
+# job_outcome <failed> <reason> <review.py command and args>: a no-Claude job (merge, ask), logged in $state's
+# reviews.log as "<stamp> <reason>: <its output>". Its warnings (stderr) go on stamped lines of their own before
+# it, so they never split the outcome's line; when it fails, they're the outcome, after "<failed>:".
+job_outcome() {
+    local failed=$1 reason=$2 outcome err; shift 2
+    err=$(mktemp) || return 1
+    if outcome=$(rpy "$@" 2>"$err" </dev/null); then
+        sed "s/^/$(stamp) /" "$err" >>"$state/reviews.log"
+    else
+        outcome="$failed: $(printf '%s\n' "$outcome" | cat - "$err" | sed '/^$/d')"
+    fi
+    rm -f "$err"
+    echo "$(stamp) $reason: $outcome" >>"$state/reviews.log"
+}
 # Whether a session that ended with exit code $1 and summary $2 (its stream in $3) couldn't log in.
 login_failed() { [ "$1" -ne 0 ] && grep -qiE 'authenticat|oauth|log ?in' <<<"$2$(tail -c 2000 "$3")"; }
 # notify <message> [<target>]: a macOS notification. Through bugflow's notifier ($HOME_DIR/Notifier.app, built by
@@ -815,20 +829,18 @@ run_one() {
     # device data (needs-device), then each approved issue, oldest first. With
     # review.local, each review or fix session that pushed is followed by the local review of its PR, and a push no
     # review has looked at gets one (localreview).
-    local kind issue tier reason housekeeping="" others="" outcome
+    local kind issue tier reason housekeeping="" others=""
     while IFS=$'\t' read -r kind issue tier reason; do
         case $kind in
             # A low-risk fix that looks good, whose checks were still running at its review: merged now they've
             # passed, before any session (no Claude, nothing queued).
             merge)
                 paused && continue   # the next run after the resume merges it
-                outcome=$(rpy merge "$checkout" "$issue" 2>&1 </dev/null) || outcome="couldn't merge: $outcome"
-                echo "$(stamp) $reason: $outcome" >>"$state/reviews.log" ;;
+                job_outcome "couldn't merge" "$reason" merge "$checkout" "$issue" ;;
             # A low-risk fix on screen, ready but for the owner's 👍: labeled awaiting-approval and said so on
             # it; or the label off one no longer so. No Claude.
             ask)
-                outcome=$(rpy ask "$checkout" "$issue" 2>&1 </dev/null) || outcome="couldn't label: $outcome"
-                echo "$(stamp) $reason: $outcome" >>"$state/reviews.log" ;;
+                job_outcome "couldn't label" "$reason" ask "$checkout" "$issue" ;;
             close|notify) housekeeping+="$reason"$'\n' ;;
             review|localreview|device|fix) others+="$kind"$'\t'"$issue"$'\t'"$tier"$'\t'"$reason"$'\n' ;;
         esac
