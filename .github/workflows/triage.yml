@@ -6,7 +6,7 @@
 # fixes it, taking any notes in that comment as part of the plan, and opens a PR. Triage also sizes each plan,
 # size-small or size-large, and the fixer runs a small one on a lighter model (the owner can swap the label). It
 # retitles an issue whose title no longer says what it is (vague, wrong, or the scope changed), but not one that's
-# close enough or that the owner renamed. The fixer's comments carry <!-- claude-desktop --> so they don't wake Claude here.
+# close enough or that its owner renamed. The fixer's comments carry <!-- claude-desktop --> so they don't wake Claude here.
 # An approval is for one plan: a triage that posts a new or changed plan takes `approved` off (with a comment saying
 # so; while the old plan's PR is open, `pr-open`, it only says the new plan waits for that PR), and reopening an issue takes off `approved` and `pr-open` (the reopen itself isn't triaged: the owner's comment
 # saying what's still wrong is). So a reopened issue waits for a 👍 on its new plan instead of being fixed again on
@@ -516,8 +516,8 @@ jobs:
               || echo "::warning::Couldn't label size-$size: run bugflow labels for this repo"
           fi
 
-      # A title triage wrote replaces the issue's, unless it's the same, or the owner renamed the issue (they chose that
-      # title: it stands, whoever's token made the edit). Claude judges "close enough" and writes no file then. The
+      # A title triage wrote replaces the issue's, unless it's the same, or someone with write access renamed the issue
+      # (they chose that title: it stands). Claude judges "close enough" and writes no file then. The
       # title comes from a model that read a stranger's report, so one over 100 characters, or with more than words
       # and plain punctuation (an @, a link, a domain), is left out, and the log says what changed so a bad one is
       # easy to undo. It's no worse than the title the reporter could write themselves when filing.
@@ -542,15 +542,23 @@ jobs:
           fi
           current=$(gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json title --jq .title)
           [ "$title" != "$current" ] || exit 0
-          if ! renamed=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$ISSUE/timeline" \
-              --jq '.[] | select(.event == "renamed" and .actor.login == env.GITHUB_REPOSITORY_OWNER) | .actor.login'); then
+          if ! renamers=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$ISSUE/timeline" \
+              --jq '.[] | select(.event == "renamed" and .actor.login != "github-actions[bot]") | .actor.login'); then
             echo "::warning::Couldn't read the issue's timeline, so its title stays"
             exit 0
           fi
-          if [ -n "$renamed" ]; then
-            echo "Renamed by $GITHUB_REPOSITORY_OWNER, so its title stays: \"$current\", not \"$title\"."
-            exit 0
-          fi
+          # A rename by someone who can write to the repo (the owner, or a maintainer of an org's repo) chose that
+          # title; a reporter's rename didn't. A permission it can't read counts as one that could.
+          while read -r login; do
+            [ -n "$login" ] || continue
+            permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$login/permission" --jq .permission) \
+              || permission=unknown
+            case "$permission" in
+              read|none) ;;
+              *) echo "Renamed by $login ($permission), so its title stays: \"$current\", not \"$title\"."
+                 exit 0 ;;
+            esac
+          done < <(sort -u <<<"$renamers")
           if gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --title "$title"; then
             echo "Retitled: \"$current\" → \"$title\""
           else
