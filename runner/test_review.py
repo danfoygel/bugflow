@@ -207,7 +207,13 @@ class MergeTests(unittest.TestCase):
         with open(os.path.join(state, "runs.log"), "a") as f:
             f.write(f"{local('2026-01-03T00:15:00')} start s-2 (small: sonnet, medium): #3: approved\n")
         os.makedirs(os.path.join(state, "run.lock"))
+        with open(os.path.join(state, "run.lock", "pid"), "w") as f:
+            f.write(f"{os.getpid()}\n")
         self.assertEqual(bugflow.merge_state(cfg, ready, [], [liked]), "thumbs")
+        # A lock a killed run left (its process gone) doesn't keep the session open.
+        with open(os.path.join(state, "run.lock", "pid"), "w") as f:
+            f.write("999999999\n")
+        self.assertEqual(bugflow.merge_state(cfg, ready, [], [liked]), "ready")
 
 
 class GuardTests(unittest.TestCase):

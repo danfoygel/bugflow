@@ -530,12 +530,23 @@ def session_windows(cfg):
     """When the runner's sessions were going, in every repo on this Mac (each fixer session's `gh` is the owner's for
     all of them, and repos' runs go side by side): each state directory's runs.log start and end lines (local time), as
     aware (start, end) pairs widened by SESSION_MARGIN. A start with no end (going now, or killed) lasts until now when
-    it's its log's last start and a run holds that repo's lock, else until its stream (runs/*-<session>.jsonl) was last
-    written."""
+    it's its log's last start and a live run holds that repo's lock (run_going), else until its stream
+    (runs/*-<session>.jsonl) was last written."""
     windows = []
     for log in glob(os.path.join(os.path.dirname(state_dir(cfg)), "*", "runs.log")):
         windows += repo_windows(os.path.dirname(log))
     return [(start - SESSION_MARGIN, end + SESSION_MARGIN) for start, end in windows]
+
+
+def run_going(lock):
+    """Whether a run holds `lock`: its pid file names a process that's alive (bin/bugflow's run_going), so a lock a
+    killed run left doesn't keep a session open for good."""
+    try:
+        with open(os.path.join(lock, "pid")) as f:
+            os.kill(int(f.read().strip()), 0)
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def repo_windows(state):
@@ -558,7 +569,7 @@ def repo_windows(state):
             windows.append((opened.pop(found.group(3)), at))
     for session, start in opened.items():
         logs = glob(os.path.join(state, "runs", f"*-{session}.jsonl"))
-        if session == last and os.path.isdir(os.path.join(state, "run.lock")):
+        if session == last and run_going(os.path.join(state, "run.lock")):
             end = datetime.now().astimezone()
         else:
             end = max([start] + [datetime.fromtimestamp(os.path.getmtime(log)).astimezone() for log in logs])
