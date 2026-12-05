@@ -413,6 +413,16 @@ class MergeLaterTests(unittest.TestCase):
         self.pr["labels"].append({"name": "awaiting-approval"})
         self.assertEqual(review.ask(self.cfg, 5), "#5: PR #9 already labeled as it should be")
         self.assertEqual(self.calls, [])
+        # Off and on again for the same commit: labeled, but not said again.
+        self.calls.clear()
+        self.pr["labels"].remove({"name": "awaiting-approval"})
+        self.pr["comments"].append(comment("me", f"{bugflow.REVIEW_MARK}\n### 👀 Waiting for Sam's 👍\nIt changes",
+                                           "2026-01-03T00:00:10Z"))
+        self.assertEqual(review.ask(self.cfg, 5),
+                         "#5: PR #9 labeled awaiting-approval again (already said so for this commit)")
+        self.assertFalse(any(c.startswith("pr comment") for c in self.calls))
+        self.pr["labels"].append({"name": "awaiting-approval"})
+        self.calls.clear()
         # Pushed since: the review of the new commit hasn't come yet.
         self.pr["headRefOid"] = "fff0000"
         self.assertEqual(review.ask(self.cfg, 5), "#5: PR #9 no longer waits for a 👍: took awaiting-approval off")

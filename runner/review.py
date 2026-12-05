@@ -56,6 +56,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bugflow  # noqa: E402
 from bugflow import ADDRESSED, REVIEW_MARK, SELF_MARK, SUMMARY, author, body, gh  # noqa: E402
 
+WAITING = "### 👀 Waiting for"  # the ask job's comment, once per head
 PROMPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompts")
 STATUS = bugflow.REVIEW_STATUS
 KEEP_DAYS = 30
@@ -747,11 +748,17 @@ def ask(cfg, issue):
         pass  # there already
     gh_text("pr", "edit", number, "--repo", cfg.code_repo, "--add-label", bugflow.AWAITING)
     summaries = [c for c in pr["comments"] if bugflow.is_summary(cfg.owner, c)]
+    # Said once per head: a label that came off and goes back on (its state read differently between two checks) adds
+    # no second comment. Since the head's first review, as bugflow.approved counts a 👍.
+    of_head = [c for c in summaries if bugflow.reviewed(cfg.owner, [c], pr["headRefOid"])] or summaries[-1:]
+    if any(WAITING in body(c) and bugflow.from_review(cfg.owner, c)
+           and bugflow.when(c["createdAt"]) > bugflow.when(of_head[0]["createdAt"]) for c in pr["comments"]):
+        return f"#{issue}: PR #{number} labeled {bugflow.AWAITING} again (already said so for this commit)"
     what = ("It changes what's on screen: check the screenshots in its description."
             if bugflow.thumbs_wait(labels, summaries[-1]) == "screen" else
             "The review didn't say whether it changes what's on screen: check whether it does, and that it's right.")
     gh_text("pr", "comment", number, "--repo", cfg.code_repo, "--body-file", "-",
-            input=f"{REVIEW_MARK}\n### 👀 Waiting for {cfg.owner_name}'s 👍\n{what} Claude's review looks good and "
+            input=f"{REVIEW_MARK}\n{WAITING} {cfg.owner_name}'s 👍\n{what} Claude's review looks good and "
                   "its checks have passed. React 👍 to the PR, or comment just 👍, and bugflow merges it within a few "
                   "minutes; anything else you comment goes back to the bug fixer. A push after your 👍 needs another, and so "
                   "does a 👍 given while a fixer run was going (it posts as you, so bugflow can't tell them apart).\n")
