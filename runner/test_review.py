@@ -518,9 +518,10 @@ class SelfReviewTests(unittest.TestCase):
 
     def test_before_the_pr(self):
         cfg = bugflow.load(self.work)
-        prompt = review.self_review(cfg, self.work, self.root)
+        task = review.self_review(cfg, self.work, self.root)
         d = os.path.join(self.root, f"self-{self.sha()}")
-        self.assertEqual(prompt, os.path.join(d, "review.prompt"))
+        prompt = os.path.join(d, "review.prompt")
+        self.assertEqual(task, review.REVIEWER_TASK.format(prompt=prompt))
         text = review.read(prompt)
         self.assertIn(f"`{self.work}` is a checkout of the PR's head", text)
         self.assertIn("not opened yet", text)
@@ -538,8 +539,9 @@ class SelfReviewTests(unittest.TestCase):
         with open(os.path.join(self.work, "app.py"), "w") as f:
             f.write("x = 2\n")
         self.run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "Review: x")
-        prompt = review.self_review(cfg, self.work, self.root, first[:7])
-        d = os.path.dirname(prompt)
+        review.self_review(cfg, self.work, self.root, first[:7])
+        d = os.path.join(self.root, f"self-{self.sha()}")
+        prompt = os.path.join(d, "review.prompt")
         self.assertIn(f"a re-review: the last review looked at {first[:7]}", review.read(prompt))
         self.assertIn("x is wrong", review.read(os.path.join(d, "in", "earlier.md")))
         self.assertIn("+x = 2", review.read(os.path.join(d, "in", "since.patch")))
@@ -562,7 +564,8 @@ class ReviewerWroteTests(unittest.TestCase):
         self.summary = f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n"
         review.write(os.path.join(self.own, "summary.md"), self.summary)
         self.log = os.path.join(self.d, "log.jsonl")
-        self.prompt = f"Review the change as `{self.d}/review.prompt` says: read it first, and follow it exactly."
+        # As the fixer passes the line self-review printed, give or take backticks around the path.
+        self.prompt = review.REVIEWER_TASK.format(prompt=f"`{self.d}/review.prompt`")
 
     def stream(self, *events):
         import json
@@ -601,6 +604,9 @@ class ReviewerWroteTests(unittest.TestCase):
             ("a Write with no result", [self.agent(), self.call("summary.md", self.summary)]),
             ("a Write that failed", [self.agent(), self.call("summary.md", self.summary),
                                      self.result("summary.md", error=True)]),
+            ("a line it can't make sense of", [{"type": "assistant", "message": "text"}, self.agent(),
+                                               {"type": "user", "message": {"content": [{"type": "tool_result",
+                                                                                         "tool_use_id": []}]}}]),
             ("a result from elsewhere", [self.agent(), self.call("summary.md", self.summary),
                                          self.result("summary.md", parent=None)]),
         ]

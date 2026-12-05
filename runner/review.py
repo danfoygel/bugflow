@@ -8,7 +8,8 @@ This is everything around the Claude sessions, with no Claude:
   review.py self <worktree> <reviews dir> [<since>]
         the fixer's own review of its branch's head (everything committed), for a subagent of its session: a directory
         <reviews dir>/self-<sha> with in/ (as prepare's: the PR's text, or the branch's commit messages before there's
-        a PR) and review/ for the answer, and review.prompt, whose path it prints. <since>: the commit an earlier
+        a PR) and review/ for the answer, and review.prompt; it prints the line the fixer gives its reviewer subagent
+        as its whole prompt (REVIEWER_TASK, naming review.prompt). <since>: the commit an earlier
         review in the session looked at, whose findings it has addressed since. Exit 1 when it can't (said on stderr)
 
   review.py prepare <checkout> <issue> <reviews dir> [<fixer log>]
@@ -179,6 +180,20 @@ def reviewer_wrote(log, own):
     return not not_the_reviewers(log, own)
 
 
+def unexpected(check):
+    """`check`, whose reason-or-None it returns, with any error turned into a reason: a stream it can't make sense of
+    gets the runner's review, rather than stopping the local review."""
+    def checked(*args):
+        try:
+            return check(*args)
+        except Exception as error:  # noqa: BLE001: whatever a strange stream line raises
+            return f"couldn't read the session's stream: {type(error).__name__}: {error}"
+    checked.__doc__ = check.__doc__
+    checked.__name__ = check.__name__
+    return checked
+
+
+@unexpected
 def not_the_reviewers(log, own):
     """Why the answer in `own` (self-<sha>/review) isn't taken as the fixer's reviewer's, or None when it is: when the
     stream-json `log` of the session that pushed shows its bugflow-reviewer subagent wrote it as it is now. That's
@@ -186,7 +201,7 @@ def not_the_reviewers(log, own):
     (its tool result, after it, not an error), made after the Agent call that started the subagent, with step 4b's
     one-line prompt naming this review's prompt file, nothing else. Events are taken in the stream's order. So an
     answer the fixer wrote or edited itself, or a reviewer it briefed, isn't taken as the review: the runner reviews
-    the push instead."""
+    the push instead. Anything unexpected in the stream is a reason too (unexpected)."""
     agents, pending, writes = {}, {}, {}
     if not log:
         return "no stream of the session that pushed (a later check picked the push up)"
@@ -203,7 +218,8 @@ def not_the_reviewers(log, own):
         if not isinstance(event, dict) or event.get("type") not in ("assistant", "user"):
             continue
         parent = event.get("parent_tool_use_id")
-        content = (event.get("message") or {}).get("content")
+        message = event.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
         for part in content if isinstance(content, list) else []:
             if not isinstance(part, dict):
                 continue
@@ -215,13 +231,15 @@ def not_the_reviewers(log, own):
                 continue
             if part.get("type") != "tool_use":
                 continue
-            given = part.get("input") or {}
+            given = part.get("input")
+            if not isinstance(given, dict):
+                continue
             if part.get("name") in ("Agent", "Task") and given.get("subagent_type") == "bugflow-reviewer":
-                agents[part.get("id")] = given.get("prompt") or ""
+                agents[part.get("id")] = str(given.get("prompt") or "")
             elif part.get("name") == "Write" and parent in agents:  # a subagent started earlier in the stream
                 pending[part.get("id")] = (given.get("file_path"), parent, given.get("content"))
     prompt = os.path.join(os.path.dirname(own), "review.prompt")
-    expected = re.sub(r"[\s`'\"]", "", f"Review the change as {prompt} says: read it first, and follow it exactly.")
+    expected = re.sub(r"[\s`'\"]", "", REVIEWER_TASK.format(prompt=prompt))
     for name in ("summary.md", "comments.json"):
         path = os.path.join(own, name)
         written = writes.get(path)
@@ -320,7 +338,8 @@ def prepare(cfg, issue, root, log=None):
 
 
 def self_review(cfg, worktree, root, since=None):
-    """The fixer's own review of its branch's head in `worktree` (see the module's docstring): the prompt's path."""
+    """The fixer's own review of its branch's head in `worktree` (see the module's docstring): the line the fixer
+    gives its reviewer, naming the review's prompt file."""
     if git(worktree, "status", "--porcelain").strip():
         raise Skip("the worktree has uncommitted changes: commit everything first, so the review sees what's pushed")
     sha = git(worktree, "rev-parse", "HEAD").strip()
@@ -369,7 +388,7 @@ def self_review(cfg, worktree, root, since=None):
     values = dict(context(cfg), pr=f"#{number}" if number else "not opened yet (the fixer reviews before it pushes)",
                   sha=sha, which=which, head=worktree, out=os.path.join(d, "review"), **{"in": os.path.join(d, "in")})
     write(os.path.join(d, "review.prompt"), fill("review", values))
-    return os.path.join(d, "review.prompt")
+    return REVIEWER_TASK.format(prompt=os.path.join(d, "review.prompt"))
 
 
 # -------------------------------------------------------------------------------------------------------------- post
@@ -436,6 +455,10 @@ def leaks(text):
     return any(len(v) >= 20 and v in text for v in (os.environ.get(k, "") for k in ("CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN")))
 
 
+# The fixer's whole prompt to its reviewer subagent (SKILL.md's step 4b), naming the review's prompt file: `self`
+# prints it, and not_the_reviewers takes the review only from a reviewer started with it. Here alone, so the two
+# can't drift apart.
+REVIEWER_TASK = "Review the change as {prompt} says: read it first, and follow it exactly."
 RISK_LIMIT = 20000  # characters of the risk check's analysis posted; GitHub takes 65536 in a comment
 
 

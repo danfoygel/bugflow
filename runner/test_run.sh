@@ -629,8 +629,9 @@ grep -q "${fifth:0:7}: the fixer's own review isn't taken: the session's stream 
 rm "$L/self-during" "$L/self-forged"
 # `bugflow self-review` prepares that review for the fixer, in its worktree: the prompt, for the branch's head.
 git -C "$fw" switch -qc claude/bug-8-y origin/main && echo five >"$fw/app.txt" && git -C "$fw" commit -qam five
-own=$("$ROOT/bin/bugflow" self-review "$fw") || fail "self-review"
-[ "$own" = "$L/work/me--demo/self-$(git -C "$fw" rev-parse HEAD)/review.prompt" ] || fail "self-review's prompt: $own"
+task=$("$ROOT/bin/bugflow" self-review "$fw") || fail "self-review"
+own="$L/work/me--demo/self-$(git -C "$fw" rev-parse HEAD)/review.prompt"
+[ "$task" = "Review the change as $own says: read it first, and follow it exactly." ] || fail "self-review's line: $task"
 grep -qF "\`$(cd "$fw" && pwd -P)\` is a checkout of the PR's head" "$own" || fail "self-review's prompt names the checkout"
 git -C "$fw" switch -q --detach origin/main
 [ -n "${BUGFLOW_TEST_KEEP:-}" ] && cp -R "$L" "$BUGFLOW_TEST_KEEP"

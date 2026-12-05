@@ -34,7 +34,8 @@
 #   bugflow self-review <worktree> [<since>]
 #                                          prepare the fixer's own review of its branch's head, for a reviewer subagent
 #                                          in its session (runner/review.py self; with review.local): prints the
-#                                          prompt file. <since>: the commit an earlier round's review looked at
+#                                          line to give the reviewer as its prompt, naming the review's prompt file.
+#                                          <since>: the commit an earlier round's review looked at
 #   bugflow open <checkout> <session>      a run's session in the Claude desktop app, to read or continue
 #   bugflow update [--force | --interrupt] bugflow itself: this checkout to origin's main (a fast-forward only), then
 #                                          the menubar app rebuilt and reopened. The app is quit first, so a step that
@@ -402,7 +403,7 @@ reviewer_flags() {
     mkdir -p "$dir" && chmod 700 "$dir"
     reviewer=(--add-dir "$dir" --agents "$(python3 -c 'import json, sys
 print(json.dumps({"bugflow-reviewer": {
-    "description": "Reviews the fixer'"'"'s change before it pushes (SKILL.md step 4b): give it only the prompt file.",
+    "description": "Reviews the fixer'"'"'s change before it pushes (SKILL.md step 4b): give it only the line bugflow self-review prints.",
     "prompt": sys.argv[1], "tools": ["Read", "Glob", "Grep", "Write"], "model": sys.argv[2], "effort": sys.argv[3]}}))' \
         "$REVIEWER_PROMPT" "$model" "$effort")")
 }
