@@ -38,6 +38,7 @@ Copy `BUGFLOW/templates/bugflow.json` and `BUGFLOW/templates/bugflow.md` to the 
   `owner_name` (what the prompts call them), `public` (the code repo's visibility), `verify` (every command a fix
   must pass, in order: a string, or `{"run": …, "if": "<regex>", "parallel": true, "note": …}` for one that runs only
   when the change touches a path matching `if`, or alongside the rest, such as unit tests beside the app's build;
+  an iOS app's `generic/platform=iOS Simulator` build takes `ARCHS=arm64`, or it compiles x86_64 too;
   `bugflow verify <dir>` runs them, and is how the fixer checks a fix), `checks_after_merge` (the tests to rerun on main),
   `fixer.large`, `fixer.small` and `fixer.housekeeping` (each a `model`, `effort` and `budget_usd`; the template's
   defaults suit most repos).

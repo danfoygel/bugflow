@@ -90,6 +90,9 @@ else REVIEW_DIR=${BUGFLOW_REVIEW_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/bugflow/re
 fi
 KEYCHAIN_ITEM=${BUGFLOW_KEYCHAIN_ITEM:-bugflow-claude}
 CLAUDE=${BUGFLOW_CLAUDE:-claude}   # a stand-in for tests (runner/test_run.sh)
+# Every fixer session's, and its resumes' (run_session says why): no MCP servers, and the system prompt's per-machine
+# parts moved to the first message, so its prefix is the same from session to session and stays cached.
+SESSION_FLAGS=(--strict-mcp-config --exclude-dynamic-system-prompt-sections)
 LABEL=bugflow.runner
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 APPS_LABEL=bugflow.apps
@@ -345,11 +348,19 @@ stopped_for_update() {
     save_resume "${@:1:10}" "$(awk -v a="${11:-0}" -v b="$cost" 'BEGIN { printf "%.2f", a + b }')"
     echo "$(stamp) stopped $1 for bugflow's update: the next run resumes it" >>"$state/runs.log"
 }
+# The app's own simulator, "bugflow-<app>" (the skill's), shut down once a run that started sessions ends: its fixes
+# leave it booted from one to the next, so each skips the boot. Nothing when there's none, or it's shut down already.
+sim_down() {
+    [ -n "${sim_app:-}" ] && command -v xcrun >/dev/null 2>&1 || return 0
+    xcrun simctl shutdown "bugflow-$sim_app" >/dev/null 2>&1 || true
+}
+
 # Who's running Claude: its token, and the config sessions use. Sets run_one's locals.
 session_env() {
     token=$(security find-generic-password -a "$USER" -s "$KEYCHAIN_ITEM" -w 2>/dev/null) \
         && export CLAUDE_CODE_OAUTH_TOKEN="$token"
     app=$(py config "$checkout" app)
+    sim_app=$app   # not local: run_one's trap reads it once run_one has returned (sim_down)
     owner_name=$(py config "$checkout" owner_name)
     bugs=$(py config "$checkout" bugs_repo)
     local_reviews=$(py config "$checkout" review.local)
@@ -468,7 +479,7 @@ asked to end."
         echo "$(stamp) start $r_session ($r_tier: $r_model, $r_effort): $r_reasons (resumed after bugflow's update)" \
             >>"$state/runs.log"
         "$CLAUDE" -p "$prompt" --resume "$r_session" --model "$r_model" --effort "$r_effort" --settings "$hooks" \
-            --permission-mode auto --max-budget-usd "$left" --output-format stream-json --verbose \
+            --permission-mode auto --max-budget-usd "$left" "${SESSION_FLAGS[@]}" --output-format stream-json --verbose \
             </dev/null >>"$r_log" 2>&1
         code=$?
         # Kept until now, so a resume cut short (the Mac asleep, the process killed) is tried again, and its issue
@@ -519,16 +530,20 @@ Your job this run: $job
 $owner_name is not present to answer questions: make reasonable choices, note them in your issue and PR comments, and
 end with the summary the instructions ask for. Take only the write actions the instructions call for.
 Then, as the very last line, a title for this run in $owner_name's session list: \`Title: <what this run did>\`, under 60
-characters, by issue number only (no names, no report text), e.g. \`Title: Closed #56 · PR #141 for #57\`.
-
-$instructions"
-    printf '%s\n' "$prompt" >"${log%.jsonl}.prompt.txt"
+characters, by issue number only (no names, no report text), e.g. \`Title: Closed #56 · PR #141 for #57\`."
+    printf '%s\n\n%s\n' "$prompt" "$instructions" >"${log%.jsonl}.prompt.txt"
 
     # Named for why it started; renamed for what it did once it ends.
     issues=$(grep -oE '^#[0-9]+' <<<"$reasons" | sort -u | paste -sd ' ' -)
     local started; started="$app · $(date '+%b %-d · %H:%M')"
+    # The instructions (the same for every session of this repo) go at the end of the system prompt, and the parts of
+    # it that change (git status, the date) into the first message, so every session within the hour reads them from
+    # the prompt cache instead of writing them afresh: after the per-run lines above, the cache never matched them.
+    # A resume keeps them, as Claude Code reuses a session's system prompt. No MCP servers: the fixer works with Bash,
+    # and the owner's connectors (mail, drive, the Xcode server) only made its prompt longer and its tools vary.
     "$CLAUDE" -p "$prompt" --model "$model" --effort "$effort" --session-id "$session" \
         --name "$started · ${issues:-test}" --settings "$hooks" --permission-mode auto --max-budget-usd "$budget" \
+        --append-system-prompt "$instructions" "${SESSION_FLAGS[@]}" \
         --output-format stream-json --verbose </dev/null >"$log" 2>&1
     code=$?
     summary=$(py result summary "$log")
@@ -636,8 +651,8 @@ end with the Finish line."
     reasons="#$issue: review of $pr has findings (round $round)"
     echo "$(stamp) start $last_session ($last_tier: $last_model, $last_effort): $reasons" >>"$state/runs.log"
     "$CLAUDE" -p "$prompt" --resume "$last_session" --model "$last_model" --effort "$last_effort" \
-        --settings "$hooks" --permission-mode auto --max-budget-usd "$last_budget" --output-format stream-json \
-        --verbose </dev/null >>"$last_log" 2>&1
+        --settings "$hooks" --permission-mode auto --max-budget-usd "$last_budget" "${SESSION_FLAGS[@]}" \
+        --output-format stream-json --verbose </dev/null >>"$last_log" 2>&1
     code=$?
     summary=$(py result summary "$last_log")
     echo "$(stamp) end   $last_session (exit $code): $summary" >>"$state/runs.log"
@@ -675,7 +690,7 @@ run_one() {
     # a merge) and whatever came in meanwhile. `worked` isn't local: the trap reads it once run_one has returned.
     worked=""
     # shellcheck disable=SC2064 # expanded now: $lock is gone by the time the subshell exits
-    trap "rm -rf $(printf %q "$lock"); [ -z \"\${worked:-}\" ] || wake_in $WAKE_BUSY" EXIT
+    trap "sim_down; rm -rf $(printf %q "$lock"); [ -z \"\${worked:-}\" ] || wake_in $WAKE_BUSY" EXIT
 
     # The config, the checks and the fixer's worktrees all work from origin/main.
     git -C "$checkout" fetch origin --quiet 2>/dev/null || true

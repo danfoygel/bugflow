@@ -51,7 +51,9 @@ if [ -e "$T/interrupt-at" ] && [[ "\$*" == *"\$(cat "$T/interrupt-at")"* ]]; the
 fi
 echo '{"type": "result", "total_cost_usd": 0.25, "result": "Opened a PR.\nTitle: PR #9 for #5"}'
 SH
-chmod +x "$T/bin/gh" "$T/bin/claude"
+# The app's simulator, shut down once a run's sessions are done (sim_down).
+printf '#!/bin/sh\necho "$*" >>"%s/xcrun-calls"\n' "$T" >"$T/bin/xcrun"
+chmod +x "$T/bin/gh" "$T/bin/claude" "$T/bin/xcrun"
 export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_KEYCHAIN_ITEM=bugflow-test-none
 fail() { echo "FAIL: $*"; exit 1; }
 # next_in <min> <max>: the next `run --wake` is that many seconds from now.
@@ -71,6 +73,7 @@ grep -qF "(exit 0): \$0.25 Opened a PR." "$state/runs.log" || fail "runs.log end
 prompts=("$state"/runs/*.prompt.txt)
 [ "${#prompts[@]}" -eq 3 ] || fail "a prompt file per session"
 grep -qF 'Your job this run:' "${prompts[0]}" || fail "prompt file has the prompt"
+grep -q 'gh issue list --repo me/demo-bugs' "${prompts[0]}" || fail "prompt file has the instructions"
 args=$(cat "$T/claude-args")
 [[ $args == *$'haiku\n--effort\nmedium'*$'\n2\n'*$'sonnet\n--effort\nhigh'*$'\n3\n'* ]] || fail "models and budgets"
 grep -qx 'Demo · .* · #5' "$T/claude-args" || fail "session name"
@@ -78,8 +81,17 @@ grep -q 'Your job this run: fix #5 (.*a small run)' "$T/claude-args" || fail "jo
 grep -q 'Your job this run: device data for #4 (step 7' "$T/claude-args" || fail "device job"
 grep -qx 'Run phones.sh pull.' "$T/claude-args" || fail "Devices notes in the instructions"
 grep -q 'gh issue list --repo me/demo-bugs' "$T/claude-args" || fail "rendered skill"
+# The instructions in the system prompt, the same prefix from session to session: the prompt cache keeps it.
+grep -A8 -x -- --append-system-prompt "$T/claude-args" | grep -q '^You fix approved bug reports for Demo' \
+    || fail "instructions in the system prompt"
+[ "$(grep -A1 -F 'e.g. `Title: Closed #56 · PR #141 for #57`.' "$T/claude-args" | grep -cx -- --model)" = 3 ] \
+    || fail "the first message ends with the title line, not the instructions"
+for flag in --strict-mcp-config --exclude-dynamic-system-prompt-sections; do
+    [ "$(grep -cx -- "$flag" "$T/claude-args")" = 3 ] || fail "every session has $flag"
+done
 grep -q '/rename Demo · .* · PR #9 for #5' "$T/claude-args" || fail rename
 grep -q '{{' "$T/claude-args" && fail "unrendered placeholder"
+[ "$(cat "$T/xcrun-calls")" = "simctl shutdown bugflow-Demo" ] || fail "simulator shut down once at the run's end"
 grep -qx 'issue edit 5 --repo me/demo-bugs --add-label fixing' "$T/gh-calls" || fail "claimed #5"
 grep -q '^issue comment 5' "$T/gh-calls" && fail "commented on a finished fix"
 grep -qx 'issue comment 6 --repo me/demo-bugs --body <!-- claude-desktop -->' "$T/gh-calls" || fail "comment on #6"
@@ -180,6 +192,7 @@ grep -q "start ${stopped% *} (small: haiku, medium): #5: approved (resumed after
     || fail "runs.log resumed start"
 grep -A1 -x -- --resume "$T/claude-args" | grep -qx "${stopped% *}" || fail "didn't resume the stopped session"
 grep -q 'bugflow stopped this session to update itself' "$T/claude-args" || fail "resume prompt"
+grep -A12 -x -- --resume "$T/claude-args" | grep -qx -- --strict-mcp-config || fail "resume without MCP servers"
 grep -q '/rename Demo · .* · PR #9 for #5' "$T/claude-args" || fail "resumed session not renamed"
 [ "$(grep -c '"result"' "${stopped#* }")" = 2 ] || fail "resumed session not in its log"
 grep -q '^issue view 5 ' "$T/gh-calls" || fail "#5's fix not checked once it ended"

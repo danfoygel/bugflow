@@ -26,14 +26,20 @@ struct FixerRun: Identifiable, Hashable, Codable {
     var summary: String?
     var state: State
 
+    /// What this run cost, for its row and the totals: the end line's figure, less what the session had cost by its
+    /// previous round's end (Runs.parse). Claude's result gives a resumed session's total so far, not the round's.
+    var costValue: Double? = nil
+
     var id: String { round == 0 ? session : "\(session)/\(round)" }
-    var cost: String? { summary.flatMap { $0.hasPrefix("$") ? String($0.split(separator: " ").first ?? "") : nil } }
-    /// The cost as a number, for totals.
-    var costValue: Double? { cost.flatMap { Double($0.dropFirst()) } }
+    var cost: String? { costValue.map { String(format: "$%.2f", $0) } }
+    /// The end line's figure: the session's total so far.
+    var loggedCost: Double? {
+        summary.flatMap { $0.hasPrefix("$") ? Double($0.split(separator: " ").first?.dropFirst() ?? "") : nil }
+    }
     var duration: TimeInterval? { started.flatMap { start in ended.map { $0.timeIntervalSince(start) } } }
     var summaryText: String? {
         guard let summary else { return nil }
-        guard cost != nil, let space = summary.firstIndex(of: " ") else { return summary }
+        guard loggedCost != nil, let space = summary.firstIndex(of: " ") else { return summary }
         return String(summary[summary.index(after: space)...])
     }
 }
@@ -164,6 +170,12 @@ enum Runs {
                     runs[i].exitCode = Int(group(3))
                     runs[i].summary = group(4)
                     runs[i].state = .finished
+                    // A resumed session's figure is its total so far (Claude's total_cost_usd), so each round's own
+                    // cost is what it adds to the last round's; one that went down wasn't a running total.
+                    if let total = runs[i].loggedCost {
+                        let before = runs[..<i].last { $0.session == group(2) && $0.loggedCost != nil }?.loggedCost
+                        runs[i].costValue = before.map { total >= $0 ? total - $0 : total } ?? total
+                    }
                 }
             }
         }

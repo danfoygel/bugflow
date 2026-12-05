@@ -215,6 +215,25 @@ final class RunsTests: XCTestCase {
         XCTAssertNil(runs.current)
     }
 
+    /// A resumed session's end line gives what the session has cost so far (Claude's total_cost_usd), so each round
+    /// shows, and the totals add, only what it added; the review between rounds is its own session.
+    func testResumedSessionCostIsRunningTotal() throws {
+        let fix = "c83dc034-db8f-46c2-833a-14d23b20f82b", review = "4f719efa-7853-4fad-825b-7cce2dc8d262"
+        let runs = try read([
+            "2026-12-04 16:58:39 start \(fix) (small: sonnet, medium): #86: approved",
+            "2026-12-04 17:04:33 end   \(fix) (exit 0): $0.49 PR opened.",
+            "2026-12-04 17:04:45 start \(review) (review: opus, high): #86: review of PR #128 at 1cf447d",
+            "2026-12-04 17:05:51 end   \(review) (exit 0): $0.49 Merge after fixes.",
+            "2026-12-04 17:05:58 start \(fix) (small: sonnet, medium): #86: review of PR #128 has findings (round 1)",
+            "2026-12-04 17:07:25 end   \(fix) (exit 0): $0.55 Review addressed.",
+            "2026-12-04 17:08:13 start \(fix) (small: sonnet, medium): #86: review of PR #128 has findings (round 2)",
+            "2026-12-04 17:09:32 end   \(fix) (exit 0): $0.62 Review addressed.",
+        ])
+        XCTAssertEqual(runs.all.map(\.cost), ["$0.49", "$0.49", "$0.06", "$0.07"])
+        XCTAssertEqual(runs.all.compactMap(\.costValue).reduce(0, +), 1.11, accuracy: 0.001)
+        XCTAssertEqual(runs.all[3].summaryText, "Review addressed.")
+    }
+
     /// Streams are runs/<yyyymmdd>-<hhmmss>-<session>.jsonl, and sessions are UUIDs with dashes of their own; one
     /// that shows up after the log was read is still found for a run that's going.
     func testLogPaths() throws {

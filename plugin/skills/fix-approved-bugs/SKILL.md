@@ -287,6 +287,11 @@ Work only in `$W`, with absolute paths. Other sessions use `{{checkout}}` and it
 branches, edit, stash or commit there. Never use bare `git stash`.
 Read `$W/CLAUDE.md` first and follow it. If the code no longer matches the plan, adapt sensibly; if the plan turns out
 wrong or needs a decision from {{owner_name}}, go to step 6 instead of guessing.
+**Dependencies' code** is already on this Mac: a Swift package's checkout is in `$W`'s warm build folder
+(`$W/build/SourcePackages/checkouts/<package>` for a `-derivedDataPath build` build, else under
+`~/Library/Developer/Xcode/DerivedData/*/SourcePackages/checkouts/`), an npm package's in `node_modules`, and the
+owner's own repos are often beside `{{checkout}}`. Look there; never search the whole
+disk (`find /`, `grep -r` from `/` or `~`), which takes minutes.
 **A small run** is for a contained fix, on a lighter model. If the work turns out bigger than that (more files or new
 structure than the plan suggests, stored data or concurrency to get right, or failures you can't see the way
 through), stop rather than push on: push nothing, put `$W` back and delete the local branch (`git -C "$W" reset --hard
@@ -350,8 +355,9 @@ page). Keep it quick, since builds are most of a fix's time:
   the newest iOS runtime installed. Boot it if it's shut down; if it's already booted, an earlier fix of this app
   left it so (only one runs at a time): use it. Start each fix's shots clean, since an earlier fix's app and data are
   still on it: `xcrun simctl uninstall "bugflow-{{app}}" <bundle id>` and `xcrun simctl keychain "bugflow-{{app}}" reset`
-  before installing your build. When you're done, shut it down but never delete it, so the next fix starts in
-  seconds. Never use any other simulator: other sessions use those.
+  before installing your build. When you're done, leave it booted, and never delete it: bugflow's runner shuts it
+  down when its run ends, so each fix in a run skips the boot (started by hand, shut it down yourself when you're
+  done). Never use any other simulator: other sessions use those.
 - Wait for the screen, not the clock. Where the Fix notes give a sign that a screen is up (a file the app writes, a
   line it logs), wait on that, with a limit that covers a first launch after an install (slower), e.g.
   `for i in $(seq 150); do [ -e "$ready" ] && break; sleep 0.2; done`. Where they give none, wait on what you can see
