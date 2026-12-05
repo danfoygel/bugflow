@@ -380,7 +380,8 @@ def after_rating(cfg, fixer, rating):
 
 def held(cfg, number, issue):
     """Why the fix in PR `number`, for issue `issue`, needs the owner to merge it (a fix of a main that didn't build,
-    or bugflow.guarded), after labeling it `hold` and saying so; None when it doesn't. The label keeps every merge path
+    or bugflow.guarded), after labeling it `hold` and saying so; None when it doesn't. Asked before it merges and
+    before it's offered for the owner's 👍. The label keeps every merge path
     off it, and puts it with the owner's to merge."""
     found = gh("issue", "view", str(issue), "--repo", cfg.bugs_repo, "--json", "labels")
     if bugflow.BROKEN in {label["name"] for label in found.get("labels") or []}:
@@ -394,7 +395,7 @@ def held(cfg, number, issue):
         return None
     gh_text("pr", "edit", number, "--repo", cfg.code_repo, "--add-label", "hold")
     gh_text("pr", "comment", number, "--repo", cfg.code_repo, "--body-file", "-",
-            input=f"{REVIEW_MARK}\n### ✋ Not merging automatically\nThis low-risk fix looks good, but {why}: that's "
+            input=f"{REVIEW_MARK}\n### ✋ Not merging automatically\nThis fix's review looks good, but {why}: that's "
                   f"for {cfg.owner_name} to merge, not bugflow. Labeled `hold`; merge it by hand if it's right.\n")
     return f"held: {why}"
 
@@ -461,6 +462,13 @@ def post_review(cfg, d, meta):
     inline = [c for page in gh("api", f"repos/{repo}/pulls/{number}/comments", "--paginate", "--slurp") for c in page]
     if pr["headRefOid"] != sha:
         return "left pushed again since the review"
+    # What's for the owner to merge is held first, so it's never offered for a 👍 that couldn't merge it.
+    try:
+        hold = held(cfg, number, meta["issue"])
+    except (RuntimeError, subprocess.TimeoutExpired) as error:
+        return f"left couldn't vet its changes: {error}"
+    if hold:
+        return f"left {hold}"
     # Something on screen, or a high rating, waits for the owner's 👍 (the runner's ask job says so on the PR).
     thumbs = bugflow.approved(cfg, pr, reactions(cfg, number))
     wait = None if thumbs else bugflow.thumbs_wait({label["name"] for label in pr["labels"]}, {"body": summary},
@@ -469,12 +477,6 @@ def post_review(cfg, d, meta):
         return "left " + {"screenshots": "on hold: it changes what's on screen, but shows it in no screenshots",
                           "screen": f"waiting for {cfg.owner_name}'s 👍: it changes what's on screen",
                           "risk": "high risk"}[wait]
-    try:
-        hold = held(cfg, number, meta["issue"])
-    except (RuntimeError, subprocess.TimeoutExpired) as error:
-        return f"left couldn't vet its changes: {error}"
-    if hold:
-        return f"left {hold}"
     why = bugflow.merge_blocker(cfg.owner, pr, inline)
     if why:
         return f"left {why}"
@@ -555,6 +557,10 @@ def ask(cfg, issue):
     if not waits:
         gh_text("pr", "edit", number, "--repo", cfg.code_repo, "--remove-label", bugflow.AWAITING)
         return f"#{issue}: PR #{number} no longer waits for a 👍: took {bugflow.AWAITING} off"
+    # One that's the owner's to merge (held labels it `hold` and says why) isn't offered for a 👍 that couldn't merge it.
+    hold = held(cfg, number, issue)
+    if hold:
+        return f"#{issue}: PR #{number} not labeled {bugflow.AWAITING}: {hold}"
     # A repo set up before the label existed may not have it, and gh refuses a label that isn't there.
     try:
         gh_text("label", "create", bugflow.AWAITING, "--repo", cfg.code_repo, "--color", "5319e7", "--description",

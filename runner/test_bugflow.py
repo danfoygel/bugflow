@@ -538,6 +538,13 @@ class WorkTests(unittest.TestCase):
         self.assertEqual(first([]), ("review", "#3: PR #7 changes what's on screen but has no screenshots"))
         answered = comment("me", f"{bugflow.MARK}\nnothing on screen changes", "2026-01-03T00:00:03Z")
         self.assertEqual(first([], [answered]), ("fix", "#5: approved"))
+        # Once per PR: a later review that says so again (after a push) doesn't send it back a second time.
+        again = good | {"createdAt": "2026-01-04T00:00:00Z"}
+        self.assertEqual(first([], [answered, again]), ("fix", "#5: approved"))
+        # A review with findings goes the findings' way, with their two-round cap.
+        findings = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**On screen:** yes\n"
+                           "**Reviewed:** `abc1234`", "2026-01-03T00:00:02Z")
+        self.assertEqual(first([], [findings]), ("review", "#3: review of PR #7 has findings (round 1)"))
 
     def local(self):
         """review.local on, with a state directory of its own."""

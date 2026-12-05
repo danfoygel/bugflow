@@ -642,10 +642,14 @@ def open_pr_work(cfg, issue, number):
         return "ask", (f"#{issue}: PR #{number} " + ("is ready but for" if state == "thumbs" else "no longer waits for")
                        + f" {cfg.owner_name}'s 👍")
     summaries = [c for c in comments if is_summary(cfg.owner, c)]
-    # The review says it changes what's on screen, but the fixer neither showed it nor said why it can't: once, back
-    # to the fixer (it answers with screenshots or `needs-screenshots`; whatever it says, it's the owner's after that).
-    if (summaries and when(summaries[-1]["createdAt"]) > cutoff and ON_SCREEN.search(body(summaries[-1]))
-            and not labels & {SCREENSHOTS, NO_SCREENSHOTS}):
+    # The review looks good and says it changes what's on screen, but the fixer neither showed it nor said why it
+    # can't: back to the fixer once per PR (it answers with screenshots or `needs-screenshots`; whatever it says, it's
+    # the owner's after that). Once means no reply of the fixer's since the first review that said so. A review with
+    # findings goes the findings' way below, with their two-round cap, and the fixer sees the screenshots there too.
+    first = next((when(c["createdAt"]) for c in summaries if ON_SCREEN.search(body(c))), None)
+    if (summaries and when(summaries[-1]["createdAt"]) > cutoff and verdict_looks_good(summaries[-1])
+            and ON_SCREEN.search(body(summaries[-1])) and not labels & {SCREENSHOTS, NO_SCREENSHOTS}
+            and not any(MARK in body(c) and when(c["createdAt"]) > first for c in comments)):
         return "review", f"#{issue}: PR #{number} changes what's on screen but has no screenshots"
     if not summaries or when(summaries[-1]["createdAt"]) <= cutoff or verdict_looks_good(summaries[-1]):
         return None

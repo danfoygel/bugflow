@@ -320,6 +320,16 @@ class MergeLaterTests(unittest.TestCase):
         self.assertEqual(review.ask(self.cfg, 5), "#5: PR #9 no longer waits for a 👍: took awaiting-approval off")
         self.assertEqual(self.calls, ["pr edit 9 --repo me/demo --remove-label awaiting-approval"])
 
+    def test_ask_holds_what_the_owner_must_merge_instead(self):
+        self.pr["labels"].append({"name": "screenshots"})
+        self.files = [{"filename": ".github/workflows/test.yml", "status": "modified", "patch": "@@ -1 +1 @@\n-a\n+b"}]
+        self.assertEqual(review.ask(self.cfg, 5),
+                         "#5: PR #9 not labeled awaiting-approval: held: it changes `.github/workflows/test.yml`")
+        calls = "\n".join(self.calls)
+        self.assertIn("--add-label hold", calls)
+        self.assertNotIn("awaiting-approval", calls)
+        self.assertNotIn("Waiting for", calls)
+
     def test_leaves_it_while_checks_run(self):
         self.pr["statusCheckRollup"] = [RUN | {"status": "QUEUED", "conclusion": ""}]
         self.assertEqual(review.merge_later(self.cfg, 5),
@@ -486,6 +496,14 @@ class PostFailureTests(unittest.TestCase):
         self.refuse = "--add-label risk-"
         self.assertTrue(review.post(self.cfg, self.dir).startswith("left couldn't finish after posting the review"))
         self.assertNotIn("pr merge", "\n".join(self.calls))
+
+    def test_a_guarded_fix_on_screen_is_held_not_offered_for_a_thumbs_up(self):
+        pr = review.gh("pr", "view")
+        pr["labels"] = [{"name": "screenshots"}]
+        files = [{"filename": ".github/workflows/test.yml", "status": "modified", "patch": "@@ -1 +1 @@\n-a\n+b"}]
+        review.gh = lambda *args: ([files] if args[1].endswith("/files") else [[]]) if args[0] == "api" else pr
+        self.assertEqual(review.post(self.cfg, self.dir), "left held: it changes `.github/workflows/test.yml`")
+        self.assertIn("This fix's review looks good, but it changes", "\n".join(self.calls))
 
     def test_a_high_risk_fix_waits(self):
         review.write(os.path.join(self.dir, "risk", "risk.md"), "high\n- touches the store\n")
