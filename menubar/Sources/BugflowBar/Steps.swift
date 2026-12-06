@@ -228,6 +228,23 @@ struct LightView: View {
     }
 }
 
+/// A fixer run going: the ladybug, yellow and blinking like the lights of a step bugflow is on.
+struct RunningBug: View {
+    var font: Font = .body
+    @State private var dim = false
+
+    var body: some View {
+        Image(systemName: "ladybug.fill")
+            .font(font)
+            .foregroundStyle(Color.light(.auto))
+            .opacity(dim ? 0.25 : 1)
+            .help("The fixer is running")
+            .onAppear {
+                withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) { dim = true }
+            }
+    }
+}
+
 /// The column heads over a repo's strips: each step's symbol, and each device's name.
 struct StripHeader: View {
     let devices: [AppDevice]
