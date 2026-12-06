@@ -41,14 +41,23 @@ final class MenuTextTests: XCTestCase {
         let fixed = item(5, pr: 50, Array(repeating: .done, count: 7), fixed: "m1")
         let lights = Devices.lights(fixed, app(devices))
         XCTAssertEqual(lights.map(\.name), ["dan", "sam", "lee", "kim"])   // no developer build, no column
-        XCTAssertEqual(lights.map(\.light), [.done, .you, .auto, .auto])
+        XCTAssertEqual(lights.map(\.light), [.done, .skip, .auto, .auto])
         XCTAssertTrue(Devices.waiting(fixed, app(devices)))
-        XCTAssertEqual(Devices.caption(lights), "Merged · held: sam · once it's locked: lee · next update: kim · has it: dan")
+        XCTAssertEqual(Devices.caption(lights), "Merged · once it's locked: lee · next update: kim · has it: dan")
+        let unanswered = Devices.lights(fixed, app([has, device("pat", "unanswered", installed: true)]))
+        XCTAssertEqual(unanswered.map(\.light), [.done, .you])
+        XCTAssertEqual(Devices.caption(unanswered), "Merged · not answering: pat · has it: dan")
         XCTAssertEqual(Devices.short(["dan", "stella", "simon", "sim2", "Mo"]),
                        ["dan": "Da", "stella": "St", "simon": "Simo", "sim2": "Sim2", "Mo": "Mo"])
 
         // Every device has it: it leaves the list.
         XCTAssertFalse(Devices.waiting(fixed, app([has])))
+        // The rest are held: they don't keep it listed either.
+        XCTAssertFalse(Devices.waiting(fixed, app([has, device("sam", "held", installed: true)])))
+        XCTAssertTrue(repo([fixed]).visible(apps: [app([has, device("sam", "held", installed: true)])]).isEmpty)
+        XCTAssertEqual(repo([fixed]).fixedAndInstalled(apps: [app([has, device("sam", "held", installed: true)])]), 1)
+        XCTAssertEqual(Devices.every(app([has, device("sam", "held", installed: true)])), "every device that isn't held")
+        XCTAssertEqual(Devices.every(app([has])), "every device")
         XCTAssertEqual(repo([fixed]).fixedAndInstalled(apps: [app([has])]), 1)
         XCTAssertTrue(repo([fixed]).visible(apps: [app([has])]).isEmpty)
         // Not merged yet: every device waits on it, and it stays.

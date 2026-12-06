@@ -85,8 +85,9 @@ enum Devices {
     }
 
     /// Each target device's light for an item: green once its build has the fix's merge commit; red where only the
-    /// owner can get it there (held, or not answering); yellow where the updates will (behind, waiting to be locked);
-    /// not reached yet (todo) for anything not merged.
+    /// owner can get it there (not answering); yellow where the updates will (behind, waiting to be locked); grayed
+    /// out (skip) where it's held, since it's testing something else on purpose; not reached yet (todo) for anything
+    /// not merged.
     static func lights(_ item: StatusItem, _ app: AppStatus?) -> [DeviceLight] {
         targets(app).map { device in
             guard let fixed = item.fixed else {
@@ -98,7 +99,7 @@ enum Devices {
             }
             switch device.state {
             case "held":
-                return DeviceLight(name: device.name, light: .you, reason: "held")
+                return DeviceLight(name: device.name, light: .skip, reason: "held")
             case "unanswered":
                 return DeviceLight(name: device.name, light: .you, reason: "not answering")
             case "waiting":
@@ -113,15 +114,22 @@ enum Devices {
         }
     }
 
-    /// Whether a fixed item is still listed: some device that should have it doesn't yet. With no devices to go to,
-    /// a fix leaves the list when it closes.
+    /// Whether a fixed item is still listed: some device that should have it doesn't yet. A held device doesn't keep
+    /// it listed. With no devices to go to, a fix leaves the list when it closes.
     static func waiting(_ item: StatusItem, _ app: AppStatus?) -> Bool {
         guard item.fixed != nil else { return true }
-        return lights(item, app).contains { $0.light != .done }
+        return lights(item, app).contains { $0.light != .done && $0.light != .skip }
+    }
+
+    /// Where every listed fix's done once it leaves the list: "every device", or, while one is held (and so doesn't
+    /// keep a fix listed), "every device that isn't held".
+    static func every(_ app: AppStatus?) -> String {
+        targets(app).contains(where: \.held) ? "every device that isn't held" : "every device"
     }
 
     /// A fixed item's caption: where the devices stand, the ones waiting on the owner first, each reason once:
-    /// "Merged · held: sam · next update: stella, simon · has it: dan".
+    /// "Merged · not answering: sam · next update: stella, simon · has it: dan". A held device's gray light says it;
+    /// the caption leaves it out.
     static func caption(_ lights: [DeviceLight]) -> String {
         var reasons: [(light: Light, reason: String, names: [String])] = []
         for light in lights {

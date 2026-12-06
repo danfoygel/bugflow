@@ -243,7 +243,7 @@ struct RepoSection: View {
                 Text("This bugflow's status has no steps: update the checkout the menubar app runs (bugflow update).")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else if items.isEmpty {
-                Text(devices.isEmpty ? "Nothing open." : "Nothing open: every fix is merged and on its devices.")
+                Text(devices.isEmpty ? "Nothing open." : "Nothing open: every fix is merged and on \(Devices.every(app)).")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
                 HStack(spacing: 8) {
@@ -259,7 +259,7 @@ struct RepoSection: View {
                 }
             }
             if let done = repo.fixedAndInstalled(apps: store.apps), done > 0 {
-                Label("\(done) fixed in the last 30 days and on every device", systemImage: "checkmark.circle")
+                Label("\(done) fixed in the last 30 days and on \(Devices.every(app))", systemImage: "checkmark.circle")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if let app {
@@ -282,7 +282,8 @@ extension RepoStatus {
         return (items ?? []).filter { Devices.waiting($0, app) }
     }
 
-    /// How many fixes closed lately are on every device they go to (nil with none listed, or no devices to go to).
+    /// How many fixes closed lately are on every device they go to, held ones aside (Devices.every says so) (nil with
+    /// none listed, or no devices to go to).
     func fixedAndInstalled(apps: [AppStatus]) -> Int? {
         let app = self.app(in: apps)
         guard !Devices.targets(app).isEmpty else { return nil }
