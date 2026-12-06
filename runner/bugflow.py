@@ -130,6 +130,8 @@ OPTIMIZE_RECENT_DAYS = 60    # a proposal titled as an issue open or closed with
 SECRET = re.compile(r"gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{30,}|sk-ant-[\w-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY")
 # A path on this Mac (a home folder, a temporary or cache folder): the optimizer's issues name none.
 LOCAL_PATH = re.compile(r"(?<![\w.])(?:/Users/|/home/|/private/|/var/folders/|~/)")
+# An email address: a reporter's, most likely, from a report the fixer read. The optimizer's issues hold none.
+EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}")
 OPTIMIZE_MAX_SESSIONS = 60   # the digest's sessions in full: those that didn't succeed, then the costliest
 
 
@@ -1926,6 +1928,8 @@ def proposal_problem(title, text):
         return "it looks like it holds a token or key"
     if LOCAL_PATH.search(title + "\n" + text):
         return "it names a path on this Mac"
+    if EMAIL.search(title + "\n" + text):
+        return "it holds an email address"
     return None
 
 
@@ -1934,7 +1938,7 @@ def optimize_post(cfg, folder, now=None):
     through `gh`): issue-<n>.md, a new issue each (its first line the title, the rest the body), at most
     OPTIMIZE_MAX_ISSUES, labeled bugflow-optimize and nothing else; and comment-<N>.md, a comment on issue N, only one
     of the open bugflow-optimize issues (filed.json, asked again now). Each body starts with OPTIMIZE_MARK. One that
-    holds a token or key, names a path on this Mac, or repeats an issue's title (open, or closed in the last
+    holds a token or key, an email address or a path on this Mac, or repeats an issue's title (open, or closed in the last
     OPTIMIZE_RECENT_DAYS) isn't posted. A line per proposal, saying what became of it."""
     out = os.path.join(folder, "out")
     now = datetime.now(timezone.utc) if now is None else now

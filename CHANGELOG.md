@@ -8,7 +8,7 @@ turns it off), a fixer run ends with an optimizer session. It reads a digest of 
 (`runner/bugflow.py digest`) and their streams, and proposes up to three issues in the code repo, each a change in that
 repo that would make the fixer faster, cheaper or better, with the sessions and costs behind it. The session is
 read-only (Read, Glob and Grep, and Write only to its proposals; no Bash or GitHub): the runner fetches its inputs and
-files its proposals, labeled `bugflow-optimize`, refusing any that hold a token or a path on this Mac or repeat a
+files its proposals, labeled `bugflow-optimize`, refusing any that hold a token, an email address or a path on this Mac, or repeat a
 recent one. It runs as part of the fixer's wakes, so it goes whenever the Mac is awake rather than at a set time; its
 issues reach triage only when you label them. `bugflow labels` makes the label.
 

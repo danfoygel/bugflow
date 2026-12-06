@@ -1358,6 +1358,7 @@ class OptimizeTests(unittest.TestCase):
             "issue-2.md": "Old idea\n\nSaid again.",
             "issue-3.md": "# Leaky\n\nUses gho_" + "a" * 36,
             "issue-4.md": "# Pathy\n\nSee /Users/someone/Library/Caches/x.",
+            "issue-45.md": "# Mailer\n\nReported by sam.smith@example.com.",
             "issue-5.md": "# Second\n\n" + bugflow.OPTIMIZE_MARK + "\nBody.",
             "issue-6.md": "# Third\n\nBody.",
             "issue-7.md": "# Fourth\n\nBody.",
@@ -1397,6 +1398,7 @@ class OptimizeTests(unittest.TestCase):
         self.assertIn("issue-2.md: not posted, an issue with that title is open", text)
         self.assertIn("issue-3.md: not posted, it looks like it holds a token or key", text)
         self.assertIn("issue-4.md: not posted, it names a path on this Mac", text)
+        self.assertIn("issue-45.md: not posted, it holds an email address", text)
         self.assertIn("issue-7.md: not posted, over the 3 new issues a go", text)
         self.assertIn("comment-9.md: not posted, #9 isn't an open bugflow-optimize issue", text)
         self.assertIn("notes.txt: not a proposal", text)

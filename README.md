@@ -314,7 +314,7 @@ to its proposals; no Bash and no GitHub (`--permission-mode dontAsk`: anything e
 fetches what it needs from GitHub first (the issues filed so far, and the fixes merged since, with their review
 summaries) and files its proposals once it ends, as you, through `gh`: an `issue-<n>.md` a new issue (its first line
 the title), a `comment-<N>.md` a comment on open `bugflow-optimize` issue N. It refuses a proposal that holds a token
-or key, names a path on this Mac, or repeats the title of an issue that's open or was closed in the last 60 days, and
+or key, an email address or a path on this Mac, or repeats the title of an issue that's open or was closed in the last 60 days, and
 files no more than three issues; `check.log` says what it filed and what it refused.
 
 It's part of the fixer's runs rather than a schedule of its own, so it goes whenever the Mac is awake, however long
