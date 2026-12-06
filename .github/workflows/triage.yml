@@ -318,6 +318,11 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
+          # A manual run another workflow starts with its token (a nightly audit, for each issue it files: an issue
+          # that token opens starts no workflow) comes from the github-actions bot, which the action turns away
+          # unless it's allowed. Only for a manual run, which only a workflow in the repo or someone with write
+          # access can start; every other event still needs a person.
+          allowed_bots: ${{ github.event_name == 'workflow_dispatch' && 'github-actions' || '' }}
           claude_args: |
             --model ${{ inputs.model }}
             --max-turns 80
