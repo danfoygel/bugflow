@@ -62,7 +62,7 @@ STATUS = bugflow.REVIEW_STATUS
 KEEP_DAYS = 30
 # What a token or key looks like: an answer holding one is never posted (the sessions can read only the PR's checkout
 # and their inputs, but the checkout is the fixer's work, and the fixer reads bug reports).
-SECRET = re.compile(r"gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{30,}|sk-ant-[\w-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY")
+SECRET = bugflow.SECRET
 
 
 class Skip(Exception):
@@ -455,10 +455,7 @@ def findings(path):
     return out
 
 
-def leaks(text):
-    if SECRET.search(text):
-        return True
-    return any(len(v) >= 20 and v in text for v in (os.environ.get(k, "") for k in ("CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN")))
+leaks = bugflow.leaks
 
 
 # The fixer's whole prompt to its reviewer subagent (SKILL.md's step 4b), naming the review's prompt file: `self`

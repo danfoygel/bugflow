@@ -41,7 +41,7 @@ Copy `BUGFLOW/templates/bugflow.json` and `BUGFLOW/templates/bugflow.md` to the 
   an iOS app's `generic/platform=iOS Simulator` build takes `ARCHS=arm64`, or it compiles x86_64 too;
   `bugflow verify <dir>` runs them, and is how the fixer checks a fix), `checks_after_merge` (the tests to rerun on main),
   `fixer.large`, `fixer.small` and `fixer.housekeeping` (each a `model`, `effort` and `budget_usd`; the template's
-  defaults suit most repos), and `optimize` (the optimizer, which opens `bugflow-optimize` issues for what would make
+  defaults suit most repos), and `optimize` (the optimizer, which files `bugflow-optimize` issues for what would make
   the fixer faster, cheaper or better, once 10 fixes have merged and a day has passed since its last go; `false` turns
   it off: see the README's "The optimizer").
 - `bugflow.md`: keep it short, and point at CLAUDE.md rather than repeating it. `Risk` is all the risk check goes on

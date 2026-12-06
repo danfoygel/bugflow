@@ -16,6 +16,12 @@
                                          (or off), 2 GitHub unreadable. Writes the state's optimize.checked
   bugflow.py digest <checkout> <since>   the repo's sessions since <since> (epoch seconds), a few lines each, for the
                                          optimizer (runner/prompts/optimize.md)
+  bugflow.py optimize-inputs <checkout> <dir> <since>
+                                         the optimizer session's inputs in <dir>: the digest, the issues it has filed
+                                         and the fixes merged since (optimize_inputs)
+  bugflow.py optimize-post <checkout> <dir>
+                                         file what it proposed in <dir>/out, as issues and comments, through `gh`;
+                                         a line per proposal (optimize_post)
   bugflow.py sources <checkout>          where its bug reports are: "bugs" (bugs_repo, or the code repo's issues when
                                          it has none), and "code" too with code_issues; a line each. Every command
                                          below works on one, BUGFLOW_SOURCE's (default bugs); status, on them all
@@ -34,8 +40,8 @@
                                          words", its "Title: …" line, or how it ended (success, an error kind)
 
 Every command but `config` alone reads the config from the checkout's origin/main (the working tree's when main has
-none); `config` alone prefers the working tree. Read-only but for `verify`, which runs the repo's own commands, `optimize-due`'s mark of when it last asked, and
-`unpin-packages`: it only asks GitHub (through `gh`, logged in as the owner) and reads files. Python 3.9, no packages.
+none); `config` alone prefers the working tree. Read-only but for `verify`, which runs the repo's own commands, `optimize-due`'s marks, `optimize-inputs`'s files,
+`optimize-post`, which files the optimizer's issues, and `unpin-packages`: it only asks GitHub (through `gh`, logged in as the owner) and reads files. Python 3.9, no packages.
 """
 import json
 import os
@@ -116,6 +122,13 @@ OPTIMIZE = {"model": "opus", "effort": "high", "budget_usd": 15, "min_fixes": 10
 OPTIMIZE_FIRST_DAYS = 7      # its first go looks back this far from the first check (optimize.since)
 OPTIMIZE_ASK_EVERY = 3600    # seconds between its GitHub counts while it isn't due, though the runner wakes every 5 min
 OPTIMIZE_LABEL = "bugflow-optimize"
+OPTIMIZE_MARK = "<!-- bugflow-optimize -->"
+OPTIMIZE_MAX_ISSUES = 3      # new issues a go: the runner files no more, whatever the session proposes
+OPTIMIZE_RECENT_DAYS = 60    # a proposal titled as an issue open or closed within this long is a repeat
+# What a token or key looks like: nothing holding one is posted (runner/review.py's answers, the optimizer's issues).
+SECRET = re.compile(r"gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{30,}|sk-ant-[\w-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY")
+# A path on this Mac (a home folder, a temporary or cache folder): the optimizer's issues name none.
+LOCAL_PATH = re.compile(r"(?<![\w.])(?:/Users/|/home/|/private/|/var/folders/|~/)")
 OPTIMIZE_MAX_SESSIONS = 60   # the digest's sessions in full: those that didn't succeed, then the costliest
 
 
@@ -1596,6 +1609,112 @@ def optimize_due(cfg, now=None):
     return (since, fixes) if fixes >= settings["min_fixes"] else None
 
 
+def leaks(text):
+    """Whether text holds a token or key: one SECRET matches, or the runner's own tokens appear in it."""
+    if SECRET.search(text):
+        return True
+    return any(len(v) >= 20 and v in text for v in (os.environ.get(k, "") for k in ("CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN")))
+
+
+def optimize_inputs(cfg, folder, since):
+    """What the optimizer's session reads besides the repo and the streams, written into `folder` by the runner (the
+    session has no Bash or GitHub): digest.md (digest), filed.json (the bugflow-optimize issues so far, open and
+    closed) and fixes.json (the fixer's PRs merged since `since`, with the review summaries on each), and out/, for
+    its proposals (optimize_post)."""
+    os.makedirs(os.path.join(folder, "out"), exist_ok=True)
+    with open(os.path.join(folder, "digest.md"), "w") as f:
+        f.write(digest(cfg, since) + "\n")
+    filed = gh("issue", "list", "--repo", cfg.code_repo, "--label", OPTIMIZE_LABEL, "--state", "all", "--limit", "100",
+               "--json", "number,title,state,stateReason,closedAt,body") or []
+    stamp = datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    prs = gh("pr", "list", "--repo", cfg.code_repo, "--state", "merged", "--label", "fixer", "--search",
+             f"merged:>={stamp}", "--json", "number,title,mergedAt,labels,comments", "--limit", "200") or []
+    fixes = [{"number": pr.get("number"), "title": pr.get("title"), "mergedAt": pr.get("mergedAt"),
+              "labels": [label.get("name") for label in pr.get("labels") or []],
+              "reviews": [body(c)[:3000] for c in pr.get("comments") or [] if is_summary(cfg.owner, c)]}
+             for pr in prs]
+    for name, value in (("filed.json", filed), ("fixes.json", fixes)):
+        with open(os.path.join(folder, name), "w") as f:
+            json.dump(value, f, indent=1)
+
+
+def proposal(path):
+    """A proposal file's (title, body): its first line, less a leading #, and the rest."""
+    with open(path, errors="replace") as f:
+        lines = f.read().strip().splitlines()
+    title = lines[0].lstrip("#").strip() if lines else ""
+    return title, "\n".join(lines[1:]).strip()
+
+
+def proposal_problem(title, text):
+    """Why a proposal can't be posted, or None."""
+    if not title or not text:
+        return "it has no title or no body"
+    if len(title) > 120:
+        return "its title is over 120 characters"
+    if leaks(title + "\n" + text):
+        return "it looks like it holds a token or key"
+    if LOCAL_PATH.search(title + "\n" + text):
+        return "it names a path on this Mac"
+    return None
+
+
+def optimize_post(cfg, folder, now=None):
+    """Files what the optimizer's session proposed in `folder`/out (it writes files; this posts them, as the owner,
+    through `gh`): issue-<n>.md, a new issue each (its first line the title, the rest the body), at most
+    OPTIMIZE_MAX_ISSUES, labeled bugflow-optimize and nothing else; and comment-<N>.md, a comment on issue N, only one
+    of the open bugflow-optimize issues (filed.json, asked again now). Each body starts with OPTIMIZE_MARK. One that
+    holds a token or key, names a path on this Mac, or repeats an issue's title (open, or closed in the last
+    OPTIMIZE_RECENT_DAYS) isn't posted. A line per proposal, saying what became of it."""
+    out = os.path.join(folder, "out")
+    now = datetime.now(timezone.utc) if now is None else now
+    filed = gh("issue", "list", "--repo", cfg.code_repo, "--label", OPTIMIZE_LABEL, "--state", "all", "--limit", "200",
+               "--json", "number,title,state,closedAt") or []
+    recent = {(i.get("title") or "").strip().lower() for i in filed
+              if i.get("state") == "OPEN" or (i.get("closedAt") and now - when(i["closedAt"])
+                                               < timedelta(days=OPTIMIZE_RECENT_DAYS))}
+    open_ones = {i.get("number") for i in filed if i.get("state") == "OPEN"}
+    said, opened = [], 0
+    names = sorted(os.listdir(out)) if os.path.isdir(out) else []
+    for name in names:
+        path = os.path.join(out, name)
+        issue = re.fullmatch(r"issue-\d+\.md", name)
+        comment = re.fullmatch(r"comment-(\d+)\.md", name)
+        if not (issue or comment) or not os.path.isfile(path):
+            said.append(f"{name}: not a proposal (issue-<n>.md or comment-<N>.md), left")
+            continue
+        title, text = proposal(path)
+        if comment:
+            text = "\n".join(filter(None, [title, text])).strip()
+            title = "comment"
+        problem = proposal_problem(title, text)
+        if problem is None and issue and title.lower() in recent:
+            problem = "an issue with that title is open, or was closed recently"
+        if problem is None and issue and opened >= OPTIMIZE_MAX_ISSUES:
+            problem = f"over the {OPTIMIZE_MAX_ISSUES} new issues a go"
+        if problem is None and comment and int(comment.group(1)) not in open_ones:
+            problem = f"#{comment.group(1)} isn't an open {OPTIMIZE_LABEL} issue"
+        if problem:
+            said.append(f"{name}: not posted, {problem}")
+            continue
+        if not text.startswith(OPTIMIZE_MARK):
+            text = f"{OPTIMIZE_MARK}\n{text}"
+        command = (["issue", "create", "--repo", cfg.code_repo, "--label", OPTIMIZE_LABEL, "--title", title]
+                   if issue else ["issue", "comment", comment.group(1), "--repo", cfg.code_repo])
+        posted = subprocess.run(["gh", *command, "--body-file", "-"], input=text, capture_output=True, text=True,
+                                timeout=60)
+        if posted.returncode != 0:
+            said.append(f"{name}: couldn't post: {posted.stderr.strip()[:200]}")
+            continue
+        if issue:
+            opened += 1
+            recent.add(title.lower())
+            said.append(f"opened {posted.stdout.strip()}: {title}")
+        else:
+            said.append(f"commented on #{comment.group(1)}: {posted.stdout.strip()}")
+    return said
+
+
 RUN_START = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) start +(\S+)(?: \(([^)]*)\))?: (.*)$")
 RUN_END = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) end +(\S+) \(exit (\S+)\): (.*)$")
 
@@ -1889,6 +2008,13 @@ def main(argv):
             return 0
         if command == "digest":
             print(digest(cfg, int(argv[3])))
+            return 0
+        if command == "optimize-inputs":
+            optimize_inputs(cfg, argv[3], int(argv[4]))
+            return 0
+        if command == "optimize-post":
+            for line in optimize_post(cfg, argv[3]):
+                print(line)
             return 0
         if command == "fixer":
             if argv[3] not in TIERS and argv[3] not in ("review", "optimize"):

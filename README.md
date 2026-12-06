@@ -299,14 +299,23 @@ of the fixer for each round. Now a round is a few minutes inside the session tha
 Every so often the fixer looks back at itself. Once at least `min_fixes` of its PRs (label `fixer`, either source's)
 have merged since the optimizer last ran, and at least `min_hours` have passed (10 and 24 by default: `optimize` in
 `bugflow.json`), the run that finds it due ends with one more session: on `optimize`'s model and budget (`opus`,
-`high`, $15), it reads the repo's sessions since its last go and opens issues in the code repo, labeled
+`high`, $15), it reads the repo's sessions since its last go and proposes issues in the code repo, labeled
 `bugflow-optimize`, for what would make the fixer faster, cheaper or better there: a `CLAUDE.md` or `bugflow.md` note
 that would save every fix the same exploration, a `verify` command to skip with an `if` or run `parallel`, a flaky test,
 a tier that doesn't fit the fixes it gets, review findings a note or a test would catch before the push. Each issue
 says what it found, in which sessions and at what cost, the change, and what it would save; at most three a go, none
 that's open or was closed in the last 60 days, and nothing from the bug reports themselves (numbers only: in a public
-repo the issues are public). It changes no code, and the issues get no report label, so nothing reaches triage or the
-fixer until you add one (or, when every issue in the code repo is a report, approve it).
+repo the issues are public). The issues get no report label, so nothing reaches triage or the fixer until you add one
+(or, when every issue in the code repo is a report, approve it).
+
+The session reads text reporters wrote (it's in the streams), so it's read-only, like the local review's sessions:
+Read, Glob and Grep, confined to its inputs, the streams and main in the fixer's worktree (reset first), and Write only
+to its proposals; no Bash and no GitHub (`--permission-mode dontAsk`: anything else is refused, never asked). The runner
+fetches what it needs from GitHub first (the issues filed so far, and the fixes merged since, with their review
+summaries) and files its proposals once it ends, as you, through `gh`: an `issue-<n>.md` a new issue (its first line
+the title), a `comment-<N>.md` a comment on open `bugflow-optimize` issue N. It refuses a proposal that holds a token
+or key, names a path on this Mac, or repeats the title of an issue that's open or was closed in the last 60 days, and
+files no more than three issues; `check.log` says what it filed and what it refused.
 
 It's part of the fixer's runs rather than a schedule of its own, so it goes whenever the Mac is awake, however long
 it slept: launchd's every-minute wake checks it at the end of each run, in the run's lock (never beside one of the
@@ -317,8 +326,8 @@ It starts from a digest of the sessions (`runner/bugflow.py digest`: each sessio
 its slowest and failed calls and repeated commands, how it ended; those that didn't succeed and the costliest 60 in
 full, all in the totals) and reads their streams where the digest points; the digests are kept 30 days in
 `~/Library/Caches/bugflow/optimize/` (`BUGFLOW_OPTIMIZE_DIR`). It's in `runs.log` and the menubar's Fixer runs as tier
-`optimize`. A go that couldn't log in, or that `bugflow update --interrupt` stopped, isn't counted: the next due check
-starts another.
+`optimize`. A go that couldn't log in, or that `bugflow update --interrupt` stopped, isn't counted and files nothing:
+the next due check starts another, as does one whose fixer's worktree isn't clean.
 
 **Watching a run:** each run's stream is written to `runs/<time>-<session>.jsonl` as it happens, so
 `tail -f` follows it, and the prompt it started with to `runs/<time>-<session>.prompt.txt`; the menubar app below

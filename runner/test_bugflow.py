@@ -1182,6 +1182,79 @@ class OptimizeTests(unittest.TestCase):
         self.assertIsNone(bugflow.optimize_due(bugflow.load(checkout(dict(VALUES, optimize=False))), self.now))
         self.assertEqual(self.asked, [])
 
+    def test_inputs(self):
+        folder = tempfile.mkdtemp()
+        review = comment("me", f"{bugflow.REVIEW_MARK}\n{bugflow.SUMMARY}\n**Verdict:** looks good", "2026-12-04T00:00:00Z")
+        chat = comment("me", "Thanks!", "2026-12-04T00:00:00Z")
+        answers = {"issue": [{"number": 3, "title": "Old idea", "state": "OPEN"}],
+                   "pr": [{"number": 7, "title": "Fix it", "mergedAt": "2026-12-04T00:00:00Z",
+                           "labels": [{"name": "fixer"}], "comments": [review, chat]}]}
+        bugflow.gh = lambda *args: self.asked.append(args) or answers[args[0]]
+        bugflow.optimize_inputs(self.cfg, folder, self.now - 86400)
+        self.assertTrue(os.path.isdir(os.path.join(folder, "out")))
+        with open(os.path.join(folder, "digest.md")) as f:
+            self.assertIn("# Demo: the fixer's sessions since", f.read())
+        with open(os.path.join(folder, "filed.json")) as f:
+            self.assertEqual(json.load(f)[0]["title"], "Old idea")
+        with open(os.path.join(folder, "fixes.json")) as f:
+            fix = json.load(f)[0]
+        self.assertEqual((fix["number"], fix["labels"]), (7, ["fixer"]))
+        self.assertEqual(len(fix["reviews"]), 1)   # the review summary, not the chat
+        self.assertIn(bugflow.OPTIMIZE_LABEL, self.asked[0])
+
+    def test_post(self):
+        folder = tempfile.mkdtemp()
+        out = os.path.join(folder, "out")
+        os.makedirs(out)
+        proposals = {
+            "issue-1.md": "# Skip UI tests when only Kit/ changed\n\nWhat happens: 12 minutes a fix.",
+            "issue-2.md": "Old idea\n\nSaid again.",
+            "issue-3.md": "# Leaky\n\nUses gho_" + "a" * 36,
+            "issue-4.md": "# Pathy\n\nSee /Users/someone/Library/Caches/x.",
+            "issue-5.md": "# Second\n\n" + bugflow.OPTIMIZE_MARK + "\nBody.",
+            "issue-6.md": "# Third\n\nBody.",
+            "issue-7.md": "# Fourth\n\nBody.",
+            "comment-3.md": "Worse now: 20 minutes.",
+            "comment-9.md": "On a closed one.",
+            "notes.txt": "scratch",
+        }
+        for name, text in proposals.items():
+            with open(os.path.join(out, name), "w") as f:
+                f.write(text)
+        filed = [{"number": 3, "title": "Old idea", "state": "OPEN"},
+                 {"number": 9, "title": "Gone", "state": "CLOSED", "closedAt": "2026-01-01T00:00:00Z"}]
+        bugflow.gh = lambda *args: filed
+        posted = []
+        real = bugflow.subprocess.run
+
+        def run(command, **kw):
+            posted.append((command, kw.get("input")))
+            return real(["echo", f"https://github.com/me/demo/issues/{40 + len(posted)}"], capture_output=True,
+                        text=True)
+        bugflow.subprocess.run = run
+        self.addCleanup(setattr, bugflow.subprocess, "run", real)
+        said = bugflow.optimize_post(self.cfg, folder, datetime(2026, 12, 5, tzinfo=timezone.utc))
+        creates = [(c, body) for c, body in posted if c[1:3] == ["issue", "create"]]
+        self.assertEqual([c[c.index("--title") + 1] for c, _ in creates],
+                         ["Skip UI tests when only Kit/ changed", "Second", "Third"])
+        for command, text in creates:
+            self.assertEqual(command[command.index("--label") + 1], "bugflow-optimize")
+            self.assertEqual(command.count("--label"), 1)
+            self.assertEqual(command[command.index("--repo") + 1], "me/demo")
+            self.assertTrue(text.startswith(bugflow.OPTIMIZE_MARK + "\n"))
+            self.assertEqual(text.count(bugflow.OPTIMIZE_MARK), 1)
+        comments = [(c, body) for c, body in posted if c[1:3] == ["issue", "comment"]]
+        self.assertEqual([c[3] for c, _ in comments], ["3"])
+        self.assertEqual(comments[0][1], bugflow.OPTIMIZE_MARK + "\nWorse now: 20 minutes.")
+        text = "\n".join(said)
+        self.assertIn("issue-2.md: not posted, an issue with that title is open", text)
+        self.assertIn("issue-3.md: not posted, it looks like it holds a token or key", text)
+        self.assertIn("issue-4.md: not posted, it names a path on this Mac", text)
+        self.assertIn("issue-7.md: not posted, over the 3 new issues a go", text)
+        self.assertIn("comment-9.md: not posted, #9 isn't an open bugflow-optimize issue", text)
+        self.assertIn("notes.txt: not a proposal", text)
+        self.assertIn("opened https://github.com/me/demo/issues/", text)
+
     def test_digest(self):
         worktree = os.path.join(self.cfg.checkout, bugflow.WORKTREE)
         with open(os.path.join(self.state, "runs.log"), "w") as f:
