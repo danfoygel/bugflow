@@ -465,8 +465,8 @@ merged it stays listed, green on each device whose build has the merge commit, y
 red on one only you can (not answering), and grayed out on a held one, until every device that isn't held has it.
 With anything red, **N for you** and **Open all** next to the repo's name open each in its own browser tab. Under the list, how many fixes closed in the
 last 30 days are on every device (that isn't held), and the repo's last run.
-While a fixer run is going the ladybug icon fills in and the rows of the
-issues it's working on show its latest step; **Watch** opens a window that follows the run's stream live (messages,
+While a fixer run is going the ladybug icon fills in, and the list shows a blinking yellow ladybug: beside the latest
+step on the rows of the issues it's working on, or on a card of its own at the top when it's on none of them; **Watch** opens a window that follows the run's stream live (messages,
 tool calls with their commands and output, and the result). Each repo's **Runs** opens every fixer run it has had,
 newest first (or every repo's, with their total cost): when, which tier, how long, what it cost, and what it said at
 the end. Above the runs are the sessions still to come: **Queued**, the ones the run going now has lined up (the next
