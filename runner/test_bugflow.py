@@ -649,6 +649,58 @@ class WorkTests(unittest.TestCase):
                            "**Reviewed:** `abc1234`", "2026-01-03T00:00:02Z")
         self.assertEqual(first([], [findings]), ("review", "#3: review of PR #7 has findings (round 1)"))
 
+    def test_a_thumbs_up_that_didnt_count_is_said(self):
+        from datetime import datetime, timezone
+        home = tempfile.mkdtemp()
+        old = os.environ.get("BUGFLOW_HOME")
+        os.environ["BUGFLOW_HOME"] = home
+        self.addCleanup(lambda: os.environ.pop("BUGFLOW_HOME") if old is None else os.environ.update(BUGFLOW_HOME=old))
+        other = os.path.join(home, "me--other")  # another repo's session: its `gh` is the owner's here too
+        os.makedirs(other)
+
+        def local(text):
+            return datetime.fromisoformat(text).replace(tzinfo=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+        with open(os.path.join(other, "runs.log"), "w") as f:
+            f.write(f"{local('2026-01-03T00:05:00')} start o-1 (small: sonnet, medium): #9: approved\n"
+                    f"{local('2026-01-03T00:15:00')} end   o-1 (exit 0): $0.10 done\n")
+        ok = {"__typename": "CheckRun", "workflowName": "Test", "name": "test", "status": "COMPLETED",
+              "conclusion": "SUCCESS", "startedAt": "2026-01-02T01:00:00Z"}
+        good = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** yes\n"
+                       "**Reviewed:** `abc1234`", "2026-01-03T00:00:00Z")
+        low = comment("github-actions", "### 🛡 Risk (Claude): low\n**Checked:** `abc1234`", "2026-01-03T00:00:01Z")
+        reviewed = {"__typename": "StatusContext", "context": "Claude review", "state": "SUCCESS"}
+        during = comment("me", "👍", "2026-01-03T00:10:00Z")
+
+        def first(comments=(), reactions=()):
+            self.pr(comments=[good, low, *comments], checks=[ok, reviewed])
+            self.answers[("pr", "view", "7")]["labels"] += [{"name": n} for n in ("risk-low", "screenshots", AWAITING)]
+            self.answers = {("api", "repos/me/demo/issues/7/reactions"): [list(reactions)], **self.answers}
+            job = bugflow.find_work(self.cfg)[0][0]
+            return job["kind"], job["reason"]
+
+        AWAITING = bugflow.AWAITING
+        self.assertEqual(first([during]), ("ask", "#3: Sam's 👍 on PR #7 came while a bugflow session was going"))
+        liked = {"user": {"login": "me"}, "content": "+1", "created_at": "2026-01-03T00:12:00Z"}
+        self.assertEqual(first(reactions=[liked])[0], "ask")  # a reaction too
+        self.assertEqual(first([during], [liked | {"created_at": "2026-01-03T00:20:00Z"}])[0], "merge")  # one counted
+        self.assertEqual(first()[0], "fix")  # no 👍 at all: nothing to say
+        # Said once: the runner's note after the latest 👍 settles it, until another 👍 that doesn't count either.
+        note = comment("me", f"{bugflow.REVIEW_MARK}\n{bugflow.UNCOUNTED}\nYour 👍", "2026-01-03T00:30:00Z")
+        self.assertEqual(first([during, note])[0], "fix")
+        self.assertEqual(first([during, comment("someone", note["body"], "2026-01-03T00:30:00Z")])[0], "ask")
+        with open(os.path.join(other, "runs.log"), "a") as f:
+            f.write(f"{local('2026-01-03T00:40:00')} start o-2 (small: sonnet, medium): #9: approved\n"
+                    f"{local('2026-01-03T00:45:00')} end   o-2 (exit 0): $0.10 done\n")
+        self.assertEqual(first([during, note, comment("me", "👍", "2026-01-03T00:41:00Z")])[0], "ask")
+        # Not while a session is going now: a 👍 then wouldn't count either.
+        with open(os.path.join(other, "runs.log"), "a") as f:
+            f.write(f"{local('2026-01-03T00:50:00')} start o-3 (small: sonnet, medium): #9: approved\n")
+        os.makedirs(os.path.join(other, "run.lock"))
+        with open(os.path.join(other, "run.lock", "pid"), "w") as f:
+            f.write(f"{os.getpid()}\n")
+        self.assertEqual(first([during])[0], "fix")
+
     def local(self):
         """review.local on, with a state directory of its own."""
         home = tempfile.mkdtemp()

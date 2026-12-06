@@ -102,6 +102,9 @@ ON_SCREEN = re.compile(r"^[ \t]*(?:[-*][ \t]+)?\*\*On screen:?\*\*:?[ \t]*(\w*)"
 # say never to 👍.
 THUMBS_UP = re.compile(r"^\s*(\U0001F44D[\U0001F3FB-\U0001F3FF]?|:\+1:|:thumbsup:)\s*$")
 SESSION_MARGIN = timedelta(seconds=60)
+# The runner says so on the PR when every 👍 since its review fell in a session (review.py ask), once per 👍 and only
+# once no session is going: a 👍 given then would count.
+UNCOUNTED = "### 👍 That didn't count"
 RUN_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (start|end) +(\S+)")
 
 # Each run of the fixer gets a tier, and each tier its model, effort and budget (bugflow.json's fixer.<tier> over these).
@@ -713,6 +716,16 @@ def approved(cfg, pr, reactions):
     head): the summary's time is GitHub's, after the push it reviewed, so a 👍 given to earlier code doesn't carry
     over to a commit dated before it (a clock behind, or a date set by hand), and a second review of the same commit
     (a `/review`) doesn't cancel it. Never one made while a runner session was going (session_windows)."""
+    given = thumbs_given(cfg, pr, reactions)
+    if not given:
+        return False
+    windows = session_windows(cfg)
+    return any(not in_session(at, windows) for at in given)
+
+
+def thumbs_given(cfg, pr, reactions):
+    """The times of the owner's 👍s that approved weighs: since the later of the PR's last commit and the first review
+    summary of its head (approved says why), whether or not a session was going then."""
     summaries = [c for c in pr["comments"] if is_summary(cfg.owner, c)]
     sha = pr.get("headRefOid") or ""
     of_head = [c for c in summaries if sha and reviewed(cfg.owner, [c], sha)]
@@ -720,11 +733,30 @@ def approved(cfg, pr, reactions):
     since = max([when(c["committedDate"]) for c in pr["commits"]] + [when(c["createdAt"]) for c in anchor])
     given = [when(c["createdAt"]) for c in pr["comments"] if author(c) == cfg.owner and THUMBS_UP.match(body(c))]
     given += [when(r["created_at"]) for r in reactions if author(r) == cfg.owner and r.get("content") == "+1"]
-    given = [at for at in given if at > since]
+    return sorted(at for at in given if at > since)
+
+
+def in_session(at, windows):
+    """Whether time `at` falls in one of session_windows' `windows`."""
+    return any(start <= at <= end for start, end in windows)
+
+
+def uncounted(cfg, pr, reactions):
+    """The latest of the owner's 👍s when none of them counted because each came while a runner session was going
+    (approved), and the owner hasn't been told since it (UNCOUNTED, the runner's note on the PR); else None. None too
+    while a session is going now: a 👍 given then wouldn't count either, so it's said once they're all over, when
+    another will. Without this a PR waits for a 👍 it already has, as far as the owner can see, and nothing says why."""
+    given = thumbs_given(cfg, pr, reactions)
     if not given:
-        return False
+        return None
     windows = session_windows(cfg)
-    return any(not any(start <= at <= end for start, end in windows) for at in given)
+    if not all(in_session(at, windows) for at in given) or in_session(datetime.now(timezone.utc), windows):
+        return None
+    latest = given[-1]
+    if any(UNCOUNTED in body(c) and from_review(cfg.owner, c) and when(c["createdAt"]) > latest
+           for c in pr["comments"]):
+        return None
+    return latest
 
 
 def pr_reactions(cfg, number):
@@ -804,7 +836,8 @@ def open_pr_work(cfg, issue, number):
     """Why the fix PR for `issue`, still open, needs a run (the skill's step 1b), or None: (kind, reason), the kind
     review (feedback to address, conflicts with main to resolve, failing checks to fix, or screenshots the review
     says it needs), merge (a fix merge_state finds ready: the runner merges it, no Claude), ask (one ready but for
-    the owner's 👍 to label `awaiting-approval`, or one no longer so to unlabel: the runner does it, no Claude),
+    the owner's 👍 to label `awaiting-approval`, one no longer so to unlabel, or one whose 👍 didn't count to say so
+    on: the runner does it, no Claude),
     localreview (a push the local review hasn't looked at), notify (only telling the owner it's theirs now) or warning (only telling the owner, in check.log)."""
     pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json",
             "headRefOid,state,mergeable,labels,commits,comments,reviews,statusCheckRollup,author,isCrossRepository")
@@ -840,12 +873,16 @@ def open_pr_work(cfg, issue, number):
         return "localreview", f"{cfg.ref(issue)}: PR #{number} has a push to review ({sha[:7]})"
 
     # A low-risk fix that looks good, left unmerged while its checks ran, or one the owner gave a 👍: merged now.
-    state = merge_state(cfg, pr, inline, ())
+    state, liked = merge_state(cfg, pr, inline, ()), ()
     if state in ("thumbs", "hold"):  # only then can a 👍 reaction change it: asked for only then
-        state = merge_state(cfg, pr, inline, pr_reactions(cfg, number))
+        liked = pr_reactions(cfg, number)
+        state = merge_state(cfg, pr, inline, liked)
     if state == "ready":
         return "merge", f"{cfg.ref(issue)}: PR #{number} is ready to merge (low risk, looks good, checks passed)"
     labels = {label["name"] for label in pr["labels"]}
+    # The owner's 👍 came while a session was going, so it didn't count: told so on the PR, to give another.
+    if state in ("thumbs", "hold") and uncounted(cfg, pr, liked):
+        return "ask", f"{cfg.ref(issue)}: {cfg.owner_name}'s 👍 on PR #{number} came while a bugflow session was going"
     # Ready but for the owner's 👍: labeled so (and told, once); the label comes off again if that changes.
     if (state == "thumbs") != (AWAITING in labels):
         return "ask", (f"{cfg.ref(issue)}: PR #{number} " + ("is ready but for" if state == "thumbs" else "no longer waits for")
