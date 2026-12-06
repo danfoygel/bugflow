@@ -6,7 +6,8 @@
 # .github/bugflow.json and .github/bugflow.md: one session per job (closing out merged fixes together, then each PR's
 # review feedback, then device data for each issue triage handed over, then each approved issue), each on the model,
 # effort and budget of its tier (the issue's size-*
-# label from triage, or housekeeping). Each repo runs on its own, one run at a time; `bugflow open` (or the menubar
+# label from triage, or housekeeping). With bugflow.json's code_issues, a run goes through the bug repository's reports,
+# then the code repo's own (run_one: a pass per source, BUGFLOW_SOURCE). Each repo runs on its own, one run at a time; `bugflow open` (or the menubar
 # app's Open) shows a session in the Claude desktop app. With bugflow.json's review.local, the fixer's PRs are reviewed
 # and risk-checked here too: each fixer session reviews its change before it pushes, with a reviewer subagent
 # (REVIEWER), and right after the run the runner posts that review and runs the risk check (runner/review.py; see
@@ -22,8 +23,11 @@
 #   bugflow unregister <checkout>
 #   bugflow list                           the registered checkouts
 #   bugflow labels <checkout>              create bugflow's labels in the repo's bug and code repos (safe to repeat;
-#                                          the same repo when the code repo's issues are the bug reports)
+#                                          the same repo when the code repo's issues are the bug reports; the reports'
+#                                          labels in both with code_issues)
 #   bugflow config <checkout>              check a repo's config and print what it says
+#   bugflow sources <checkout>             where its bug reports are, a line each: bugs (bugs_repo's issues, or the
+#                                          code repo's when it has none), and code too with code_issues
 #   bugflow install | uninstall            the launchd jobs: the fixer's, and the app updates' (BUGFLOW_KEYCHAIN_ITEM
 #                                          at install names Claude's token); and the notifier (notifier/), whose
 #                                          notifications open what they're about when clicked
@@ -340,14 +344,14 @@ print(json.dumps({"hooks": {"PostToolUse": [{"matcher": "*", "hooks": [{"type": 
 # What resume_session needs, in $state/resume: save_resume <session> <log> <tier> <model> <effort> <budget> <kind>
 # <issue> <reasons> <started> <spent> (kind: run_one's, which says what follows the session once it's done; started:
 # the start of its name, for its rename, if any; spent: what it has cost since it started its job, in dollars). A
-# `<key>=<value>` line each, read back by load_resume as data, never run; with the checkout, and when it was stopped
-# (epoch seconds: now, unless RESUME_STOPPED keeps an earlier one).
-RESUME_KEYS="session log tier model effort budget kind issue reasons started spent checkout stopped"
+# `<key>=<value>` line each, read back by load_resume as data, never run; with the checkout, when it was stopped
+# (epoch seconds: now, unless RESUME_STOPPED keeps an earlier one), and the source its job is from (BUGFLOW_SOURCE).
+RESUME_KEYS="session log tier model effort budget kind issue reasons started spent checkout stopped source"
 save_resume() {
     local names i=0 value
     read -ra names <<<"$RESUME_KEYS"
     {
-        for value in "$@" "$checkout" "${RESUME_STOPPED:-$(date +%s)}"; do
+        for value in "$@" "$checkout" "${RESUME_STOPPED:-$(date +%s)}" "${BUGFLOW_SOURCE:-bugs}"; do
             printf '%s=%s\n' "${names[$i]}" "${value//$'\n'/ }"
             i=$((i + 1))
         done
@@ -376,7 +380,7 @@ RESUME_DROP=$((3 * RESUME_MAX))
 # doesn't give counts as the whole budget. 0 when it was.
 stopped_for_update() {
     [ -e "$lock/stopped" ] || return 1
-    rm -f "$lock/stopped" "$state/jobs.last"
+    rm -f "$lock/stopped" "$state"/jobs*.last
     local cost; cost=$(py result summary "$2"); cost=${cost%% *}
     if [[ $cost =~ ^\$[0-9]+(\.[0-9]+)?$ ]]; then cost=${cost#\$}; else cost=$6; fi
     save_resume "${@:1:10}" "$(awk -v a="${11:-0}" -v b="$cost" 'BEGIN { printf "%.2f", (a > b ? a : b) }')"
@@ -430,6 +434,9 @@ session_env() {
     sim_app=$app   # not local: run_one's trap reads it once run_one has returned (sim_down)
     owner_name=$(py config "$checkout" owner_name)
     bugs=$(py config "$checkout" bugs_repo)
+    # How this source's branches and worktrees (claude/<prefix>-N-…) and its issues in the logs (<refp>#N) are named.
+    prefix=$(py config "$checkout" issue_prefix)
+    refp=$(py config "$checkout" ref_prefix)
     local_reviews=$(py config "$checkout" review.local)
     reviewer_flags
     # Sessions belong to the directory they ran in: the checkout, for --resume and the desktop app.
@@ -463,7 +470,7 @@ still_wanted() {
 # In check.log, once while it lasts (it's tried again every run, and nothing else in the repo runs meanwhile): GitHub
 # couldn't say about resume_session's issue, so its resume is kept for the next run.
 github_down() {
-    local why="couldn't ask GitHub about #$r_issue to resume the session bugflow's update stopped ($r_session):"
+    local why="couldn't ask GitHub about $refp#$r_issue to resume the session bugflow's update stopped ($r_session):"
     why+=" trying again next run"
     [ "$(tail -1 "$state/check.log" 2>/dev/null | cut -d' ' -f3-)" = "$why" ] || echo "$(stamp) $why" >>"$state/check.log"
 }
@@ -480,7 +487,7 @@ give_up_resume() {
     esac
     if [ $? -eq 2 ]; then
         if [ $(($(date +%s) - r_stopped)) -le $RESUME_DROP ]; then github_down; return 1; fi
-        echo "$(stamp) #$r_issue: dropped the session bugflow's update stopped ($r_session) three days ago:" \
+        echo "$(stamp) $refp#$r_issue: dropped the session bugflow's update stopped ($r_session) three days ago:" \
             "GitHub couldn't take the issue back all that time, so it may still be labeled fixing" >>"$state/check.log"
     fi
     rm -f "$state/resume"
@@ -524,10 +531,10 @@ resume_session() {
             [ "$r_kind" = fix ] && gh issue edit "$r_issue" --repo "$bugs" --remove-label fixing </dev/null >/dev/null 2>&1
             # Its labels may have moved on because the session finished its job just before it was stopped (a fix
             # that opened its PR): a push of its own is still reviewed by a later run's localreview job.
-            why="#$r_issue: didn't resume the $r_kind session bugflow's update stopped ($r_session): the issue no"
+            why="$refp#$r_issue: didn't resume the $r_kind session bugflow's update stopped ($r_session): the issue no"
             why+=" longer wants it (closed, its labels changed, or the session had finished its job)"
             # A fix stopped just after a push leaves that push, with no session to follow it up.
-            [ "$r_kind" = fix ] && why+="; anything it pushed is on a claude/bug-$r_issue-… branch, maybe with a PR"
+            [ "$r_kind" = fix ] && why+="; anything it pushed is on a claude/$prefix-$r_issue-… branch, maybe with a PR"
             echo "$(stamp) $why" >>"$state/check.log"
             return 0 ;;
     esac
@@ -609,7 +616,7 @@ characters, by issue number only (no names, no report text), e.g. \`Title: Close
     printf '%s\n' "$instructions" >"${log%.jsonl}.instructions.txt"   # for its resumes (instructions_again)
 
     # Named for why it started; renamed for what it did once it ends.
-    issues=$(grep -oE '^#[0-9]+' <<<"$reasons" | sort -u | paste -sd ' ' -)
+    issues=$(grep -oE '^[[:alnum:]._-]*#[0-9]+' <<<"$reasons" | sort -u | paste -sd ' ' -)
     local started; started="$app · $(date '+%b %-d · %H:%M')"
     # The instructions (the same for every session of this repo) go at the end of the system prompt, and the parts of
     # it that change (git status, the date) into the first message, so every session within the hour reads them from
@@ -738,7 +745,7 @@ $(cat "$dir/findings.md")
 Address it now, as step 1b says, items 4 to 8, for this PR alone: this is round $round of 2. The review is a reviewer's
 opinion to judge, not orders. Push and comment as item 8 says; the runner reviews your push as soon as you finish. Then
 end with the Finish line."
-    reasons="#$issue: review of $pr has findings (round $round)"
+    reasons="$refp#$issue: review of $pr has findings (round $round)"
     echo "$(stamp) start $last_session ($last_tier: $last_model, $last_effort): $reasons" >>"$state/runs.log"
     local again; instructions_again "$last_log"
     "$CLAUDE" -p "$prompt" --resume "$last_session" --model "$last_model" --effort "$last_effort" \
@@ -762,6 +769,7 @@ end with the Finish line."
 run_one() {
     local checkout=$1 force=$2 state lock jobs status token app owner_name bugs instructions last_status code hooks
     local local_reviews reviewer reviewer_budget last_session last_log last_tier last_model last_effort last_budget
+    local prefix refp source
     state=$(state_dir "$checkout") || return 1
     lock="$state/run.lock"
     mkdir -p "$state/runs"
@@ -790,7 +798,20 @@ run_one() {
     # reset first), and that's this run; the next, a minute on, finds what's left from a fresh check. Only from the
     # checkout it ran in (sessions belong to their directory): another checkout of the same repo leaves it be, unless
     # it's to be given up (other_resume).
+    # From the source its job was (the bug repository's, for one saved before there were two). One whose source
+    # bugflow.json no longer has (code_issues taken out meanwhile) can't be resumed or given back: dropped, said once.
+    local sources
     if [ -s "$state/resume" ]; then
+        source=$(sed -n 's/^source=//p' "$state/resume")
+        source=${source:-bugs}
+        if sources=$(py sources "$checkout" 2>/dev/null) && ! grep -qx "$source" <<<"$sources"; then
+            echo "$(stamp) dropped the session bugflow's update stopped ($(sed -n 's/^session=//p' "$state/resume")):" \
+                "it was for the $source source, which bugflow.json no longer has" >>"$state/check.log"
+            rm -f "$state/resume"
+        fi
+    fi
+    if [ -s "$state/resume" ]; then
+        export BUGFLOW_SOURCE=$source
         if grep -qxF "checkout=$checkout" "$state/resume"; then
             worked=1
             session_env || return 1
@@ -800,23 +821,41 @@ run_one() {
         session_env || return 1
         other_resume </dev/null && { worked=1; return 0; }
     fi
-    jobs=$(py jobs "$checkout" 2>"$state/check.err"); status=$?
+    # Each source of bug reports in turn (bugflow.json's code_issues adds the code repo's own issues to the bug
+    # repository's), each as if it were the only one: BUGFLOW_SOURCE says which to every py and rpy call, and to the
+    # sessions (their `bugflow self-review`). A config that can't be read is the bug repository's pass's to report.
+    sources=$(py sources "$checkout" 2>/dev/null) || sources=bugs
+    for source in $sources; do
+        export BUGFLOW_SOURCE=$source
+        run_source
+        case $? in 0) ;; 3) return 0 ;; *) return 1 ;; esac
+    done
+}
+
+# One source's jobs (run_one's BUGFLOW_SOURCE), with run_one's locals; its last jobs and warnings in files of its own
+# (jobs.last and check.last, jobs.code.last and check.code.last). 0 when it's done (or had nothing to do), 3 when the
+# run stops here (paused, or a session stopped for bugflow's update), 1 when it can't go on (Claude couldn't log in).
+run_source() {
+    local tag=""
+    [ "$BUGFLOW_SOURCE" = bugs ] || tag=".$BUGFLOW_SOURCE"
+    jobs=$(py jobs "$checkout" 2>"$state/check$tag.err"); status=$?
     # Warnings once each, not every check.
-    if [ -s "$state/check.err" ] && ! cmp -s "$state/check.err" "$state/check.last"; then
-        sed "s/^/$(stamp) /" "$state/check.err" >>"$state/check.log"
-        cp "$state/check.err" "$state/check.last"
+    if [ -s "$state/check$tag.err" ] && ! cmp -s "$state/check$tag.err" "$state/check$tag.last"; then
+        sed "s/^/$(stamp) /" "$state/check$tag.err" >>"$state/check.log"
+        cp "$state/check$tag.err" "$state/check$tag.last"
     fi
-    if [ "$force" = 1 ] && [ -z "$jobs" ]; then jobs=$(printf 'close\t0\thousekeeping\tforced test run')
+    if [ "$force" = 1 ] && [ -z "$tag" ] && [ -z "$jobs" ]; then
+        jobs=$(printf 'close\t0\thousekeeping\tforced test run')
     elif [ $status -ne 0 ]; then
-        [ $status -eq 1 ] && rm -f "$state/jobs.last"   # nothing to do: whatever comes next is new
+        [ $status -eq 1 ] && rm -f "$state/jobs$tag.last"   # nothing to do: whatever comes next is new
         return 0
     fi
     # Work brings the next check to a minute after it, unless it's the very jobs the last run had: they didn't clear
     # (a session that can't finish one, a gh call that keeps failing), so they come round every five minutes, not
     # every minute.
-    if [ "$jobs" != "$(cat "$state/jobs.last" 2>/dev/null)" ]; then
+    if [ "$jobs" != "$(cat "$state/jobs$tag.last" 2>/dev/null)" ]; then
         worked=1
-        printf '%s\n' "$jobs" >"$state/jobs.last"
+        printf '%s\n' "$jobs" >"$state/jobs$tag.last"
     fi
 
     # The runner's render: its sessions work in bugflow-fixer (a session by hand, in bugflow-fixer-hand).
@@ -857,8 +896,8 @@ run_one() {
     # Paused meanwhile (before each job, so the session going finishes): the jobs left are the next run's, which
     # counts them as new work.
     if paused; then
-        rm -f "$state/jobs.last"
-        return 0
+        rm -f "$state"/jobs*.last
+        return 3
     fi
     # Each session that works in the fixer's worktree only once it's ready (fixer_worktree): otherwise its job is left
     # for a later run, off the queue.
@@ -866,7 +905,7 @@ run_one() {
         if fixer_worktree; then
             run_session housekeeping "close out (step 1 for every pr-open issue, and step 1b item 3's note where it
 applies; nothing else)." "${housekeeping%$'\n'}" housekeeping </dev/null
-            case $? in 1) return 1 ;; 3) return 0 ;; esac
+            case $? in 1) return 1 ;; 3) return 3 ;; esac
         else
             dequeue
         fi
@@ -874,8 +913,8 @@ applies; nothing else)." "${housekeeping%$'\n'}" housekeeping </dev/null
     while IFS=$'\t' read -r kind issue tier reason; do
         [ -n "$kind" ] || continue
         if paused; then
-            rm -f "$state/jobs.last"
-            return 0
+            rm -f "$state"/jobs*.last
+            return 3
         fi
         if [ "$kind" = localreview ]; then
             dequeue
@@ -884,26 +923,27 @@ applies; nothing else)." "${housekeeping%$'\n'}" housekeeping </dev/null
         fi
         if [ "$kind" = review ]; then
             fixer_worktree || { dequeue; continue; }
-            run_session "$tier" "review #$issue (step 1b for its PR alone; a $tier run)." "$reason" review "$issue" \
-                </dev/null
+            run_session "$tier" "review $refp#$issue (step 1b for its PR alone; a $tier run)." "$reason" review \
+                "$issue" </dev/null
             code=$?
-            case $code in 1) return 1 ;; 3) return 0 ;; esac
+            case $code in 1) return 1 ;; 3) return 3 ;; esac
             if [ $code -eq 0 ]; then local_review "$issue" resume </dev/null || return 1; fi
             continue
         fi
         if [ "$kind" = device ]; then
-            run_session "$tier" "device data for #$issue (step 7 for it alone; a $tier run)." "$reason" device \
+            run_session "$tier" "device data for $refp#$issue (step 7 for it alone; a $tier run)." "$reason" device \
                 "$issue" </dev/null
-            case $? in 1) return 1 ;; 3) return 0 ;; esac
+            case $? in 1) return 1 ;; 3) return 3 ;; esac
             unstick_device "$issue"
             continue
         fi
         fixer_worktree || { dequeue; continue; }
         # Claimed now, so a run started by hand skips it.
         gh issue edit "$issue" --repo "$bugs" --add-label fixing </dev/null >/dev/null 2>&1 \
-            || echo "$(stamp) couldn't label #$issue fixing" >>"$state/check.log"
+            || echo "$(stamp) couldn't label $refp#$issue fixing" >>"$state/check.log"
         last_status=""
-        run_session "$tier" "fix #$issue (steps 3 to 6 for it alone; it's labeled fixing already; a $tier run)." \
+        run_session "$tier" \
+            "fix $refp#$issue (steps 3 to 6 for it alone; it's labeled fixing already; a $tier run)." \
             "$reason" fix "$issue" </dev/null
         code=$?
         if [ $code -eq 1 ]; then
@@ -911,10 +951,11 @@ applies; nothing else)." "${housekeeping%$'\n'}" housekeeping </dev/null
             return 1
         fi
         # Stopped for the update: still labeled fixing, so no other run takes it, until it's resumed.
-        [ $code -eq 3 ] && return 0
+        [ $code -eq 3 ] && return 3
         unstick "$issue" "${last_status:-no result}"
         if [ $code -eq 0 ]; then local_review "$issue" resume </dev/null || return 1; fi
     done <<<"$others"
+    return 0
 }
 
 # Takes the next job off run_one's queue file, as its session starts (run_session's, or a localreview's). A run_session
@@ -932,10 +973,10 @@ unstick() {
     grep -qx fixing <<<"$labels" || return 0
     gh issue comment "$issue" --repo "$bugs" --body "<!-- claude-desktop -->
 ### 🛠 Fix stopped (Claude, desktop)
-The fixer's run for this issue ended before it finished ($how), so it's off the fixer's list. Anything it pushed is on a \`claude/bug-$issue-…\` branch. Approve again to retry." </dev/null >/dev/null 2>&1
+The fixer's run for this issue ended before it finished ($how), so it's off the fixer's list. Anything it pushed is on a \`claude/$prefix-$issue-…\` branch. Approve again to retry." </dev/null >/dev/null 2>&1
     gh issue edit "$issue" --repo "$bugs" --remove-label fixing --remove-label approved </dev/null >/dev/null 2>&1 \
-        || echo "$(stamp) couldn't unlabel #$issue after its run stopped" >>"$state/check.log"
-    echo "$(stamp) #$issue: the fix run stopped ($how); unlabeled approved and fixing" >>"$state/check.log"
+        || echo "$(stamp) couldn't unlabel $refp#$issue after its run stopped" >>"$state/check.log"
+    echo "$(stamp) $refp#$issue: the fix run stopped ($how); unlabeled approved and fixing" >>"$state/check.log"
 }
 
 # A device-data run that left its issue labeled needs-device didn't finish (out of budget, say): say so and take the
@@ -948,8 +989,8 @@ unstick_device() {
 ### 📱 Device data not reached (Claude, desktop)
 The fixer's run to pull device data for this issue ended before it finished, so it's off the fixer's list. Add \`needs-device\` again to retry." </dev/null >/dev/null 2>&1
     gh issue edit "$issue" --repo "$bugs" --remove-label needs-device </dev/null >/dev/null 2>&1 \
-        || echo "$(stamp) couldn't unlabel #$issue after its device run stopped" >>"$state/check.log"
-    echo "$(stamp) #$issue: the device data run stopped; unlabeled needs-device" >>"$state/check.log"
+        || echo "$(stamp) couldn't unlabel $refp#$issue after its device run stopped" >>"$state/check.log"
+    echo "$(stamp) $refp#$issue: the device data run stopped; unlabeled needs-device" >>"$state/check.log"
 }
 
 cmd_run() {
@@ -984,11 +1025,16 @@ cmd_run() {
 }
 
 cmd_check() {
-    local checkout
+    local checkout source sources found
     while IFS= read -r checkout; do
         echo "== $(py config "$checkout" app) ($checkout)"
-        py check "$checkout"
-        [ $? -eq 1 ] && echo "nothing to do"
+        # Every source's (run_one's passes), "nothing to do" only when none has any.
+        sources=$(py sources "$checkout" 2>/dev/null) || sources=bugs
+        found=""
+        for source in $sources; do
+            BUGFLOW_SOURCE=$source py check "$checkout" && found=1
+        done
+        [ -n "$found" ] || echo "nothing to do"
     done < <(checkouts "$@")
     return 0
 }
@@ -1085,19 +1131,27 @@ cmd_labels() {
     [ $# -eq 1 ] || die "usage: bugflow labels <checkout>"
     local checkout bugs code who
     checkout=$(abs "$1")
-    bugs=$(py config "$checkout" bugs_repo) || exit 1
+    bugs=$(BUGFLOW_SOURCE=bugs py config "$checkout" bugs_repo) || exit 1
     code=$(py config "$checkout" code_repo)
     who=$(py config "$checkout" owner_name)
     label() { gh label create "$2" --repo "$1" --force --color "$3" --description "$4" >/dev/null && echo "$1: $2"; }
-    label "$bugs" recommend-fix 0e8a16 "Triage: the plan is clear enough to approve and implement"
-    label "$bugs" recommend-investigate fbca04 "Triage: needs more info, device data or digging before a fix"
-    label "$bugs" recommend-close cfd3d7 "Triage: already fixed, a duplicate, or a request rather than a bug"
-    label "$bugs" approved 1d76db "$who approved the plan; the fixer will implement it"
-    label "$bugs" fixing fbca04 "The fixer is working on it"
-    label "$bugs" pr-open 5319e7 "A fix PR is open in the code repo"
-    label "$bugs" size-small c2e0c6 "Triage: a contained fix; the fixer uses its small model"
-    label "$bugs" size-large bfd4f2 "Triage: a bigger fix; the fixer uses its large model"
-    label "$bugs" needs-device c5def5 "Triage: the answer is on a device; the fixer pulls it, then triage plans"
+    # The bug reports' labels: in the bug repository, and in the code repo too when its own issues are reports as well
+    # (code_issues: `bugflow sources` lists code).
+    issue_labels() {
+        label "$1" recommend-fix 0e8a16 "Triage: the plan is clear enough to approve and implement"
+        label "$1" recommend-investigate fbca04 "Triage: needs more info, device data or digging before a fix"
+        label "$1" recommend-close cfd3d7 "Triage: already fixed, a duplicate, or a request rather than a bug"
+        label "$1" approved 1d76db "$who approved the plan; the fixer will implement it"
+        label "$1" fixing fbca04 "The fixer is working on it"
+        label "$1" pr-open 5319e7 "A fix PR is open in the code repo"
+        label "$1" size-small c2e0c6 "Triage: a contained fix; the fixer uses its small model"
+        label "$1" size-large bfd4f2 "Triage: a bigger fix; the fixer uses its large model"
+        label "$1" needs-device c5def5 "Triage: the answer is on a device; the fixer pulls it, then triage plans"
+    }
+    local sources
+    sources=$(py sources "$checkout") || exit 1
+    issue_labels "$bugs"
+    if grep -qx code <<<"$sources"; then issue_labels "$code"; fi
     label "$bugs" broken-main b60205 "main doesn't build: filed by bugflow's app updates, approved for the fixer"
     label "$code" fixer 1d76db "Opened by the bug fixer: merged when low risk, if on screen on $who's 👍"
     label "$code" risk-high d93f0b "Risk check: high (security, data or privacy); a fixer PR waits for $who"
@@ -1106,10 +1160,14 @@ cmd_labels() {
     label "$code" screenshots bfdadc "The fixer added screenshots of the fix working to the PR's body"
     label "$code" needs-screenshots d93f0b "On hold: changes what's on screen but has no screenshots; waits for $who"
     label "$code" awaiting-approval 5319e7 "Screenshots in, review good, checks passed: a 👍 from $who merges it"
-    # Left as it is if it's there already (a code repo's own "bug" label, say).
-    local bug_label
-    bug_label=$(py config "$checkout" bug_label) && gh label create "$bug_label" --repo "$bugs" --color d73a4a \
-        --description "A bug report: bugflow triages it" >/dev/null 2>&1 && echo "$bugs: $bug_label"
+    # Left as it is if it's there already (a code repo's own "bug" label, say), in each source's repo.
+    local bug_label source repo
+    for source in $sources; do
+        repo=$bugs; [ "$source" = code ] && repo=$code
+        bug_label=$(BUGFLOW_SOURCE=$source py config "$checkout" bug_label) \
+            && gh label create "$bug_label" --repo "$repo" --color d73a4a \
+                --description "A bug report: bugflow triages it" >/dev/null 2>&1 && echo "$repo: $bug_label"
+    done
     return 0
 }
 
@@ -1534,6 +1592,7 @@ case "$command" in
     list) cat "$REPOS" ;;
     labels) cmd_labels "$@" ;;
     config) [ $# -eq 1 ] || die "usage: bugflow config <checkout>"; py config "$(abs "$1")" ;;
+    sources) [ $# -eq 1 ] || die "usage: bugflow sources <checkout>"; py sources "$(abs "$1")" ;;
     install) cmd_install "$@" ;;
     uninstall) cmd_uninstall ;;
     logs) cmd_logs "$@" ;;

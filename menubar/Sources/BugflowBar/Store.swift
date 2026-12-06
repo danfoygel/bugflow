@@ -213,12 +213,12 @@ final class Store: ObservableObject {
     }
 
     func title(of issue: Int, in checkout: String) -> String? {
-        repos.first { $0.checkout == checkout }?.allIssues.first { $0.number == issue }?.title
+        repos.first { $0.checkout == checkout }?.allIssues.first { $0.inBugsRepo && $0.number == issue }?.title
     }
 
     /// The run going now in a repo, if it's working on this item (a bug report it named).
     func run(for item: StatusItem, in checkout: String) -> FixerRun? {
-        guard !item.isPR, let run = runs[checkout]?.current, run.issues.contains(item.number) else { return nil }
+        guard item.inBugsRepo, let run = runs[checkout]?.current, run.issues.contains(item.number) else { return nil }
         return run
     }
 }

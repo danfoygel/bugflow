@@ -73,6 +73,14 @@ final class MenuTextTests: XCTestCase {
         XCTAssertEqual(item.prUrl, "p70")
         XCTAssertTrue(item.needsYou)
         XCTAssertEqual(item.link, "p70")
+        XCTAssertEqual(item.name, "#7")
+        XCTAssertTrue(item.inBugsRepo)
+        // One of the code repo's own issues (code_issues): named by its ref, and no run names it by number.
+        let own = try decoder.decode(StatusItem.self, from: Data(json.replacingOccurrences(
+            of: #""number": 7,"#, with: #""number": 7, "ref": "demo#7","#).utf8))
+        XCTAssertEqual(own.name, "demo#7")
+        XCTAssertFalse(own.inBugsRepo)
+        XCTAssertNotEqual(own.id, item.id)
     }
 
     func testSpanSaysTheSharedAMPMOnce() throws {

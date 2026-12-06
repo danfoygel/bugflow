@@ -24,7 +24,7 @@ struct MenuView: View {
                     // fixes no longer listed, say) gets a card of its own.
                     ForEach(store.repos) { repo in
                         if let run = store.runs[repo.checkout]?.current,
-                           !repo.visible(apps: store.apps).contains(where: { !$0.isPR && run.issues.contains($0.number) }) {
+                           !repo.visible(apps: store.apps).contains(where: { $0.inBugsRepo && run.issues.contains($0.number) }) {
                             RunningCard(run: run, checkout: repo.checkout)
                             Divider()
                         }
@@ -308,12 +308,20 @@ private struct ItemRow: View {
             } label: {
                 HStack(spacing: 8) {
                     HStack(spacing: 3) {
+                        // A PR, or one of the code repo's own issues (code_issues), is marked as such; its tooltip
+                        // names it in full.
                         if item.isPR {
                             Image(systemName: "arrow.triangle.pull").font(.caption2).foregroundStyle(.secondary)
+                        } else if !item.inBugsRepo {
+                            Image(systemName: "chevron.left.forwardslash.chevron.right")
+                                .font(.caption2).foregroundStyle(.secondary)
                         }
                         Text("#\(item.number)").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                            .fixedSize()
                     }
-                    .frame(width: 46, alignment: .leading)
+                    .frame(width: 58, alignment: .leading)
+                    .help(item.isPR ? "PR #\(item.number)" : item.inBugsRepo ? item.name
+                          : "\(item.name): one of the code repo's own issues")
                     Text(item.title).font(.callout).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 4)
                     StripView(item: item, devices: devices, columns: columns)
@@ -332,7 +340,7 @@ private struct ItemRow: View {
                         .controlSize(.mini)
                 }
             }
-            .padding(.leading, 54)
+            .padding(.leading, 66)
         }
         .padding(.vertical, 3).padding(.horizontal, 4)
         .background(RoundedRectangle(cornerRadius: 4).fill(hovering ? Color.primary.opacity(0.07) : .clear))

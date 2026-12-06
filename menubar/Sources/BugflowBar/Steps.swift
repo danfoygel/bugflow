@@ -24,6 +24,9 @@ struct FixedCommit: Codable, Hashable {
 struct StatusItem: Codable, Hashable, Identifiable {
     let kind: String      // issue (a bug report) or pr (one of the owner's own, not a fix)
     let number: Int
+    /// How the status names it: #N, or <code repo's name>#N for one of the code repo's own issues (code_issues). Nil
+    /// from a bugflow from before it said.
+    var ref: String? = nil
     let title: String
     let url: String
     let created: String?
@@ -34,8 +37,11 @@ struct StatusItem: Codable, Hashable, Identifiable {
     /// A fix that's merged and closed, still listed until the devices have it.
     let fixed: FixedCommit?
 
-    var id: String { "\(kind)-\(number)" }
+    var id: String { "\(kind)-\(name)" }
+    var name: String { ref ?? "#\(number)" }
     var isPR: Bool { kind == "pr" }
+    /// A bug report in the bug repository, which the fixer's runs name by number (not one of the code repo's own).
+    var inBugsRepo: Bool { !isPR && name == "#\(number)" }
     var needsYou: Bool { steps.contains { $0.state == .you } }
     /// Where a click goes: the PR when what waits on the owner is there, else the issue (or the PR, for a PR).
     var link: String {

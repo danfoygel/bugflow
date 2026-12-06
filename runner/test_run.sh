@@ -33,6 +33,7 @@ cat >"$T/bin/claude" <<SH
 #!/bin/bash
 [ "\$1" = "--desktop" ] && { echo "\$PWD \$*" >>"$T/desktop"; exit 0; }
 printf '%s\n' "\$@" >>"$T/claude-args"
+echo "source=\${BUGFLOW_SOURCE:-}" >>"$T/claude-sources"
 # The owner pausing the fixer while this session goes; and whether its run is launchd's.
 [ -e "$T/pause-during" ] && touch "$T/home/fixer.paused"
 [ -e "$T/home/me--demo/run.lock/launchd" ] && echo launchd >>"$T/launchd-marks"
@@ -363,7 +364,8 @@ case "\$*" in
   *"--label pr-open"*) echo "[{\"number\": 3, \"labels\": [], \"comments\": [\$fix]}]" ;;
   "issue view 3 "*) echo "{\"comments\": [\$fix]}" ;;
   "pr view 7 --repo me/demo --json state") echo '{"state": "OPEN"}' ;;
-  "pr view 7 "*) echo "{\"headRefOid\": \"abc1234def\", \"state\": \"OPEN\", \"mergeable\": \"MERGEABLE\",
+  "pr view 7 "*) echo "{\"headRefOid\": \"abc1234def\", \"headRefName\": \"claude/bug-3-fix\", \"state\": \"OPEN\",
+    \"mergeable\": \"MERGEABLE\",
     \"labels\": [{\"name\": \"fixer\"}, {\"name\": \"risk-low\"}\$(cat "$T/more-labels" 2>/dev/null)], \"reviews\": [],
     \"author\": {\"login\": \"me\"}, \"isCrossRepository\": false,
     \"commits\": [{\"committedDate\": \"2026-01-02T00:00:00Z\"}], \"comments\": [\$good, \$low],
@@ -394,6 +396,67 @@ grep -q "#3: PR #7 is ready but for Sam's 👍: #3: PR #7 labeled awaiting-appro
     || fail "reviews.log ask"
 [ -s "$T/claude-args" ] && fail "started Claude to ask"
 rm "$T/more-labels"
+# With code_issues, the code repo's own issues are bug reports too: a pass of their own after the bug repository's,
+# its sessions told so (BUGFLOW_SOURCE=code), on issue-N branches, and named demo#N in the logs and session names.
+# Both repos have an approved #6: each pass claims, fixes and names only its own.
+: >"$T/claude-args"; : >"$T/gh-calls"; : >"$T/claude-sources"; rm -f "$state"/jobs*.last
+cp "$T/repo/.github/bugflow.json" "$T/bugflow.json.saved"
+python3 -c 'import json, sys; v = json.load(open(sys.argv[1])); v["code_issues"] = {"label": "audit"}
+json.dump(v, open(sys.argv[1], "w"))' "$T/repo/.github/bugflow.json"
+cat >"$T/bin/gh" <<SH
+#!/bin/bash
+echo "\$*" >>"$T/gh-calls"
+case "\$*" in
+  *"--repo me/demo --state open --label approved"*) echo '[{"number": 6, "labels": [{"name": "size-small"}]}]' ;;
+  *"--repo me/demo-bugs --state open --label approved"*)
+    if [ -e "$T/bugs-six" ]; then echo '[{"number": 6, "labels": [{"name": "size-small"}]}]'; else echo '[]'; fi ;;
+  "issue view 6 --repo me/demo "*|"issue view 6 --repo me/demo-bugs "*) printf 'approved\npr-open\n' ;;
+  "issue edit "*|"issue comment "*) ;;
+  *) echo '[]' ;;
+esac
+SH
+touch "$T/bugs-six"
+[ "$("$ROOT/bin/bugflow" sources "$T/repo")" = $'bugs\ncode' ] || fail "bugflow sources"
+[ "$("$ROOT/bin/bugflow" check "$T/repo" | tail -n +2)" = $'#6: approved\ndemo#6: approved' ] \
+    || fail "check of both sources: $("$ROOT/bin/bugflow" check "$T/repo")"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "code issues run"
+grep -q 'issue list --repo me/demo-bugs --state open --label approved' "$T/gh-calls" || fail "bug repository's pass"
+grep -q 'start .* (small: haiku, medium): demo#6: approved' "$state/runs.log" || fail "runs.log start demo#6"
+grep -q 'Your job this run: fix demo#6 (steps 3 to 6' "$T/claude-args" || fail "code issue's job"
+grep -qx 'Demo · .* · demo#6' "$T/claude-args" || fail "code issue's session name"
+grep -q 'claude/issue-N-<short-slug>' "$T/claude-args" || fail "code issue's instructions"
+grep -q 'gh issue list --repo me/demo ' "$T/claude-args" || fail "code issue's instructions name the code repo"
+grep -qx 'issue edit 6 --repo me/demo --add-label fixing' "$T/gh-calls" || fail "claimed demo#6"
+grep -qx 'issue edit 6 --repo me/demo-bugs --add-label fixing' "$T/gh-calls" || fail "claimed the bug repository's #6"
+[ "$(grep -c '^issue edit 6 .*--add-label fixing' "$T/gh-calls")" = 2 ] || fail "claimed a #6 twice: $(cat "$T/gh-calls")"
+grep -q 'start .* (small: haiku, medium): #6: approved' "$state/runs.log" || fail "runs.log start #6"
+grep -q 'claude/bug-N-<short-slug>' "$T/claude-args" || fail "the bug repository's #6 instructions"
+[ "$(sort -u "$T/claude-sources")" = $'source=bugs\nsource=code' ] \
+    || fail "sessions' BUGFLOW_SOURCE: $(cat "$T/claude-sources")"
+[ "$(head -1 "$T/claude-sources")" = source=bugs ] || fail "the bug repository's pass goes first"
+[ -s "$state/jobs.code.last" ] || fail "the code repo's pass keeps its own jobs.last"
+[ -s "$state/jobs.last" ] || fail "the bug repository's pass keeps its own jobs.last"
+rm "$T/bugs-six"
+# A session the update stopped in the code repo's pass: its issue is the code repo's (here no longer wanting it).
+resume_file() {
+    printf '%s\n' session=s1 "log=$T/none.jsonl" tier=small model=haiku effort=medium budget=2 kind=fix issue=6 \
+        "reasons=demo#6: approved" started= spent=0 "checkout=$(cd "$T/repo" && pwd -P)" "stopped=$(date +%s)" \
+        source=code >"$state/resume"
+}
+resume_file; : >"$T/gh-calls"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with the code repo's resume"
+grep -q '^issue view 6 --repo me/demo --json state,labels' "$T/gh-calls" || fail "asked the wrong repo about demo#6"
+grep -qx 'issue edit 6 --repo me/demo --remove-label fixing' "$T/gh-calls" || fail "demo#6's claim not dropped"
+grep -q "demo#6: didn't resume the fix session" "$state/check.log" || fail "check.log about demo#6's resume"
+grep -qE '^issue (view|edit|comment) 6 --repo me/demo-bugs' "$T/gh-calls" && fail "touched the bug repository's #6"
+cp "$T/bugflow.json.saved" "$T/repo/.github/bugflow.json"
+# And one with code_issues taken out since: dropped, said once, and nothing resumed.
+resume_file; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with a resume from a source gone"
+[ -e "$state/resume" ] && fail "kept a resume whose source is gone"
+grep -q "dropped the session bugflow's update stopped (s1): it was for the code source" "$state/check.log" \
+    || fail "check.log about the resume whose source is gone"
+grep -qx -- --resume "$T/claude-args" && fail "resumed a session whose source is gone"
 "$ROOT/bin/bugflow" unregister "$T/repo" >/dev/null || fail unregister
 [ -z "$("$ROOT/bin/bugflow" list)" ] || fail "still listed after unregister"
 
@@ -431,7 +494,8 @@ case "\$*" in
   "issue view 5 --repo me/demo-bugs --json labels") echo '{"labels": [{"name": "pr-open"}]}' ;;
   "issue view 5 "*) echo "{\"comments\": [\$fix]}" ;;
   "pr view 9 "*) echo "{\"number\": 9, \"state\": \"OPEN\", \"isDraft\": false, \"isCrossRepository\": false,
-    \"author\": {\"login\": \"me\"}, \"headRefOid\": \"\$(cat "$L/head")\", \"labels\": [{\"name\": \"fixer\"}],
+    \"author\": {\"login\": \"me\"}, \"headRefOid\": \"\$(cat "$L/head")\", \"headRefName\": \"claude/bug-5-x\",
+    \"labels\": [{\"name\": \"fixer\"}],
     \"title\": \"Fix\", \"body\": \"Bug #5\", \"comments\": [], \"reviews\": [], \"mergeable\": \"MERGEABLE\",
     \"commits\": [{\"committedDate\": \"2026-01-02T00:00:00Z\"}],
     \"statusCheckRollup\": [{\"__typename\": \"CheckRun\", \"name\": \"test\", \"status\": \"COMPLETED\",
