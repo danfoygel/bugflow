@@ -5,7 +5,8 @@
 **A held device no longer keeps a fix listed.** In the menubar, a merged fix's light for a held device was red and
 kept the fix on the list ("held: dan") after every other device had it. Now a held device's light is grayed out (its
 tooltip still says it's held), the caption leaves it out, and the fix leaves the list once every device that isn't
-held has it.
+held has it. While a device is held, the count of fixes on every device, and the empty list's line, say "every
+device that isn't held".
 
 **A 👍 that didn't count says so.** A 👍 given while any of the runner's sessions was going, in this repo or another
 on the Mac, doesn't count (a session posts as you), but nothing said so: the PR just sat at "Waiting for your 👍". Now,

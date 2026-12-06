@@ -121,6 +121,12 @@ enum Devices {
         return lights(item, app).contains { $0.light != .done && $0.light != .skip }
     }
 
+    /// Where every listed fix's done once it leaves the list: "every device", or, while one is held (and so doesn't
+    /// keep a fix listed), "every device that isn't held".
+    static func every(_ app: AppStatus?) -> String {
+        targets(app).contains(where: \.held) ? "every device that isn't held" : "every device"
+    }
+
     /// A fixed item's caption: where the devices stand, the ones waiting on the owner first, each reason once:
     /// "Merged · not answering: sam · next update: stella, simon · has it: dan". A held device's gray light says it;
     /// the caption leaves it out.

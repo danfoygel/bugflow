@@ -55,6 +55,9 @@ final class MenuTextTests: XCTestCase {
         // The rest are held: they don't keep it listed either.
         XCTAssertFalse(Devices.waiting(fixed, app([has, device("sam", "held", installed: true)])))
         XCTAssertTrue(repo([fixed]).visible(apps: [app([has, device("sam", "held", installed: true)])]).isEmpty)
+        XCTAssertEqual(repo([fixed]).fixedAndInstalled(apps: [app([has, device("sam", "held", installed: true)])]), 1)
+        XCTAssertEqual(Devices.every(app([has, device("sam", "held", installed: true)])), "every device that isn't held")
+        XCTAssertEqual(Devices.every(app([has])), "every device")
         XCTAssertEqual(repo([fixed]).fixedAndInstalled(apps: [app([has])]), 1)
         XCTAssertTrue(repo([fixed]).visible(apps: [app([has])]).isEmpty)
         // Not merged yet: every device waits on it, and it stays.
