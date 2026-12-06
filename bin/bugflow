@@ -76,8 +76,8 @@
 # State: $BUGFLOW_HOME (default ~/.claude/bugflow): `repos` (one checkout per line), runner.next (when the next
 # `run --wake` goes ahead, in epoch seconds; apps.next is the updates'), fixer.paused and apps.paused (`bugflow
 # pause`: when it was paused), and per repo <owner>--<name>/
-# with optimize.last and optimize.checked (when the optimizer last started, and last counted the merged fixes; its
-# digests are in OPTIMIZE_DIR), runs.log (a start and an end line per session), runs/<time>-<session>.jsonl (each run's stream) and
+# with optimize.last, optimize.since and optimize.checked (when the optimizer last started, where its count starts
+# before its first go, and when it last counted the merged fixes; its digests are in OPTIMIZE_DIR), runs.log (a start and an end line per session), runs/<time>-<session>.jsonl (each run's stream) and
 # .prompt.txt (what it was asked; a fixer session's instructions also on their own in .instructions.txt), check.log (warnings and stopped fixes, for the owner), jobs.last (the last run's
 # jobs: the same again wait five minutes, not one), resume (a session `update --interrupt` stopped, which the next run
 # resumes first) and run.lock (with queue: the sessions the run still has lined up; launchd when it's launchd's run,

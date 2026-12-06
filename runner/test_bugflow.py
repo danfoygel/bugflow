@@ -1152,6 +1152,18 @@ class OptimizeTests(unittest.TestCase):
         self.assertEqual(len(self.asked), 1)
         self.assertIsNotNone(bugflow.optimize_due(self.cfg, self.now + 3600))
 
+    def test_first_stretch_stays_put(self):
+        # Nine in the first week, then one more a week on: due, counting all ten from the first check's anchor.
+        self.merges(9)
+        self.assertIsNone(bugflow.optimize_due(self.cfg, self.now))
+        anchor = self.now - 7 * 86400
+        self.assertEqual(bugflow.read_epoch(os.path.join(self.state, "optimize.since")), anchor)
+        later = self.now + 7 * 86400
+        self.merged = self.merged + [{"number": 99, "mergedAt": datetime.fromtimestamp(
+            later - 3600, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}]
+        self.assertEqual(bugflow.optimize_due(self.cfg, later), (anchor, 10))
+        self.assertIn("merged:>=2026-11-28T12:00:00Z", self.asked[-1])
+
     def test_needs_the_hours(self):
         bugflow.write_epoch(os.path.join(self.state, "optimize.last"), self.now - 23 * 3600)
         self.merges(30)

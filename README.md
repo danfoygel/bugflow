@@ -311,7 +311,8 @@ fixer until you add one (or, when every issue in the code repo is a report, appr
 It's part of the fixer's runs rather than a schedule of its own, so it goes whenever the Mac is awake, however long
 it slept: launchd's every-minute wake checks it at the end of each run, in the run's lock (never beside one of the
 repo's fixer sessions, and only once a run's fixes are done; paused with the fixer). The check costs nothing until
-the hours are up, then a GitHub query at most hourly until enough fixes have merged. Its first go looks back a week.
+the hours are up, then a GitHub query at most hourly until enough fixes have merged. Before its first go it counts
+from a week before its first check (`optimize.since`), so the fixes add up from there however slowly they come.
 It starts from a digest of the sessions (`runner/bugflow.py digest`: each session's job, cost, minutes, tokens, tools,
 its slowest and failed calls and repeated commands, how it ended; those that didn't succeed and the costliest 60 in
 full, all in the totals) and reads their streams where the digest points; the digests are kept 30 days in
@@ -342,8 +343,9 @@ then it's off until you turn it on there. A click on one of its notifications op
 opens Script Editor's Open dialog.
 
 **State** lives in `~/.claude/bugflow` (`BUGFLOW_HOME`): `repos`, and per repo `<owner>--<name>/` with `runs.log`,
-`runs/<time>-<session>.jsonl` and `.prompt.txt` (one each per session), `optimize.last` and `optimize.checked` (when
-[the optimizer](#the-optimizer) last started, and last counted the merged fixes), `check.log` and `run.lock` (with `queue`:
+`runs/<time>-<session>.jsonl` and `.prompt.txt` (one each per session), `optimize.last`, `optimize.since` and
+`optimize.checked` (when [the optimizer](#the-optimizer) last started, where its count starts before its first go, and
+when it last counted the merged fixes), `check.log` and `run.lock` (with `queue`:
 the sessions the run going now still has lined up, each taken off as it starts); with
 `review.local`, `reviews.log` and `reviews/` (each commit's done or failed mark); each review's inputs and answers are
 in `~/Library/Caches/bugflow/reviews/` (`BUGFLOW_REVIEW_DIR`), kept 30 days.
