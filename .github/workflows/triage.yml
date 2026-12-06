@@ -155,6 +155,19 @@ jobs:
               # As runner/bugflow.py's check_values: in a public repo anyone can open an issue, so only labeled ones
               # are reports.
               print("code_issues has no label, and this repo is public: no triage here (bugflow.json needs one).")
+          elif kind == "workflow_dispatch" and env["GITHUB_ACTOR"].endswith("[bot]"):
+              # Started by another workflow's token (a nightly audit, for each issue it files): only an issue that
+              # bot opened itself, with the bug label if there is one. Never an issue anyone else wrote, whatever the
+              # workflow that started it was handed.
+              issue = api(f"repos/{repo}/issues/{env['ISSUE']}", env["ISSUES_TOKEN"])
+              if issue is None:
+                  sys.exit(f"::error::Can't read #{env['ISSUE']}")
+              mine = issue.get("user", {}).get("login") == env["GITHUB_ACTOR"] and "pull_request" not in issue
+              labeled = not bug_label or bug_label in {label["name"] for label in issue.get("labels", [])}
+              triage = mine and labeled
+              if not triage:
+                  print(f"Started by {env['GITHUB_ACTOR']}: #{env['ISSUE']} isn't an issue it opened"
+                        + (f" labeled {bug_label}" if bug_label else "") + ", so no triage.")
           elif kind == "workflow_dispatch":
               triage = True
           elif bug_label and bug_label not in labels:
@@ -321,7 +334,8 @@ jobs:
           # A manual run another workflow starts with its token (a nightly audit, for each issue it files: an issue
           # that token opens starts no workflow) comes from the github-actions bot, which the action turns away
           # unless it's allowed. Only for a manual run, which only a workflow in the repo or someone with write
-          # access can start; every other event still needs a person.
+          # access can start, and the gate lets a bot's run triage only an issue that bot opened; every other event
+          # still needs a person.
           allowed_bots: ${{ github.event_name == 'workflow_dispatch' && 'github-actions' || '' }}
           claude_args: |
             --model ${{ inputs.model }}

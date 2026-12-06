@@ -5,7 +5,8 @@
 **Triage started by another workflow runs.** A code repo's nightly audit starts triage for each issue it files (an
 issue its token opens starts no workflow), but `claude-code-action` refused those runs: a manual run started with a
 workflow's token comes from the `github-actions` bot. Triage now allows that bot, for manual runs only, so the
-audit's issues get a plan to 👍 and reach the fixer.
+audit's issues get a plan to 👍 and reach the fixer. A run a bot starts triages only an issue that bot opened (with
+the bug label, if there is one): never one someone else wrote.
 
 **A held device no longer keeps a fix listed.** In the menubar, a merged fix's light for a held device was red and
 kept the fix on the list ("held: dan") after every other device had it. Now a held device's light is grayed out (its
