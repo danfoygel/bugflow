@@ -6,6 +6,11 @@
 showed the issue's link instead of its own tooltip (the step's name and why, where the device stands). Each now shows
 its own; only the title shows the link, and a click anywhere on the row still opens it.
 
+**A fixer run going blinks.** In the menubar, the card for a fixer run going had a still orange ladybug, and a row
+the fixer was on had only its hammer light, which blinks the same when the fixer just hasn't started it yet. Now the
+run's ladybug is yellow and blinking, like the lights of a step bugflow is on: on the card, and beside the caption of
+the row it's working on.
+
 **Triage started by another workflow runs.** A code repo's nightly audit starts triage for each issue it files (an
 issue its token opens starts no workflow), but `claude-code-action` refused those runs: a manual run started with a
 workflow's token comes from the `github-actions` bot. Triage now allows that bot, for manual runs only, so the
