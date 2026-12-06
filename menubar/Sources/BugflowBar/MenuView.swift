@@ -247,11 +247,11 @@ struct RepoSection: View {
                 }
                 ForEach(repo.issuesForOwner) { issue in
                     ItemRow(verb: ownerVerbs[issue.group] ?? issue.group, help: repo.issueGroup(issue.group)?.label,
-                            number: issue.number, title: issue.title, note: nil, url: issue.url)
+                            name: issue.name, title: issue.title, note: nil, url: issue.url)
                 }
                 ForEach(repo.prsForOwner) { pr in
                     ItemRow(verb: ownerVerbs[pr.group] ?? pr.group, help: repo.prGroup(pr.group)?.label,
-                            number: pr.number, title: pr.title, note: pr.note, url: pr.url, isPR: true)
+                            name: "#\(pr.number)", title: pr.title, note: pr.note, url: pr.url, isPR: true)
                 }
                 if !others.isEmpty {
                     DisclosureGroup(isExpanded: $showAll) {
@@ -260,7 +260,7 @@ struct RepoSection: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(group.label).font(.caption).foregroundStyle(.secondary)
                                     ForEach(group.items, id: \.url) { item in
-                                        ItemRow(verb: nil, help: nil, number: item.number, title: item.title,
+                                        ItemRow(verb: nil, help: nil, name: item.name, title: item.title,
                                                 note: item.note, url: item.url, isPR: item.isPR)
                                     }
                                 }
@@ -284,18 +284,18 @@ struct RepoSection: View {
 
     private var app: AppStatus? { repo.app(in: store.apps) }
 
-    private struct Item { let number: Int; let title: String; let note: String?; let url: String; let isPR: Bool }
+    private struct Item { let name: String; let title: String; let note: String?; let url: String; let isPR: Bool }
 
     /// The groups that wait on someone else, in the report's order.
     private var others: [(label: String, items: [Item])] {
         let issues = (repo.issueGroups ?? []).filter { !$0.owner }.map { group in
             (group.label, repo.allIssues.filter { $0.group == group.key }.map {
-                Item(number: $0.number, title: $0.title, note: $0.size ?? $0.pr.map { "PR #\($0)" }, url: $0.url, isPR: false)
+                Item(name: $0.name, title: $0.title, note: $0.size ?? $0.pr.map { "PR #\($0)" }, url: $0.url, isPR: false)
             })
         }
         let prs = (repo.prGroups ?? []).filter { !$0.owner }.map { group in
             (group.label, repo.allPRs.filter { $0.group == group.key }.map {
-                Item(number: $0.number, title: $0.title, note: $0.note, url: $0.url, isPR: true)
+                Item(name: "#\($0.number)", title: $0.title, note: $0.note, url: $0.url, isPR: true)
             })
         }
         return (issues + prs).filter { !$0.1.isEmpty }.map { (label: $0.0, items: $0.1) }
@@ -324,7 +324,7 @@ private struct Count: View {
 private struct ItemRow: View {
     let verb: String?
     let help: String?
-    let number: Int
+    let name: String
     let title: String
     let note: String?
     let url: String
@@ -344,7 +344,7 @@ private struct ItemRow: View {
                 }
                 Image(systemName: isPR ? "arrow.triangle.pull" : "circle.dotted")
                     .font(.caption2).foregroundStyle(.secondary)
-                Text("#\(number)").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                Text(name).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                 Text(title).font(.callout).lineLimit(1)
                 Spacer(minLength: 0)
                 if let note, !note.isEmpty {

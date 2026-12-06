@@ -10,6 +10,9 @@
                                          number, tier and reason
   bugflow.py fixer <checkout> <tier>     a tier's (small, large, housekeeping) settings: "model effort budget_usd";
                                          the tier `review` is the local review's (review.model and so on)
+  bugflow.py sources <checkout>          where its bug reports are: "bugs" (bugs_repo, or the code repo's issues when
+                                         it has none), and "code" too with code_issues; a line each. Every command
+                                         below works on one, BUGFLOW_SOURCE's (default bugs); status, on them all
   bugflow.py status <checkout>           every open bug report and PR, and what each is waiting for
   bugflow.py status-json <checkout>…     the same as JSON, for each checkout (bugflow's menubar app reads it); a repo
                                          that can't be read has an `error`
@@ -107,8 +110,12 @@ class ConfigError(Exception):
 
 # ---------------------------------------------------------------------------------------------------------- config
 
+# The values that differ between sources (Config.source): which repo's issues, and how they're named.
+SOURCE_KEYS = ("bugs_repo", "same_repo", "bug_label", "source", "issue_prefix", "ref_prefix")
+
+
 class Config:
-    def __init__(self, checkout, values, notes):
+    def __init__(self, checkout, values, notes, source=None):
         self.checkout = os.path.abspath(checkout)
         self.values = values
         self.notes = notes
@@ -116,9 +123,27 @@ class Config:
         self.code_repo = values["code_repo"]
         # Bug reports can be the code repo's own issues: no bugs_repo, or the code repo named again.
         self.bugs_repo = values.get("bugs_repo") or values["code_repo"]
-        self.same_repo = self.bugs_repo == self.code_repo
         # Only issues with this label are bug reports (for a code repo whose issues hold other things too).
         self.bug_label = values.get("bug_label") or None
+        # With `code_issues`, the code repo's own issues (those with its label) are bug reports too, beside the bug
+        # repository's: a second source, which the runner goes through after the first, each as if it were the only
+        # one. `source` (or BUGFLOW_SOURCE, which bin/bugflow sets for the code repo's pass and its sessions inherit)
+        # says which this config is for: "bugs" (the default) or "code". The code repo's pass is a same-repo setup, but
+        # its branches and worktrees say issue-N, not bug-N, so its numbers never meet the bug repository's.
+        self.source = source or os.environ.get("BUGFLOW_SOURCE") or "bugs"
+        code_issues = values.get("code_issues")
+        self.sources = ["bugs", "code"] if code_issues is not None else ["bugs"]
+        if self.source not in self.sources:
+            raise ConfigError(f"no source {self.source} (bugflow.json's sources: {', '.join(self.sources)})")
+        self.issue_prefix = "bug"
+        if self.source == "code":
+            self.bugs_repo = self.code_repo
+            self.bug_label = (code_issues or {}).get("label") or None
+            self.issue_prefix = "issue"
+        self.same_repo = self.bugs_repo == self.code_repo
+        # How the runner's reasons, logs and outcomes name an issue (ref): #N, or <code repo's name>#N in the code
+        # repo's pass, so it never reads as the bug repository's #N.
+        self.ref_prefix = self.code_repo.split("/")[-1] if self.source == "code" else ""
         self.owner = values["owner"]
         self.owner_name = values.get("owner_name") or values["owner"]
         self.public = bool(values.get("public", False))
@@ -127,9 +152,13 @@ class Config:
         self.local_review = bool((values.get("review") or {}).get("local"))
         self.pr_url = re.compile(r"https://github\.com/" + re.escape(self.code_repo) + r"/pull/(\d+)")
 
+    def ref(self, issue):
+        """An issue as the runner names it: #N, or <code repo's name>#N in the code repo's pass."""
+        return f"{self.ref_prefix}#{issue}"
+
     def get(self, dotted):
         """A value from bugflow.json by its dotted name, or None; the ones with defaults as they apply."""
-        if dotted in ("bugs_repo", "same_repo", "owner_name"):
+        if dotted in SOURCE_KEYS or dotted == "owner_name":
             return getattr(self, dotted)
         value = self.values
         for part in dotted.split("."):
@@ -232,6 +261,18 @@ def check_values(values):
             problems.append(f"`{key}` should be owner/name")
     if "bug_label" in values and not (isinstance(values["bug_label"], str) and values["bug_label"].strip()):
         problems.append("`bug_label` should be a label's name")
+    if "code_issues" in values:
+        code_issues = values["code_issues"]
+        if not isinstance(code_issues, dict) or set(code_issues) - {"label"}:
+            problems.append('`code_issues` should be {"label": <a label\'s name>} (or {} for every issue)')
+        elif "label" in code_issues and not (isinstance(code_issues["label"], str) and code_issues["label"].strip()):
+            problems.append("`code_issues.label` should be a label's name")
+        if (values.get("bugs_repo") or values.get("code_repo")) == values.get("code_repo"):
+            problems.append("`code_issues` is for a repo whose bug reports are in another repository (`bugs_repo`)")
+        elif values.get("public") and isinstance(code_issues, dict) and not code_issues.get("label"):
+            # Anyone can open an issue in a public repo: without a label, each would start a triage on the owner's
+            # token, and its text would reach the fixer once approved.
+            problems.append("`code_issues` in a public repo needs a `label`: only the issues you label are reports")
     for key in ("verify", "checks_after_merge"):
         if key in values and not (isinstance(values[key], list) and all(command_ok(c) for c in values[key])):
             problems.append(f"`{key}` should be a list of commands, each a string or "
@@ -282,9 +323,10 @@ def read(checkout, path, from_main):
     return found if found is not None else second()
 
 
-def load(checkout, from_main=True):
+def load(checkout, from_main=True, source=None):
     """The repo's config: origin/main's by default (bugflow's runs); the working tree's first for `config`, which
-    checks a config being written (or main's, when the working tree has none)."""
+    checks a config being written (or main's, when the working tree has none). For `source` (Config's), or
+    BUGFLOW_SOURCE's."""
     raw = read(checkout, CONFIG, from_main)
     where = f"{CONFIG} in {checkout}"
     if raw is None:
@@ -296,7 +338,7 @@ def load(checkout, from_main=True):
     problems = check_values(values)
     if problems:
         raise ConfigError(f"{where}: " + "; ".join(problems))
-    return Config(checkout, values, sections(read(checkout, NOTES, from_main) or ""))
+    return Config(checkout, values, sections(read(checkout, NOTES, from_main) or ""), source)
 
 
 # ------------------------------------------------------------------------------------------------------------ GitHub
@@ -714,33 +756,33 @@ def open_pr_work(cfg, issue, number):
               if r.get("submittedAt") and when(r["submittedAt"]) > cutoff and feedback(cfg, r) and body(r).strip()]
     newer += [c for c in inline if when(c["created_at"]) > cutoff and feedback(cfg, c)]
     if newer:
-        return "review", f"#{issue}: {cfg.owner_name} commented on PR #{number}"
+        return "review", f"{cfg.ref(issue)}: {cfg.owner_name} commented on PR #{number}"
     # A sibling fix merged first and touched the same lines: the fixer merges main in, and the push is reviewed and
     # rated again before anything merges.
     if conflicts_for_fixer(pr):
-        return "review", f"#{issue}: PR #{number} conflicts with main"
+        return "review", f"{cfg.ref(issue)}: PR #{number} conflicts with main"
     # CI the PR broke (or that broke under it) is the fixer's to fix, before anything is reviewed or merged.
     if checks_for_fixer(pr):
-        return "review", f"#{issue}: PR #{number} has failing checks"
+        return "review", f"{cfg.ref(issue)}: PR #{number} has failing checks"
     # Normally reviewed right after the fixer run that pushed; this catches a push from anyone else, and a run that
     # stopped before its review. Twice failed, it's the owner's: a `/review` has the Review workflow look at it.
     sha = pr.get("headRefOid") or ""
     if cfg.local_review and sha and not reviewed(cfg.owner, comments, sha) and not locally_reviewed(cfg, sha):
         if review_failures(cfg, sha) >= 2:
-            return "warning", (f"#{issue}: the local review of PR #{number} failed twice at {sha[:7]}; "
+            return "warning", (f"{cfg.ref(issue)}: the local review of PR #{number} failed twice at {sha[:7]}; "
                                "comment /review on it for the Review workflow's")
-        return "localreview", f"#{issue}: PR #{number} has a push to review ({sha[:7]})"
+        return "localreview", f"{cfg.ref(issue)}: PR #{number} has a push to review ({sha[:7]})"
 
     # A low-risk fix that looks good, left unmerged while its checks ran, or one the owner gave a 👍: merged now.
     state = merge_state(cfg, pr, inline, ())
     if state in ("thumbs", "hold"):  # only then can a 👍 reaction change it: asked for only then
         state = merge_state(cfg, pr, inline, pr_reactions(cfg, number))
     if state == "ready":
-        return "merge", f"#{issue}: PR #{number} is ready to merge (low risk, looks good, checks passed)"
+        return "merge", f"{cfg.ref(issue)}: PR #{number} is ready to merge (low risk, looks good, checks passed)"
     labels = {label["name"] for label in pr["labels"]}
     # Ready but for the owner's 👍: labeled so (and told, once); the label comes off again if that changes.
     if (state == "thumbs") != (AWAITING in labels):
-        return "ask", (f"#{issue}: PR #{number} " + ("is ready but for" if state == "thumbs" else "no longer waits for")
+        return "ask", (f"{cfg.ref(issue)}: PR #{number} " + ("is ready but for" if state == "thumbs" else "no longer waits for")
                        + f" {cfg.owner_name}'s 👍")
     summaries = [c for c in comments if is_summary(cfg.owner, c)]
     # The review looks good and says it changes what's on screen, but the fixer neither showed it nor said why it
@@ -751,19 +793,19 @@ def open_pr_work(cfg, issue, number):
     if (summaries and when(summaries[-1]["createdAt"]) > cutoff and verdict_looks_good(summaries[-1])
             and screen_said(summaries[-1]) and not labels & {SCREENSHOTS, NO_SCREENSHOTS}
             and not any(MARK in body(c) and when(c["createdAt"]) > first for c in comments)):
-        return "review", f"#{issue}: PR #{number} changes what's on screen but has no screenshots"
+        return "review", f"{cfg.ref(issue)}: PR #{number} changes what's on screen but has no screenshots"
     if not summaries or when(summaries[-1]["createdAt"]) <= cutoff or verdict_looks_good(summaries[-1]):
         return None
     rounds = sum(ADDRESSED in body(c) for c in comments)
     own = SELF_MARK in body(summaries[-1])
     if rounds < 2 and not own:
-        return "review", f"#{issue}: review of PR #{number} has findings (round {rounds + 1})"
+        return "review", f"{cfg.ref(issue)}: review of PR #{number} has findings (round {rounds + 1})"
     # After two rounds, or the fixer's own review (it weighed those findings before it pushed), the run leaves it to
     # the owner, saying so once on the issue.
     notes = gh("issue", "view", str(issue), "--repo", cfg.bugs_repo, "--json", "comments")["comments"]
     if not any(STILL_FINDINGS in body(c) for c in notes):
         after = "the fixer's own review" if own else "two rounds"
-        return "notify", f"#{issue}: PR #{number} still has findings after {after}; {cfg.owner_name} needs telling"
+        return "notify", f"{cfg.ref(issue)}: PR #{number} still has findings after {after}; {cfg.owner_name} needs telling"
     return None
 
 
@@ -781,11 +823,11 @@ def find_work(cfg):
         n = issue["number"]
         number = fix_pr(cfg, issue)
         if not number:
-            warnings.append(f"#{n} is pr-open but has no Fix ready comment with a PR link")
+            warnings.append(f"{cfg.ref(n)} is pr-open but has no Fix ready comment with a PR link")
             continue
         state = gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "state")["state"]
         if state != "OPEN":
-            job("close", n, "housekeeping", f"#{n}: PR #{number} is {state.lower()}")
+            job("close", n, "housekeeping", f"{cfg.ref(n)}: PR #{number} is {state.lower()}")
         else:
             why = open_pr_work(cfg, n, number)
             if why and why[0] == "warning":
@@ -799,16 +841,16 @@ def find_work(cfg):
                            "--json", "number", "--limit", "50"), key=lambda i: i["number"]):
         n = issue["number"]
         if cfg.notes.get("Devices"):  # an empty section is none, as triage takes it
-            job("device", n, "large", f"#{n}: needs device data")
+            job("device", n, "large", f"{cfg.ref(n)}: needs device data")
         else:
-            warnings.append(f"#{n} is labeled {NEEDS_DEVICE}, but {NOTES} has no Devices section saying how to get it")
+            warnings.append(f"{cfg.ref(n)} is labeled {NEEDS_DEVICE}, but {NOTES} has no Devices section saying how to get it")
     for issue in sorted(gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "approved",
                            "--search", "-label:fixing -label:pr-open", "--json", "number,labels", "--limit", "50"),
                         key=lambda i: i["number"]):
-        job("fix", issue["number"], size(labels_of(issue)), f"#{issue['number']}: approved")
+        job("fix", issue["number"], size(labels_of(issue)), f"{cfg.ref(issue['number'])}: approved")
     for issue in gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "fixing",
                     "--json", "number", "--limit", "50"):
-        warnings.append(f"#{issue['number']} is labeled fixing (fine while a run is going; stuck otherwise)")
+        warnings.append(f"{cfg.ref(issue['number'])} is labeled fixing (fine while a run is going; stuck otherwise)")
     order = ("merge", "ask", "close", "notify", "review", "localreview", "device", "fix")
     return sorted(jobs, key=lambda j: order.index(j["kind"])), warnings
 
@@ -819,16 +861,24 @@ def labels_of(issue):
 
 # ------------------------------------------------------------------------------------------------------------ status
 
+def issue_ref(cfg, issue):
+    """How the status names an issue: #N, or <code repo's name>#N for one of the code repo's own issues when they're
+    a second source (code_issues; fetch_status tags them `source`)."""
+    n = issue["number"]
+    return f"{cfg.code_repo.split('/')[-1]}#{n}" if issue.get("source") == "code" else f"#{n}"
+
+
 def issue_groups(cfg, issues):
-    """Each open issue in one group, by its labels, and the fix PRs (PR number → issue number)."""
+    """Each open issue in one group, by its labels (each group a list of issue_refs), and the fix PRs (PR number →
+    the issue)."""
     groups = {key: [] for key in ("approve", "answer", "close", "triage", "device", "fixer", "fixing", "pr")}
     fix_prs = {}
-    for issue in sorted(issues, key=lambda i: i["number"]):
-        n, labels = issue["number"], labels_of(issue)
+    for issue in sorted(issues, key=lambda i: (i.get("source") == "code", i["number"])):
+        n, labels = issue_ref(cfg, issue), labels_of(issue)
         if "pr-open" in labels:
             number = fix_pr(cfg, issue)
             if number:
-                fix_prs[int(number)] = n
+                fix_prs[int(number)] = issue
             groups["pr"].append(n)
         elif "fixing" in labels:
             groups["fixing"].append(n)
@@ -887,13 +937,14 @@ def pr_state(cfg, pr, fix_prs):
     if checks == "running":
         return "checks", ""
     issue = fix_prs.get(pr["number"])
+    issue = issue and issue_ref(cfg, issue)
     if pr["mergeable"] == "CONFLICTING":
         if issue and conflicts_for_fixer(pr):
-            return "fixer", f"conflicts with main, for bugs #{issue}"
+            return "fixer", f"conflicts with main, for bugs {issue}"
         return "conflicts", ""
     if checks == "failing":
         if issue and checks_for_fixer(pr):
-            return "fixer", f"failing checks, for bugs #{issue}"
+            return "fixer", f"failing checks, for bugs {issue}"
         return "failing", ""
     comments = pr["comments"]
     summaries = [c for c in comments if is_summary(cfg.owner, c)]
@@ -901,7 +952,7 @@ def pr_state(cfg, pr, fix_prs):
     if not summaries or when(summaries[-1]["createdAt"]) < last_commit:
         return "review", ""
     if issue and any(feedback(cfg, c) and when(c["createdAt"]) > last_commit for c in comments):
-        return "fixer", f"{cfg.owner_name}'s comment, for bugs #{issue}"
+        return "fixer", f"{cfg.owner_name}'s comment, for bugs {issue}"
     if verdict_looks_good(summaries[-1]):
         # bugflow's runner merges the fixer's low-risk PRs itself (unless labeled hold): with nothing on screen at
         # once, one on screen on the owner's 👍 (a 👍 reaction shows only once it's merged).
@@ -914,8 +965,8 @@ def pr_state(cfg, pr, fix_prs):
     if issue:
         rounds = sum(ADDRESSED in body(c) for c in comments)
         if rounds < 2:
-            return "fixer", f"round {rounds + 1}, for bugs #{issue}"
-        return "findings", f"after 2 rounds, for bugs #{issue}"
+            return "fixer", f"round {rounds + 1}, for bugs {issue}"
+        return "findings", f"after 2 rounds, for bugs {issue}"
     return "findings", ""
 
 
@@ -947,12 +998,19 @@ PR_GROUPS = (
 )
 
 
+def primary(cfg):
+    """`cfg` for the bug repository's source (the status is every source's, but its bug repository is that one)."""
+    return cfg if cfg.source == "bugs" else Config(cfg.checkout, cfg.values, cfg.notes, "bugs")
+
+
 def status_data(cfg, issues, prs):
-    """The status as data (`status --json`): `issues` from gh issue list (number,title,url,labels,comments), `prs`
-    from gh pr view (number,title,url,isDraft,mergeable,commits,comments,labels,statusCheckRollup,headRefOid)."""
+    """The status as data (`status --json`): `issues` from gh issue list (number,title,url,labels,comments; a code
+    repo issue tagged `source` "code", as fetch_status does), `prs` from gh pr view
+    (number,title,url,isDraft,mergeable,commits,comments,labels,statusCheckRollup,headRefOid)."""
+    cfg = primary(cfg)
     groups, fix_prs = issue_groups(cfg, issues)
-    group_of = {n: key for key, numbers in groups.items() for n in numbers}
-    pr_of = {issue: pr for pr, issue in fix_prs.items()}
+    group_of = {ref: key for key, refs in groups.items() for ref in refs}
+    pr_of = {issue_ref(cfg, issue): pr for pr, issue in fix_prs.items()}
 
     def described(table):
         return [{"key": key, "label": label.format(who=cfg.owner_name), "owner": owner} for key, label, owner in table]
@@ -960,22 +1018,29 @@ def status_data(cfg, issues, prs):
     out_prs = []
     for pr in sorted(prs, key=lambda p: p["number"]):
         key, note = pr_state(cfg, pr, fix_prs)
+        issue = fix_prs.get(pr["number"])
         out_prs.append({"number": pr["number"], "title": pr.get("title", ""), "url": pr.get("url", ""),
-                        "group": key, "note": note, "issue": fix_prs.get(pr["number"])})
+                        "group": key, "note": note, "issue": issue and issue["number"]})
+    out_issues = []
+    for i in sorted(issues, key=lambda i: (i.get("source") == "code", i["number"])):
+        ref = issue_ref(cfg, i)
+        out_issues.append({"number": i["number"], "title": i.get("title", ""), "url": i.get("url", ""),
+                           "group": group_of[ref], "pr": pr_of.get(ref),
+                           "size": size(labels_of(i)) if group_of[ref] == "fixer" else None,
+                           # How the status names it (issue_ref): #N, or <code repo's name>#N for a code repo issue.
+                           "ref": ref})
     return {
         "app": cfg.app, "checkout": cfg.checkout, "code_repo": cfg.code_repo, "bugs_repo": cfg.bugs_repo,
-        "bug_label": cfg.bug_label, "owner_name": cfg.owner_name,
+        "bug_label": cfg.bug_label, "owner_name": cfg.owner_name, "code_issues": code_issues_label(cfg),
         "issue_groups": described(ISSUE_GROUPS), "pr_groups": described(PR_GROUPS),
-        "issues": [{"number": i["number"], "title": i.get("title", ""), "url": i.get("url", ""),
-                    "group": group_of[i["number"]], "pr": pr_of.get(i["number"]),
-                    "size": size(labels_of(i)) if group_of[i["number"]] == "fixer" else None}
-                   for i in sorted(issues, key=lambda i: i["number"])],
+        "issues": out_issues,
         "prs": out_prs,
     }
 
 
 def status_lines(cfg, issues, prs):
     """The status report, from the same `issues` and `prs` as status_data."""
+    cfg = primary(cfg)
     data = status_data(cfg, issues, prs)
 
     def lines(groups, items, name):
@@ -985,20 +1050,35 @@ def status_lines(cfg, issues, prs):
                 yield f"- {group['label']}: {len(names)} ({', '.join(names)})"
 
     where = cfg.bugs_repo + (f", label {cfg.bug_label}" if cfg.bug_label else "")
+    if "code" in cfg.sources:
+        label = code_issues_label(cfg)
+        where += f"; and {cfg.code_repo}'s own issues" + (f", label {label}" if label else "")
     out = [f"**Bug reports: {len(issues)} open** ({where})"]
     out += lines(data["issue_groups"], data["issues"],
-                 lambda i: f"#{i['number']}" + (f" {i['size']}" if i["size"] else "")
+                 lambda i: i["ref"] + (f" {i['size']}" if i["size"] else "")
                  + (f" (PR #{i['pr']})" if i["pr"] else ""))
     out += ["", f"**Pull requests: {len(prs)} open** ({cfg.code_repo})"]
     out += lines(data["pr_groups"], data["prs"], lambda p: f"#{p['number']}" + (f" {p['note']}" if p["note"] else ""))
     return out
 
 
+def code_issues_label(cfg):
+    """With code_issues: the label that makes a code repo issue a bug report ("" for every issue); else None."""
+    if "code" not in cfg.sources:
+        return None
+    return (cfg.values.get("code_issues") or {}).get("label") or ""
+
+
 def fetch_status(cfg):
-    """(issues, prs) for status_data and status_lines."""
-    only = ["--label", cfg.bug_label] if cfg.bug_label else []
-    issues = gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--limit", "200", *only,
-                "--json", "number,title,url,labels,comments")
+    """(issues, prs) for status_data and status_lines: the open bug reports of every source (cfg.sources), each a
+    code repo issue tagged `source` "code", whatever source `cfg` is for."""
+    issues = []
+    for source in cfg.sources:
+        repo = cfg.code_repo if source == "code" else cfg.values.get("bugs_repo") or cfg.code_repo
+        label = code_issues_label(cfg) if source == "code" else cfg.values.get("bug_label")
+        only = ["--label", label] if label else []
+        issues += [dict(i, source=source) for i in gh("issue", "list", "--repo", repo, "--state", "open", "--limit",
+                                                       "200", *only, "--json", "number,title,url,labels,comments")]
     numbers = sorted(p["number"] for p in gh("pr", "list", "--repo", cfg.code_repo, "--state", "open",
                                              "--limit", "200", "--json", "number"))
     prs = [gh("pr", "view", str(n), "--repo", cfg.code_repo,
@@ -1018,7 +1098,7 @@ def status_json(checkouts, home):
     for checkout in checkouts:
         entry = {"checkout": os.path.abspath(checkout)}
         try:
-            cfg = load(checkout)
+            cfg = load(checkout, source="bugs")   # every source's issues, whichever pass a caller is in
             entry.update(app=cfg.app, code_repo=cfg.code_repo)
             entry.update(status_data(cfg, *fetch_status(cfg)))
         except ConfigError as error:
@@ -1478,8 +1558,20 @@ def main(argv):
             home = os.environ.get("BUGFLOW_HOME") or os.path.expanduser("~/.claude/bugflow")
             print(json.dumps(status_json(argv[2:], home), indent=1))
             return 0
-        # `config` alone checks the working tree's config (one being written); everything else reads main's.
-        cfg = load(argv[2], from_main=not (command == "config" and len(argv) == 3))
+        if command == "sources":
+            print("\n".join(load(argv[2], source="bugs").sources))
+            return 0
+        # `config` alone checks the working tree's config (one being written); everything else reads main's. The
+        # status is every source's, whichever pass a caller is in.
+        cfg = load(argv[2], from_main=not (command == "config" and len(argv) == 3),
+                   source="bugs" if command == "status" else None)
+        # What says which repo's #N to act on (the jobs, the fixer's instructions, the values that name the issues'
+        # repo): with two sources, the caller must say which (bin/bugflow's passes export it), never left to default
+        # to the bug repository's.
+        if (command in ("check", "jobs", "render") or command == "config" and len(argv) > 3
+                and argv[3] in SOURCE_KEYS) and len(cfg.sources) > 1 and not os.environ.get("BUGFLOW_SOURCE"):
+            raise ConfigError(f"bugflow.json has {' and '.join(cfg.sources)} sources: set BUGFLOW_SOURCE to say "
+                              f"which one {command} is for")
         if command == "config":
             if len(argv) > 3:
                 found = cfg.get(argv[3])
@@ -1490,6 +1582,9 @@ def main(argv):
                 missing = [s for s in SECTIONS if s not in cfg.notes]
                 bugs = "its own issues" if cfg.same_repo else cfg.bugs_repo
                 label = f" labeled {cfg.bug_label}" if cfg.bug_label else ""
+                if "code" in cfg.sources and cfg.source == "bugs":
+                    also = code_issues_label(cfg)
+                    label += f", and in its own issues" + (f" labeled {also}" if also else "")
                 print(f"{cfg.app}: {cfg.code_repo}, bugs in {bugs}{label}, owner {cfg.owner}")
                 if missing:
                     print(f"{NOTES} has no section for: {', '.join(missing)}")

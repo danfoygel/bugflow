@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+**Bug reports in both repos.** An app with a bug repository can take some of its code repo's own issues as reports
+too (the issues a nightly audit files, say): `"code_issues": {"label": "audit"}` in `bugflow.json`. Triage, called from
+the code repo (`claude-triage.yml`), takes the issues with that label; the fixer's runs go through the bug repository's
+reports and then the code repo's, each pass as if it were the only source (`bugflow sources`, `BUGFLOW_SOURCE`). The
+code repo's issues are `<repo>#N` in the logs, session names, `bugflow status` and the menubar, and their fixes go on
+`claude/issue-N-…` branches, so their numbers never meet the bug repository's. A fix PR merges by itself only from
+its issue's own branch (`claude/bug-N-…` or `claude/issue-N-…`); one from any other is labeled `hold` for the owner.
+`bugflow labels` and `bugflow check` cover both.
+
+Triage called from a code repo whose `bugs_repo` is another repository now triages nothing there unless `bugflow.json`
+has `code_issues` (with a `label`, in a public repo), and says so in its log. Before, it triaged every issue there as a
+bug report. A repo that relied on that adds `code_issues`.
+
 **Triage retitles issues that outgrow their titles.** When a report's title is vague ("Crash"), names a symptom
 the cause turned out not to be, or no longer fits after the thread changed the scope, triage writes a better one
 (`./triage-title`) and the workflow retitles the issue. A title that's close enough stays, and so does one that

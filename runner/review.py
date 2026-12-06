@@ -327,14 +327,14 @@ def prepare(cfg, issue, root, log=None):
         if why:
             # In reviews.log (bin/bugflow), so a stream format that never matches shows rather than only costing a
             # second review every time.
-            print(f"#{issue}: PR #{number} at {sha[:7]}: the fixer's own review isn't taken: {why}", file=sys.stderr)
+            print(f"{cfg.ref(issue)}: PR #{number} at {sha[:7]}: the fixer's own review isn't taken: {why}", file=sys.stderr)
             reviewed_by_fixer = False
     if reviewed_by_fixer:
         for name in ("summary.md", "comments.json"):
             if os.path.exists(os.path.join(own, name)):
                 shutil.copyfile(os.path.join(own, name), os.path.join(d, "review", name))
         write(os.path.join(d, "self"), "")
-    write(os.path.join(d, "reason"), f"#{issue}: {'risk check' if reviewed_by_fixer else 'review'} of PR #{number} "
+    write(os.path.join(d, "reason"), f"{cfg.ref(issue)}: {'risk check' if reviewed_by_fixer else 'review'} of PR #{number} "
                                      f"at {sha[:7]}")
     meta = {"issue": issue, "pr": number, "sha": sha, "base": base, "fixer": "fixer" in labels,
             "rounds": sum(ADDRESSED in body(c) for c in pr["comments"]), "self": reviewed_by_fixer}
@@ -553,13 +553,18 @@ def after_rating(cfg, fixer, rating):
     return f"It waits for {cfg.owner_name} to merge."
 
 
-def held(cfg, number, issue):
-    """Why the fix in PR `number`, for issue `issue`, needs the owner to merge it (a fix of a main that didn't build,
-    or bugflow.guarded), after labeling it `hold` and saying so; None when it doesn't. Asked before it merges and
-    before it's offered for the owner's 👍. The label keeps every merge path
+def held(cfg, number, issue, branch):
+    """Why the fix in PR `number` (from `branch`), for issue `issue`, needs the owner to merge it (a branch that isn't
+    this issue's, a fix of a main that didn't build, or bugflow.guarded), after labeling it `hold` and saying so; None
+    when it doesn't. Asked before it merges and before it's offered for the owner's 👍. The label keeps every merge path
     off it, and puts it with the owner's to merge."""
     found = gh("issue", "view", str(issue), "--repo", cfg.bugs_repo, "--json", "labels")
-    if bugflow.BROKEN in {label["name"] for label in found.get("labels") or []}:
+    own = f"claude/{cfg.issue_prefix}-{issue}-"
+    if not (branch or "").startswith(own):
+        # The fixer names every fix's branch for its issue and source (bug-N, or issue-N for the code repo's own
+        # issues): one that isn't may be another source's #N, which no merge here should touch.
+        why = f"its branch `{branch}` isn't a fix for {cfg.ref(issue)} (`{own}…`)"
+    elif bugflow.BROKEN in {label["name"] for label in found.get("labels") or []}:
         # Filed approved by the app updates, not by the owner: nobody has said yes to this work, so a person merges it.
         why = f"it fixes a main that didn't build (`{bugflow.BROKEN}`), work no person approved"
     else:
@@ -637,13 +642,13 @@ def post_review(cfg, d, meta):
     if rating != "low":
         return "left high risk"
     pr = gh("pr", "view", number, "--repo", repo, "--json",
-            "headRefOid,state,mergeable,labels,commits,comments,reviews,statusCheckRollup")
+            "headRefOid,headRefName,state,mergeable,labels,commits,comments,reviews,statusCheckRollup")
     inline = [c for page in gh("api", f"repos/{repo}/pulls/{number}/comments", "--paginate", "--slurp") for c in page]
     if pr["headRefOid"] != sha:
         return "left pushed again since the review"
     # What's for the owner to merge is held first, so it's never offered for a 👍 that couldn't merge it.
     try:
-        hold = held(cfg, number, meta["issue"])
+        hold = held(cfg, number, meta["issue"], pr.get("headRefName"))
     except (RuntimeError, subprocess.TimeoutExpired) as error:
         return f"left couldn't vet its changes: {error}"
     if hold:
@@ -693,7 +698,8 @@ def fix_pr_view(cfg, issue):
     if not number:
         return None, None, None, None
     pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json",
-            "headRefOid,state,mergeable,labels,commits,comments,reviews,statusCheckRollup,author,isCrossRepository")
+            "headRefOid,headRefName,state,mergeable,labels,commits,comments,reviews,statusCheckRollup,author,"
+            "isCrossRepository")
     inline = [c for page in gh("api", f"repos/{cfg.code_repo}/pulls/{number}/comments", "--paginate", "--slurp")
               for c in page]
     return number, pr, inline, reactions(cfg, number)
@@ -705,21 +711,21 @@ def merge_later(cfg, issue):
     👍), and says what happened in a line."""
     number, pr, inline, liked = fix_pr_view(cfg, issue)
     if not number:
-        return f"#{issue}: no fix PR to merge"
+        return f"{cfg.ref(issue)}: no fix PR to merge"
     if not bugflow.merge_ready(cfg, pr, inline, liked):
         why = bugflow.merge_blocker(cfg.owner, pr, inline) or ("not a low-risk fix whose review of its last commit "
                                                                "looks good, with nothing on screen or a 👍 since")
-        return f"#{issue}: left PR #{number}: {why}"
-    hold = held(cfg, number, issue)
+        return f"{cfg.ref(issue)}: left PR #{number}: {why}"
+    hold = held(cfg, number, issue, pr.get("headRefName"))
     if hold:
-        return f"#{issue}: left PR #{number}: {hold}"
+        return f"{cfg.ref(issue)}: left PR #{number}: {hold}"
     sha = pr["headRefOid"]
     # Only the commit that was reviewed, rated and checked.
     gh_text("pr", "merge", number, "--repo", cfg.code_repo, "--merge", "--match-head-commit", sha)
     gh_text("pr", "comment", number, "--repo", cfg.code_repo, "--body-file", "-",
             input=f"{REVIEW_MARK}\nMerged automatically: {merged_why(cfg, bugflow.approved(cfg, pr, liked))}, once "
                   f"its checks passed (`{sha[:7]}`).\n")
-    return f"#{issue}: merged PR #{number} ({sha[:7]})"
+    return f"{cfg.ref(issue)}: merged PR #{number} ({sha[:7]})"
 
 
 def ask(cfg, issue):
@@ -728,18 +734,18 @@ def ask(cfg, issue):
     or merged by hand). Says what it did in a line (the runner's ask job)."""
     number, pr, inline, liked = fix_pr_view(cfg, issue)
     if not number:
-        return f"#{issue}: no fix PR"
+        return f"{cfg.ref(issue)}: no fix PR"
     labels = {label["name"] for label in pr["labels"]}
     waits = bugflow.merge_state(cfg, pr, inline, liked) == "thumbs"
     if waits == (bugflow.AWAITING in labels):
-        return f"#{issue}: PR #{number} already labeled as it should be"
+        return f"{cfg.ref(issue)}: PR #{number} already labeled as it should be"
     if not waits:
         gh_text("pr", "edit", number, "--repo", cfg.code_repo, "--remove-label", bugflow.AWAITING)
-        return f"#{issue}: PR #{number} no longer waits for a 👍: took {bugflow.AWAITING} off"
+        return f"{cfg.ref(issue)}: PR #{number} no longer waits for a 👍: took {bugflow.AWAITING} off"
     # One that's the owner's to merge (held labels it `hold` and says why) isn't offered for a 👍 that couldn't merge it.
-    hold = held(cfg, number, issue)
+    hold = held(cfg, number, issue, pr.get("headRefName"))
     if hold:
-        return f"#{issue}: PR #{number} not labeled {bugflow.AWAITING}: {hold}"
+        return f"{cfg.ref(issue)}: PR #{number} not labeled {bugflow.AWAITING}: {hold}"
     # A repo set up before the label existed may not have it, and gh refuses a label that isn't there.
     try:
         gh_text("label", "create", bugflow.AWAITING, "--repo", cfg.code_repo, "--color", "5319e7", "--description",
@@ -753,7 +759,7 @@ def ask(cfg, issue):
     of_head = [c for c in summaries if bugflow.reviewed(cfg.owner, [c], pr["headRefOid"])] or summaries[-1:]
     if any(WAITING in body(c) and bugflow.from_review(cfg.owner, c)
            and bugflow.when(c["createdAt"]) > bugflow.when(of_head[0]["createdAt"]) for c in pr["comments"]):
-        return f"#{issue}: PR #{number} labeled {bugflow.AWAITING} again (already said so for this commit)"
+        return f"{cfg.ref(issue)}: PR #{number} labeled {bugflow.AWAITING} again (already said so for this commit)"
     what = ("It changes what's on screen: check the screenshots in its description."
             if bugflow.thumbs_wait(labels, summaries[-1]) == "screen" else
             "The review didn't say whether it changes what's on screen: check whether it does, and that it's right.")
@@ -762,7 +768,7 @@ def ask(cfg, issue):
                   "its checks have passed. React 👍 to the PR, or comment just 👍, and bugflow merges it within a few "
                   "minutes; anything else you comment goes back to the bug fixer. A push after your 👍 needs another, and so "
                   "does a 👍 given while a fixer run was going (it posts as you, so bugflow can't tell them apart).\n")
-    return f"#{issue}: PR #{number} labeled {bugflow.AWAITING}"
+    return f"{cfg.ref(issue)}: PR #{number} labeled {bugflow.AWAITING}"
 
 
 # -------------------------------------------------------------------------------------------------------------- main
@@ -774,6 +780,11 @@ def main(argv):
         return 64
     try:
         cfg = bugflow.load(argv[2])
+        # Each acts on one issue's fix PR: with two sources, which repo's #N must be said (bin/bugflow's passes export
+        # it), never taken to be the bug repository's. The self-review reads only the worktree.
+        if argv[1] != "self" and len(cfg.sources) > 1 and not os.environ.get("BUGFLOW_SOURCE"):
+            raise bugflow.ConfigError(f"bugflow.json has {' and '.join(cfg.sources)} sources: set BUGFLOW_SOURCE "
+                                      f"to say which one's #{argv[3]} this is")
         if argv[1] in ("merge", "ask"):
             print((merge_later if argv[1] == "merge" else ask)(cfg, int(argv[3])))
             return 0
@@ -790,7 +801,7 @@ def main(argv):
             try:
                 print(prepare(cfg, int(argv[3]), argv[4], argv[5] if len(argv) > 5 else None))
             except Skip as why:
-                print(f"#{argv[3]}: nothing to review: {why}", file=sys.stderr)
+                print(f"{cfg.ref(argv[3])}: nothing to review: {why}", file=sys.stderr)
                 return 1
         else:
             print(post(cfg, argv[3]))

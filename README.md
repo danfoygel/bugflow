@@ -25,7 +25,8 @@ Each code repo has two files, read from `main` by every part (a PR can't change 
 
 - **`.github/bugflow.json`**: the app's name, `code_repo`, `bugs_repo` (a repository of its own, or left out when the
   bug reports are the code repo's own issues: see below), `bug_label` (optional: only issues with this label are bug
-  reports), `owner` (the GitHub login whose comments count) and `owner_name`, `public`, `verify` (the commands a fix
+  reports), `code_issues` (optional, with a `bugs_repo`: the code repo's own issues are reports too, [see
+  below](#bugs-in-both)), `owner` (the GitHub login whose comments count) and `owner_name`, `public`, `verify` (the commands a fix
   must pass: see [verify](#verify)), `checks_after_merge`, `fixer.large` / `fixer.small` / `fixer.housekeeping`, each a `model`, `effort` and
   `budget_usd` (see [the fixer](#the-fixer-on-the-mac)), and `review`: `local` (the fixer's PRs reviewed on the Mac:
   [see below](#local-review-of-the-fixers-prs)) and each of its sessions' `model`, `effort` and `budget_usd` (the
@@ -57,6 +58,27 @@ line. Everything else works the same, with these differences:
 - The review doesn't read the issues a PR mentions: their text is from whoever filed them, and the review can lead to
   an automatic merge.
 - No `CODE_REPO_TOKEN`: the workflow's own token reads the code.
+
+## Bugs in both
+
+An app whose reports have a repository of their own can take some of the code repo's own issues as reports too: the
+ones a nightly audit files, say. `"code_issues": {"label": "audit"}` in `bugflow.json` makes the code repo's issues
+with that label reports (`{}`: every issue, in a private code repo only: a public one needs the label, since anyone
+can open an issue there), beside the bug repository's. Only collaborators (triage access or more) can label an issue, so
+the label is what keeps strangers' issues out of triage and the fixer: never use one an issue template (`labels:`) or
+another workflow adds to anyone's issue.
+
+- Triage: put the triage workflow in the code repo too, as for [bugs in the code repo](#bugs-in-the-code-repo)
+  (`claude-triage.yml`, without `code-repo`). Called from the code repo, it triages only the issues with
+  `code_issues`' label; the bug repository's goes on as before. `bugflow labels` creates the reports' labels in both.
+- The fixer: each run goes through the bug repository's reports, then the code repo's, each pass as if it were the
+  only source (`bugflow sources <checkout>` lists them; `BUGFLOW_SOURCE=code` is the code repo's pass, and its sessions
+  inherit it). The code repo's pass is a same-repo setup: its PRs say `Bug #N`, and its issues are named
+  `<repo>#N` in the logs, the session names and the status, and get `claude/issue-N-…` branches and `issue-N`
+  worktrees, so their numbers never meet the bug repository's `#N` and `bug-N`. What would act on one source's issues
+  (`runner/bugflow.py` `jobs`, `check`, `render` and `config` of `bugs_repo`, `bug_label` and the like; `review.py`
+  but its self-review) refuses to run unless `BUGFLOW_SOURCE` says which, rather than taking the bug repository's.
+- `bugflow status` and the menubar app list both sources' reports together, the code repo's as `<repo>#N`.
 
 ## Setting up a repo
 
@@ -256,7 +278,8 @@ of the fixer for each round. Now a round is a few minutes inside the session tha
   on the commit finished and passed, and only the commit that was reviewed. A fix whose checks were still running at
   its review (or one the Review workflow reviewed: it no longer merges) is merged by the runner's next check once
   they've passed (`reviews.log` says so); failing ones go to the fixer. A fix that changes `.github/` or deletes or
-  skips a test is labeled `hold` for you instead, with a comment saying why.
+  skips a test, or whose branch isn't its issue's (`claude/bug-N-…`, or `claude/issue-N-…` for a code repo issue), is
+  labeled `hold` for you instead, with a comment saying why.
 - **Rounds:** the fixer's own review has its two rounds inside the session; the runner's review's findings go back
   to the fixer session (resumed) up to its two rounds; after that the PR is yours, as before. A
   push the review hasn't seen (yours, or a run that stopped before its review) gets a review at the next check. A

@@ -127,7 +127,7 @@ struct WatchView: View {
                 HStack(spacing: 10) {
                     ForEach(target.issues, id: \.self) { number in
                         if let issue = store.repos.first(where: { $0.checkout == target.checkout })?
-                            .allIssues.first(where: { $0.number == number }) {
+                            .allIssues.first(where: { $0.inBugsRepo && $0.number == number }) {
                             Button("#\(number)") { open(issue.url) }
                                 .buttonStyle(.link)
                                 .help(issue.title)
