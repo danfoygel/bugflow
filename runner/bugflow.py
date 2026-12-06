@@ -9,7 +9,19 @@
                                          (merge, ask, close, notify, review, localreview, device or fix), issue
                                          number, tier and reason
   bugflow.py fixer <checkout> <tier>     a tier's (small, large, housekeeping) settings: "model effort budget_usd";
-                                         the tier `review` is the local review's (review.model and so on)
+                                         the tier `review` is the local review's (review.model and so on), and
+                                         `optimize` the optimizer's
+  bugflow.py optimize-due <checkout>     whether the optimizer is due (optimize_due): "<since> <fixes>", the epoch
+                                         seconds its stretch starts and the fixer's PRs merged since; exit 1 not due
+                                         (or off), 2 GitHub unreadable. Writes the state's optimize.checked
+  bugflow.py digest <checkout> <since>   the repo's sessions since <since> (epoch seconds), a few lines each, for the
+                                         optimizer (runner/prompts/optimize.md)
+  bugflow.py optimize-inputs <checkout> <dir> <since>
+                                         the optimizer session's inputs in <dir>: the digest, the issues it has filed
+                                         and the fixes merged since (optimize_inputs)
+  bugflow.py optimize-post <checkout> <dir>
+                                         file what it proposed in <dir>/out, as issues and comments, through `gh`;
+                                         a line per proposal (optimize_post)
   bugflow.py sources <checkout>          where its bug reports are: "bugs" (bugs_repo, or the code repo's issues when
                                          it has none), and "code" too with code_issues; a line each. Every command
                                          below works on one, BUGFLOW_SOURCE's (default bugs); status, on them all
@@ -28,8 +40,8 @@
                                          words", its "Title: …" line, or how it ended (success, an error kind)
 
 Every command but `config` alone reads the config from the checkout's origin/main (the working tree's when main has
-none); `config` alone prefers the working tree. Read-only but for `verify`, which runs the repo's own commands, and
-`unpin-packages`: it only asks GitHub (through `gh`, logged in as the owner) and reads files. Python 3.9, no packages.
+none); `config` alone prefers the working tree. Read-only but for `verify`, which runs the repo's own commands, `optimize-due`'s marks, `optimize-inputs`'s files,
+`optimize-post`, which files the optimizer's issues, and `unpin-packages`: it only asks GitHub (through `gh`, logged in as the owner) and reads files. Python 3.9, no packages.
 """
 import json
 import os
@@ -37,6 +49,7 @@ import re
 import subprocess
 import sys
 import time
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from glob import glob
 
@@ -103,6 +116,21 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # The local review's and risk check's settings (bugflow.json's review over these), when review.local is on: the same
 # model as the Review workflow's.
 REVIEW = {"model": "claude-opus-5-5", "effort": "high", "budget_usd": 10}
+# The optimizer (bugflow.json's optimize over these; `"optimize": false` turns it off): a session, at the end of a fixer
+# run, that reads the repo's recent sessions and opens issues for what would make its fixes faster, cheaper or better.
+# Due once at least min_hours have passed since its last go and min_fixes of the fixer's PRs have merged since.
+OPTIMIZE = {"model": "opus", "effort": "high", "budget_usd": 15, "min_fixes": 10, "min_hours": 24}
+OPTIMIZE_FIRST_DAYS = 7      # its first go looks back this far from the first check (optimize.since)
+OPTIMIZE_ASK_EVERY = 3600    # seconds between its GitHub counts while it isn't due, though the runner wakes every 5 min
+OPTIMIZE_LABEL = "bugflow-optimize"
+OPTIMIZE_MARK = "<!-- bugflow-optimize -->"
+OPTIMIZE_MAX_ISSUES = 3      # new issues a go: the runner files no more, whatever the session proposes
+OPTIMIZE_RECENT_DAYS = 60    # a proposal titled as an issue open or closed within this long is a repeat
+# What a token or key looks like: nothing holding one is posted (runner/review.py's answers, the optimizer's issues).
+SECRET = re.compile(r"gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{30,}|sk-ant-[\w-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY")
+# A path on this Mac (a home folder, a temporary or cache folder): the optimizer's issues name none.
+LOCAL_PATH = re.compile(r"(?<![\w.])(?:/Users/|/home/|/private/|/var/folders/|~/)")
+OPTIMIZE_MAX_SESSIONS = 60   # the digest's sessions in full: those that didn't succeed, then the costliest
 
 
 class ConfigError(Exception):
@@ -174,12 +202,21 @@ class Config:
         if tier == "review":
             review = self.values.get("review") or {}
             return {key: review.get(key, default) for key, default in REVIEW.items()}
+        if tier == "optimize":
+            return self.optimize() or dict(OPTIMIZE)
         fixer = self.values.get("fixer") or {}
         found = dict(TIERS[tier])
         if tier == "large":
             found.update({key: fixer[key] for key in ("model", "budget_usd") if key in fixer})
         found.update(fixer.get(tier) or {})
         return found
+
+    def optimize(self):
+        """The optimizer's settings (OPTIMIZE under bugflow.json's optimize), or None when it's off."""
+        values = self.values.get("optimize", {})
+        if values is False:
+            return None
+        return dict(OPTIMIZE, **(values or {}))
 
 
 def size(labels):
@@ -288,6 +325,16 @@ def check_values(values):
     if not isinstance(fixer, dict):
         return problems + ["`fixer` should be an object"]
     tiers = [("fixer", fixer), ("review", review)]
+    optimize = values.get("optimize", {})
+    if optimize is not False:
+        if not isinstance(optimize, dict) or set(optimize) - set(OPTIMIZE):
+            problems.append("`optimize` should be false, or an object with any of " + ", ".join(OPTIMIZE))
+        else:
+            tiers.append(("optimize", optimize))
+            for key in ("min_fixes", "min_hours"):
+                found = optimize.get(key, 1)
+                if isinstance(found, bool) or not isinstance(found, (int, float)) or found < 0:
+                    problems.append(f"`optimize.{key}` should be a number, 0 or more")
     for tier in TIERS:
         if tier in fixer:
             if isinstance(fixer[tier], dict):
@@ -1776,6 +1823,370 @@ def restore_packages(changed, keep):
             shutil.move(kept, path)
 
 
+# ---------------------------------------------------------------------------------------------------------- optimize
+
+def read_epoch(path):
+    try:
+        with open(path) as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def write_epoch(path, value):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w") as f:
+        f.write(f"{int(value)}\n")
+    os.replace(path + ".tmp", path)
+
+
+def merged_fixes(cfg, since):
+    """How many of the fixer's PRs (label fixer) merged at or after `since` (epoch seconds), either source's."""
+    stamp = datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    prs = gh("pr", "list", "--repo", cfg.code_repo, "--state", "merged", "--label", "fixer",
+             "--search", f"merged:>={stamp}", "--json", "number,mergedAt", "--limit", "500") or []
+    start = datetime.fromtimestamp(since, timezone.utc)
+    return sum(1 for pr in prs if pr.get("mergedAt") and when(pr["mergedAt"]) >= start)
+
+
+def optimize_due(cfg, now=None):
+    """Whether the optimizer is due: (since, fixes), the start of the stretch it looks at (its last go's start, in
+    epoch seconds, from the state's optimize.last) and how many of the fixer's PRs merged since; else None. Before its
+    first go, the stretch starts OPTIMIZE_FIRST_DAYS before the first check, kept in optimize.since so the fixes add up
+    from there as they do after a go (a stretch that moved with each check would never reach min_fixes in a repo
+    with fewer a week). Never before min_hours have passed since `since`; after that GitHub is asked at most every
+    OPTIMIZE_ASK_EVERY (optimize.checked), since the runner wakes every five minutes."""
+    settings = cfg.optimize()
+    if settings is None:
+        return None
+    now = int(datetime.now().timestamp() if now is None else now)
+    state = state_dir(cfg)
+    since = read_epoch(os.path.join(state, "optimize.last"))
+    if since is None:
+        anchor = os.path.join(state, "optimize.since")
+        since = read_epoch(anchor)
+        if since is None:
+            since = now - OPTIMIZE_FIRST_DAYS * 86400
+            write_epoch(anchor, since)
+    if now - since < settings["min_hours"] * 3600:
+        return None
+    checked = os.path.join(state, "optimize.checked")
+    asked = read_epoch(checked)
+    if asked is not None and 0 <= now - asked < OPTIMIZE_ASK_EVERY:
+        return None
+    fixes = merged_fixes(cfg, since)
+    write_epoch(checked, now)
+    return (since, fixes) if fixes >= settings["min_fixes"] else None
+
+
+def leaks(text):
+    """Whether text holds a token or key: one SECRET matches, or the runner's own tokens appear in it."""
+    if SECRET.search(text):
+        return True
+    return any(len(v) >= 20 and v in text for v in (os.environ.get(k, "") for k in ("CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN")))
+
+
+def optimize_inputs(cfg, folder, since):
+    """What the optimizer's session reads besides the repo and the streams, written into `folder` by the runner (the
+    session has no Bash or GitHub): digest.md (digest), filed.json (the bugflow-optimize issues so far, open and
+    closed) and fixes.json (the fixer's PRs merged since `since`, with the review summaries on each), and out/, for
+    its proposals (optimize_post)."""
+    os.makedirs(os.path.join(folder, "out"), exist_ok=True)
+    with open(os.path.join(folder, "digest.md"), "w") as f:
+        f.write(digest(cfg, since) + "\n")
+    filed = gh("issue", "list", "--repo", cfg.code_repo, "--label", OPTIMIZE_LABEL, "--state", "all", "--limit", "100",
+               "--json", "number,title,state,stateReason,closedAt,body") or []
+    stamp = datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    prs = gh("pr", "list", "--repo", cfg.code_repo, "--state", "merged", "--label", "fixer", "--search",
+             f"merged:>={stamp}", "--json", "number,title,mergedAt,labels,comments", "--limit", "200") or []
+    fixes = [{"number": pr.get("number"), "title": pr.get("title"), "mergedAt": pr.get("mergedAt"),
+              "labels": [label.get("name") for label in pr.get("labels") or []],
+              "reviews": [body(c)[:3000] for c in pr.get("comments") or [] if is_summary(cfg.owner, c)]}
+             for pr in prs]
+    for name, value in (("filed.json", filed), ("fixes.json", fixes)):
+        with open(os.path.join(folder, name), "w") as f:
+            json.dump(value, f, indent=1)
+
+
+def proposal(path):
+    """A proposal file's (title, body): its first line, less a leading #, and the rest."""
+    with open(path, errors="replace") as f:
+        lines = f.read().strip().splitlines()
+    title = lines[0].lstrip("#").strip() if lines else ""
+    return title, "\n".join(lines[1:]).strip()
+
+
+def proposal_problem(title, text):
+    """Why a proposal can't be posted, or None."""
+    if not title or not text:
+        return "it has no title or no body"
+    if len(title) > 120:
+        return "its title is over 120 characters"
+    if leaks(title + "\n" + text):
+        return "it looks like it holds a token or key"
+    if LOCAL_PATH.search(title + "\n" + text):
+        return "it names a path on this Mac"
+    return None
+
+
+def optimize_post(cfg, folder, now=None):
+    """Files what the optimizer's session proposed in `folder`/out (it writes files; this posts them, as the owner,
+    through `gh`): issue-<n>.md, a new issue each (its first line the title, the rest the body), at most
+    OPTIMIZE_MAX_ISSUES, labeled bugflow-optimize and nothing else; and comment-<N>.md, a comment on issue N, only one
+    of the open bugflow-optimize issues (filed.json, asked again now). Each body starts with OPTIMIZE_MARK. One that
+    holds a token or key, names a path on this Mac, or repeats an issue's title (open, or closed in the last
+    OPTIMIZE_RECENT_DAYS) isn't posted. A line per proposal, saying what became of it."""
+    out = os.path.join(folder, "out")
+    now = datetime.now(timezone.utc) if now is None else now
+    filed = gh("issue", "list", "--repo", cfg.code_repo, "--label", OPTIMIZE_LABEL, "--state", "all", "--limit", "200",
+               "--json", "number,title,state,closedAt") or []
+    recent = {(i.get("title") or "").strip().lower() for i in filed
+              if i.get("state") == "OPEN" or (i.get("closedAt") and now - when(i["closedAt"])
+                                               < timedelta(days=OPTIMIZE_RECENT_DAYS))}
+    open_ones = {i.get("number") for i in filed if i.get("state") == "OPEN"}
+    said, opened = [], 0
+    names = sorted(os.listdir(out)) if os.path.isdir(out) else []
+    for name in names:
+        path = os.path.join(out, name)
+        issue = re.fullmatch(r"issue-\d+\.md", name)
+        comment = re.fullmatch(r"comment-(\d+)\.md", name)
+        if not (issue or comment) or not os.path.isfile(path):
+            said.append(f"{name}: not a proposal (issue-<n>.md or comment-<N>.md), left")
+            continue
+        title, text = proposal(path)
+        if comment:
+            text = "\n".join(filter(None, [title, text])).strip()
+            title = "comment"
+        problem = proposal_problem(title, text)
+        if problem is None and issue and title.lower() in recent:
+            problem = "an issue with that title is open, or was closed recently"
+        if problem is None and issue and opened >= OPTIMIZE_MAX_ISSUES:
+            problem = f"over the {OPTIMIZE_MAX_ISSUES} new issues a go"
+        if problem is None and comment and int(comment.group(1)) not in open_ones:
+            problem = f"#{comment.group(1)} isn't an open {OPTIMIZE_LABEL} issue"
+        if problem:
+            said.append(f"{name}: not posted, {problem}")
+            continue
+        if not text.startswith(OPTIMIZE_MARK):
+            text = f"{OPTIMIZE_MARK}\n{text}"
+        command = (["issue", "create", "--repo", cfg.code_repo, "--label", OPTIMIZE_LABEL, "--title", title]
+                   if issue else ["issue", "comment", comment.group(1), "--repo", cfg.code_repo])
+        posted = subprocess.run(["gh", *command, "--body-file", "-"], input=text, capture_output=True, text=True,
+                                timeout=60)
+        if posted.returncode != 0:
+            said.append(f"{name}: couldn't post: {posted.stderr.strip()[:200]}")
+            continue
+        if issue:
+            opened += 1
+            recent.add(title.lower())
+            said.append(f"opened {posted.stdout.strip()}: {title}")
+        else:
+            said.append(f"commented on #{comment.group(1)}: {posted.stdout.strip()}")
+    return said
+
+
+RUN_START = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) start +(\S+)(?: \(([^)]*)\))?: (.*)$")
+RUN_END = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) end +(\S+) \(exit (\S+)\): (.*)$")
+
+
+def stamp_epoch(stamp):
+    return datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S").timestamp()
+
+
+def event_time(event):
+    try:
+        return when(event["timestamp"]).timestamp()
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def stream_stats(path, tidy):
+    """What a session's stream (its runs/*.jsonl, every go of it) shows: its tool calls (each with how long it took and
+    whether it failed), its tokens (each API message once, subagents' too), and its result events."""
+    stats = {"tools": Counter(), "calls": [], "tokens": Counter(), "models": {}, "results": [],
+             "denials": Counter(), "subagents": 0}
+    pending = {}
+    try:
+        f = open(path, errors="replace")
+    except OSError:
+        return stats
+    with f:
+        for line in f:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            kind, message = event.get("type"), event.get("message") or {}
+            if kind == "result":
+                stats["results"].append(event)
+                for denial in event.get("permission_denials") or []:
+                    stats["denials"][(denial or {}).get("tool_name", "?")] += 1
+                continue
+            content = message.get("content") if isinstance(message, dict) else None
+            if kind == "assistant":
+                for block in content if isinstance(content, list) else []:
+                    if isinstance(block, dict) and block.get("type") == "tool_use":
+                        name = block.get("name", "?")
+                        stats["tools"][name] += 1
+                        if name in ("Agent", "Task"):
+                            stats["subagents"] += 1
+                        pending[block.get("id")] = (name, tidy(call_text(name, block.get("input") or {})),
+                                                    event_time(event), bool(event.get("parent_tool_use_id")))
+            elif kind == "user":
+                for block in content if isinstance(content, list) else []:
+                    if not (isinstance(block, dict) and block.get("type") == "tool_result"):
+                        continue
+                    call = pending.pop(block.get("tool_use_id"), None)
+                    if not call:
+                        continue
+                    name, text, started, sub = call
+                    ended = event_time(event)
+                    seconds = ended - started if started is not None and ended is not None else None
+                    error = ""
+                    if block.get("is_error"):
+                        error = tidy(first_line(block.get("content")))
+                    stats["calls"].append({"tool": name, "what": text, "seconds": seconds, "error": error,
+                                           "subagent": sub})
+    # The last result's modelUsage is the session's so far, every go of it and its subagents (its `usage` is only the
+    # last go's, and the stream's messages carry no final counts).
+    for model, usage in ((stats["results"][-1].get("modelUsage") or {}) if stats["results"] else {}).items():
+        stats["models"][model] = round(usage.get("costUSD") or 0, 2)
+        for key, name in (("inputTokens", "input_tokens"), ("outputTokens", "output_tokens"),
+                          ("cacheReadInputTokens", "cache_read_input_tokens"),
+                          ("cacheCreationInputTokens", "cache_creation_input_tokens")):
+            stats["tokens"][name] += usage.get(key) or 0
+    return stats
+
+
+def call_text(name, given):
+    """A tool call in a few words: a command's first line, a file's path, a search's pattern."""
+    for key in ("command", "file_path", "pattern", "path", "subagent_type", "url", "description"):
+        if isinstance(given.get(key), str) and given[key].strip():
+            text = given[key].strip().splitlines()[0]
+            return text[:160] + ("…" if len(text) > 160 or "\n" in given[key].strip() else "")
+    return ""
+
+
+def first_line(content):
+    if isinstance(content, list):
+        content = " ".join(c.get("text", "") for c in content if isinstance(c, dict))
+    lines = [line for line in str(content or "").splitlines() if line.strip()]
+    return lines[0].strip()[:160] if lines else ""
+
+
+def digest(cfg, since, limit=OPTIMIZE_MAX_SESSIONS):
+    """The optimizer's starting point: the repo's sessions since `since` (epoch seconds), from runs.log and each
+    session's stream, in a few lines each (its job, cost, time, tokens, slowest and failed tool calls, repeats, how
+    it ended), with totals per tier and check.log's and reviews.log's lines from the same stretch. Markdown. Paths in
+    the fixer's worktree and the checkout are shown relative to them, and the home folder as ~."""
+    state = state_dir(cfg)
+    worktree = os.path.join(cfg.checkout, WORKTREE)
+    home = os.path.expanduser("~")
+
+    def tidy(text):
+        return (text or "").replace(worktree, "<worktree>").replace(cfg.checkout, "<checkout>").replace(home, "~")
+
+    sessions, order = {}, []
+    try:
+        with open(os.path.join(state, "runs.log"), errors="replace") as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        lines = []
+    for line in lines:
+        start, end = RUN_START.match(line), RUN_END.match(line)
+        if start:
+            at = stamp_epoch(start.group(1))
+            if at < since:
+                continue
+            session = sessions.get(start.group(2))
+            if session is None:
+                session = sessions[start.group(2)] = {"id": start.group(2), "start": start.group(1), "goes": [],
+                                                      "settings": start.group(3) or "", "ends": []}
+                order.append(start.group(2))
+            session["goes"].append([at, None, start.group(4)])
+        elif end and end.group(2) in sessions:
+            session = sessions[end.group(2)]
+            if session["goes"] and session["goes"][-1][1] is None:
+                session["goes"][-1][1] = stamp_epoch(end.group(1))
+            session["ends"].append((end.group(3), end.group(4)))
+    out = [f"# {cfg.app}: the fixer's sessions since {datetime.fromtimestamp(since):%Y-%m-%d %H:%M}", ""]
+    totals, blocks, ranks = {}, {}, {}
+    for sid in order:
+        session = sessions[sid]
+        tier = session["settings"].split(":")[0].strip() or "untiered"
+        logs = sorted(glob(os.path.join(state, "runs", f"*-{sid}.jsonl")))
+        stats = stream_stats(logs[0], tidy) if logs else stream_stats("", tidy)
+        costs = [r.get("total_cost_usd") or 0 for r in stats["results"]]
+        costs += [float(m.group(1)) for _, text in session["ends"] for m in [re.match(r"\$([\d.]+)", text)] if m]
+        cost = max(costs or [0])
+        minutes = sum((end - start) / 60 for start, end, _ in session["goes"] if end is not None)
+        total = totals.setdefault(tier, [0, 0.0, 0.0])
+        total[0] += 1
+        total[1] += cost
+        total[2] += minutes
+        reasons = "; ".join(dict.fromkeys(reason for _, _, reason in session["goes"]))
+        ended = ", ".join(r.get("subtype", "?") for r in stats["results"]) or "no result"
+        tokens = stats["tokens"]
+        block = [f"## {session['start'][:16]} · {session['settings'] or 'untiered'} · ${cost:.2f} · "
+                 f"{minutes:.0f} min · {len(session['goes'])} go{'es' if len(session['goes']) > 1 else ''}",
+                 f"- job: {tidy(reasons)[:300]}",
+                 f"- ended: {ended}; turns {sum(r.get('num_turns') or 0 for r in stats['results'])}"
+                 + (f"; permission denials: {dict(stats['denials'])}" if stats["denials"] else "")]
+        if stats["models"]:
+            block.append(f"- tokens: {tokens['cache_read_input_tokens'] / 1e6:.1f}M cache read, "
+                         f"{tokens['cache_creation_input_tokens'] / 1e3:.0f}k cache write, "
+                         f"{tokens['input_tokens'] / 1e3:.0f}k uncached in, {tokens['output_tokens'] / 1e3:.0f}k out; "
+                         f"cost by model {stats['models']}; subagents {stats['subagents']}")
+        if stats["tools"]:
+            block.append("- tools: " + ", ".join(f"{name} {n}" for name, n in stats["tools"].most_common()))
+        timed = sorted((c for c in stats["calls"] if c["seconds"] is not None), key=lambda c: -c["seconds"])
+        slow = [c for c in timed[:6] if c["seconds"] >= 20]
+        if slow:
+            block.append("- slowest: " + "; ".join(f"{c['seconds']:.0f}s {c['tool']} `{c['what']}`" for c in slow))
+        failed = [c for c in stats["calls"] if c["error"]]
+        if failed:
+            block.append(f"- failed calls ({len(failed)}): " + "; ".join(
+                f"{c['tool']} `{c['what']}` → {c['error']}" for c in failed[:6]))
+        repeats = Counter(c["what"] for c in stats["calls"] if c["tool"] == "Bash" and c["what"])
+        repeats = [(what, n) for what, n in repeats.most_common(4) if n >= 3]
+        if repeats:
+            block.append("- repeated: " + "; ".join(f"{n}× `{what}`" for what, n in repeats))
+        # The stream's last words, or runs.log's (after their cost) for a session with no stream.
+        last = (stats["results"][-1].get("result") if stats["results"] else None) \
+            or (re.sub(r"^\$[\d.]+ ", "", session["ends"][-1][1]) if session["ends"] else "")
+        last = tidy(" ".join((last or "").split()))[:400]
+        block.append(f"- said at the end: {last}")
+        if logs:
+            block.append(f"- stream: {tidy(logs[0])}")
+        blocks[sid] = block + [""]
+        ranks[sid] = (all(r.get("subtype") == "success" for r in stats["results"]) and bool(stats["results"]), -cost)
+    # The sessions in full, in order: every one, or with more than `limit`, those that didn't end well, then the costliest.
+    shown = set(sorted(order, key=lambda sid: ranks[sid])[:limit])
+    if len(order) > len(shown):
+        out += [f"{len(order)} sessions: below are {len(shown)}, those that didn't succeed and then the costliest; "
+                "the rest are only in the totals (and runs.log).", ""]
+    out += ["| tier | sessions | cost | minutes |", "|---|---|---|---|"]
+    for tier, (n, cost, minutes) in sorted(totals.items(), key=lambda t: -t[1][1]):
+        out.append(f"| {tier} | {n} | ${cost:.2f} | {minutes:.0f} |")
+    out.append("")
+    for sid in order:
+        if sid in shown:
+            out += blocks[sid]
+    stamp = datetime.fromtimestamp(since).strftime("%Y-%m-%d %H:%M:%S")
+    for name in ("check.log", "reviews.log"):
+        try:
+            with open(os.path.join(state, name), errors="replace") as f:
+                found = [line for line in f.read().splitlines() if line[:19] >= stamp]
+        except FileNotFoundError:
+            found = []
+        if found:
+            out += [f"## {name} since then" + (f" (the last 40 of {len(found)})" if len(found) > 40 else ""), ""]
+            out += [f"    {tidy(line)[:300]}" for line in found[-40:]] + [""]
+    return "\n".join(out)
+
+
 # ------------------------------------------------------------------------------------------------------------ result
 
 def result_event(path):
@@ -1859,9 +2270,26 @@ def main(argv):
                 if missing:
                     print(f"{NOTES} has no section for: {', '.join(missing)}")
             return 0
+        if command == "optimize-due":
+            due = optimize_due(cfg)
+            if due is None:
+                return 1
+            print(*due)
+            return 0
+        if command == "digest":
+            print(digest(cfg, int(argv[3])))
+            return 0
+        if command == "optimize-inputs":
+            optimize_inputs(cfg, argv[3], int(argv[4]))
+            return 0
+        if command == "optimize-post":
+            for line in optimize_post(cfg, argv[3]):
+                print(line)
+            return 0
         if command == "fixer":
-            if argv[3] not in TIERS and argv[3] != "review":
-                print(f"bugflow.py: no tier {argv[3]} (one of {', '.join(TIERS)} or review)", file=sys.stderr)
+            if argv[3] not in TIERS and argv[3] not in ("review", "optimize"):
+                print(f"bugflow.py: no tier {argv[3]} (one of {', '.join(TIERS)}, review or optimize)",
+                      file=sys.stderr)
                 return 64
             settings = cfg.fixer(argv[3])
             print(settings["model"], settings["effort"], settings["budget_usd"])

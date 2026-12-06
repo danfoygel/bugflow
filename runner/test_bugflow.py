@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bugflow  # noqa: E402
@@ -1245,6 +1246,214 @@ class ResultTests(unittest.TestCase):
         open(empty, "w").close()
         self.assertEqual(bugflow.result("summary", empty), "no result")
         self.assertEqual(bugflow.result("title", empty), "")
+
+
+class OptimizeTests(unittest.TestCase):
+    """The optimizer's settings, when it's due, and its digest of the sessions."""
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+        old = os.environ.get("BUGFLOW_HOME")
+        os.environ["BUGFLOW_HOME"] = self.home
+        self.addCleanup(lambda: os.environ.pop("BUGFLOW_HOME") if old is None else os.environ.update(BUGFLOW_HOME=old))
+        self.cfg = bugflow.load(checkout())
+        self.state = bugflow.state_dir(self.cfg)
+        os.makedirs(os.path.join(self.state, "runs"))
+        self.asked = []
+        self.merged = []
+        real = bugflow.gh
+        bugflow.gh = lambda *args: self.asked.append(args) or self.merged
+        self.addCleanup(setattr, bugflow, "gh", real)
+        self.now = int(datetime(2026, 12, 5, 12, tzinfo=timezone.utc).timestamp())
+
+    def merges(self, count, hours_ago=1):
+        at = datetime.fromtimestamp(self.now - hours_ago * 3600, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.merged = [{"number": n, "mergedAt": at} for n in range(count)]
+
+    def test_settings(self):
+        self.assertEqual(self.cfg.optimize(), bugflow.OPTIMIZE)
+        self.assertEqual(self.cfg.fixer("optimize")["budget_usd"], 15)
+        cfg = bugflow.load(checkout(dict(VALUES, optimize={"min_fixes": 3, "model": "sonnet"})))
+        self.assertEqual((cfg.optimize()["min_fixes"], cfg.optimize()["min_hours"]), (3, 24))
+        self.assertEqual(cfg.fixer("optimize")["model"], "sonnet")
+        self.assertIsNone(bugflow.load(checkout(dict(VALUES, optimize=False))).optimize())
+        for broken in ("yes", True, {"min_fixes": -1}, {"min_hours": "a day"}, {"often": 1}, {"model": "a b"},
+                       {"budget_usd": 0}, {"effort": "huge"}):
+            with self.assertRaisesRegex(bugflow.ConfigError, "optimize"):
+                bugflow.load(checkout(dict(VALUES, optimize=broken)))
+
+    def test_first_go_looks_back_a_week(self):
+        self.merges(10)
+        self.assertEqual(bugflow.optimize_due(self.cfg, self.now), (self.now - 7 * 86400, 10))
+        args = self.asked[0]
+        self.assertEqual(args[args.index("--repo") + 1], "me/demo")
+        self.assertIn("fixer", args)
+        self.assertIn("merged:>=2026-11-28T12:00:00Z", args)
+
+    def test_needs_the_fixes(self):
+        self.merges(9)
+        self.assertIsNone(bugflow.optimize_due(self.cfg, self.now))
+        # Asked again only an hour on, not at every wake.
+        self.merges(10)
+        self.assertIsNone(bugflow.optimize_due(self.cfg, self.now + 600))
+        self.assertEqual(len(self.asked), 1)
+        self.assertIsNotNone(bugflow.optimize_due(self.cfg, self.now + 3600))
+
+    def test_first_stretch_stays_put(self):
+        # Nine in the first week, then one more a week on: due, counting all ten from the first check's anchor.
+        self.merges(9)
+        self.assertIsNone(bugflow.optimize_due(self.cfg, self.now))
+        anchor = self.now - 7 * 86400
+        self.assertEqual(bugflow.read_epoch(os.path.join(self.state, "optimize.since")), anchor)
+        later = self.now + 7 * 86400
+        self.merged = self.merged + [{"number": 99, "mergedAt": datetime.fromtimestamp(
+            later - 3600, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}]
+        self.assertEqual(bugflow.optimize_due(self.cfg, later), (anchor, 10))
+        self.assertIn("merged:>=2026-11-28T12:00:00Z", self.asked[-1])
+
+    def test_needs_the_hours(self):
+        bugflow.write_epoch(os.path.join(self.state, "optimize.last"), self.now - 23 * 3600)
+        self.merges(30)
+        self.assertIsNone(bugflow.optimize_due(self.cfg, self.now))
+        self.assertEqual(self.asked, [])   # no GitHub call before the hours are up
+        bugflow.write_epoch(os.path.join(self.state, "optimize.last"), self.now - 25 * 3600)
+        self.assertEqual(bugflow.optimize_due(self.cfg, self.now), (self.now - 25 * 3600, 30))
+
+    def test_counts_only_merges_since(self):
+        bugflow.write_epoch(os.path.join(self.state, "optimize.last"), self.now - 25 * 3600)
+        self.merges(10, hours_ago=26)   # what the search's day-wide match let through
+        self.assertIsNone(bugflow.optimize_due(self.cfg, self.now))
+
+    def test_off(self):
+        self.merges(50)
+        self.assertIsNone(bugflow.optimize_due(bugflow.load(checkout(dict(VALUES, optimize=False))), self.now))
+        self.assertEqual(self.asked, [])
+
+    def test_inputs(self):
+        folder = tempfile.mkdtemp()
+        review = comment("me", f"{bugflow.REVIEW_MARK}\n{bugflow.SUMMARY}\n**Verdict:** looks good", "2026-12-04T00:00:00Z")
+        chat = comment("me", "Thanks!", "2026-12-04T00:00:00Z")
+        answers = {"issue": [{"number": 3, "title": "Old idea", "state": "OPEN"}],
+                   "pr": [{"number": 7, "title": "Fix it", "mergedAt": "2026-12-04T00:00:00Z",
+                           "labels": [{"name": "fixer"}], "comments": [review, chat]}]}
+        bugflow.gh = lambda *args: self.asked.append(args) or answers[args[0]]
+        bugflow.optimize_inputs(self.cfg, folder, self.now - 86400)
+        self.assertTrue(os.path.isdir(os.path.join(folder, "out")))
+        with open(os.path.join(folder, "digest.md")) as f:
+            self.assertIn("# Demo: the fixer's sessions since", f.read())
+        with open(os.path.join(folder, "filed.json")) as f:
+            self.assertEqual(json.load(f)[0]["title"], "Old idea")
+        with open(os.path.join(folder, "fixes.json")) as f:
+            fix = json.load(f)[0]
+        self.assertEqual((fix["number"], fix["labels"]), (7, ["fixer"]))
+        self.assertEqual(len(fix["reviews"]), 1)   # the review summary, not the chat
+        self.assertIn(bugflow.OPTIMIZE_LABEL, self.asked[0])
+
+    def test_post(self):
+        folder = tempfile.mkdtemp()
+        out = os.path.join(folder, "out")
+        os.makedirs(out)
+        proposals = {
+            "issue-1.md": "# Skip UI tests when only Kit/ changed\n\nWhat happens: 12 minutes a fix.",
+            "issue-2.md": "Old idea\n\nSaid again.",
+            "issue-3.md": "# Leaky\n\nUses gho_" + "a" * 36,
+            "issue-4.md": "# Pathy\n\nSee /Users/someone/Library/Caches/x.",
+            "issue-5.md": "# Second\n\n" + bugflow.OPTIMIZE_MARK + "\nBody.",
+            "issue-6.md": "# Third\n\nBody.",
+            "issue-7.md": "# Fourth\n\nBody.",
+            "comment-3.md": "Worse now: 20 minutes.",
+            "comment-9.md": "On a closed one.",
+            "notes.txt": "scratch",
+        }
+        for name, text in proposals.items():
+            with open(os.path.join(out, name), "w") as f:
+                f.write(text)
+        filed = [{"number": 3, "title": "Old idea", "state": "OPEN"},
+                 {"number": 9, "title": "Gone", "state": "CLOSED", "closedAt": "2026-01-01T00:00:00Z"}]
+        bugflow.gh = lambda *args: filed
+        posted = []
+        real = bugflow.subprocess.run
+
+        def run(command, **kw):
+            posted.append((command, kw.get("input")))
+            return real(["echo", f"https://github.com/me/demo/issues/{40 + len(posted)}"], capture_output=True,
+                        text=True)
+        bugflow.subprocess.run = run
+        self.addCleanup(setattr, bugflow.subprocess, "run", real)
+        said = bugflow.optimize_post(self.cfg, folder, datetime(2026, 12, 5, tzinfo=timezone.utc))
+        creates = [(c, body) for c, body in posted if c[1:3] == ["issue", "create"]]
+        self.assertEqual([c[c.index("--title") + 1] for c, _ in creates],
+                         ["Skip UI tests when only Kit/ changed", "Second", "Third"])
+        for command, text in creates:
+            self.assertEqual(command[command.index("--label") + 1], "bugflow-optimize")
+            self.assertEqual(command.count("--label"), 1)
+            self.assertEqual(command[command.index("--repo") + 1], "me/demo")
+            self.assertTrue(text.startswith(bugflow.OPTIMIZE_MARK + "\n"))
+            self.assertEqual(text.count(bugflow.OPTIMIZE_MARK), 1)
+        comments = [(c, body) for c, body in posted if c[1:3] == ["issue", "comment"]]
+        self.assertEqual([c[3] for c, _ in comments], ["3"])
+        self.assertEqual(comments[0][1], bugflow.OPTIMIZE_MARK + "\nWorse now: 20 minutes.")
+        text = "\n".join(said)
+        self.assertIn("issue-2.md: not posted, an issue with that title is open", text)
+        self.assertIn("issue-3.md: not posted, it looks like it holds a token or key", text)
+        self.assertIn("issue-4.md: not posted, it names a path on this Mac", text)
+        self.assertIn("issue-7.md: not posted, over the 3 new issues a go", text)
+        self.assertIn("comment-9.md: not posted, #9 isn't an open bugflow-optimize issue", text)
+        self.assertIn("notes.txt: not a proposal", text)
+        self.assertIn("opened https://github.com/me/demo/issues/", text)
+
+    def test_digest(self):
+        worktree = os.path.join(self.cfg.checkout, bugflow.WORKTREE)
+        with open(os.path.join(self.state, "runs.log"), "w") as f:
+            f.write("2026-11-01 10:00:00 start old1 (large: opus, high): #1: approved\n"
+                    "2026-11-01 10:30:00 end   old1 (exit 0): $9.00 Long ago.\n"
+                    "2026-12-04 10:00:00 start abc (large: opus, high): #7: approved\n"
+                    "2026-12-04 10:20:00 end   abc (exit 0): $2.00 First go.\n"
+                    "2026-12-04 10:25:00 start abc (large: opus, high): #7: review of PR #9 has findings (round 1)\n"
+                    "2026-12-04 10:35:00 end   abc (exit 0): $3.50 Addressed.\n"
+                    "2026-12-04 11:00:00 start def (housekeeping: sonnet, low): #7: PR #9 is merged\n"
+                    "2026-12-04 11:01:00 end   def (exit 0): $0.20 Closed #7.\n")
+        with open(os.path.join(self.state, "check.log"), "w") as f:
+            f.write("2026-11-01 10:00:00 an old warning\n2026-12-04 10:40:00 #8: the fix run stopped\n")
+
+        def use(n, command, at):
+            return {"type": "assistant", "timestamp": at, "message": {"id": f"m{n}", "content": [
+                {"type": "tool_use", "id": f"t{n}", "name": "Bash", "input": {"command": command}}]}}
+
+        def done(n, at, error=None):
+            return {"type": "user", "timestamp": at, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": f"t{n}", "is_error": bool(error), "content": error or "ok"}]}}
+
+        build = f"cd {worktree} && make build"
+        events = [use(1, build, "2026-12-04T10:01:00Z"), done(1, "2026-12-04T10:05:00Z"),
+                  use(2, "make test", "2026-12-04T10:06:00Z"), done(2, "2026-12-04T10:06:05Z", "Exit code 1\nboom"),
+                  use(3, build, "2026-12-04T10:07:00Z"), done(3, "2026-12-04T10:08:00Z"),
+                  use(4, build, "2026-12-04T10:09:00Z"), done(4, "2026-12-04T10:10:00Z"),
+                  {"type": "result", "subtype": "success", "total_cost_usd": 2.0, "num_turns": 9, "result": "x"},
+                  {"type": "result", "subtype": "error_max_budget_usd", "total_cost_usd": 3.5, "num_turns": 3,
+                   "result": "Ran out.", "modelUsage": {"claude-opus-5-5": {
+                       "outputTokens": 27000, "cacheReadInputTokens": 4900000, "costUSD": 3.5}},
+                   "permission_denials": [{"tool_name": "Write"}]}]
+        with open(os.path.join(self.state, "runs", "20261204-100000-abc.jsonl"), "w") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in events))
+        text = bugflow.digest(self.cfg, int(datetime(2026, 12, 1).timestamp()))
+        self.assertNotIn("Long ago", text)
+        self.assertNotIn("an old warning", text)
+        self.assertIn("| large | 1 | $3.50 | 30 |", text)
+        self.assertIn("| housekeeping | 1 | $0.20 | 1 |", text)
+        self.assertIn("## 2026-12-04 10:00 · large: opus, high · $3.50 · 30 min · 2 goes", text)
+        self.assertIn("- job: #7: approved; #7: review of PR #9 has findings (round 1)", text)
+        self.assertIn("- ended: success, error_max_budget_usd; turns 12; permission denials: {'Write': 1}", text)
+        self.assertIn("4.9M cache read", text)
+        self.assertIn("27k out", text)
+        self.assertIn("- slowest: 240s Bash `cd <worktree> && make build`; 60s Bash", text)
+        self.assertIn("- failed calls (1): Bash `make test` → Exit code 1", text)
+        self.assertIn("- repeated: 3× `cd <worktree> && make build`", text)
+        self.assertIn("- said at the end: Ran out.", text)
+        self.assertIn("#8: the fix run stopped", text)
+        self.assertNotIn(self.cfg.checkout, text)
+        # A session with no stream still counts, from runs.log.
+        self.assertIn("- said at the end: Closed #7.", text)
 
 
 if __name__ == "__main__":

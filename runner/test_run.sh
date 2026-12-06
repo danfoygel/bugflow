@@ -51,12 +51,16 @@ if [ -e "$T/interrupt-at" ] && [[ "\$*" == *"\$(cat "$T/interrupt-at")"* ]]; the
   echo "{\"type\": \"result\", \"total_cost_usd\": \$(cat "$T/interrupt-cost" 2>/dev/null || echo 0.1), \"result\": \"\"}"
   exit 0
 fi
+# The optimizer: a proposal in the folder its first message names.
+out=\$(sed -n 's/^Proposals go in: //p' <<<"\$2")
+[ -n "\$out" ] && printf '# Cache the build\\n\\nWhat happens: slow.\\n' >"\$out/issue-1.md"
 echo '{"type": "result", "total_cost_usd": 0.25, "result": "Opened a PR.\nTitle: PR #9 for #5"}'
 SH
 # The app's simulator, shut down once a run's sessions are done (sim_down).
 printf '#!/bin/sh\necho "$*" >>"%s/xcrun-calls"\n' "$T" >"$T/bin/xcrun"
 chmod +x "$T/bin/gh" "$T/bin/claude" "$T/bin/xcrun"
 export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_KEYCHAIN_ITEM=bugflow-test-none
+export BUGFLOW_OPTIMIZE_DIR="$T/optimize"
 fail() { echo "FAIL: $*"; exit 1; }
 # next_in <min> <max>: the next `run --wake` is that many seconds from now.
 next_in() { local d=$(($(cat "$T/home/runner.next") - $(date +%s))); [ "$d" -ge "$1" ] && [ "$d" -le "$2" ]; }
@@ -457,6 +461,73 @@ resume_file; : >"$T/claude-args"
 grep -q "dropped the session bugflow's update stopped (s1): it was for the code source" "$state/check.log" \
     || fail "check.log about the resume whose source is gone"
 grep -qx -- --resume "$T/claude-args" && fail "resumed a session whose source is gone"
+# The optimizer: never so far (no fix merged), and GitHub asked at most hourly while it isn't due.
+cat >"$T/bin/gh" <<SH
+#!/bin/bash
+echo "\$*" >>"$T/gh-calls"
+case "\$*" in
+  # The fixer's merged PRs, for the optimizer's count and inputs (none unless the test says).
+  "pr list --repo me/demo --state merged --label fixer "*) cat "$T/merged" 2>/dev/null || echo '[]' ;;
+  "issue create "*) echo https://github.com/me/demo/issues/50 ;;
+  *) echo '[]' ;;
+esac
+SH
+[ -e "$T/optimize" ] && fail "the optimizer ran with no fixes merged"
+grep -q '(optimize: ' "$state/runs.log" && fail "an optimize session with no fixes merged"
+[ -s "$state/optimize.checked" ] || fail "the optimizer's count not marked"
+: >"$T/gh-calls"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run after the optimizer's count"
+grep -q '^pr list .*--label fixer' "$T/gh-calls" && fail "counted the merged fixes again within the hour"
+# Ten merged in the last week, and an hour since it asked: a session at the end of the run (here with no fixes).
+now=$(python3 -c 'import datetime; print(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))')
+python3 -c 'import json, sys; print(json.dumps([{"number": n, "mergedAt": sys.argv[1]} for n in range(10)]))' "$now" \
+    >"$T/merged"
+echo $(($(date +%s) - 3700)) >"$state/optimize.checked"
+mkdir -p "$T/repo/.claude/worktrees/bugflow-fixer"   # main, as the fixer's worktree has it (no origin here)
+: >"$T/gh-calls"; : >"$T/claude-args"; starts=$(grep -c ' start ' "$state/runs.log")
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with the optimizer due"
+[ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 1)) ] || fail "the optimizer's session"
+tail -2 "$state/runs.log" | grep -q 'start .* (optimize: opus, high): 10 fixes merged since ' \
+    || fail "runs.log optimize start: $(tail -2 "$state/runs.log")"
+grep -q 'merged:>=' "$T/gh-calls" || fail "the optimizer's count"
+grep -q '^label create bugflow-optimize --repo me/demo' "$T/gh-calls" || fail "the optimizer's label"
+digest=("$T"/optimize/me--demo/*/digest.md)
+grep -q "^# Demo: the fixer's sessions since" "${digest[0]}" || fail "the optimizer's digest"
+grep -qF " · small: haiku, medium · \$0.25 · " "${digest[0]}" || fail "the digest's sessions"
+# Read-only: file tools confined to its inputs, the streams and the fixer's worktree, Write only to its proposals.
+grep -qx 'Read,Glob,Grep,Write' "$T/claude-args" || fail "the optimizer's tools"
+grep -A1 -x -- --permission-mode "$T/claude-args" | grep -qx dontAsk || fail "the optimizer asks nothing"
+grep -q '^Bash' "$T/claude-args" && fail "the optimizer has Bash"
+grep -qx "Edit(/$T/optimize/me--demo/.*/out/\*\*)" "$T/claude-args" || fail "the optimizer writes only its proposals"
+grep -qx "Read(/$T/home/me--demo/runs/\*\*)" "$T/claude-args" || fail "the optimizer reads the streams"
+grep -qx "Read(/$(cd "$T/repo" && pwd -P)/.claude/worktrees/bugflow-fixer/\*\*)" "$T/claude-args" \
+    || fail "the optimizer reads main in the fixer's worktree"
+grep -q "^Your inputs are in $T/optimize/me--demo/" "$T/claude-args" || fail "the optimizer's first message names its inputs"
+for input in digest.md filed.json fixes.json; do [ -s "${digest[0]%/*}/$input" ] || fail "the optimizer's $input"; done
+# The runner files its proposal, labeled, and says so.
+grep -qx 'issue create --repo me/demo --label bugflow-optimize --title Cache the build --body-file -' "$T/gh-calls" \
+    || fail "the optimizer's proposal filed: $(grep 'issue create' "$T/gh-calls")"
+grep -q 'the optimizer: opened https://github.com/me/demo/issues/50: Cache the build' "$state/check.log" \
+    || fail "check.log about the optimizer's issue"
+grep -A2 -x -- --append-system-prompt "$T/claude-args" | grep -q "^You are bugflow's optimizer for Demo" \
+    || fail "the optimizer's instructions in its system prompt"
+grep -qF 'bugflow-optimize` and nothing else' "$T/claude-args" || fail "the optimizer's rendered rules"
+grep -qx 'Demo · .* · optimize' "$T/claude-args" || fail "the optimizer's session name"
+grep -q '{{' "$T/claude-args" && fail "unrendered placeholder in the optimizer's"
+last=$(cat "$state/optimize.last")
+[ $(($(date +%s) - last)) -lt 60 ] || fail "the optimizer's go not marked"
+# Done for a day: the next run doesn't even ask GitHub.
+rm -f "$state/optimize.checked"; : >"$T/gh-calls"; starts=$(grep -c ' start ' "$state/runs.log")
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run the optimizer just ran in"
+grep -q '(optimize: ' <(tail -n +$((starts + 1)) <(grep ' start ' "$state/runs.log")) && fail "the optimizer ran twice in a day"
+grep -q '^pr list .*--label fixer' "$T/gh-calls" && fail "counted the merged fixes within the day"
+# Turned off in bugflow.json: never.
+python3 -c 'import json, sys; c = json.load(open(sys.argv[1])); c["optimize"] = False; json.dump(c, open(sys.argv[1], "w"))' \
+    "$T/repo/.github/bugflow.json"
+echo $(($(date +%s) - 90000)) >"$state/optimize.last"; : >"$T/gh-calls"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with the optimizer off"
+grep -q '^pr list .*--label fixer' "$T/gh-calls" && fail "the optimizer counted while off"
+cp "$T/bugflow.json.saved" "$T/repo/.github/bugflow.json"; rm -f "$T/merged"
 "$ROOT/bin/bugflow" unregister "$T/repo" >/dev/null || fail unregister
 [ -z "$("$ROOT/bin/bugflow" list)" ] || fail "still listed after unregister"
 

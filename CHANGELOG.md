@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+**The fixer looks for its own optimizations.** Once 10 of the fixer's PRs have merged since its last go and a day has
+passed (`optimize` in `bugflow.json`: `min_fixes`, `min_hours`, and its `model`, `effort` and `budget_usd`; `false`
+turns it off), a fixer run ends with an optimizer session. It reads a digest of the repo's sessions since then
+(`runner/bugflow.py digest`) and their streams, and proposes up to three issues in the code repo, each a change in that
+repo that would make the fixer faster, cheaper or better, with the sessions and costs behind it. The session is
+read-only (Read, Glob and Grep, and Write only to its proposals; no Bash or GitHub): the runner fetches its inputs and
+files its proposals, labeled `bugflow-optimize`, refusing any that hold a token or a path on this Mac or repeat a
+recent one. It runs as part of the fixer's wakes, so it goes whenever the Mac is awake rather than at a set time; its
+issues reach triage only when you label them. `bugflow labels` makes the label.
+
 **A GitHub blip no longer fails a run.** When a `gh` read times out, drops its connection or gets a 5xx/429 from
 GitHub, the runner waits a few seconds and asks again (twice) before giving up, so one slow API call no longer turns a
 repo red in the menubar ("can't read GitHub: … operation timed out") or skips the fixer's check. An error in the

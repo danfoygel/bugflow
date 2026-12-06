@@ -7,7 +7,8 @@
 # review feedback, then device data for each issue triage handed over, then each approved issue), each on the model,
 # effort and budget of its tier (the issue's size-*
 # label from triage, or housekeeping). With bugflow.json's code_issues, a run goes through the bug repository's reports,
-# then the code repo's own (run_one: a pass per source, BUGFLOW_SOURCE). Each repo runs on its own, one run at a time; `bugflow open` (or the menubar
+# then the code repo's own (run_one: a pass per source, BUGFLOW_SOURCE), and, once enough fixes have merged since its last go, ends
+# with the optimizer (optimize). Each repo runs on its own, one run at a time; `bugflow open` (or the menubar
 # app's Open) shows a session in the Claude desktop app. With bugflow.json's review.local, the fixer's PRs are reviewed
 # and risk-checked here too: each fixer session reviews its change before it pushes, with a reviewer subagent
 # (REVIEWER), and right after the run the runner posts that review and runs the risk check (runner/review.py; see
@@ -75,7 +76,8 @@
 # State: $BUGFLOW_HOME (default ~/.claude/bugflow): `repos` (one checkout per line), runner.next (when the next
 # `run --wake` goes ahead, in epoch seconds; apps.next is the updates'), fixer.paused and apps.paused (`bugflow
 # pause`: when it was paused), and per repo <owner>--<name>/
-# with runs.log (a start and an end line per session), runs/<time>-<session>.jsonl (each run's stream) and
+# with optimize.last, optimize.since and optimize.checked (when the optimizer last started, where its count starts
+# before its first go, and when it last counted the merged fixes; its digests are in OPTIMIZE_DIR), runs.log (a start and an end line per session), runs/<time>-<session>.jsonl (each run's stream) and
 # .prompt.txt (what it was asked; a fixer session's instructions also on their own in .instructions.txt), check.log (warnings and stopped fixes, for the owner), jobs.last (the last run's
 # jobs: the same again wait five minutes, not one), resume (a session `update --interrupt` stopped, which the next run
 # resumes first) and run.lock (with queue: the sessions the run still has lined up; launchd when it's launchd's run,
@@ -96,9 +98,13 @@ HOME_DIR=${BUGFLOW_HOME:-$HOME/.claude/bugflow}
 REPOS="$HOME_DIR/repos"
 # The local review's working directories (runner/review.py): outside ~/.claude, where Claude Code guards writes, so the
 # restricted sessions can write their answers.
-if [ "$(uname)" = Darwin ]; then REVIEW_DIR=${BUGFLOW_REVIEW_DIR:-$HOME/Library/Caches/bugflow/reviews}
-else REVIEW_DIR=${BUGFLOW_REVIEW_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/bugflow/reviews}
+if [ "$(uname)" = Darwin ]; then CACHE_DIR=$HOME/Library/Caches/bugflow
+else CACHE_DIR=${XDG_CACHE_HOME:-$HOME/.cache}/bugflow
 fi
+REVIEW_DIR=${BUGFLOW_REVIEW_DIR:-$CACHE_DIR/reviews}
+# The optimizer's digests (optimize), one folder per go, kept OPTIMIZE_KEEP days.
+OPTIMIZE_DIR=${BUGFLOW_OPTIMIZE_DIR:-$CACHE_DIR/optimize}
+OPTIMIZE_KEEP=30
 KEYCHAIN_ITEM=${BUGFLOW_KEYCHAIN_ITEM:-bugflow-claude}
 CLAUDE=${BUGFLOW_CLAUDE:-claude}   # a stand-in for tests (runner/test_run.sh)
 # Every fixer session's, and its resumes' (run_session says why): no MCP servers, and the system prompt's per-machine
@@ -830,6 +836,90 @@ run_one() {
         run_source
         case $? in 0) ;; 3) return 0 ;; *) return 1 ;; esac
     done
+    # Once the fixes are done, the optimizer, when it's due.
+    optimize </dev/null
+}
+
+# The optimizer (runner/prompts/optimize.md): once enough of the fixer's PRs have merged since its last go, and that go
+# was long enough ago (bugflow.json's optimize: 10 fixes and 24 hours by default; runner/bugflow.py optimize-due, which
+# asks GitHub at most hourly), a session that reads the repo's sessions since then (a digest of them and their streams)
+# and proposes issues for what would make the fixer faster, cheaper or better there. Part of the fixer's runs rather
+# than a schedule of its own, so it goes whenever the Mac is awake, however it sleeps; at the end of one, in its lock,
+# so never beside one of the repo's fixer sessions, and only once the fixes are done.
+# The session reads text reporters wrote (in the streams), so it's read-only, as the local review's are: Read, Glob and
+# Grep confined to the fixer's worktree (main, reset first), its inputs and the streams, and Write only to its
+# proposals; no Bash, no GitHub (dontAsk: anything else is refused). The runner fetches what it needs from GitHub
+# first (optimize-inputs) and files its proposals after (optimize-post: issues labeled bugflow-optimize in the code
+# repo, never one holding a token or a path on this Mac), saying each in check.log. Its go is recorded
+# (optimize.last: when it started, so the sessions during it are the next go's) unless it couldn't log in or was
+# stopped for bugflow's update, which leave it to a later run. 0, or 1 when Claude couldn't log in.
+optimize() {
+    local due since fixes settings model effort budget at dir rules reason session log prompt code summary title
+    local started w="$checkout/.claude/worktrees/bugflow-fixer" posted
+    paused && return 0
+    # Every source's fixes together, but render and session_env need one named.
+    export BUGFLOW_SOURCE=bugs
+    due=$(py optimize-due "$checkout" 2>/dev/null) || return 0
+    read -r since fixes <<<"$due"
+    settings=$(py fixer "$checkout" optimize) || return 0
+    read -r model effort budget <<<"$settings"
+    session_env || return 1
+    # The repo as the fixer sees it: main, in the fixer's worktree. Not ready: a later run.
+    { fixer_worktree && [ -d "$w" ]; } || return 0
+    at=$(date +%s)
+    mkdir -p "$OPTIMIZE_DIR/${state##*/}" && chmod 700 "$OPTIMIZE_DIR/${state##*/}"
+    find "$OPTIMIZE_DIR/${state##*/}" -mindepth 1 -maxdepth 1 -mtime +$OPTIMIZE_KEEP -exec rm -rf {} + 2>/dev/null
+    dir="$OPTIMIZE_DIR/${state##*/}/$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "$dir"
+    if ! py optimize-inputs "$checkout" "$dir" "$since" 2>"$dir/inputs.err" \
+        || ! rules=$(BUGFLOW_RUNNER=1 py render "$checkout" "$ROOT/runner/prompts/optimize.md" 2>>"$dir/inputs.err"); then
+        echo "$(stamp) the optimizer couldn't start: $(tr '\n' ' ' <"$dir/inputs.err")" >>"$state/check.log"
+        return 0
+    fi
+    # Its label, made the first time (bugflow labels makes it too).
+    gh label create bugflow-optimize --repo "$(py config "$checkout" code_repo)" --color 5319e7 \
+        --description "bugflow's optimizer: a change that would make the fixer faster, cheaper or better" \
+        </dev/null >/dev/null 2>&1
+    reason="$fixes fixes merged since $(python3 -c 'import sys, time
+print(time.strftime("%Y-%m-%d %H:%M", time.localtime(int(sys.argv[1]))))' "$since")"
+    session=$(new_session)
+    log="$state/runs/$(date +%Y%m%d-%H%M%S)-$session.jsonl"
+    started="$app · $(date '+%b %-d · %H:%M')"
+    echo "$(stamp) start $session (optimize: $model, $effort): $reason" >>"$state/runs.log"
+    prompt="This is an automated run of bugflow's optimizer for $app, started by bugflow's launchd job: $reason.
+Your inputs are in $dir: digest.md (the fixer's sessions since then), filed.json and fixes.json. The sessions'
+streams are in $state/runs, and the repo as the fixer sees it (main) is $w.
+Proposals go in: $dir/out
+$owner_name is not present to answer questions. Read the digest, look into what it points at, write the proposals your
+instructions call for (or none), and end with the summary and the Title line they ask for."
+    printf '%s\n\n%s\n' "$prompt" "$rules" >"${log%.jsonl}.prompt.txt"
+    printf '%s\n' "$rules" >"${log%.jsonl}.instructions.txt"
+    "$CLAUDE" -p "$prompt" --model "$model" --effort "$effort" --session-id "$session" \
+        --name "$started · optimize" --settings "$hooks" --max-budget-usd "$budget" --append-system-prompt "$rules" \
+        --tools Read,Glob,Grep,Write --permission-mode dontAsk \
+        --allowedTools "Read(/$w/**)" "Read(/$dir/**)" "Read(/$state/runs/**)" "Edit(/$dir/out/**)" \
+        --add-dir "$w" "$dir" "$state/runs" "${SESSION_FLAGS[@]}" --output-format stream-json --verbose \
+        </dev/null >"$log" 2>&1
+    code=$?
+    summary=$(py result summary "$log")
+    echo "$(stamp) end   $session (exit $code): $summary" >>"$state/runs.log"
+    # Stopped for bugflow's update: nothing filed, and due again at the next run after it (whose GitHub count is up
+    # to an hour on).
+    if [ -e "$lock/stopped" ]; then rm -f "$lock/stopped"; return 0; fi
+    if login_failed $code "$summary" "$log"; then
+        notify "Claude couldn't log in: run claude setup-token (see bugflow's README)" \
+            "https://github.com/danfoygel/bugflow#the-fixer-on-the-mac"
+        return 1
+    fi
+    echo "$at" >"$state/optimize.last"
+    posted=$(py optimize-post "$checkout" "$dir" 2>&1) || posted+=$'\n'"couldn't file its proposals"
+    local line
+    while IFS= read -r line; do
+        [ -n "$line" ] && echo "$(stamp) the optimizer: $line" >>"$state/check.log"
+    done <<<"$posted"
+    title=$(py result title "$log")
+    [ -n "$title" ] && "$CLAUDE" -p --resume "$session" "/rename $started · $title" </dev/null >/dev/null 2>&1
+    return 0
 }
 
 # One source's jobs (run_one's BUGFLOW_SOURCE), with run_one's locals; its last jobs and warnings in files of its own
@@ -1154,6 +1244,7 @@ cmd_labels() {
     if grep -qx code <<<"$sources"; then issue_labels "$code"; fi
     label "$bugs" broken-main b60205 "main doesn't build: filed by bugflow's app updates, approved for the fixer"
     label "$code" fixer 1d76db "Opened by the bug fixer: merged when low risk, if on screen on $who's 👍"
+    label "$code" bugflow-optimize 5319e7 "bugflow's optimizer: a change that would make the fixer faster, cheaper or better"
     label "$code" risk-high d93f0b "Risk check: high (security, data or privacy); a fixer PR waits for $who"
     label "$code" risk-low 0e8a16 "Risk check: low; a fixer PR with nothing on screen merges once the review looks good"
     label "$code" hold fbca04 "Don't merge this automatically"
