@@ -955,7 +955,7 @@ def pr_state(cfg, pr, fix_prs):
         return "fixer", f"{cfg.owner_name}'s comment, for bugs {issue}"
     if verdict_looks_good(summaries[-1]):
         # bugflow's runner merges the fixer's low-risk PRs itself (unless labeled hold): with nothing on screen at
-        # once, one on screen on the owner's 👍 (a reaction counts on one labeled screenshots: fetch_status).
+        # once, one on screen on the owner's 👍 (a reaction counts too: fetch_status gets them).
         if "fixer" in labels and "risk-low" in labels and "hold" not in labels:
             wait = thumbs_wait(labels, summaries[-1])
             if wait and not approved(cfg, pr, pr.get("reactions") or ()):
@@ -1076,6 +1076,8 @@ def pr_steps(cfg, pr, issue):
     thumbs = fixer and approved(cfg, pr, pr.get("reactions") or ())
     if not fixer:
         out["screenshots"] = step("skip", "Your own PR")
+    elif thumbs and wait is not None:
+        out["screenshots"] = step("done", f"{cfg.owner_name} gave it a 👍")
     elif NO_SCREENSHOTS in labels:
         out["screenshots"] = step("you", "On hold, no screenshots: reply on the PR, or 👍 to merge without")
     elif not reviewed_head and SCREENSHOTS not in labels:
@@ -1084,8 +1086,6 @@ def pr_steps(cfg, pr, issue):
         out["screenshots"] = step("skip", "Nothing on screen")
     elif wait == "screenshots":
         out["screenshots"] = step("auto", "The fixer adds screenshots")
-    elif thumbs:
-        out["screenshots"] = step("done", f"{cfg.owner_name} gave it a 👍")
     elif good and checks == "" and "risk-low" in labels and "hold" not in labels and pr.get("mergeable") != "CONFLICTING":
         out["screenshots"] = step("you", "👍 to merge: check its screenshots" if wait == "screen"
                                   else "👍 to merge: the review didn't say whether it changes the screen")
@@ -1309,8 +1309,8 @@ def fetch_status(cfg, now=None):
     """(issues, prs, fixed) for status_data and status_lines: the open bug reports of every source (cfg.sources),
     each a code repo issue tagged `source` "code", whatever source `cfg` is for; `fixed` the bug reports closed in the
     last FIXED_DAYS, for the fixes the devices may not have yet, each with `fixMerge` ({commit, mergedAt}) when the PR
-    its "✅ Fixed" comment names was merged in that time. A fix PR labeled `screenshots` gets its `reactions` too: a
-    👍 on it counts (approved)."""
+    its "✅ Fixed" comment names was merged in that time. A fix PR gets its `reactions` too: a 👍 on it counts
+    (approved), as the runner's merge counts it."""
     since = ((now or datetime.now(timezone.utc)) - timedelta(days=FIXED_DAYS)).strftime("%Y-%m-%d")
     issues, fixed = [], []
     for source in cfg.sources:
@@ -1328,8 +1328,7 @@ def fetch_status(cfg, now=None):
               "number,title,url,isDraft,mergeable,commits,comments,labels,statusCheckRollup,headRefOid,createdAt")
            for n in numbers]
     for pr in prs:
-        names = {label["name"] for label in pr["labels"]}
-        if "fixer" in names and SCREENSHOTS in names:
+        if "fixer" in {label["name"] for label in pr["labels"]}:
             pr["reactions"] = pr_reactions(cfg, pr["number"])
     if fixed:
         merged = {p["number"]: p for p in gh("pr", "list", "--repo", cfg.code_repo, "--state", "merged",

@@ -988,6 +988,15 @@ class StatusTests(unittest.TestCase):
         held = dict(pr7, labels=[{"name": n} for n in ("fixer", "risk-low", "needs-screenshots")])
         self.assertEqual(states_of(held)[1],
                          "On hold, no screenshots: reply on the PR, or 👍 to merge without")
+        # A 👍 reaction counts there too, and on one whose review doesn't say whether it's on screen.
+        self.assertEqual(states_of(dict(held, reactions=liked["reactions"])),
+                         ("dddddda", "bugflow merges it at its next check"))
+        unsaid = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge", "2026-01-03T00:00:00Z")
+        unsure = dict(plain, comments=[unsaid])
+        self.assertEqual(states_of(unsure),
+                         ("dddddy-", "👍 to merge: the review didn't say whether it changes the screen"))
+        self.assertEqual(states_of(dict(unsure, reactions=liked["reactions"])),
+                         ("dddddda", "bugflow merges it at its next check"))
 
     def test_status_json_keeps_going_past_a_bad_repo(self):
         good, bad = checkout(), tempfile.mkdtemp()

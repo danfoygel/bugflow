@@ -65,6 +65,9 @@ final class Store: ObservableObject {
         }
         refreshing = true
         defer { refreshing = false }
+        // After the status, so it can ask which devices have each fix that's merged; and when the status fails too, since
+        // the devices are local and don't need GitHub.
+        defer { if apps { Task { await refreshApps() } } }
         let (status, out, err) = await Shell.run("/bin/bash", [bin, "status", "--json"], env: ["BUGFLOW_HOME": Setup.home])
         guard status == 0 else {
             problem = "bugflow status failed: " + (err.split(separator: "\n").last.map(String.init) ?? "exit \(status)")
@@ -80,8 +83,6 @@ final class Store: ObservableObject {
         } catch {
             problem = "Couldn't read bugflow's status: \(error.localizedDescription)"
         }
-        // After the status, so it can ask which devices have each fix that's merged.
-        if apps { Task { await refreshApps() } }
     }
 
     /// The merge commits of the fixes still listed, for the app updates to say which devices have them.
