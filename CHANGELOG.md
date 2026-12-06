@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**The menu asks GitHub each time it opens.** It asked only every 3 minutes, so a PR could show "Checks passed" and
+"Ready: merge it" for minutes after a push started its checks again. Now opening the menu refreshes it too, and
+"Updated" counts from when it began asking GitHub, not when the last repo answered (a status of several repos takes
+a while).
+
 **Triage started by another workflow runs.** A code repo's nightly audit starts triage for each issue it files (an
 issue its token opens starts no workflow), but `claude-code-action` refused those runs: a manual run started with a
 workflow's token comes from the `github-actions` bot. Triage now allows that bot, for manual runs only, so the
