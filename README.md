@@ -31,7 +31,8 @@ Each code repo has two files, read from `main` by every part (a PR can't change 
   `budget_usd` (see [the fixer](#the-fixer-on-the-mac)), and `review`: `local` (the fixer's PRs reviewed on the Mac:
   [see below](#local-review-of-the-fixers-prs)) and each of its sessions' `model`, `effort` and `budget_usd` (the
   fixer's own reviewer takes the `model` and `effort`, and spends from the fixer session's budget)
-  (`claude-opus-5-5`, `high`, $10). Start from
+  (`claude-opus-5-5`, `high`, $10), and `optimize`: [the optimizer](#the-optimizer)'s `min_fixes`, `min_hours`,
+  `model`, `effort` and `budget_usd` (10, 24, `opus`, `high`, $15), or `false` to turn it off. Start from
   [`templates/bugflow.json`](templates/bugflow.json).
 - **`.github/bugflow.md`**: short notes per prompt, under `## About`, `## Triage`, `## Review`, `## Risk`, `## Fix`
   and `## Privacy`, and optionally `## Ship` for [`shipit`](#shipping-a-change-shipit) and `## Devices` for
@@ -293,6 +294,31 @@ of the fixer for each round. Now a round is a few minutes inside the session tha
   when it reviews) in `runs.log`, shown in the menubar app's Fixer runs under the run whose push they checked, though
   they can't be opened in the desktop app. The fixer's reviewer is part of the fixer's run.
 
+### The optimizer
+
+Every so often the fixer looks back at itself. Once at least `min_fixes` of its PRs (label `fixer`, either source's)
+have merged since the optimizer last ran, and at least `min_hours` have passed (10 and 24 by default: `optimize` in
+`bugflow.json`), the run that finds it due ends with one more session: on `optimize`'s model and budget (`opus`,
+`high`, $15), it reads the repo's sessions since its last go and opens issues in the code repo, labeled
+`bugflow-optimize`, for what would make the fixer faster, cheaper or better there: a `CLAUDE.md` or `bugflow.md` note
+that would save every fix the same exploration, a `verify` command to skip with an `if` or run `parallel`, a flaky test,
+a tier that doesn't fit the fixes it gets, review findings a note or a test would catch before the push. Each issue
+says what it found, in which sessions and at what cost, the change, and what it would save; at most three a go, none
+that's open or was closed in the last 60 days, and nothing from the bug reports themselves (numbers only: in a public
+repo the issues are public). It changes no code, and the issues get no report label, so nothing reaches triage or the
+fixer until you add one (or, when every issue in the code repo is a report, approve it).
+
+It's part of the fixer's runs rather than a schedule of its own, so it goes whenever the Mac is awake, however long
+it slept: launchd's every-minute wake checks it at the end of each run, in the run's lock (never beside one of the
+repo's fixer sessions, and only once a run's fixes are done; paused with the fixer). The check costs nothing until
+the hours are up, then a GitHub query at most hourly until enough fixes have merged. Its first go looks back a week.
+It starts from a digest of the sessions (`runner/bugflow.py digest`: each session's job, cost, minutes, tokens, tools,
+its slowest and failed calls and repeated commands, how it ended; those that didn't succeed and the costliest 60 in
+full, all in the totals) and reads their streams where the digest points; the digests are kept 30 days in
+`~/Library/Caches/bugflow/optimize/` (`BUGFLOW_OPTIMIZE_DIR`). It's in `runs.log` and the menubar's Fixer runs as tier
+`optimize`. A go that couldn't log in, or that `bugflow update --interrupt` stopped, isn't counted: the next due check
+starts another.
+
 **Watching a run:** each run's stream is written to `runs/<time>-<session>.jsonl` as it happens, so
 `tail -f` follows it, and the prompt it started with to `runs/<time>-<session>.prompt.txt`; the menubar app below
 shows both readably.
@@ -316,7 +342,8 @@ then it's off until you turn it on there. A click on one of its notifications op
 opens Script Editor's Open dialog.
 
 **State** lives in `~/.claude/bugflow` (`BUGFLOW_HOME`): `repos`, and per repo `<owner>--<name>/` with `runs.log`,
-`runs/<time>-<session>.jsonl` and `.prompt.txt` (one each per session), `check.log` and `run.lock` (with `queue`:
+`runs/<time>-<session>.jsonl` and `.prompt.txt` (one each per session), `optimize.last` and `optimize.checked` (when
+[the optimizer](#the-optimizer) last started, and last counted the merged fixes), `check.log` and `run.lock` (with `queue`:
 the sessions the run going now still has lined up, each taken off as it starts); with
 `review.local`, `reviews.log` and `reviews/` (each commit's done or failed mark); each review's inputs and answers are
 in `~/Library/Caches/bugflow/reviews/` (`BUGFLOW_REVIEW_DIR`), kept 30 days.
@@ -453,7 +480,7 @@ the menu (and `menu-paused.png`, as it shows a pause, without pausing anything),
 | `pr-open` | its fix PR is open | `screenshots` | the fixer put screenshots of the fix in its body |
 | `size-small` / `size-large` | triage's size of the fix: the fixer's model; swap it to override | `needs-screenshots` | changes what's on screen, but has no screenshots: on hold for the owner |
 | `needs-device` | triage needs data from a device: the fixer pulls it, then triage plans again; add it to retry | `awaiting-approval` | ready but for the owner's 👍, which merges it |
-| `bug_label`, if set | a bug report | | |
+| `bug_label`, if set | a bug report | `bugflow-optimize` | [the optimizer](#the-optimizer)'s: a change that would make the fixer faster, cheaper or better |
 
 ## Versions
 

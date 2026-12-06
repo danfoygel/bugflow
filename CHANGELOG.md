@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+**The fixer looks for its own optimizations.** Once 10 of the fixer's PRs have merged since its last go and a day has
+passed (`optimize` in `bugflow.json`: `min_fixes`, `min_hours`, and its `model`, `effort` and `budget_usd`; `false`
+turns it off), a fixer run ends with an optimizer session. It reads a digest of the repo's sessions since then
+(`runner/bugflow.py digest`) and their streams, and opens up to three issues in the code repo, labeled
+`bugflow-optimize`, each a change in that repo that would make the fixer faster, cheaper or better, with the sessions
+and costs behind it. It runs as part of the fixer's wakes, so it goes whenever the Mac is awake rather than at a set
+time, and changes no code; its issues reach triage only when you label them. `bugflow labels` makes the label.
+
 **Bug reports in both repos.** An app with a bug repository can take some of its code repo's own issues as reports
 too (the issues a nightly audit files, say): `"code_issues": {"label": "audit"}` in `bugflow.json`. Triage, called from
 the code repo (`claude-triage.yml`), takes the issues with that label; the fixer's runs go through the bug repository's
