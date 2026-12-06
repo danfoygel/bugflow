@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**Each light's tooltip shows again.** In the menubar, hovering a step's light, a device's light or an item's number
+showed the issue's link instead of its own tooltip (the step's name and why, where the device stands). Each now shows
+its own; only the title shows the link, and a click anywhere on the row still opens it.
+
 **Triage started by another workflow runs.** A code repo's nightly audit starts triage for each issue it files (an
 issue its token opens starts no workflow), but `claude-code-action` refused those runs: a manual run started with a
 workflow's token comes from the `github-actions` bot. Triage now allows that bot, for manual runs only, so the
