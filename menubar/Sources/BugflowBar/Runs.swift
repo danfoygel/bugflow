@@ -123,13 +123,14 @@ enum RunStep: String, CaseIterable {
     }
 
     /// One reason's step, as bin/bugflow's jobs word it: `#N: approved` a fix, `#N: needs device data` device data,
-    /// `#N: PR #M is merged` (or closed) and `… needs telling` a close-out, and anything else about the PR (findings,
+    /// `#N: PR #M is merged` (or closed) and `#N: PR #M still has findings after …; <owner> needs telling` a close-out
+    /// (runs.log's `;` splits that one in two, so each half is read as one), and anything else about the PR (findings,
     /// conflicts, failing checks, the owner's comment, missing screenshots) addressed as step 1b does.
     static func of(reason: String) -> RunStep? {
         if reason.contains(": approved") { return .fix }
         if reason.contains("needs device data") { return .deviceData }
         if reason.range(of: #"PR #\d+ is (merged|closed)"#, options: .regularExpression) != nil
-            || reason.contains("needs telling") { return .closeOut }
+            || reason.contains("still has findings after") || reason.contains("needs telling") { return .closeOut }
         if reason.contains("PR #") { return .addressReview }
         return nil
     }

@@ -295,7 +295,7 @@ final class RunsTests: XCTestCase {
     }
 
     /// Each session's step, from its tier and reasons as bin/bugflow words them (every pattern runs.logs have had).
-    func testSteps() {
+    func testSteps() throws {
         XCTAssertEqual(RunStep.of(tier: "housekeeping", reasons: ["#2: PR #28 is merged", "#4: PR #30 is closed"]),
                        [.closeOut])
         XCTAssertEqual(RunStep.of(tier: "review", reasons: ["#5: review of PR #31 at 1a2b3c4"]), [.review])
@@ -311,8 +311,12 @@ final class RunsTests: XCTestCase {
         }
         // Before tiers, one session took every job, close-outs first.
         XCTAssertEqual(RunStep.of(tier: nil, reasons: ["#80: approved", "#76: PR #166 is merged"]), [.closeOut, .fix])
-        XCTAssertEqual(RunStep.of(tier: nil, reasons: ["#76: PR #166 still has findings after two rounds; Dan needs telling"]),
-                       [.closeOut])
+        // The notify reason has a `;` of its own, which runs.log's reasons are split on.
+        XCTAssertEqual(RunStep.of(tier: nil, reasons: Runs.reasonList(
+            "#76: PR #166 still has findings after two rounds; Dan needs telling")), [.closeOut])
+        let runs = try read(["2026-11-30 08:48:28 start fd27ccbb: #76: PR #166 still has findings after the fixer's own "
+                             + "review; Dan needs telling;#80: approved"])
+        XCTAssertEqual(runs.latest?.steps, [.closeOut, .fix])
         XCTAssertEqual(RunStep.of(tier: nil, reasons: ["something else"]), [])
     }
 
