@@ -25,6 +25,10 @@ struct FixerRun: Identifiable, Hashable, Codable {
     var exitCode: Int?
     var summary: String?
     var state: State
+    /// How long the Mac had slept since it booted when the start and end lines were written (bin/bugflow's asleep);
+    /// nil in logs from before it wrote them. The difference is the run's time asleep, which `duration` leaves out.
+    var asleepAtStart: TimeInterval? = nil
+    var asleepAtEnd: TimeInterval? = nil
 
     /// What this run cost, for its row and the totals: the end line's figure, less what the session had cost by its
     /// previous round's end (Runs.parse). Claude's result gives a resumed session's total so far, not the round's.
@@ -36,7 +40,20 @@ struct FixerRun: Identifiable, Hashable, Codable {
     var loggedCost: Double? {
         summary.flatMap { $0.hasPrefix("$") ? Double($0.split(separator: " ").first?.dropFirst() ?? "") : nil }
     }
-    var duration: TimeInterval? { started.flatMap { start in ended.map { $0.timeIntervalSince(start) } } }
+    /// How long the run was at it: start to end, less the time the Mac slept (a closed lid only lets it go on in
+    /// Power Nap's short wakes, so a run of a few minutes could otherwise show as hours).
+    var duration: TimeInterval? {
+        guard let started, let ended else { return nil }
+        return Runs.awake(from: started, to: ended, asleepFrom: asleepAtStart, asleepTo: asleepAtEnd)
+    }
+    /// How long a run going now has been at it, less the time the Mac has slept since it started: its start line's
+    /// figure against the Mac's now, when both count from the same boot.
+    func elapsed(now: Date = Date(), asleepNow: TimeInterval? = MacClock.asleep(), boot: Date? = MacClock.boot)
+        -> TimeInterval? {
+        guard let started else { return nil }
+        let sameBoot = boot.map { $0 <= started } ?? false
+        return Runs.awake(from: started, to: now, asleepFrom: sameBoot ? asleepAtStart : nil, asleepTo: asleepNow)
+    }
     var summaryText: String? {
         guard let summary else { return nil }
         guard loggedCost != nil, let space = summary.firstIndex(of: " ") else { return summary }
@@ -71,6 +88,24 @@ struct RepoRuns: Equatable {
     }
 }
 
+/// The Mac's clocks, as bin/bugflow's asleep reads them for runs.log.
+enum MacClock {
+    /// How long the Mac has slept since it booted: the clock that counts sleep less the one that doesn't.
+    static func asleep() -> TimeInterval? {
+        let withSleep = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW), awake = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        guard withSleep > 0, awake > 0, withSleep >= awake else { return nil }
+        return TimeInterval(withSleep - awake) / 1e9
+    }
+
+    /// When the Mac booted: an asleep figure from before it counts from another boot.
+    static let boot: Date? = {
+        var time = timeval()
+        var size = MemoryLayout<timeval>.size
+        guard sysctlbyname("kern.boottime", &time, &size, nil, 0) == 0, time.tv_sec > 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(time.tv_sec) + TimeInterval(time.tv_usec) / 1e6)
+    }()
+}
+
 enum Runs {
     private static let stamp: DateFormatter = {
         let f = DateFormatter()
@@ -81,7 +116,26 @@ enum Runs {
     // `<stamp> start <session> (<tier>: <model>, <effort>): <reasons>`; logs from before per-job sessions have no
     // `(...)` part, so it's optional.
     private static let startLine = try! NSRegularExpression(pattern: #"^(\S+ \S+) start (\S+)(?: \(([^)]*)\))?: (.*)$"#)
-    private static let endLine = try! NSRegularExpression(pattern: #"^(\S+ \S+) end\s+(\S+) \(exit (-?\d+)\): (.*)$"#)
+    // `<stamp> end   <session> (exit <code>; asleep <seconds>): <summary>`; the asleep part is newer.
+    private static let endLine =
+        try! NSRegularExpression(pattern: #"^(\S+ \S+) end\s+(\S+) \(exit (-?\d+)(?:; asleep (\d+))?\): (.*)$"#)
+    /// The end of a start line's parentheses: `; asleep <seconds>`.
+    private static let asleepPart = try! NSRegularExpression(pattern: #"; asleep (\d+)$"#)
+
+    /// The time from one moment to another less the Mac's sleep between them: the difference of their asleep figures,
+    /// when there are both and the later isn't smaller (which would be a reboot's).
+    static func awake(from start: Date, to end: Date, asleepFrom: TimeInterval?, asleepTo: TimeInterval?) -> TimeInterval {
+        var seconds = end.timeIntervalSince(start)
+        if let asleepFrom, let asleepTo, asleepTo >= asleepFrom { seconds -= asleepTo - asleepFrom }
+        return max(0, seconds)
+    }
+
+    /// A start line's parentheses without their asleep part, and that part's figure.
+    static func splitAsleep(_ text: String?) -> (settings: String?, asleep: TimeInterval?) {
+        guard let text, let m = asleepPart.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let whole = Range(m.range, in: text), let figure = Range(m.range(at: 1), in: text) else { return (text, nil) }
+        return (String(text[..<whole.lowerBound]), TimeInterval(text[figure]))
+    }
 
     /// The runs parsed from each state directory's runs.log, kept while the file is unchanged: the menu reads it
     /// every few seconds and the log only grows.
@@ -155,20 +209,22 @@ enum Runs {
             if let m = startLine.firstMatch(in: line, range: whole) {
                 let group = { (i: Int) in String(line[Range(m.range(at: i), in: line)!]) }
                 let session = group(2)
-                let (tier, model, effort) = settings(Range(m.range(at: 3), in: line).map { String(line[$0]) })
+                let (parens, asleep) = splitAsleep(Range(m.range(at: 3), in: line).map { String(line[$0]) })
+                let (tier, model, effort) = settings(parens)
                 let reasons = reasonList(group(4))
                 let issues = issues(in: reasons)
                 let round = runs.filter { $0.session == session }.count
                 runs.append(FixerRun(app: app, session: session, round: round, started: stamp.date(from: group(1)),
                                      tier: tier, model: model, effort: effort, reasons: reasons, issues: issues,
-                                     logPath: logs[session], state: .stopped))
+                                     logPath: logs[session], state: .stopped, asleepAtStart: asleep))
             } else if let m = endLine.firstMatch(in: line, range: whole) {
                 let group = { (i: Int) in String(line[Range(m.range(at: i), in: line)!]) }
                 // The session's latest run with no end yet: an earlier round keeps the end it had.
                 if let i = runs.lastIndex(where: { $0.session == group(2) && $0.ended == nil }) {
                     runs[i].ended = stamp.date(from: group(1))
                     runs[i].exitCode = Int(group(3))
-                    runs[i].summary = group(4)
+                    runs[i].summary = group(5)
+                    runs[i].asleepAtEnd = Range(m.range(at: 4), in: line).flatMap { TimeInterval(line[$0]) }
                     runs[i].state = .finished
                     // A resumed session's figure is its total so far (Claude's total_cost_usd), so each round's own
                     // cost is what it adds to the last round's; one that went down wasn't a running total.

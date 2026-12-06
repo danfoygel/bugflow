@@ -146,7 +146,7 @@ struct RunningCard: View {
             HStack {
                 Image(systemName: "ladybug.fill").foregroundStyle(.orange)
                 TimelineView(.periodic(from: .now, by: 30)) { context in
-                    Text("\(run.app) fixer · running since \(Format.when(run.started)) (\(Format.elapsed(since: run.started, now: context.date)))")
+                    Text("\(run.app) fixer · running since \(Format.when(run.started)) (\(Format.elapsed(run.elapsed(now: context.date) ?? 0)))")
                         .font(.subheadline.weight(.semibold))
                 }
                 Spacer()

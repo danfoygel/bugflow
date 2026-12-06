@@ -286,6 +286,46 @@ final class RunsTests: XCTestCase {
         XCTAssertEqual(Format.running(since: start, now: start.addingTimeInterval(-5)), "0s")
     }
 
+    /// Start and end lines with the Mac's asleep figures: the run's time leaves out the sleep between them.
+    func testAsleepLeftOut() throws {
+        let runs = try read([
+            "2026-12-06 13:33:14 start rev (review: claude-opus-5-5, high; asleep 1000): #147: review of PR #180",
+            "2026-12-06 14:04:55 end   rev (exit 0; asleep 2771): $0.55 Looks good to merge.",
+            // Old lines: the clock's time.
+            "2026-12-06 15:00:00 start old (small: sonnet, medium): #1: approved",
+            "2026-12-06 15:10:00 end   old (exit 0): $0.10 Done.",
+        ])
+        let run = try XCTUnwrap(runs.run("rev"))
+        XCTAssertEqual(run.tier, "review")
+        XCTAssertEqual(run.model, "claude-opus-5-5")
+        XCTAssertEqual(run.effort, "high")
+        XCTAssertEqual(run.asleepAtStart, 1000)
+        XCTAssertEqual(run.asleepAtEnd, 2771)
+        XCTAssertEqual(run.exitCode, 0)
+        XCTAssertEqual(run.cost, "$0.55")
+        XCTAssertEqual(run.summaryText, "Looks good to merge.")
+        XCTAssertEqual(run.duration, 1901 - 1771)
+        XCTAssertEqual(Format.duration(run.duration!), "2m")
+        XCTAssertEqual(runs.run("old")?.duration, 600)
+    }
+
+    /// A run going now: the time since its start less the Mac's sleep since then, unless its figure is from
+    /// another boot.
+    func testElapsedLeavesOutSleep() throws {
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let run = FixerRun(app: "App", session: "s", started: start, reasons: [], issues: [], state: .running,
+                           asleepAtStart: 500)
+        let now = start.addingTimeInterval(3600)
+        XCTAssertEqual(run.elapsed(now: now, asleepNow: 2900, boot: start.addingTimeInterval(-60)), 1200)
+        XCTAssertEqual(run.elapsed(now: now, asleepNow: 2900, boot: start.addingTimeInterval(60)), 3600)
+        XCTAssertEqual(run.elapsed(now: now, asleepNow: nil, boot: nil), 3600)
+        // A figure gone down is a reboot's: never a negative sleep.
+        XCTAssertEqual(run.elapsed(now: now, asleepNow: 100, boot: start.addingTimeInterval(-60)), 3600)
+        XCTAssertEqual(Format.running(1200), "20m 0s")
+        XCTAssertNotNil(MacClock.asleep())
+        XCTAssertNotNil(MacClock.boot)
+    }
+
     /// Model names with brackets (`opus[1m]`) and a tier with no effort.
     func testSettings() {
         XCTAssertTrue(Runs.settings("large: opus[1m], xhigh") == ("large", "opus[1m]", "xhigh"))

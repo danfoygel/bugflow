@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+**Run times leave out the Mac's sleep.** With the lid closed, a run goes on only in Power Nap's short wakes (about 45
+seconds every 15 minutes), so a review that took two minutes of work showed as 31 minutes in the menubar, and a fix as
+over an hour and a half. Each start and end line in runs.log now says how long the Mac had slept since it booted
+(`; asleep <seconds>`), and the menubar's run times (Took, the ticking clock of a run going now, "Running …") and the
+optimizer's digest take the sleep out. Runs from before this still show the clock's time.
+
 **Triage started by another workflow runs.** A code repo's nightly audit starts triage for each issue it files (an
 issue its token opens starts no workflow), but `claude-code-action` refused those runs: a manual run started with a
 workflow's token comes from the `github-actions` bot. Triage now allows that bot, for manual runs only, so the
