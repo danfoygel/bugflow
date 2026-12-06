@@ -461,9 +461,9 @@ merge your own PR or a high-risk or held fix, findings after two rounds, checks 
 and a dashed outline isn't reached yet. Each step's tooltip says why, and the line under the title says what it waits
 on; a click opens the issue, or its PR when what's red is there. For an app with [updates](#apps-on-the-familys-devices),
 the strip ends with a light for each device that has the app, marked with the device's short name: once a fix is
-merged it stays listed, green on each device whose build has the merge commit, yellow on one the updates will get to
-and red on one only you can (held, or not answering), until every device has it. With anything red, **N for you** and
-**Open all** next to the repo's name open each in its own browser tab. Under the list, how many fixes closed in the
+merged it stays listed, green on each device whose build has the merge commit, yellow on one the updates will get to,
+red on one only you can (not answering), and grayed out on a held one, until every device that isn't held has it.
+With anything red, **N for you** and **Open all** next to the repo's name open each in its own browser tab. Under the list, how many fixes closed in the
 last 30 days are on every device, and the repo's last run.
 While a fixer run is going the ladybug icon fills in and the rows of the
 issues it's working on show its latest step; **Watch** opens a window that follows the run's stream live (messages,
