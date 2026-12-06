@@ -24,6 +24,8 @@ struct AppDevice: Codable, Hashable, Identifiable {
     var reachable: Bool? = nil
     /// Its last install from here's branch, nil with none (or from a bugflow from before the report said).
     var branch: String? = nil
+    /// Which of the fix commits the menu asked about (`apps status --json --contains`) its build has.
+    var contains: [String]? = nil
     var id: String { name }
 
     var behind: Bool { installed == true && state == "update" }

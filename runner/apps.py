@@ -4,8 +4,10 @@ worktree, and from main by themselves, the way the App Store updates an app. bin
   apps.py devices [list]                      the devices, and which are on the network now; paired ones not listed
   apps.py devices add <name> <udid> [groups]  groups: comma-separated (kids,family)
   apps.py devices remove <name>
-  apps.py apps [status] [--json]              each app and where each of its devices stands (fetches; installs nothing);
-                                              --json: as data, with each app's installs, from the last fetch
+  apps.py apps [status] [--json [--contains <commit>…]]
+                                              each app and where each of its devices stands (fetches; installs nothing);
+                                              --json: as data, with each app's installs, from the last fetch; with
+                                              --contains, each device also says which of those commits its build has
   apps.py apps add <checkout> [--to <devices>] [--scheme <s>] [--test <command>]
                                               register an app; with --to its main goes to those devices by itself
                                               (names, groups or `all`; `--to ""` turns that off). Again to change it
@@ -1481,7 +1483,22 @@ def installs(app):
     return found
 
 
-def report(app, apps_on, last_seen, known=None):
+def build_commit(app, name, version):
+    """The commit a device's build of the app was made from, as its last install from here logged it (without a
+    "-dirty" mark: uncommitted changes on top still hold that commit), or None: no install from here, or the device's
+    build number isn't that install's (from Xcode, say)."""
+    last = last_install(app["repo"], name)
+    if not last or (version and last[3] and version != last[3]):
+        return None
+    return last[2].split("-")[0]
+
+
+def containing(checkout, commits, build):
+    """Which of `commits` the commit `build` has (each one it descends from), in `checkout`."""
+    return [c for c in commits if build and git(checkout, "merge-base", "--is-ancestor", c, build)[0] == 0]
+
+
+def report(app, apps_on, last_seen, known=None, contains=()):
     """An app's status as data (`apps status --json`): where each of its devices stands against the last fetch of
     main (no fetching, and devicectl only for which devices are on the network: the updates fetch, and look at what's
     on each device, every few minutes), and its installs. A device's state is verdict()'s, or "absent" when the last
@@ -1494,7 +1511,9 @@ def report(app, apps_on, last_seen, known=None):
     install by hand (`apps release <device> --install`) can likely reach it now; only when devicectl can't say
     (`known` None), whether the updates saw it there within RECENT. `seen` is now when it's on the network now. `branch`: its last install's from here (a current one on a
     branch ahead of main is being tested), or None. `failed`: main's commit (short) when it didn't build or pass its
-    tests, so no device gets it, with `failed_why` (failure_of()'s "build" or "signing") and `build_log`."""
+    tests, so no device gets it, with `failed_why` (failure_of()'s "build" or "signing") and `build_log`. `contains`:
+    those of the given commits (a fix's merge commit, say) the device's build has (build_commit()'s), so the
+    menubar can tell which devices have a fix."""
     checkout = app["checkout"]
     main = default_branch(checkout)
     entry = {"name": app["name"], "repo": app["repo"], "checkout": checkout, "bundle_id": app["bundle_id"],
@@ -1523,7 +1542,8 @@ def report(app, apps_on, last_seen, known=None):
         # asleep for an install to reach. Only when it can't say does a pass's sighting within RECENT stand in.
         reachable = here if known is not None else bool(seen_at) and now() - seen_at <= RECENT
         device = {"name": name, "installed": has, "version": version, "checked": on.get("at") if on else None,
-                  "seen": seen_at, "reachable": reachable, "branch": last[1] if last else None}
+                  "seen": seen_at, "reachable": reachable, "branch": last[1] if last else None,
+                  "contains": containing(checkout, contains, build_commit(app, name, version)) if has else []}
         if has is False:
             device.update(state="absent", why="no developer build of it", since=None)
         else:
@@ -1540,7 +1560,7 @@ def report(app, apps_on, last_seen, known=None):
     return entry
 
 
-def status_json():
+def status_json(contains=()):
     """Every app's report(), each with an `error` instead if it can't be read. devicectl's list of devices is asked
     once for all of them (it wakes no device, and answers in well under a second; 10 seconds at most, so the menubar's
     refresh never waits long): it decides `reachable`, and only when it can't say does that go by the last pass."""
@@ -1554,7 +1574,7 @@ def status_json():
     out = []
     for app in all_apps():
         try:
-            out.append(report(app, apps_on, last_seen, known))
+            out.append(report(app, apps_on, last_seen, known, contains))
         except Failure as failure:
             out.append({"name": app.get("name", "?"), "repo": app.get("repo", "?"),
                         "checkout": app.get("checkout", ""), "updates": bool(app.get("to")), "devices": [],
@@ -1564,7 +1584,7 @@ def status_json():
 
 def cmd_apps_status(args):
     if getattr(args, "json", False):
-        print(json.dumps(status_json(), indent=1))
+        print(json.dumps(status_json(getattr(args, "contains", None) or ()), indent=1))
         return 0
     apps = all_apps()
     if not apps:
@@ -1598,7 +1618,9 @@ def parser():
     add.add_argument("groups", nargs="?")
     dev.add_parser("remove").add_argument("name")
     apps = sub.add_parser("apps").add_subparsers(dest="action")
-    apps.add_parser("status").add_argument("--json", action="store_true")
+    status = apps.add_parser("status")
+    status.add_argument("--json", action="store_true")
+    status.add_argument("--contains", nargs="*", default=[], metavar="COMMIT")
     add = apps.add_parser("add")
     add.add_argument("checkout")
     add.add_argument("--to")

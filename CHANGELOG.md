@@ -12,6 +12,11 @@ files its proposals, labeled `bugflow-optimize`, refusing any that hold a token 
 recent one. It runs as part of the fixer's wakes, so it goes whenever the Mac is awake rather than at a set time; its
 issues reach triage only when you label them. `bugflow labels` makes the label.
 
+**A GitHub blip no longer fails a run.** When a `gh` read times out, drops its connection or gets a 5xx/429 from
+GitHub, the runner waits a few seconds and asks again (twice) before giving up, so one slow API call no longer turns a
+repo red in the menubar ("can't read GitHub: … operation timed out") or skips the fixer's check. An error in the
+request itself (a PR that isn't there, no access) still fails at once.
+
 **Bug reports in both repos.** An app with a bug repository can take some of its code repo's own issues as reports
 too (the issues a nightly audit files, say): `"code_issues": {"label": "audit"}` in `bugflow.json`. Triage, called from
 the code repo (`claude-triage.yml`), takes the issues with that label; the fixer's runs go through the bug repository's
@@ -24,6 +29,15 @@ its issue's own branch (`claude/bug-N-…` or `claude/issue-N-…`); one from an
 Triage called from a code repo whose `bugs_repo` is another repository now triages nothing there unless `bugflow.json`
 has `code_issues` (with a `label`, in a public repo), and says so in its log. Before, it triaged every issue there as a
 bug report. A repo that relied on that adds `code_issues`.
+
+**The menubar shows each bug report as its steps.** Each repo lists its open bug reports and your own PRs, newest
+first, each as a strip of the workflow's steps (triaged, approved, fixed, reviewed, checks, screenshots, merged):
+green done, blinking yellow under way or left to bugflow, red waiting on you, with why in each tooltip and what it
+waits on under its title. For an app with updates, a light per device follows: a merged fix stays listed until every
+device's build has its merge commit (taken from the merged PR on GitHub, not the fixer's comment, whose full SHA can
+be wrong), then drops off. `bugflow status --json` gains `items` (each with its `steps`, `caption` and, for a fix
+closed in the last 30 days, `fixed`), and `apps status --json --contains <commit>…` says which of those commits each
+device's build has. The menu is wider (540 points) for the strips.
 
 **Triage retitles issues that outgrow their titles.** When a report's title is vague ("Crash"), names a symptom
 the cause turned out not to be, or no longer fits after the thread changed the scope, triage writes a better one

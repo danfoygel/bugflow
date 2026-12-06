@@ -411,6 +411,22 @@ class PrepareTests(Base):
 
 
 class VerdictTests(Base):
+    def test_which_fixes_a_build_contains(self):
+        # The menubar asks which devices have a fix: its merge commit is in the build the device's last install put on.
+        self.log("sam", "main", self.a, "11")
+        self.assertEqual(apps.build_commit(self.app, "sam", "11"), self.a)
+        self.assertEqual(apps.containing(self.co, [self.a, self.b, self.f], apps.build_commit(self.app, "sam", "11")),
+                         [self.a])
+        self.log("sam", "feature", self.f + "-dirty", "12")
+        self.assertEqual(apps.containing(self.co, [self.a, self.b, self.f], apps.build_commit(self.app, "sam", "12")),
+                         [self.a, self.f])
+        # A build the log doesn't know (from Xcode) has none of them, as far as bugflow can tell; nor does no install.
+        self.assertIsNone(apps.build_commit(self.app, "sam", "99"))
+        self.assertIsNone(apps.build_commit(self.app, "lee", None))
+        self.assertEqual(apps.containing(self.co, [self.a], None), [])
+        # A commit this checkout hasn't fetched isn't in it.
+        self.assertEqual(apps.containing(self.co, ["0" * 40], self.b), [])
+
     def test_no_record_is_held_until_released(self):
         # It may have a build being tested from Xcode or another tool.
         self.assertEqual(self.verdict()[0], "held")
