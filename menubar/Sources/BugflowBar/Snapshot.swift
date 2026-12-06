@@ -13,8 +13,8 @@ enum Snapshot {
     }
 
     static func run(store: Store, to dir: String) async {
+        await store.refresh(apps: false)
         await store.refreshApps()
-        await store.refresh()
         store.pollRuns()
         for dark in [false, true] {
             // At the size it asks for, as the menubar window shows it.

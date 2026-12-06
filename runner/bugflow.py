@@ -955,10 +955,10 @@ def pr_state(cfg, pr, fix_prs):
         return "fixer", f"{cfg.owner_name}'s comment, for bugs {issue}"
     if verdict_looks_good(summaries[-1]):
         # bugflow's runner merges the fixer's low-risk PRs itself (unless labeled hold): with nothing on screen at
-        # once, one on screen on the owner's 👍 (a 👍 reaction shows only once it's merged).
+        # once, one on screen on the owner's 👍 (a reaction counts too: fetch_status gets them).
         if "fixer" in labels and "risk-low" in labels and "hold" not in labels:
             wait = thumbs_wait(labels, summaries[-1])
-            if wait and not approved(cfg, pr, ()):
+            if wait and not approved(cfg, pr, pr.get("reactions") or ()):
                 return ("screenshots", "") if wait == "screenshots" else ("thumbs", "")
             return "automerge", ""
         return "merge", ("high risk" if "risk-high" in labels else "on hold" if "hold" in labels else "")
@@ -998,15 +998,250 @@ PR_GROUPS = (
 )
 
 
+# ------------------------------------------------------------------------------------------------------------- steps
+#
+# The menubar shows each bug report, and each PR of the owner's that isn't a fix, as a strip of steps, in the order the
+# workflow takes them (README's state machine). Each step is one of:
+#   done   finished
+#   auto   in progress, or waiting on something bugflow does by itself (triage, the fixer, a review, checks running)
+#   you    waiting on the owner: an approval, an answer, a 👍, a merge, or something bugflow gave up on
+#   todo   not reached yet
+#   skip   not needed for this one (no screenshots for a change with nothing on screen, no triage for broken-main)
+# with a line saying why. A fix that's merged and closed stays in the list (`fixed`, with its merge commit) until the
+# app's devices have it: the menubar asks the app updates which do (`apps status --json --contains`).
+
+STEPS = ("triage", "approve", "fix", "review", "checks", "screenshots", "merge")
+FIXED = "✅ Fixed (Claude, desktop)"
+FIX_MARKER = re.compile(r"<!-- bugfiler-fix (\{.*?\}) -->")
+FIXED_DAYS = 30  # how long a fixed issue can wait for the devices in the menubar
+# The fixer's last word on an issue that's back with the owner, and what the owner does about it.
+BACK_TO_OWNER = (
+    ("Fix blocked (Claude, desktop)", "Fix blocked: answer its questions, then 👍"),
+    ("Fix stopped (Claude, desktop)", "Fix stopped before it was done: 👍 to try again"),
+    ("Merged, but not closing (Claude, desktop)", "Its PR merged but didn't fix it: decide what's next"),
+    ("PR closed unmerged (Claude, desktop)", "Its PR was closed unmerged: decide what's next"),
+)
+
+
+def step(state, why=""):
+    return {"state": state, "why": why}
+
+
+def caption(steps):
+    """What an item waits on, in a line: its first step waiting on the owner, else its first step in progress."""
+    for state in ("you", "auto"):
+        found = [s["why"] for s in steps if s["state"] == state and s["why"]]
+        if found:
+            return found[0]
+    return ""
+
+
+def pr_steps(cfg, pr, issue):
+    """The review, checks, screenshots and merge steps of an open PR (pr_state's fields, with author and, when
+    fetched, reactions), the fix for bug report `issue` or, with None, one of the owner's own."""
+    labels = {label["name"] for label in pr["labels"]}
+    fixer = issue is not None
+    checks = checks_state(pr)
+    comments = pr["comments"]
+    summaries = [c for c in comments if is_summary(cfg.owner, c)]
+    last_commit = max(when(c["committedDate"]) for c in pr["commits"])
+    reviewed_head = bool(summaries) and when(summaries[-1]["createdAt"]) >= last_commit
+    good = reviewed_head and verdict_looks_good(summaries[-1])
+    out = {}
+
+    if pr.get("isDraft"):
+        out["review"] = step("todo", "A draft: reviewed once it's ready")
+    elif not reviewed_head:
+        out["review"] = step("auto", "Claude reviews the latest push")
+    elif fixer and any(feedback(cfg, c) and when(c["createdAt"]) > last_commit for c in comments):
+        out["review"] = step("auto", f"The fixer answers {cfg.owner_name}'s comment")
+    elif good:
+        out["review"] = step("done", "Claude's review: looks good to merge")
+    elif fixer and sum(ADDRESSED in body(c) for c in comments) < 2 and SELF_MARK not in body(summaries[-1]):
+        rounds = sum(ADDRESSED in body(c) for c in comments)
+        out["review"] = step("auto", f"The fixer addresses the review's findings (round {rounds + 1})")
+    else:
+        out["review"] = step("you", "Review findings for you" + (" (the fixer's rounds are done)" if fixer else ""))
+
+    if checks == "running":
+        out["checks"] = step("auto", "Checks running")
+    elif checks == "failing":
+        out["checks"] = (step("auto", "The fixer fixes the failing checks") if fixer and checks_for_fixer(pr)
+                         else step("you", "Failing checks" + (": the fixer couldn't fix them" if fixer else "")))
+    else:
+        out["checks"] = step("done", "Checks passed")
+
+    summary = summaries[-1] if summaries else None
+    wait = thumbs_wait(labels, summary) if fixer else None
+    thumbs = fixer and approved(cfg, pr, pr.get("reactions") or ())
+    if not fixer:
+        out["screenshots"] = step("skip", "Your own PR")
+    elif thumbs and wait is not None:
+        out["screenshots"] = step("done", f"{cfg.owner_name} gave it a 👍")
+    elif NO_SCREENSHOTS in labels:
+        out["screenshots"] = step("you", "On hold, no screenshots: reply on the PR, or 👍 to merge without")
+    elif not reviewed_head and SCREENSHOTS not in labels:
+        out["screenshots"] = step("todo", "Once it's reviewed")
+    elif wait is None:
+        out["screenshots"] = step("skip", "Nothing on screen")
+    elif wait == "screenshots":
+        out["screenshots"] = step("auto", "The fixer adds screenshots")
+    elif good and checks == "" and "risk-low" in labels and "hold" not in labels and pr.get("mergeable") != "CONFLICTING":
+        out["screenshots"] = step("you", "👍 to merge: check its screenshots" if wait == "screen"
+                                  else "👍 to merge: the review didn't say whether it changes the screen")
+    else:
+        out["screenshots"] = step("todo", "On " + cfg.owner_name + "'s 👍, once it's reviewed and checked")
+
+    if pr.get("mergeable") == "CONFLICTING":
+        out["merge"] = (step("auto", "The fixer merges main in") if fixer and conflicts_for_fixer(pr)
+                        else step("you", "Conflicts with main"))
+    elif not good or checks != "" or pr.get("isDraft"):
+        out["merge"] = step("todo", "Once it's reviewed and its checks pass")
+    elif not fixer:
+        out["merge"] = step("you", "Ready: merge it")
+    elif "hold" in labels:
+        out["merge"] = step("you", "On hold (hold): merge it yourself")
+    elif "risk-high" in labels:
+        out["merge"] = step("you", "High risk: merge it yourself")
+    elif "risk-low" not in labels:
+        out["merge"] = step("auto", "Waiting for its risk check")
+    elif out["screenshots"]["state"] in ("done", "skip"):
+        out["merge"] = step("auto", "bugflow merges it at its next check")
+    else:
+        out["merge"] = step("todo", f"On {cfg.owner_name}'s 👍")
+    return out
+
+
+def issue_steps(cfg, issue, group, pr):
+    """Every step of an open bug report in `group` (issue_groups'), with `pr` its open fix PR, if it has one."""
+    labels = labels_of(issue)
+    broken = BROKEN in labels
+    has_pr = "pr-open" in labels
+    out = {}
+    if broken:
+        out["triage"] = step("skip", "Filed by the app updates: main doesn't build")
+    elif group == "triage":
+        out["triage"] = step("auto", "Triage reads it")
+    elif group == "device":
+        out["triage"] = step("auto", "The fixer pulls device data, then triage plans again")
+    elif group == "answer":
+        out["triage"] = step("you", "Triage has questions for you: answer them in a comment")
+    else:
+        out["triage"] = step("done", "Triaged" + (f": a {size(labels)} fix" if "recommend-fix" in labels else ""))
+
+    back = [c for c in issue.get("comments") or [] if MARK in body(c) and author(c) == cfg.owner]
+    back = next((why for mark, why in BACK_TO_OWNER if back and mark in body(back[-1])), None)
+    if broken:
+        out["approve"] = step("skip", "Filed approved")
+    elif "approved" in labels or has_pr:
+        out["approve"] = step("done", "Approved")
+    elif group == "approve":
+        out["approve"] = step("you", back or "Approve the plan: 👍 or /approve")
+    elif group == "close":
+        out["approve"] = step("you", back or "Triage says close it: close it, or 👍 to fix it")
+    else:
+        out["approve"] = step("todo", "Once the plan is ready")
+
+    if has_pr:
+        out["fix"] = step("done", f"PR #{pr['number']}" if pr else "PR opened")
+    elif "fixing" in labels:
+        out["fix"] = step("auto", "The fixer is working on it")
+    elif group == "fixer":
+        out["fix"] = step("auto", f"The fixer starts it at its next check (a {size(labels)} fix)")
+    else:
+        out["fix"] = step("todo", "Once it's approved")
+
+    if pr:
+        out.update(pr_steps(cfg, pr, issue["number"]))
+    elif has_pr:
+        # Its PR isn't open: merged or closed since, and the fixer's next close-out sees to the issue.
+        out.update({key: step("done") for key in ("review", "checks", "screenshots")})
+        out["merge"] = step("auto", "Its PR is merged or closed: the fixer closes out the issue at its next check")
+    else:
+        out.update({key: step("todo") for key in ("review", "checks", "screenshots", "merge")})
+    return out
+
+
+def fixed_comment(cfg, issue):
+    """The fixer's "✅ Fixed" comment on a closed issue, or None."""
+    for c in reversed(issue.get("comments") or []):
+        if FIXED in body(c) and MARK in body(c) and author(c) == cfg.owner:
+            return c
+    return None
+
+
+def fixed_pr(cfg, issue):
+    """The number of the PR a closed issue's "✅ Fixed" comment says fixed it, or None."""
+    c = fixed_comment(cfg, issue)
+    found = c and re.search(rf"github\.com/{re.escape(cfg.code_repo)}/pull/(\d+)", body(c))
+    return int(found.group(1)) if found else None
+
+
+def fixed_commit(cfg, issue):
+    """A closed issue's fix: {commit, merged_at}, the commit GitHub merged its PR as (fetch_status's `fixMerge`),
+    else the one the fixer's "✅ Fixed" comment's marker names (the fixer writes it, and has been known to get all but
+    the short SHA wrong); None without either."""
+    c = fixed_comment(cfg, issue)
+    if not c:
+        return None
+    found = FIX_MARKER.search(body(c))
+    try:
+        marker = json.loads(found.group(1)) if found else {}
+    except ValueError:
+        marker = {}
+    merge = issue.get("fixMerge") or {}
+    commit = merge.get("commit") or marker.get("commit", "")
+    if re.fullmatch(r"[0-9a-f]{7,40}", str(commit)):
+        return {"commit": commit, "merged_at": merge.get("mergedAt") or marker.get("mergedAt")}
+    return None
+
+
+def items(cfg, issues, prs, fixed, group_of, fix_prs):
+    """The menubar's list: each open bug report, each fixed one still waiting for the devices, and each open PR that
+    isn't a fix, newest first, with its steps (in STEPS order, the bug reports' first two left out of a PR's) and a
+    caption."""
+    open_prs = {pr["number"]: pr for pr in prs}
+    pr_of = {issue_ref(cfg, issue): pr for pr, issue in fix_prs.items()}
+    pr_link = f"https://github.com/{cfg.code_repo}/pull/"
+    out = []
+    for issue in issues:
+        ref = issue_ref(cfg, issue)
+        number = pr_of.get(ref)
+        steps = issue_steps(cfg, issue, group_of[ref], open_prs.get(number))
+        listed = [dict(steps[key], key=key) for key in STEPS]
+        out.append({"kind": "issue", "number": issue["number"], "ref": ref, "title": issue.get("title", ""),
+                    "url": issue.get("url", ""), "created": issue.get("createdAt"), "pr": number,
+                    "pr_url": pr_link + str(number) if number else None,
+                    "steps": listed, "caption": caption(listed), "fixed": None})
+    for issue in fixed:
+        fix = fixed_commit(cfg, issue)
+        if not fix:
+            continue
+        listed = [dict(step("done"), key=key) for key in STEPS]
+        out.append({"kind": "issue", "number": issue["number"], "ref": issue_ref(cfg, issue),
+                    "title": issue.get("title", ""), "url": issue.get("url", ""), "created": issue.get("createdAt"),
+                    "pr": None, "pr_url": None, "steps": listed, "caption": "Fixed", "fixed": fix})
+    for pr in prs:
+        if pr["number"] in fix_prs:
+            continue
+        steps = pr_steps(cfg, pr, None)
+        listed = [dict(steps[key], key=key) for key in STEPS[3:]]
+        out.append({"kind": "pr", "number": pr["number"], "ref": f"#{pr['number']}", "title": pr.get("title", ""),
+                    "url": pr.get("url", ""), "created": pr.get("createdAt"), "pr": pr["number"],
+                    "pr_url": pr.get("url", ""), "steps": listed, "caption": caption(listed), "fixed": None})
+    return sorted(out, key=lambda item: item["created"] or "", reverse=True)
+
+
 def primary(cfg):
     """`cfg` for the bug repository's source (the status is every source's, but its bug repository is that one)."""
     return cfg if cfg.source == "bugs" else Config(cfg.checkout, cfg.values, cfg.notes, "bugs")
 
 
-def status_data(cfg, issues, prs):
-    """The status as data (`status --json`): `issues` from gh issue list (number,title,url,labels,comments; a code
-    repo issue tagged `source` "code", as fetch_status does), `prs` from gh pr view
-    (number,title,url,isDraft,mergeable,commits,comments,labels,statusCheckRollup,headRefOid)."""
+def status_data(cfg, issues, prs, fixed=()):
+    """The status as data (`status --json`): `issues` from gh issue list (number,title,url,labels,comments,
+    createdAt; a code repo issue tagged `source` "code", as fetch_status does), `prs` from gh pr view
+    (number,title,url,isDraft,mergeable,commits,comments,labels,statusCheckRollup,headRefOid,createdAt), `fixed` the
+    issues closed lately (fetch_status), for `items`."""
     cfg = primary(cfg)
     groups, fix_prs = issue_groups(cfg, issues)
     group_of = {ref: key for key, refs in groups.items() for ref in refs}
@@ -1035,13 +1270,14 @@ def status_data(cfg, issues, prs):
         "issue_groups": described(ISSUE_GROUPS), "pr_groups": described(PR_GROUPS),
         "issues": out_issues,
         "prs": out_prs,
+        "items": items(cfg, issues, prs, fixed, group_of, fix_prs),
     }
 
 
-def status_lines(cfg, issues, prs):
+def status_lines(cfg, issues, prs, fixed=()):
     """The status report, from the same `issues` and `prs` as status_data."""
     cfg = primary(cfg)
-    data = status_data(cfg, issues, prs)
+    data = status_data(cfg, issues, prs, fixed)
 
     def lines(groups, items, name):
         for group in groups:
@@ -1069,22 +1305,40 @@ def code_issues_label(cfg):
     return (cfg.values.get("code_issues") or {}).get("label") or ""
 
 
-def fetch_status(cfg):
-    """(issues, prs) for status_data and status_lines: the open bug reports of every source (cfg.sources), each a
-    code repo issue tagged `source` "code", whatever source `cfg` is for."""
-    issues = []
+def fetch_status(cfg, now=None):
+    """(issues, prs, fixed) for status_data and status_lines: the open bug reports of every source (cfg.sources),
+    each a code repo issue tagged `source` "code", whatever source `cfg` is for; `fixed` the bug reports closed in the
+    last FIXED_DAYS, for the fixes the devices may not have yet, each with `fixMerge` ({commit, mergedAt}) when the PR
+    its "✅ Fixed" comment names was merged in that time. A fix PR gets its `reactions` too: a 👍 on it counts
+    (approved), as the runner's merge counts it."""
+    since = ((now or datetime.now(timezone.utc)) - timedelta(days=FIXED_DAYS)).strftime("%Y-%m-%d")
+    issues, fixed = [], []
     for source in cfg.sources:
         repo = cfg.code_repo if source == "code" else cfg.values.get("bugs_repo") or cfg.code_repo
         label = code_issues_label(cfg) if source == "code" else cfg.values.get("bug_label")
         only = ["--label", label] if label else []
         issues += [dict(i, source=source) for i in gh("issue", "list", "--repo", repo, "--state", "open", "--limit",
-                                                       "200", *only, "--json", "number,title,url,labels,comments")]
+                                                       "200", *only, "--json", "number,title,url,labels,comments,createdAt")]
+        fixed += [dict(i, source=source) for i in gh("issue", "list", "--repo", repo, "--state", "closed", "--limit",
+                                                      "100", *only, "--search", f"closed:>={since}",
+                                                      "--json", "number,title,url,comments,createdAt")]
     numbers = sorted(p["number"] for p in gh("pr", "list", "--repo", cfg.code_repo, "--state", "open",
                                              "--limit", "200", "--json", "number"))
-    prs = [gh("pr", "view", str(n), "--repo", cfg.code_repo,
-              "--json", "number,title,url,isDraft,mergeable,commits,comments,labels,statusCheckRollup,headRefOid")
+    prs = [gh("pr", "view", str(n), "--repo", cfg.code_repo, "--json",
+              "number,title,url,isDraft,mergeable,commits,comments,labels,statusCheckRollup,headRefOid,createdAt")
            for n in numbers]
-    return issues, prs
+    for pr in prs:
+        if "fixer" in {label["name"] for label in pr["labels"]}:
+            pr["reactions"] = pr_reactions(cfg, pr["number"])
+    if fixed:
+        merged = {p["number"]: p for p in gh("pr", "list", "--repo", cfg.code_repo, "--state", "merged",
+                                             "--limit", "200", "--search", f"merged:>={since}",
+                                             "--json", "number,mergeCommit,mergedAt")}
+        for issue in fixed:
+            pr = merged.get(fixed_pr(cfg, issue))
+            if pr and (pr.get("mergeCommit") or {}).get("oid"):
+                issue["fixMerge"] = {"commit": pr["mergeCommit"]["oid"], "mergedAt": pr.get("mergedAt")}
+    return issues, prs, fixed
 
 
 def status(cfg):

@@ -15,6 +15,15 @@ Triage called from a code repo whose `bugs_repo` is another repository now triag
 has `code_issues` (with a `label`, in a public repo), and says so in its log. Before, it triaged every issue there as a
 bug report. A repo that relied on that adds `code_issues`.
 
+**The menubar shows each bug report as its steps.** Each repo lists its open bug reports and your own PRs, newest
+first, each as a strip of the workflow's steps (triaged, approved, fixed, reviewed, checks, screenshots, merged):
+green done, blinking yellow under way or left to bugflow, red waiting on you, with why in each tooltip and what it
+waits on under its title. For an app with updates, a light per device follows: a merged fix stays listed until every
+device's build has its merge commit (taken from the merged PR on GitHub, not the fixer's comment, whose full SHA can
+be wrong), then drops off. `bugflow status --json` gains `items` (each with its `steps`, `caption` and, for a fix
+closed in the last 30 days, `fixed`), and `apps status --json --contains <commit>…` says which of those commits each
+device's build has. The menu is wider (540 points) for the strips.
+
 **Triage retitles issues that outgrow their titles.** When a report's title is vague ("Crash"), names a symptom
 the cause turned out not to be, or no longer fits after the thread changed the scope, triage writes a better one
 (`./triage-title`) and the workflow retitles the issue. A title that's close enough stays, and so does one that
