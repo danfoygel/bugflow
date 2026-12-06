@@ -926,6 +926,49 @@ class StatusTests(unittest.TestCase):
         self.assertIn("**Bug reports: 0 open** (me/demo, label bug)", text)
 
 
+class GhRetryTests(unittest.TestCase):
+    """gh() asks again when the network or GitHub blips, and not when the request itself is wrong."""
+
+    def run_gh(self, results):
+        calls, slept = [], []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            result = results.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            code, stdout, stderr = result
+            return bugflow.subprocess.CompletedProcess(cmd, code, stdout, stderr)
+
+        real_run, real_sleep = bugflow.subprocess.run, bugflow.time.sleep
+        bugflow.subprocess.run, bugflow.time.sleep = fake_run, slept.append
+        try:
+            return bugflow.gh("pr", "view", "95"), calls, slept
+        finally:
+            bugflow.subprocess.run, bugflow.time.sleep = real_run, real_sleep
+
+    def test_a_timeout_is_asked_again(self):
+        timeout = (1, "", 'Post "https://api.github.com/graphql": read tcp …: read: operation timed out')
+        value, calls, slept = self.run_gh([timeout, (0, '{"number": 95}', "")])
+        self.assertEqual(value, {"number": 95})
+        self.assertEqual((len(calls), slept), (2, [2]))
+
+    def test_a_killed_gh_is_asked_again(self):
+        value, calls, _ = self.run_gh([bugflow.subprocess.TimeoutExpired("gh", 60), (0, "[]", "")])
+        self.assertEqual((value, len(calls)), ([], 2))
+
+    def test_it_gives_up_after_the_retries(self):
+        flaky = (1, "", "HTTP 502: Bad Gateway")
+        with self.assertRaisesRegex(RuntimeError, "502"):
+            self.run_gh([flaky, flaky, flaky])
+
+    def test_a_real_error_is_not_asked_again(self):
+        results = [(1, "", "GraphQL: Could not resolve to a PullRequest with the number of 95.")]
+        with self.assertRaisesRegex(RuntimeError, "Could not resolve"):
+            self.run_gh(results)
+        self.assertEqual(results, [])
+
+
 class TwoSourcesStatusTests(unittest.TestCase):
     """The status of a repo with code_issues: both sources' issues, told apart."""
 
