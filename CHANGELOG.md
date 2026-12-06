@@ -8,6 +8,11 @@ over an hour and a half. Each start and end line in runs.log now says how long t
 (`; asleep <seconds>`), and the menubar's run times (Took, the ticking clock of a run going now, "Running …") and the
 optimizer's digest take the sleep out. Runs from before this still show the clock's time.
 
+**A fixer run going blinks.** In the menubar, the card for a fixer run going had a still orange ladybug, and a row
+the fixer was on had only its hammer light, which blinks the same when the fixer just hasn't started it yet. Now the
+run's ladybug is yellow and blinking, like the lights of a step bugflow is on: on the card, and beside the caption of
+the row it's working on.
+
 **Triage started by another workflow runs.** A code repo's nightly audit starts triage for each issue it files (an
 issue its token opens starts no workflow), but `claude-code-action` refused those runs: a manual run started with a
 workflow's token comes from the `github-actions` bot. Triage now allows that bot, for manual runs only, so the

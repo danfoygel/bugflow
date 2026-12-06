@@ -144,7 +144,7 @@ struct RunningCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Image(systemName: "ladybug.fill").foregroundStyle(.orange)
+                RunningBug()
                 TimelineView(.periodic(from: .now, by: 30)) { context in
                     Text("\(run.app) fixer · running since \(Format.when(run.started)) (\(Format.elapsed(run.elapsed(now: context.date) ?? 0)))")
                         .font(.subheadline.weight(.semibold))
@@ -332,6 +332,9 @@ private struct ItemRow: View {
             .buttonStyle(.plain)
             .help(item.link)
             HStack(spacing: 6) {
+                if run != nil {
+                    RunningBug(font: .caption)
+                }
                 Text(captionText(run: run))
                     .font(.caption)
                     .foregroundStyle(needsYou ? AnyShapeStyle(Color.light(.you)) : AnyShapeStyle(.secondary))
