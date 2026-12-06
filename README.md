@@ -485,7 +485,7 @@ that it's paused; so does each app's line). Running the fixer or installing by h
 menubar/build.sh --install   # builds Bugflow.app into ~/Applications and opens it ("Open at login" is in its menu)
 ```
 
-It asks GitHub through `bin/bugflow status --json` every 3 minutes (and when a run ends), and the app updates
+It asks GitHub through `bin/bugflow status --json` each time the menu opens, every 3 minutes, and when a run ends, and the app updates
 through `bin/bugflow apps status --json` (local: the last fetch of main, and what the updates last saw on each
 device), and reads the runs from
 `~/.claude/bugflow` every few seconds. It runs the `bin/bugflow` of the checkout it was built from, so build it from
