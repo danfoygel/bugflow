@@ -304,33 +304,33 @@ private struct ItemRow: View {
     var body: some View {
         let run = store.run(for: item, in: checkout)
         VStack(alignment: .leading, spacing: 1) {
-            Button {
-                open(item.link)
-            } label: {
-                HStack(spacing: 8) {
-                    HStack(spacing: 3) {
-                        // A PR, or one of the code repo's own issues (code_issues), is marked as such; its tooltip
-                        // names it in full.
-                        if item.isPR {
-                            Image(systemName: "arrow.triangle.pull").font(.caption2).foregroundStyle(.secondary)
-                        } else if !item.inBugsRepo {
-                            Image(systemName: "chevron.left.forwardslash.chevron.right")
-                                .font(.caption2).foregroundStyle(.secondary)
-                        }
-                        Text("#\(item.number)").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-                            .fixedSize()
+            // Not a Button: a button's label is one view to AppKit, so its tooltip would cover the number's and each
+            // light's (a step's name and why) with the link.
+            HStack(spacing: 8) {
+                HStack(spacing: 3) {
+                    // A PR, or one of the code repo's own issues (code_issues), is marked as such; its tooltip
+                    // names it in full.
+                    if item.isPR {
+                        Image(systemName: "arrow.triangle.pull").font(.caption2).foregroundStyle(.secondary)
+                    } else if !item.inBugsRepo {
+                        Image(systemName: "chevron.left.forwardslash.chevron.right")
+                            .font(.caption2).foregroundStyle(.secondary)
                     }
-                    .frame(width: 58, alignment: .leading)
-                    .help(item.isPR ? "PR #\(item.number)" : item.inBugsRepo ? item.name
-                          : "\(item.name): one of the code repo's own issues")
-                    Text(item.title).font(.callout).lineLimit(1).truncationMode(.tail)
-                    Spacer(minLength: 4)
-                    StripView(item: item, devices: devices, columns: columns)
+                    Text("#\(item.number)").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                        .fixedSize()
                 }
-                .contentShape(Rectangle())
+                .frame(width: 58, alignment: .leading)
+                .help(item.isPR ? "PR #\(item.number)" : item.inBugsRepo ? item.name
+                      : "\(item.name): one of the code repo's own issues")
+                Text(item.title).font(.callout).lineLimit(1).truncationMode(.tail)
+                    .help(item.link)
+                Spacer(minLength: 4)
+                StripView(item: item, devices: devices, columns: columns)
             }
-            .buttonStyle(.plain)
-            .help(item.link)
+            .contentShape(Rectangle())
+            .onTapGesture { open(item.link) }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { open(item.link) }
             HStack(spacing: 6) {
                 Text(captionText(run: run))
                     .font(.caption)
