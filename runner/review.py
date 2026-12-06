@@ -37,7 +37,8 @@ This is everything around the Claude sessions, with no Claude:
         merge fails
   review.py ask <checkout> <issue>
         the runner's ask job, with review.local on or off: labels the issue's fix PR `awaiting-approval` and says so
-        on it when it's ready but for the owner's 👍 (bugflow.merge_state), or takes the label off one no longer so
+        on it when it's ready but for the owner's 👍 (bugflow.merge_state), or takes the label off one no longer so;
+        and says on it when the owner's 👍 didn't count, given while a session was going (bugflow.uncounted)
 
 The runner's sessions get only Read, Glob, Grep and Write, confined to head/, in/ and their own answer directory (the
 fixer's reviewer subagent, Read, Glob, Grep and Write, in the fixer's worktree), and Claude posts nothing itself: this posts, as the owner through `gh`, with bugflow.REVIEW_MARK on each comment so the checks
@@ -733,9 +734,12 @@ def ask(cfg, issue):
     if not number:
         return f"{cfg.ref(issue)}: no fix PR"
     labels = {label["name"] for label in pr["labels"]}
-    waits = bugflow.merge_state(cfg, pr, inline, liked) == "thumbs"
+    state = bugflow.merge_state(cfg, pr, inline, liked)
+    waits = state == "thumbs"
     if waits == (bugflow.AWAITING in labels):
-        return f"{cfg.ref(issue)}: PR #{number} already labeled as it should be"
+        # A 👍 that came while a session was going: said so, to give another (once no session is going, when one counts).
+        told = state in ("thumbs", "hold") and tell_uncounted(cfg, issue, number, pr, liked)
+        return told or f"{cfg.ref(issue)}: PR #{number} already labeled as it should be"
     if not waits:
         gh_text("pr", "edit", number, "--repo", cfg.code_repo, "--remove-label", bugflow.AWAITING)
         return f"{cfg.ref(issue)}: PR #{number} no longer waits for a 👍: took {bugflow.AWAITING} off"
@@ -764,8 +768,29 @@ def ask(cfg, issue):
             input=f"{REVIEW_MARK}\n{WAITING} {cfg.owner_name}'s 👍\n{what} Claude's review looks good and "
                   "its checks have passed. React 👍 to the PR, or comment just 👍, and bugflow merges it within a few "
                   "minutes; anything else you comment goes back to the bug fixer. A push after your 👍 needs another, and so "
-                  "does a 👍 given while a fixer run was going (it posts as you, so bugflow can't tell them apart).\n")
-    return f"{cfg.ref(issue)}: PR #{number} labeled {bugflow.AWAITING}"
+                  "does a 👍 given while any bugflow session was going on this Mac, for this repo or another (a session "
+                  "posts as you, so bugflow can't tell them apart): bugflow says so here when that happens.\n")
+    labeled = f"{cfg.ref(issue)}: PR #{number} labeled {bugflow.AWAITING}"
+    told = tell_uncounted(cfg, issue, number, pr, liked, checked=True)
+    return f"{labeled}; {told}" if told else labeled
+
+
+def tell_uncounted(cfg, issue, number, pr, liked, checked=False):
+    """Says on issue `issue`'s fix PR `number` that the owner's latest 👍 didn't count, when bugflow.uncounted finds
+    one, and to give another; the line for the runner's log, or None. One that's the owner's to merge (held, unless
+    `checked` already) is held instead: no 👍 would merge it."""
+    at = bugflow.uncounted(cfg, pr, liked)
+    if not at:
+        return None
+    hold = None if checked else held(cfg, number, issue, pr.get("headRefName"))
+    if hold:
+        return f"{cfg.ref(issue)}: PR #{number} {hold}"
+    gh_text("pr", "comment", number, "--repo", cfg.code_repo, "--body-file", "-",
+            input=f"{REVIEW_MARK}\n{bugflow.UNCOUNTED}\nYour 👍 at {at.astimezone():%b %d, %H:%M %Z} came while a bugflow "
+                  "session was going on this Mac, for this repo or another (or within a minute of one), so it didn't "
+                  "count: a session posts as you, so bugflow can't tell your 👍 from one it made. None is going now: "
+                  "give another 👍 and bugflow merges it within a few minutes.\n")
+    return f"{cfg.ref(issue)}: said on PR #{number} that {cfg.owner_name}'s 👍 didn't count"
 
 
 # -------------------------------------------------------------------------------------------------------------- main

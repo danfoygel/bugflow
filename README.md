@@ -190,7 +190,8 @@ didn't label is caught too (it goes back to the fixer once).
   the fixer posts as you everywhere, so only it could have made that one; 👍 again; only the runner's sessions are
   logged: a fixer you start by hand, `shipit` or any other Claude session of yours isn't, so only its instructions
   keep it from a 👍), and never on a high-risk fix: a 👍 merges only what a low
-  rating would have let through anyway.
+  rating would have let through anyway. When none of a PR's 👍s counted that way, the runner says so on it ("👍 That
+  didn't count") once no session is going, so you know to give another.
 - A review whose summary doesn't say **On screen:** (an older one, or one that left it out) fails closed: the PR
   waits for your 👍 as if it changed the screen. High-risk fixes and `hold` (a change to `.github/`, a skipped test, a fix of a
   broken main) stay yours to merge. Low-risk fixes with nothing on screen merge by themselves, as before.

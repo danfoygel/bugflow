@@ -482,6 +482,54 @@ class MergeLaterTests(unittest.TestCase):
         self.assertEqual(review.ask(self.cfg, 5), "#5: PR #9 no longer waits for a 👍: took awaiting-approval off")
         self.assertEqual(self.calls, ["pr edit 9 --repo me/demo --remove-label awaiting-approval"])
 
+    def test_ask_says_when_a_thumbs_up_didnt_count(self):
+        import tempfile
+        from datetime import datetime, timezone
+        home = tempfile.mkdtemp()
+        old = os.environ.get("BUGFLOW_HOME")
+        os.environ["BUGFLOW_HOME"] = home
+        self.addCleanup(lambda: os.environ.pop("BUGFLOW_HOME") if old is None else os.environ.update(BUGFLOW_HOME=old))
+        state = os.path.join(home, "me--demo")
+        os.makedirs(state)
+
+        def local(text):
+            return datetime.fromisoformat(text).replace(tzinfo=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+        with open(os.path.join(state, "runs.log"), "w") as f:
+            f.write(f"{local('2026-01-03T00:05:00')} start s-1 (small: sonnet, medium): #3: approved\n"
+                    f"{local('2026-01-03T00:15:00')} end   s-1 (exit 0): $0.10 done\n")
+        self.pr["labels"] += [{"name": "screenshots"}, {"name": "awaiting-approval"}]
+        self.pr["comments"].append(comment("me", "👍", "2026-01-03T00:10:00Z"))
+        self.assertEqual(review.ask(self.cfg, 5), "#5: said on PR #9 that Sam's 👍 didn't count")
+        said = "\n".join(self.calls)
+        self.assertIn(f"pr comment 9 --repo me/demo --body-file -{bugflow.REVIEW_MARK}\n{bugflow.UNCOUNTED}\n", said)
+        at = datetime(2026, 1, 3, 0, 10, tzinfo=timezone.utc).astimezone()
+        self.assertIn(f"Your 👍 at {at:%b %d, %H:%M %Z} came while a bugflow session was going", said)
+        self.assertIn("give another 👍", said)
+        self.assertNotIn("pr merge", said)
+        # Labeled for the first time, with the 👍 already in: both said.
+        self.calls.clear()
+        self.pr["labels"].remove({"name": "awaiting-approval"})
+        self.assertEqual(review.ask(self.cfg, 5), "#5: PR #9 labeled awaiting-approval; "
+                                                  "#5: said on PR #9 that Sam's 👍 didn't count")
+        said = "\n".join(self.calls)
+        self.assertIn("while any bugflow session was going on this Mac, for this repo or another", said)
+        self.assertLess(said.index("Waiting for"), said.index(bugflow.UNCOUNTED))
+        # Once said, not again.
+        self.calls.clear()
+        self.pr["labels"].append({"name": "awaiting-approval"})
+        self.pr["comments"].append(comment("me", f"{bugflow.REVIEW_MARK}\n{bugflow.UNCOUNTED}\nYour",
+                                           "2026-01-03T00:20:00Z"))
+        self.assertEqual(review.ask(self.cfg, 5), "#5: PR #9 already labeled as it should be")
+        self.assertEqual(self.calls, [])
+        # One that's the owner's to merge is held, not asked for a 👍 that couldn't merge it.
+        self.pr["comments"].pop()
+        self.files = [{"filename": ".github/workflows/test.yml", "status": "modified", "patch": "@@ -1 +1 @@\n-a\n+b"}]
+        self.assertEqual(review.ask(self.cfg, 5), "#5: PR #9 held: it changes `.github/workflows/test.yml`")
+        said = "\n".join(self.calls)
+        self.assertIn("--add-label hold", said)
+        self.assertNotIn(bugflow.UNCOUNTED, said)
+
     def test_ask_holds_what_the_owner_must_merge_instead(self):
         self.pr["labels"].append({"name": "screenshots"})
         self.files = [{"filename": ".github/workflows/test.yml", "status": "modified", "patch": "@@ -1 +1 @@\n-a\n+b"}]

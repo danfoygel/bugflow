@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+**A 👍 that didn't count says so.** A 👍 given while any of the runner's sessions was going, in this repo or another
+on the Mac, doesn't count (a session posts as you), but nothing said so: the PR just sat at "Waiting for your 👍". Now,
+once no session is going, the runner comments "👍 That didn't count" on the PR, with the 👍's time, so you give
+another; once per 👍. The "Waiting for your 👍" comment says the rule covers every repo's sessions, not only a fixer
+run of this one.
+
 **The fixer looks for its own optimizations.** Once 10 of the fixer's PRs have merged since its last go and a day has
 passed (`optimize` in `bugflow.json`: `min_fixes`, `min_hours`, and its `model`, `effort` and `budget_usd`; `false`
 turns it off), a fixer run ends with an optimizer session. It reads a digest of the repo's sessions since then
