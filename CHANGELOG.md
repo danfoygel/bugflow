@@ -8,6 +8,11 @@ over an hour and a half. Each start and end line in runs.log now says how long t
 (`; asleep <seconds>`), and the menubar's run times (Took, the ticking clock of a run going now, "Running …") and the
 optimizer's digest take the sleep out. Runs from before this still show the clock's time.
 
+**The menu asks GitHub each time it opens.** It asked only every 3 minutes, so a PR could show "Checks passed" and
+"Ready: merge it" for minutes after a push started its checks again. Now opening the menu refreshes it too, and
+"Updated" counts from when it began asking GitHub, not when the last repo answered (a status of several repos takes
+a while).
+
 **Each light's tooltip shows again.** In the menubar, hovering a step's light, a device's light or an item's number
 showed the issue's link instead of its own tooltip (the step's name and why, where the device stands). Each now shows
 its own; only the title shows the link, and a click anywhere on the row still opens it.
