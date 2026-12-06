@@ -36,6 +36,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from glob import glob
 
@@ -343,11 +344,27 @@ def load(checkout, from_main=True, source=None):
 
 # ------------------------------------------------------------------------------------------------------------ GitHub
 
+# A gh failure that's the network's or GitHub's, not the request's: worth asking again.
+FLAKY = re.compile(r"timed out|timeout|connection (reset|refused)|unexpected EOF|TLS handshake|no such host|"
+                   r"network is unreachable|HTTP 50[0234]|HTTP 429|secondary rate limit", re.I)
+GH_WAITS = (2, 5)   # seconds before each retry
+
+
 def gh(*args):
-    out = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=60)
-    if out.returncode != 0:
-        raise RuntimeError(f"gh {' '.join(args[:3])}: {out.stderr.strip()[:200]}")
-    return json.loads(out.stdout or "null")
+    """A gh read, parsed as JSON. Every call here only reads, so a timeout or a blip in the network or GitHub is
+    asked again (GH_WAITS) rather than failing the whole run."""
+    for wait in (*GH_WAITS, None):
+        try:
+            out = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            if wait is None:
+                raise
+        else:
+            if out.returncode == 0:
+                return json.loads(out.stdout or "null")
+            if wait is None or not FLAKY.search(out.stderr):
+                raise RuntimeError(f"gh {' '.join(args[:3])}: {out.stderr.strip()[:200]}")
+        time.sleep(wait)
 
 
 def when(text):
@@ -1448,7 +1465,6 @@ def verify(directory, out=None, timeout=VERIFY_TIMEOUT):
     import signal
     import tempfile
     import threading
-    import time
 
     out = out or sys.stdout
     directory = os.path.abspath(directory)

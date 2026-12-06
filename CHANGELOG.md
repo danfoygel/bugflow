@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**A GitHub blip no longer fails a run.** When a `gh` read times out, drops its connection or gets a 5xx/429 from
+GitHub, the runner waits a few seconds and asks again (twice) before giving up, so one slow API call no longer turns a
+repo red in the menubar ("can't read GitHub: … operation timed out") or skips the fixer's check. An error in the
+request itself (a PR that isn't there, no access) still fails at once.
+
 **Bug reports in both repos.** An app with a bug repository can take some of its code repo's own issues as reports
 too (the issues a nightly audit files, say): `"code_issues": {"label": "audit"}` in `bugflow.json`. Triage, called from
 the code repo (`claude-triage.yml`), takes the issues with that label; the fixer's runs go through the bug repository's
