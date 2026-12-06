@@ -8,6 +8,10 @@ over an hour and a half. Each start and end line in runs.log now says how long t
 (`; asleep <seconds>`), and the menubar's run times (Took, the ticking clock of a run going now, "Running …") and the
 optimizer's digest take the sleep out. Runs from before this still show the clock's time.
 
+**Each light's tooltip shows again.** In the menubar, hovering a step's light, a device's light or an item's number
+showed the issue's link instead of its own tooltip (the step's name and why, where the device stands). Each now shows
+its own; only the title shows the link, and a click anywhere on the row still opens it.
+
 **A fixer run going blinks.** In the menubar, the card for a fixer run going had a still orange ladybug, and a row
 the fixer was on had only its hammer light, which blinks the same when the fixer just hasn't started it yet. Now the
 run's ladybug is yellow and blinking, like the lights of a step bugflow is on: on the card, and beside the caption of
