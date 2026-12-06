@@ -312,6 +312,7 @@ bin/bugflow devices add sam 00008130-0001… kids         # name, UDID, groups (
 bin/bugflow apps add ~/Dev/MyApp --to all --test "cd Core && swift test"
 bin/bugflow apps release all --app ~/Dev/MyApp          # once: start updating devices that have no install from here
 bin/bugflow apps                                        # each app's devices: current, update, waiting, held or - (not there), and why
+bin/bugflow apps status --json --contains <commit>…     # the same as data, each device saying which of those commits it has
 bin/bugflow apps install [<devices>…] [--launch]        # from an app's worktree: this branch's build, by hand
 bin/bugflow apps hold sam | release sam                 # keep the updates off a device, or give it back
 bin/bugflow apps release sam --install --app ~/Dev/MyApp # override the hold: main on it now (Install now, in the app)
@@ -389,12 +390,21 @@ launchd job go to `apps-launchd.log`.
 
 ## The menubar app
 
-[`menubar/`](menubar) is a macOS menubar app (13 or later) over every registered repo: open bug reports and PRs, how
-many wait on you (approve, answer, close, 👍 to merge, on hold without screenshots, merge, review findings, conflicts, failing checks the fixer couldn't fix or on
-your own PRs; a PR whose checks are still running waits on them, not you) with a link to each (with anything
-waiting, **Open all** next to the repo's name opens each in its own browser tab, issues then PRs), the rest by what
-they wait for, and each repo's last run. While a fixer run is going the ladybug icon fills in and the menu shows the
-issues it's working on and its latest step; **Watch** opens a window that follows the run's stream live (messages,
+[`menubar/`](menubar) is a macOS menubar app (14 or later) over every registered repo. Each repo lists its open bug
+reports and its own PRs (ones that aren't fixes), newest first, each as a strip of the [state machine](docs/state-machine.svg)'s
+steps: triaged, approved, fixed (a PR), reviewed, checks, screenshots and merged. A PR's strip leaves the first two
+out. **Green** is done, **blinking yellow** is under way or left to bugflow (triage reading it, the fixer at work,
+checks running, a merge at the next check), **red** waits on you (approve, answer triage, close, 👍 the screenshots,
+merge your own PR or a high-risk or held fix, findings after two rounds, checks or conflicts the fixer couldn't fix),
+and a dashed outline isn't reached yet. Each step's tooltip says why, and the line under the title says what it waits
+on; a click opens the issue, or its PR when what's red is there. For an app with [updates](#apps-on-the-familys-devices),
+the strip ends with a light for each device that has the app, marked with the device's short name: once a fix is
+merged it stays listed, green on each device whose build has the merge commit, yellow on one the updates will get to
+and red on one only you can (held, or not answering), until every device has it. With anything red, **N for you** and
+**Open all** next to the repo's name open each in its own browser tab. Under the list, how many fixes closed in the
+last 30 days are on every device, and the repo's last run.
+While a fixer run is going the ladybug icon fills in and the rows of the
+issues it's working on show its latest step; **Watch** opens a window that follows the run's stream live (messages,
 tool calls with their commands and output, and the result). Each repo's **Runs** opens every fixer run it has had,
 newest first (or every repo's, with their total cost): when, which tier, how long, what it cost, and what it said at
 the end. Above the runs are the sessions still to come: **Queued**, the ones the run going now has lined up (the next

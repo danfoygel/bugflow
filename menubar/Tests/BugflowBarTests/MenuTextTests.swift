@@ -2,42 +2,77 @@ import XCTest
 @testable import BugflowBar
 
 final class MenuTextTests: XCTestCase {
-    private func group(_ key: String, owner: Bool = false) -> StatusGroup { StatusGroup(key: key, label: key, owner: owner) }
-    private func issue(_ number: Int, _ group: String) -> StatusIssue {
-        StatusIssue(number: number, title: "", url: "u\(number)", group: group, pr: nil, size: nil)
+    private func step(_ key: String, _ state: Light, _ why: String = "") -> StatusStep {
+        StatusStep(key: key, state: state, why: why)
     }
-    private func pr(_ number: Int, _ group: String) -> StatusPR {
-        StatusPR(number: number, title: "", url: "p\(number)", group: group, note: "", issue: nil)
+    private func item(_ number: Int, pr: Int? = nil, kind: String = "issue", _ states: [Light],
+                      fixed: String? = nil) -> StatusItem {
+        let keys = kind == "pr" ? Array(Step.keys.dropFirst(3)) : Step.keys
+        return StatusItem(kind: kind, number: number, title: "", url: "u\(number)", created: nil, pr: pr,
+                          prUrl: pr.map { "p\($0)" }, steps: zip(keys, states).map { step($0, $1) }, caption: "",
+                          fixed: fixed.map { FixedCommit(commit: $0, mergedAt: nil) })
     }
-    private func repo(issues: [StatusIssue], prs: [StatusPR]) -> RepoStatus {
-        RepoStatus(checkout: "/x", app: "App", codeRepo: nil, bugsRepo: nil, bugLabel: nil, ownerName: nil, error: nil,
-                   stateDir: nil,
-                   issueGroups: [group("close", owner: true), group("triage"), group("fixer"), group("fixing"), group("pr")],
-                   prGroups: [group("merge", owner: true), group("fixer"), group("review"), group("checks"), group("automerge"),
-                              group("draft")],
-                   issues: issues, prs: prs)
-    }
-
-    /// The menu from the day this was written: seven issues with PRs open, one fixer PR with review findings.
-    func testSummaryNamesWhoEachWaitsOn() {
-        let status = repo(issues: [issue(69, "close")] + [73, 74, 75, 78, 79, 82, 83].map { issue($0, "pr") },
-                          prs: [pr(142, "merge"), pr(173, "fixer")])
-        XCTAssertEqual(status.othersSummary, "1 on the fixer · 7 on their PRs")
+    private func repo(_ items: [StatusItem]) -> RepoStatus {
+        RepoStatus(checkout: "/x", app: "App", codeRepo: "me/app", bugsRepo: nil, bugLabel: nil, ownerName: nil,
+                   error: nil, stateDir: nil, issueGroups: nil, prGroups: nil, issues: nil, prs: nil, items: items)
     }
 
-    func testOwnerURLsAreTheOwnersIssuesThenPRs() {
-        let status = repo(issues: [issue(1, "pr"), issue(2, "close"), issue(3, "close")],
-                          prs: [pr(10, "merge"), pr(11, "review")])
-        XCTAssertEqual(status.ownerURLs, ["u2", "u3", "p10"])
+    func testOwnerURLsGoWhereTheFirstRedStepIs() {
+        let status = repo([
+            item(1, [.you, .todo, .todo, .todo, .todo, .todo, .todo]),                 // answer: the issue
+            item(2, pr: 20, [.done, .done, .done, .done, .done, .you, .todo]),         // 👍: the PR
+            item(3, pr: 30, [.done, .done, .done, .auto, .auto, .todo, .todo]),        // nothing for the owner
+            item(4, kind: "pr", [.done, .done, .done, .you]),                          // own PR: itself
+        ])
+        XCTAssertEqual(status.waitingOnOwner, 3)
+        XCTAssertEqual(status.ownerURLs, ["u1", "p20", "u4"])
     }
 
-    func testSummaryCountsFixerIssuesAndPRsTogetherAndUnknownKeysAsOther() {
-        let status = repo(issues: [issue(1, "fixer"), issue(2, "fixing"), issue(3, "triage"), issue(4, "someday"),
-                                   issue(5, "device")],
-                          prs: [pr(10, "fixer"), pr(11, "review"), pr(12, "automerge"), pr(13, "draft"),
-                                pr(14, "checks")])
-        XCTAssertEqual(status.othersSummary,
-                       "4 on the fixer · 1 in triage · 1 on Claude's review · 1 on checks · 1 merging · 1 in draft · 1 other")
+    func testStripLeavesAPRsTriageAndApprovalEmpty() {
+        let slots = Step.slots(item(4, kind: "pr", [.auto, .done, .skip, .todo]))
+        XCTAssertEqual(slots.map { $0?.state }, [nil, nil, nil, .auto, .done, .skip, .todo])
+    }
+
+    func testDevicesLightUpAsTheFixReachesThem() {
+        var has = device("dan", "current", installed: true)
+        has.contains = ["m1"]
+        let devices = [has, device("sam", "held", installed: true), device("lee", "waiting", installed: true),
+                       device("kim", "update", installed: true), device("old", "absent", installed: false)]
+        let fixed = item(5, pr: 50, Array(repeating: .done, count: 7), fixed: "m1")
+        let lights = Devices.lights(fixed, app(devices))
+        XCTAssertEqual(lights.map(\.name), ["dan", "sam", "lee", "kim"])   // no developer build, no column
+        XCTAssertEqual(lights.map(\.light), [.done, .you, .auto, .auto])
+        XCTAssertTrue(Devices.waiting(fixed, app(devices)))
+        XCTAssertEqual(Devices.caption(lights), "Merged · held: sam · once it's locked: lee · next update: kim · has it: dan")
+        XCTAssertEqual(Devices.short(["dan", "stella", "simon", "sim2", "Mo"]),
+                       ["dan": "Da", "stella": "St", "simon": "Simo", "sim2": "Sim2", "Mo": "Mo"])
+
+        // Every device has it: it leaves the list.
+        XCTAssertFalse(Devices.waiting(fixed, app([has])))
+        XCTAssertEqual(repo([fixed]).fixedAndInstalled(apps: [app([has])]), 1)
+        XCTAssertTrue(repo([fixed]).visible(apps: [app([has])]).isEmpty)
+        // Not merged yet: every device waits on it, and it stays.
+        let open = item(6, [.done, .you, .todo, .todo, .todo, .todo, .todo])
+        XCTAssertEqual(Devices.lights(open, app([has])).map(\.light), [.todo])
+        XCTAssertEqual(repo([open, fixed]).visible(apps: [app([has])]).map(\.number), [6])
+        // No updates: no devices, and a fix leaves the list once it's closed.
+        XCTAssertTrue(Devices.targets(app([has], updates: false)).isEmpty)
+        XCTAssertFalse(Devices.waiting(fixed, app([has], updates: false)))
+        XCTAssertNil(repo([fixed]).fixedAndInstalled(apps: [app([has], updates: false)]))
+    }
+
+    func testItemsDecodeFromTheRunnersJSON() throws {
+        let json = """
+        {"kind": "issue", "number": 7, "title": "Crash", "url": "u7", "created": "2026-12-01T00:00:00Z", "pr": 70,
+         "pr_url": "p70", "caption": "👍 to merge", "fixed": null,
+         "steps": [{"key": "triage", "state": "done", "why": ""}, {"key": "screenshots", "state": "you", "why": "👍"}]}
+        """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let item = try decoder.decode(StatusItem.self, from: Data(json.utf8))
+        XCTAssertEqual(item.prUrl, "p70")
+        XCTAssertTrue(item.needsYou)
+        XCTAssertEqual(item.link, "p70")
     }
 
     func testSpanSaysTheSharedAMPMOnce() throws {

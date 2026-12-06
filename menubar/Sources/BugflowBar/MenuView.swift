@@ -1,13 +1,5 @@
 import SwiftUI
 
-/// Short names for what the owner has to do, by group key (runner/bugflow.py ISSUE_GROUPS / PR_GROUPS); the
-/// group's full label is the tooltip.
-private let ownerVerbs = [
-    "approve": "Approve", "answer": "Answer", "close": "Close",
-    "thumbs": "👍 to merge", "screenshots": "On hold",
-    "merge": "Merge", "findings": "Fix findings", "conflicts": "Conflicts", "failing": "Failing checks",
-]
-
 struct MenuView: View {
     @EnvironmentObject var store: Store
     /// The list's own height: the menubar window sizes itself to its content's ideal size, and a ScrollView's is
@@ -28,8 +20,11 @@ struct MenuView: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    // A run shows on the rows of the issues it's working on; one working on none of them (a close-out of
+                    // fixes no longer listed, say) gets a card of its own.
                     ForEach(store.repos) { repo in
-                        if let run = store.runs[repo.checkout]?.current {
+                        if let run = store.runs[repo.checkout]?.current,
+                           !repo.visible(apps: store.apps).contains(where: { !$0.isPR && run.issues.contains($0.number) }) {
                             RunningCard(run: run, checkout: repo.checkout)
                             Divider()
                         }
@@ -52,7 +47,7 @@ struct MenuView: View {
             .onPreferenceChange(HeightKey.self) { listHeight = $0 }
             footer
         }
-        .frame(width: 400)
+        .frame(width: 540)
         .background(WindowAnchor())
     }
 
@@ -202,13 +197,17 @@ struct RepoSection: View {
     @EnvironmentObject var store: Store
     @Environment(\.openWindow) private var openWindow
     let repo: RepoStatus
-    @State private var showAll = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let items = repo.visible(apps: store.apps)
+        let devices = Devices.targets(app)
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(repo.name).font(.subheadline.weight(.semibold))
                 if repo.error == nil && repo.waitingOnOwner > 0 {
+                    Text("\(repo.waitingOnOwner) for you")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.light(.you))
                     Button("Open all") {
                         closeMenu()
                         open(all: repo.ownerURLs)
@@ -240,37 +239,28 @@ struct RepoSection: View {
             }
             if let error = repo.error {
                 Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            } else if repo.items == nil {
+                Text("This bugflow's status has no steps: update the checkout the menubar app runs (bugflow update).")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else if items.isEmpty {
+                Text(devices.isEmpty ? "Nothing open." : "Nothing open: every fix is merged and on its devices.")
+                    .font(.callout).foregroundStyle(.secondary)
             } else {
-                HStack(spacing: 16) {
-                    Count(title: "Issues", open: repo.allIssues.count, mine: repo.issuesForOwner.count)
-                    Count(title: "PRs", open: repo.allPRs.count, mine: repo.prsForOwner.count)
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    StripHeader(devices: devices)
                 }
-                ForEach(repo.issuesForOwner) { issue in
-                    ItemRow(verb: ownerVerbs[issue.group] ?? issue.group, help: repo.issueGroup(issue.group)?.label,
-                            number: issue.number, title: issue.title, note: nil, url: issue.url)
-                }
-                ForEach(repo.prsForOwner) { pr in
-                    ItemRow(verb: ownerVerbs[pr.group] ?? pr.group, help: repo.prGroup(pr.group)?.label,
-                            number: pr.number, title: pr.title, note: pr.note, url: pr.url, isPR: true)
-                }
-                if !others.isEmpty {
-                    DisclosureGroup(isExpanded: $showAll) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(others, id: \.label) { group in
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(group.label).font(.caption).foregroundStyle(.secondary)
-                                    ForEach(group.items, id: \.url) { item in
-                                        ItemRow(verb: nil, help: nil, number: item.number, title: item.title,
-                                                note: item.note, url: item.url, isPR: item.isPR)
-                                    }
-                                }
-                            }
-                        }
-                        .padding(.top, 4)
-                    } label: {
-                        Text("Waiting: \(repo.othersSummary)").font(.caption).foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(items) { item in
+                        ItemRow(item: item, devices: Devices.lights(item, app), columns: devices.count,
+                                checkout: repo.checkout)
                     }
                 }
+            }
+            if let done = repo.fixedAndInstalled(apps: store.apps), done > 0 {
+                Label("\(done) fixed in the last 30 days and on every device", systemImage: "checkmark.circle")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if let app {
                 AppLine(app: app, paused: store.installsPaused != nil)
@@ -283,81 +273,78 @@ struct RepoSection: View {
     }
 
     private var app: AppStatus? { repo.app(in: store.apps) }
+}
 
-    private struct Item { let number: Int; let title: String; let note: String?; let url: String; let isPR: Bool }
+extension RepoStatus {
+    /// The items the menu lists: every open one, and each fix still on its way to the devices.
+    func visible(apps: [AppStatus]) -> [StatusItem] {
+        let app = self.app(in: apps)
+        return (items ?? []).filter { Devices.waiting($0, app) }
+    }
 
-    /// The groups that wait on someone else, in the report's order.
-    private var others: [(label: String, items: [Item])] {
-        let issues = (repo.issueGroups ?? []).filter { !$0.owner }.map { group in
-            (group.label, repo.allIssues.filter { $0.group == group.key }.map {
-                Item(number: $0.number, title: $0.title, note: $0.size ?? $0.pr.map { "PR #\($0)" }, url: $0.url, isPR: false)
-            })
-        }
-        let prs = (repo.prGroups ?? []).filter { !$0.owner }.map { group in
-            (group.label, repo.allPRs.filter { $0.group == group.key }.map {
-                Item(number: $0.number, title: $0.title, note: $0.note, url: $0.url, isPR: true)
-            })
-        }
-        return (issues + prs).filter { !$0.1.isEmpty }.map { (label: $0.0, items: $0.1) }
+    /// How many fixes closed lately are on every device they go to (nil with none listed, or no devices to go to).
+    func fixedAndInstalled(apps: [AppStatus]) -> Int? {
+        let app = self.app(in: apps)
+        guard !Devices.targets(app).isEmpty else { return nil }
+        return (items ?? []).filter { $0.fixed != nil && !Devices.waiting($0, app) }.count
     }
 }
 
-private struct Count: View {
-    let title: String
-    let open: Int
-    let mine: Int
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Text("\(open)").font(.title3.monospacedDigit().weight(.semibold))
-            Text("\(title) open").font(.callout).foregroundStyle(.secondary)
-            if mine > 0 {
-                Text("\(mine) for you")
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 6).padding(.vertical, 1)
-                    .background(Capsule().fill(Color.accentColor.opacity(0.18)))
-            }
-        }
-    }
-}
-
+/// An item: its number and title, its strip, and under them what it waits on. A click opens where that is (the
+/// issue, or its PR when what waits on the owner is there).
 private struct ItemRow: View {
-    let verb: String?
-    let help: String?
-    let number: Int
-    let title: String
-    let note: String?
-    let url: String
-    var isPR = false
+    @EnvironmentObject var store: Store
+    let item: StatusItem
+    let devices: [DeviceLight]
+    let columns: Int
+    let checkout: String
     @State private var hovering = false
 
     var body: some View {
-        Button {
-            open(url)
-        } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if let verb {
-                    Text(verb)
-                        .font(.caption.weight(.medium))
-                        .frame(width: 74, alignment: .leading)
-                        .foregroundStyle(Color.accentColor)
+        let run = store.run(for: item, in: checkout)
+        VStack(alignment: .leading, spacing: 1) {
+            Button {
+                open(item.link)
+            } label: {
+                HStack(spacing: 8) {
+                    HStack(spacing: 3) {
+                        if item.isPR {
+                            Image(systemName: "arrow.triangle.pull").font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Text("#\(item.number)").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    .frame(width: 46, alignment: .leading)
+                    Text(item.title).font(.callout).lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    StripView(item: item, devices: devices, columns: columns)
                 }
-                Image(systemName: isPR ? "arrow.triangle.pull" : "circle.dotted")
-                    .font(.caption2).foregroundStyle(.secondary)
-                Text("#\(number)").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-                Text(title).font(.callout).lineLimit(1)
-                Spacer(minLength: 0)
-                if let note, !note.isEmpty {
-                    Text(note).font(.caption).foregroundStyle(note.contains("high risk") ? .red : .secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(item.link)
+            HStack(spacing: 6) {
+                Text(captionText(run: run))
+                    .font(.caption)
+                    .foregroundStyle(needsYou ? AnyShapeStyle(Color.light(.you)) : AnyShapeStyle(.secondary))
+                    .lineLimit(1)
+                if let run {
+                    WatchButton(run: run, checkout: checkout, label: "Watch")
+                        .controlSize(.mini)
                 }
             }
-            .contentShape(Rectangle())
-            .padding(.vertical, 2).padding(.horizontal, 4)
-            .background(RoundedRectangle(cornerRadius: 4).fill(hovering ? Color.primary.opacity(0.07) : .clear))
+            .padding(.leading, 54)
         }
-        .buttonStyle(.plain)
+        .padding(.vertical, 3).padding(.horizontal, 4)
+        .background(RoundedRectangle(cornerRadius: 4).fill(hovering ? Color.primary.opacity(0.07) : .clear))
         .onHover { hovering = $0 }
-        .help(help.map { "\($0) · \(url)" } ?? url)
+    }
+
+    private var needsYou: Bool { item.needsYou || devices.contains { $0.light == .you } }
+
+    private func captionText(run: FixerRun?) -> String {
+        if item.fixed != nil { return Devices.caption(devices) }
+        if let run, let now = store.activity[run.session] { return "Fixer: \(now)" }
+        return item.caption
     }
 }
 

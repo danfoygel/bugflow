@@ -56,7 +56,8 @@ final class Store: ObservableObject {
         }
     }
 
-    func refresh() async {
+    /// Asks GitHub (`bugflow status --json`), then, unless `apps` is false, the app updates (in the background).
+    func refresh(apps: Bool = true) async {
         guard !refreshing else { return }
         guard let bin = Setup.bugflowBin else {
             problem = "Can't find bin/bugflow: run `bin/bugflow install`, or rebuild the app with menubar/build.sh."
@@ -64,7 +65,6 @@ final class Store: ObservableObject {
         }
         refreshing = true
         defer { refreshing = false }
-        Task { await refreshApps() }
         let (status, out, err) = await Shell.run("/bin/bash", [bin, "status", "--json"], env: ["BUGFLOW_HOME": Setup.home])
         guard status == 0 else {
             problem = "bugflow status failed: " + (err.split(separator: "\n").last.map(String.init) ?? "exit \(status)")
@@ -80,6 +80,13 @@ final class Store: ObservableObject {
         } catch {
             problem = "Couldn't read bugflow's status: \(error.localizedDescription)"
         }
+        // After the status, so it can ask which devices have each fix that's merged.
+        if apps { Task { await refreshApps() } }
+    }
+
+    /// The merge commits of the fixes still listed, for the app updates to say which devices have them.
+    var fixCommits: [String] {
+        Array(Set(repos.flatMap { ($0.items ?? []).compactMap(\.fixed?.commit) })).sorted()
     }
 
     func refreshApps() async {
@@ -97,7 +104,9 @@ final class Store: ObservableObject {
     }
 
     private func readApps(_ bin: String) async {
-        let (status, out, err) = await Shell.run("/bin/bash", [bin, "apps", "status", "--json"],
+        let commits = fixCommits
+        let (status, out, err) = await Shell.run("/bin/bash", [bin, "apps", "status", "--json"]
+                                                 + (commits.isEmpty ? [] : ["--contains"] + commits),
                                                  env: ["BUGFLOW_HOME": Setup.home])
         guard status == 0 else {
             appsProblem = "bugflow apps status failed: " + (err.split(separator: "\n").last.map(String.init) ?? "exit \(status)")
@@ -205,6 +214,12 @@ final class Store: ObservableObject {
 
     func title(of issue: Int, in checkout: String) -> String? {
         repos.first { $0.checkout == checkout }?.allIssues.first { $0.number == issue }?.title
+    }
+
+    /// The run going now in a repo, if it's working on this item (a bug report it named).
+    func run(for item: StatusItem, in checkout: String) -> FixerRun? {
+        guard !item.isPR, let run = runs[checkout]?.current, run.issues.contains(item.number) else { return nil }
+        return run
     }
 }
 

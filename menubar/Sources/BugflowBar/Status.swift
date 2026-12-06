@@ -42,49 +42,20 @@ struct RepoStatus: Codable, Identifiable {
     let prGroups: [StatusGroup]?
     let issues: [StatusIssue]?
     let prs: [StatusPR]?
+    /// The menu's list: each bug report and PR as its steps (runner/bugflow.py items), newest first. Nil from a
+    /// bugflow from before it said.
+    var items: [StatusItem]? = nil
 
     var id: String { checkout }
     var name: String { app ?? (checkout as NSString).lastPathComponent }
     var allIssues: [StatusIssue] { issues ?? [] }
     var allPRs: [StatusPR] { prs ?? [] }
 
-    private var ownerKeys: (issues: Set<String>, prs: Set<String>) {
-        (Set((issueGroups ?? []).filter(\.owner).map(\.key)), Set((prGroups ?? []).filter(\.owner).map(\.key)))
-    }
-    var issuesForOwner: [StatusIssue] { allIssues.filter { ownerKeys.issues.contains($0.group) } }
-    var prsForOwner: [StatusPR] { allPRs.filter { ownerKeys.prs.contains($0.group) } }
-    var waitingOnOwner: Int { issuesForOwner.count + prsForOwner.count }
-    /// The pages of everything waiting on the owner, in the menu's order: issues, then PRs.
-    var ownerURLs: [String] { issuesForOwner.map(\.url) + prsForOwner.map(\.url) }
-
-    /// Who the groups that aren't the owner's wait on, by group key (runner/bugflow.py ISSUE_GROUPS / PR_GROUPS), in
-    /// the order the summary names them; a key not here counts as "other".
-    private static let waitingOn: [(who: String, issues: Set<String>, prs: Set<String>)] = [
-        ("on the fixer", ["fixer", "fixing", "device"], ["fixer"]),
-        ("on their PRs", ["pr"], []),
-        ("in triage", ["triage"], []),
-        ("on Claude's review", [], ["review"]),
-        ("on checks", [], ["checks"]),
-        ("merging", [], ["automerge"]),
-        ("in draft", [], ["draft"]),
-    ]
-
-    /// What the items that aren't waiting on the owner are waiting on: "1 on the fixer · 7 on their PRs".
-    var othersSummary: String {
-        let ownerKeys = self.ownerKeys
-        let issueKeys = allIssues.map(\.group).filter { !ownerKeys.issues.contains($0) }
-        let prKeys = allPRs.map(\.group).filter { !ownerKeys.prs.contains($0) }
-        var parts: [String] = []
-        var named = 0
-        for bucket in Self.waitingOn {
-            let count = issueKeys.filter(bucket.issues.contains).count + prKeys.filter(bucket.prs.contains).count
-            if count > 0 { parts.append("\(count) \(bucket.who)") }
-            named += count
-        }
-        let other = issueKeys.count + prKeys.count - named
-        if other > 0 { parts.append("\(other) other") }
-        return parts.joined(separator: " · ")
-    }
+    /// The items waiting on the owner (a step of theirs is red), in the menu's order.
+    var forOwner: [StatusItem] { (items ?? []).filter(\.needsYou) }
+    var waitingOnOwner: Int { forOwner.count }
+    /// The pages of everything waiting on the owner, in the menu's order.
+    var ownerURLs: [String] { forOwner.map(\.link) }
 
     func issueGroup(_ key: String) -> StatusGroup? { issueGroups?.first { $0.key == key } }
     func prGroup(_ key: String) -> StatusGroup? { prGroups?.first { $0.key == key } }

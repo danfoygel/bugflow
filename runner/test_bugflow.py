@@ -803,6 +803,97 @@ class StatusTests(unittest.TestCase):
                                 run("bugflow / wait", conclusion="CANCELLED", started="2026-01-02T02:00:00Z")]),
                          "failing")
 
+    def test_items_step_by_step(self):
+        cfg = bugflow.load(checkout())
+        fix = comment("me", f"### {bugflow.FIX_READY}\nhttps://github.com/me/demo/pull/7", "2026-01-01T00:00:00Z")
+        blocked = comment("me", f"{bugflow.MARK}\n### 🛠 Fix blocked (Claude, desktop)\nWhich one?", "2026-01-01T00:00:00Z")
+        fixed = comment("me", f"{bugflow.MARK}\n### {bugflow.FIXED}\nFixed by …\n"
+                        '<!-- bugfiler-fix {"commit":"abc1234def","mergedAt":"2026-01-04T00:00:00Z"} -->',
+                        "2026-01-05T00:00:00Z")
+
+        def issue(n, labels, comments=(), created=None):
+            return {"number": n, "title": f"Bug {n}", "url": f"u{n}", "labels": [{"name": x} for x in labels],
+                    "comments": list(comments), "createdAt": created or f"2026-01-0{n}T00:00:00Z"}
+
+        issues = [issue(1, []), issue(2, ["recommend-fix", "size-small"]), issue(3, ["recommend-investigate"]),
+                  issue(4, ["recommend-fix", "approved", "fixing"]), issue(5, ["recommend-fix"], [blocked]),
+                  issue(6, ["pr-open", "approved", "recommend-fix"], [fix]), issue(8, ["broken-main", "approved"]),
+                  issue(9, ["pr-open", "approved"], [fix | {"body": fix["body"].replace("/7", "/70")}])]
+        summary = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** yes",
+                          "2026-01-03T00:00:00Z")
+        pr7 = {"number": 7, "title": "Fix 6", "url": "p7", "isDraft": False, "mergeable": "MERGEABLE",
+               "labels": [{"name": n} for n in ("fixer", "risk-low", "screenshots")], "createdAt": "2026-01-06T01:00:00Z",
+               "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": [summary]}
+        mine = {"number": 10, "title": "Mine", "url": "p10", "isDraft": False, "mergeable": "MERGEABLE", "labels": [],
+                "createdAt": "2026-01-07T00:00:00Z", "commits": [{"committedDate": "2026-01-02T00:00:00Z"}],
+                "comments": [summary]}
+        closed = [issue(11, [], [fixed], "2025-12-01T00:00:00Z"), issue(12, [], [], "2025-12-02T00:00:00Z")]
+        found = bugflow.status_data(cfg, issues, [pr7, mine], closed)["items"]
+
+        def states(n, kind="issue", items=None):
+            item = next(i for i in items or found if i["number"] == n and i["kind"] == kind)
+            return "".join({"done": "d", "auto": "a", "you": "y", "todo": "-", "skip": "s"}[s["state"]]
+                           for s in item["steps"]), item["caption"]
+
+        def states_of(pr):
+            return states(6, items=bugflow.status_data(cfg, issues, [pr], closed)["items"])
+
+        # Newest first, PRs among the issues; a closed issue without the fixer's ✅ comment isn't one waiting.
+        self.assertEqual([(i["kind"], i["number"]) for i in found],
+                         [("issue", 9), ("issue", 8), ("pr", 10), ("issue", 6), ("issue", 5), ("issue", 4),
+                          ("issue", 3), ("issue", 2), ("issue", 1), ("issue", 11)])
+        self.assertEqual(states(1), ("a------", "Triage reads it"))
+        self.assertEqual(states(2), ("dy-----", "Approve the plan: 👍 or /approve"))
+        self.assertEqual(states(3), ("y------", "Triage has questions for you: answer them in a comment"))
+        self.assertEqual(states(4), ("dda----", "The fixer is working on it"))
+        self.assertEqual(states(5), ("dy-----", "Fix blocked: answer its questions, then 👍"))
+        self.assertEqual(states(6), ("dddddy-", "👍 to merge: check its screenshots"))
+        self.assertEqual(states(8), ("ssa----", "The fixer starts it at its next check (a large fix)"))
+        self.assertEqual(states(9)[0], "dddddda")  # its PR isn't open: the fixer closes it out
+        self.assertEqual(states(10, "pr"), ("ddsy", "Ready: merge it"))
+        item = next(i for i in found if i["number"] == 11)
+        self.assertEqual((states(11)[0], item["fixed"]), ("ddddddd", {"commit": "abc1234def",
+                                                                      "merged_at": "2026-01-04T00:00:00Z"}))
+        self.assertEqual(next(i for i in found if i["number"] == 6)["pr_url"], "https://github.com/me/demo/pull/7")
+
+        # GitHub's merge commit for the PR the comment names wins over the marker's (the fixer writes that one).
+        named = comment("me", f"{bugflow.MARK}\n### {bugflow.FIXED}\nFixed by https://github.com/me/demo/pull/12, "
+                        'merged as `abc1234`.\n<!-- bugfiler-fix {"commit":"abc1234def","mergedAt":"x"} -->', "2026-01-05")
+        mine = issue(11, [], [named])
+        self.assertEqual(bugflow.fixed_pr(cfg, mine), 12)
+        self.assertEqual(bugflow.fixed_commit(cfg, mine), {"commit": "abc1234def", "merged_at": "x"})
+        mine["fixMerge"] = {"commit": "abc1234999", "mergedAt": "y"}
+        self.assertEqual(bugflow.fixed_commit(cfg, mine), {"commit": "abc1234999", "merged_at": "y"})
+        self.assertIsNone(bugflow.fixed_pr(cfg, issue(11, [], [fixed])))
+        self.assertIsNone(bugflow.fixed_commit(cfg, issue(11, [])))
+
+        # A 👍 on it (a reaction counts) leaves it to bugflow; a high rating doesn't.
+        liked = dict(pr7, reactions=[{"user": {"login": "me"}, "content": "+1", "created_at": "2026-01-03T00:00:01Z"}])
+        self.assertEqual(states_of(liked), ("dddddda", "bugflow merges it at its next check"))
+        high = dict(liked, labels=[{"name": n} for n in ("fixer", "risk-high", "screenshots")])
+        self.assertEqual(states_of(high)[1], "High risk: merge it yourself")
+        # Checks running, then failing: the fixer's to fix first.
+        running = dict(pr7, statusCheckRollup=[{"__typename": "CheckRun", "workflowName": "CI", "name": "test",
+                                                "status": "IN_PROGRESS", "startedAt": "2026-01-02T01:00:00Z"}])
+        self.assertEqual(states_of(running), ("dddda--", "Checks running"))
+        failing = dict(pr7, statusCheckRollup=[{"__typename": "CheckRun", "workflowName": "CI", "name": "test",
+                                                "status": "COMPLETED", "conclusion": "FAILURE",
+                                                "startedAt": "2026-01-02T01:00:00Z"}])
+        self.assertEqual(states_of(failing), ("dddda--", "The fixer fixes the failing checks"))
+        # Not reviewed since its last push; then findings, the fixer's for two rounds.
+        pushed = dict(pr7, commits=[{"committedDate": "2026-01-04T00:00:00Z"}])
+        self.assertEqual(states_of(pushed), ("dddad--", "Claude reviews the latest push"))
+        bad = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes", "2026-01-03T00:00:00Z")
+        self.assertEqual(states_of(dict(pr7, comments=[bad]))[1],
+                         "The fixer addresses the review's findings (round 1)")
+        nothing = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** no",
+                          "2026-01-03T00:00:00Z")
+        plain = dict(pr7, comments=[nothing], labels=[{"name": "fixer"}, {"name": "risk-low"}])
+        self.assertEqual(states_of(plain), ("dddddsa", "bugflow merges it at its next check"))
+        held = dict(pr7, labels=[{"name": n} for n in ("fixer", "risk-low", "needs-screenshots")])
+        self.assertEqual(states_of(held)[1],
+                         "On hold, no screenshots: reply on the PR, or 👍 to merge without")
+
     def test_status_json_keeps_going_past_a_bad_repo(self):
         good, bad = checkout(), tempfile.mkdtemp()
         real_gh = bugflow.gh

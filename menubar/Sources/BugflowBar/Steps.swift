@@ -1,0 +1,269 @@
+import AppKit
+import SwiftUI
+
+// Each bug report and PR as a strip of steps, in the workflow's order (README's state machine), and, for a fix that's
+// merged, an icon per device that should get it. From `bugflow status --json`'s items (runner/bugflow.py items).
+
+/// Where a step stands: done (green); auto, in progress or left to bugflow (yellow, blinking); you, waiting on the
+/// owner (red); todo, not reached yet; skip, not needed for this one.
+enum Light: String, Codable {
+    case done, auto, you, todo, skip
+}
+
+struct StatusStep: Codable, Hashable {
+    let key: String
+    let state: Light
+    let why: String
+}
+
+struct FixedCommit: Codable, Hashable {
+    let commit: String
+    let mergedAt: String?
+}
+
+struct StatusItem: Codable, Hashable, Identifiable {
+    let kind: String      // issue (a bug report) or pr (one of the owner's own, not a fix)
+    let number: Int
+    let title: String
+    let url: String
+    let created: String?
+    let pr: Int?
+    let prUrl: String?
+    let steps: [StatusStep]
+    let caption: String
+    /// A fix that's merged and closed, still listed until the devices have it.
+    let fixed: FixedCommit?
+
+    var id: String { "\(kind)-\(number)" }
+    var isPR: Bool { kind == "pr" }
+    var needsYou: Bool { steps.contains { $0.state == .you } }
+    /// Where a click goes: the PR when what waits on the owner is there, else the issue (or the PR, for a PR).
+    var link: String {
+        let prSteps: Set<String> = ["review", "checks", "screenshots", "merge"]
+        if let first = steps.first(where: { $0.state == .you }), prSteps.contains(first.key), let prUrl { return prUrl }
+        return url
+    }
+}
+
+/// The steps, as the strip shows them: a bug report's seven, in order. A PR has no triage or approval: its strip
+/// leaves those two slots empty, so the columns line up.
+enum Step {
+    static let keys = ["triage", "approve", "fix", "review", "checks", "screenshots", "merge"]
+    static let names = ["triage": "Triaged", "approve": "Approved", "fix": "Fixed (a PR)", "review": "Reviewed",
+                        "checks": "Checks", "screenshots": "Screenshots (your 👍)", "merge": "Merged"]
+    static let symbols = ["triage": "doc.text.magnifyingglass", "approve": "hand.thumbsup", "fix": "hammer",
+                          "review": "eye", "checks": "checklist", "screenshots": "photo",
+                          "merge": "arrow.triangle.merge"]
+
+    /// The strip's slots for an item: its step for each key, nil where it has none.
+    static func slots(_ item: StatusItem) -> [StatusStep?] {
+        keys.map { key in item.steps.first { $0.key == key } }
+    }
+}
+
+/// A device's light for a fix: why, for its tooltip, and the reason without its name, for the caption.
+struct DeviceLight: Hashable, Identifiable {
+    let name: String
+    let light: Light
+    let reason: String
+    var why: String { "\(name): \(reason)" }
+    var id: String { name }
+}
+
+enum Devices {
+    /// The devices a repo's fixes go to: the app's devices that have a developer build of it, when its main goes to
+    /// them by itself. A device without the app never gets a fix, so it isn't shown.
+    static func targets(_ app: AppStatus?) -> [AppDevice] {
+        guard let app, app.updates, app.error == nil else { return [] }
+        return app.devices.filter { $0.installed == true }
+    }
+
+    /// Each target device's light for an item: green once its build has the fix's merge commit; red where only the
+    /// owner can get it there (held, or not answering); yellow where the updates will (behind, waiting to be locked);
+    /// not reached yet (todo) for anything not merged.
+    static func lights(_ item: StatusItem, _ app: AppStatus?) -> [DeviceLight] {
+        targets(app).map { device in
+            guard let fixed = item.fixed else {
+                return DeviceLight(name: device.name, light: .todo, reason: "gets it once it's merged")
+            }
+            if (device.contains ?? []).contains(fixed.commit) {
+                return DeviceLight(name: device.name, light: .done,
+                                   reason: "has it" + (device.version.map { " (build \($0))" } ?? ""))
+            }
+            switch device.state {
+            case "held":
+                return DeviceLight(name: device.name, light: .you, reason: "held")
+            case "unanswered":
+                return DeviceLight(name: device.name, light: .you, reason: "not answering")
+            case "waiting":
+                return DeviceLight(name: device.name, light: .auto, reason: "once it's locked")
+            default:
+                if let failed = app?.failed {
+                    return DeviceLight(name: device.name, light: .auto,
+                                       reason: "once main builds (it doesn't at \(failed): the fixer is on it)")
+                }
+                return DeviceLight(name: device.name, light: .auto, reason: "next update")
+            }
+        }
+    }
+
+    /// Whether a fixed item is still listed: some device that should have it doesn't yet. With no devices to go to,
+    /// a fix leaves the list when it closes.
+    static func waiting(_ item: StatusItem, _ app: AppStatus?) -> Bool {
+        guard item.fixed != nil else { return true }
+        return lights(item, app).contains { $0.light != .done }
+    }
+
+    /// A fixed item's caption: where the devices stand, the ones waiting on the owner first, each reason once:
+    /// "Merged · held: sam · next update: stella, simon · has it: dan".
+    static func caption(_ lights: [DeviceLight]) -> String {
+        var reasons: [(light: Light, reason: String, names: [String])] = []
+        for light in lights {
+            let reason = light.light == .done ? "has it" : light.reason
+            if let at = reasons.firstIndex(where: { $0.reason == reason }) {
+                reasons[at].names.append(light.name)
+            } else {
+                reasons.append((light.light, reason, [light.name]))
+            }
+        }
+        let order: [Light] = [.you, .auto, .done]
+        let parts = order.flatMap { light in
+            reasons.filter { $0.light == light }.map { "\($0.reason): \($0.names.joined(separator: ", "))" }
+        }
+        return (["Merged"] + parts).joined(separator: " · ")
+    }
+
+    /// Each device's short name for its light: its first two letters, more where two would share them.
+    static func short(_ names: [String]) -> [String: String] {
+        var out: [String: String] = [:]
+        for name in names {
+            var length = 2
+            while length < name.count,
+                  names.contains(where: { $0 != name && $0.lowercased().hasPrefix(name.lowercased().prefix(length)) }) {
+                length += 1
+            }
+            out[name] = name.prefix(1).uppercased() + name.dropFirst().prefix(length - 1)
+        }
+        return out
+    }
+}
+
+// MARK: - Views
+
+extension Color {
+    /// The lights' colours, each a shade that reads on the menu's background in light and dark.
+    static func light(_ light: Light) -> Color {
+        switch light {
+        case .done: return dynamic(light: 0x1a7f37, dark: 0x3fb950)
+        case .auto: return dynamic(light: 0x9a6700, dark: 0xe3b341)
+        case .you: return dynamic(light: 0xcf222e, dark: 0xf85149)
+        case .todo, .skip: return .secondary
+        }
+    }
+
+    private static func dynamic(light: Int, dark: Int) -> Color {
+        func color(_ hex: Int) -> NSColor {
+            NSColor(srgbRed: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255,
+                    blue: CGFloat(hex & 0xff) / 255, alpha: 1)
+        }
+        return Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? color(dark) : color(light)
+        })
+    }
+}
+
+/// One light: a step's symbol (or a device's) on its colour. Yellow blinks.
+struct LightView: View {
+    let light: Light
+    let symbol: String
+    let help: String
+    var width: CGFloat = 20
+    /// Shown in place of the symbol: a device's short name.
+    var text: String? = nil
+    @State private var dim = false
+
+    var body: some View {
+        let color = Color.light(light)
+        ZStack {
+            switch light {
+            case .done, .you:
+                RoundedRectangle(cornerRadius: 5).fill(color.opacity(0.18))
+            case .auto:
+                RoundedRectangle(cornerRadius: 5).fill(color.opacity(dim ? 0.06 : 0.28))
+            case .todo:
+                RoundedRectangle(cornerRadius: 5)
+                    .strokeBorder(Color.secondary.opacity(0.45), style: StrokeStyle(lineWidth: 0.8, dash: [2, 2]))
+            case .skip:
+                Color.clear
+            }
+            let style = light == .todo || light == .skip ? AnyShapeStyle(.tertiary) : AnyShapeStyle(color)
+            if let text {
+                Text(text).font(.system(size: 10, weight: .semibold)).foregroundStyle(style)
+            } else {
+                Image(systemName: light == .skip ? "minus" : symbol)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(style)
+            }
+        }
+        .frame(width: width, height: 20)
+        .help(help)
+        .onAppear {
+            guard light == .auto else { return }
+            withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) { dim = true }
+        }
+    }
+}
+
+/// The column heads over a repo's strips: each step's symbol, and each device's name.
+struct StripHeader: View {
+    let devices: [AppDevice]
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(Step.keys, id: \.self) { key in
+                Image(systemName: Step.symbols[key] ?? "circle")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 14)
+                    .help(Step.names[key] ?? key)
+            }
+            if !devices.isEmpty {
+                Divider().frame(height: 14).padding(.horizontal, 3)
+                Image(systemName: "iphone")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .frame(width: CGFloat(devices.count) * 22 + CGFloat(devices.count - 1) * 3, height: 14)
+                    .help("Has the fix: " + devices.map(\.name).joined(separator: ", "))
+            }
+        }
+    }
+}
+
+/// An item's strip: its steps, then its devices' lights.
+struct StripView: View {
+    let item: StatusItem
+    let devices: [DeviceLight]
+    /// The repo's devices, when the app has any: the device columns are there for every row, so they line up.
+    let columns: Int
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(Array(Step.slots(item).enumerated()), id: \.offset) { index, step in
+                let key = Step.keys[index]
+                if let step {
+                    LightView(light: step.state, symbol: Step.symbols[key] ?? "circle",
+                              help: "\(Step.names[key] ?? key)" + (step.why.isEmpty ? "" : ": \(step.why)"))
+                } else {
+                    Color.clear.frame(width: 20, height: 20)
+                }
+            }
+            if columns > 0 {
+                Divider().frame(height: 16).padding(.horizontal, 3)
+                let short = Devices.short(devices.map(\.name))
+                ForEach(devices) { device in
+                    LightView(light: device.light, symbol: "iphone", help: device.why, width: 22, text: short[device.name])
+                }
+            }
+        }
+    }
+}
