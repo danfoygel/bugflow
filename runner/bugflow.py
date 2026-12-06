@@ -915,7 +915,8 @@ def open_pr_work(cfg, issue, number):
 def find_work(cfg):
     """(jobs, warnings): each job a dict of kind, issue, tier and reason, in the order the runner takes them (each
     kind together: close and notify in one housekeeping run, then each review, then each issue that needs device
-    data, then each fix, oldest first). Raises RuntimeError when GitHub can't be read."""
+    data, then each fix, oldest first). Raises RuntimeError when GitHub can't be read. The menubar's Fixer runs names
+    each session's step from its tier and these reasons' wording (RunStep, in menubar's Runs.swift)."""
     jobs, warnings = [], []
 
     def job(kind, issue, tier, reason):

@@ -37,6 +37,7 @@ struct FixerRun: Identifiable, Hashable, Codable {
         summary.flatMap { $0.hasPrefix("$") ? Double($0.split(separator: " ").first?.dropFirst() ?? "") : nil }
     }
     var duration: TimeInterval? { started.flatMap { start in ended.map { $0.timeIntervalSince(start) } } }
+    var steps: [RunStep] { RunStep.of(tier: tier, reasons: reasons) }
     var summaryText: String? {
         guard let summary else { return nil }
         guard loggedCost != nil, let space = summary.firstIndex(of: " ") else { return summary }
@@ -54,6 +55,84 @@ struct QueuedRun: Hashable {
     let reasons: [String]
     let issues: [Int]
     let state: State
+
+    var steps: [RunStep] { RunStep.of(tier: tier, reasons: reasons) }
+}
+
+/// The state machine's step a session takes (docs/state-machine.svg's Mac arrows, the fixer's skill's numbered steps):
+/// what bin/bugflow started it for. runs.log and the queue say it only through the tier and the reasons
+/// (runner/bugflow.py find_work and open_pr_work, runner/review.py's reason), so it's read from those, which works for
+/// every run the log has.
+enum RunStep: String, CaseIterable {
+    case closeOut, addressReview, fix, deviceData, review, risk, optimize
+
+    var name: String {
+        switch self {
+        case .closeOut: return "Close out"
+        case .addressReview: return "Address review"
+        case .fix: return "Fix"
+        case .deviceData: return "Device data"
+        case .review: return "Review"
+        case .risk: return "Risk check"
+        case .optimize: return "Optimize"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .closeOut: return "checkmark.seal"
+        case .addressReview: return "arrow.uturn.backward"
+        case .fix: return "hammer"
+        case .deviceData: return "iphone"
+        case .review: return "eye"
+        case .risk: return "shield"
+        case .optimize: return "gauge.with.dots.needle.67percent"
+        }
+    }
+
+    /// The arrow it is, for a tooltip.
+    var help: String {
+        switch self {
+        case .closeOut:
+            return "Close out (step 1, housekeeping): a merged fix's issue closed ✅, or a closed one handed back to you"
+        case .addressReview:
+            return "Address review (step 1b): Needs work → Pushed: the review's findings, conflicts with main, "
+                + "failing checks or your comment on the fix PR"
+        case .fix:
+            return "Fix (steps 3 to 6): Approved → PR open: a branch off main, the fix, verify, screenshots, push"
+        case .deviceData:
+            return "Device data (step 7): Needs device data → Triaged: the fixer pulls the data, triage plans from it"
+        case .review: return "Review: Pushed → Reviewed: the local review of the fix PR's push"
+        case .risk: return "Risk check: Pushed → Rated: risk-low or risk-high for the fix PR's push"
+        case .optimize: return "Optimize: the optimizer's proposals to make the fixer faster, cheaper or better"
+        }
+    }
+
+    /// A session's steps: its tier's, or, for the fixer's own tiers (small, large, and none in logs from before them,
+    /// when one session could take several jobs), each reason's, in the state machine's order.
+    static func of(tier: String?, reasons: [String]) -> [RunStep] {
+        switch tier {
+        case "housekeeping": return [.closeOut]
+        case "review": return [.review]
+        case "risk": return [.risk]
+        case "optimize": return [.optimize]
+        default:
+            let found = Set(reasons.compactMap(of(reason:)))
+            return allCases.filter(found.contains)
+        }
+    }
+
+    /// One reason's step, as bin/bugflow's jobs word it: `#N: approved` a fix, `#N: needs device data` device data,
+    /// `#N: PR #M is merged` (or closed) and `… needs telling` a close-out, and anything else about the PR (findings,
+    /// conflicts, failing checks, the owner's comment, missing screenshots) addressed as step 1b does.
+    static func of(reason: String) -> RunStep? {
+        if reason.contains(": approved") { return .fix }
+        if reason.contains("needs device data") { return .deviceData }
+        if reason.range(of: #"PR #\d+ is (merged|closed)"#, options: .regularExpression) != nil
+            || reason.contains("needs telling") { return .closeOut }
+        if reason.contains("PR #") { return .addressReview }
+        return nil
+    }
 }
 
 /// A repo's runs, oldest first: every one runs.log has, and the sessions the run going now has lined up.

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**Fixer runs name their step.** The menubar's Fixer runs window has a Step column: the state machine's step each
+session took or will take, Close out, Address review, Fix, Device data, Review, Risk check or Optimize, with the
+arrow it is in its tooltip. Only the tier said it before, and a small or large tier is a fix, a device-data pull or
+an answer to a review alike. The selected session's header and the menu's last-run line name it too.
+
 **A fixer run going blinks.** In the menubar, the card for a fixer run going had a still orange ladybug, and a row
 the fixer was on had only its hammer light, which blinks the same when the fixer just hasn't started it yet. Now the
 run's ladybug is yellow and blinking, like the lights of a step bugflow is on: on the card, and beside the caption of
