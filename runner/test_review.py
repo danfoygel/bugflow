@@ -198,6 +198,13 @@ class MergeTests(unittest.TestCase):
             f.write(f"{local('2026-01-03T00:05:00')} start s-1 (small: sonnet, medium): #3: Sam commented on PR #7\n"
                     f"{local('2026-01-03T00:09:30')} end   s-1 (exit 0): $0.10 done\n")
         self.assertEqual(bugflow.merge_state(cfg, ready, [], []), "thumbs")  # within a minute of its end
+        # The edges: SESSION_MARGIN either side of the session is in it, a second further out isn't.
+        for at, counts in [("00:04:00", False), ("00:03:59", True), ("00:07:00", False), ("00:10:30", False),
+                           ("00:10:31", True)]:
+            edge = ready | {"comments": [on_screen, RATED_LOW, comment("me", "👍", f"2026-01-03T{at}Z")]}
+            self.assertEqual(bugflow.approved(cfg, edge, []), counts, at)
+            self.assertEqual(bugflow.merge_state(cfg, edge, [], []), "ready" if counts else "thumbs", at)
+            self.assertEqual(bugflow.uncounted(cfg, edge, []) is not None, not counts, at)
         liked = {"user": {"login": "me"}, "content": "+1", "created_at": "2026-01-03T00:20:00Z"}
         self.assertEqual(bugflow.merge_state(cfg, ready, [], [liked]), "ready")  # a later one, outside it
         # Another repo's session counts too: its `gh` is the owner's for this repo as well.
