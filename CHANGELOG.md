@@ -8,6 +8,12 @@ time and a second or more late: the window is a panel of an app that isn't activ
 nothing (except on a button). Those tips now show in a small window of their own under the pointer, after 0.3 s, and
 at once when moving from one to the next.
 
+**A PR that conflicts with main doesn't blink "reviewing".** In the menubar, a PR pushed since its last review showed
+a yellow, blinking review light ("Claude reviews the latest push") even when it conflicted with main, beside the red
+"Conflicts with main" that made it yours. But GitHub starts no workflow on a PR with conflicts, so no review was
+coming. Now its review light is not reached yet: "Reviewed once its conflicts with main are resolved", or, on a fix PR
+the fixer is merging main into, "Reviewed once the fixer merges main in".
+
 **No icon row over a repo's items.** The menu no longer puts a row of step symbols (and the phone for the devices,
 the Mac for bugflow running here) above each repo's strips: every light already carries its symbol and names it in
 its tooltip.
