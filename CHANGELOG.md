@@ -5,6 +5,25 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**A 👍 counts unless a session may have made it.** A 👍 given while any of the runner's sessions was going, in any
+repo on the Mac, didn't count, since a session posts as you: so while the fixer was busy on another bug, your 👍
+failed, and "👍 That didn't count" came only once every session was over, half an hour later on a busy morning. Now a
+session holds a 👍 back only when its log (its subagents' included) shows a tool call that could post a bare 👍 or a
+👍 reaction, anywhere, or there's no log to tell (one still going, until its log is written a minute past the 👍);
+one that only fixed, reviewed or commented doesn't. Start lines in older `runs.log`s, with a colon after the session,
+now pair with their end lines and logs.
+
+**Your own PR's findings are a Claude session's while its Auto-fix is on.** The menubar showed "Review findings for
+you" in red on every one of your own PRs with findings, even one whose Claude Code session had Auto-fix on and was
+already addressing them. bugflow now reads the desktop app's session files on this Mac and, for a PR bound to a session
+with Auto-fix on (not archived, touched in the last week, its last turn not waiting for you, the app running), shows
+its findings, failing checks and conflicts as the session's: yellow, "Its Claude session's Auto-fix addresses the
+review's findings", its tooltip "left to its Claude session" rather than to bugflow, left out of "N for you", and in `bugflow status` under "Waiting on a Claude session's Auto-fix".
+Findings or failing checks the session hasn't been active since, 30 minutes after they came, are yours again, and so
+are conflicts once it's been idle for a day (GitHub doesn't say when they came); a PR with any of these left to you
+is yours in `bugflow status` too, as the menubar counts it. What's still yours now says what to do: "Review findings to fix", with
+why when a session is bound ("its Claude session is waiting for you", "seems idle").
+
 **Your own merged PRs stay in an app's list until its devices have them.** The menubar kept a merged change listed
 only when it was a fix (as its bug report), or in bugflow's own repo: in an app whose updates are on, a PR of your own
 left the list the moment it merged, though the devices didn't have it yet, so the device line said some needed an
