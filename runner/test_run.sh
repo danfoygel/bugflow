@@ -179,6 +179,15 @@ rm "$T/slow-device"
 [ "$(grep -c 'Your job this run: device data for #4' "$T/claude-args")" = 1 ] \
     || fail "racing checks started $(grep -c 'Your job this run: device data for #4' "$T/claude-args") device sessions for #4"
 [ -n "$(ls -A "$state/claims" 2>/dev/null)" ] && fail "racing checks left a claim behind: $(ls "$state/claims")"
+# A side job stopped (TERM) while its session goes keeps its claim until that session ends, then lets it go.
+touch "$T/slow-device"
+"$ROOT/bin/bugflow" run "$T/repo" & stopping=$!
+for _ in $(seq 100); do [ -s "$state/claims/bugs-4/sessions" ] && break; sleep 0.1; done
+[ -s "$state/claims/bugs-4/sessions" ] || fail "no side job to stop"
+kill -TERM "$(cat "$state/claims/bugs-4/pid")"; sleep 0.5
+[ -d "$state/claims/bugs-4" ] || fail "a stopped side job let its claim go with its session still going"
+wait "$stopping"; rm "$T/slow-device"
+[ -e "$state/claims/bugs-4" ] && fail "a stopped side job kept its claim once its session ended"
 # Paused: no side job starts either. (The next wake a minute on again after, as a run with work leaves it.)
 : >"$T/claude-args"; touch "$T/home/fixer.paused"; echo 0 >"$T/home/runner.next"
 "$ROOT/bin/bugflow" run --wake; sleep 1

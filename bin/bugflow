@@ -1148,6 +1148,10 @@ side_job() {
     claim_pid "$claimed"
     # shellcheck disable=SC2064 # expanded now
     trap "rm -rf $(printf %q "$claimed"); run_going $(printf %q "$state/run.lock") || sim_down" EXIT
+    # Its claim lasts as long as its sessions: stopped (TERM, INT, HUP), it ends only once its Claude sessions have
+    # (bash waits out a foreground one before running the trap; a local review's two go in the background), so the 👍
+    # check never takes a session still going for one that ended.
+    trap 'wait; exit 143' TERM INT HUP
     lock=$claimed hooks='{}'
     if [ "$kind" = localreview ]; then
         local_review "$issue"
