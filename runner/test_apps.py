@@ -841,6 +841,40 @@ class UpdateTests(Base):
         said = quiet_out(apps.cmd_devices, apps.argparse.Namespace(name="kim", groups="grownups", **add))
         self.assertNotIn("Demo goes to", said)
 
+    def test_install_names_the_devices_it_is_installing_on(self):
+        # The menubar blinks a device's light only while it's being installed on: the install lock's `installing`
+        # file says which, and goes once the install's done.
+        self.log("sam", "main", self.a)
+        path = os.path.join(apps.HOME, "install.lock", "installing")
+        seen = []
+
+        def attempt(args, deadline):
+            with open(path) as f:
+                seen.append(json.load(f))
+            return True, ""
+
+        apps.attempt = attempt
+        self.run_update()
+        self.assertEqual(seen, [{"repo": "me/demo", "devices": ["sam"]}])
+        self.assertFalse(os.path.exists(path))
+
+    def test_install_goes_ahead_when_it_cannot_say_which_devices(self):
+        # The `installing` file is only the menubar's hint: failing to write it doesn't stop the install.
+        self.log("sam", "main", self.a)
+        replace = apps.os.replace
+
+        def refuse(src, dst):
+            if dst.endswith("installing"):
+                raise OSError("disk full")
+            return replace(src, dst)
+
+        apps.os.replace = refuse
+        try:
+            self.run_update()
+        finally:
+            apps.os.replace = replace
+        self.assertEqual(self.installs, ["00008130-BBBB0000000000000"])
+
     def test_second_look_is_under_the_install_lock(self):
         # The device is asked which build it has, and the verdict decided again, only while the pass holds the
         # install lock: a worktree install can't land in between and be overwritten.
