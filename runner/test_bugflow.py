@@ -1372,6 +1372,25 @@ class GhRetryTests(unittest.TestCase):
             bugflow.subprocess.run, bugflow.time.sleep = real_run, real_sleep
         self.assertEqual((len(calls), slept), (2, []))
 
+    def test_a_graphql_timeout_is_asked_again(self):
+        # gh exits 1 with the answer's errors on stderr: a timeout among them is asked again, like any other.
+        timeout = {"data": None, "errors": [{"message": "Something went wrong: timeout"}]}
+        answer = {"data": {"viewer": {"login": "x"}}}
+        calls, slept = [], []
+        results = [(1, json.dumps(timeout), "gh: Something went wrong: timeout"), (0, json.dumps(answer), "")]
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return bugflow.subprocess.CompletedProcess(cmd, *results.pop(0))
+
+        real_run, real_sleep = bugflow.subprocess.run, bugflow.time.sleep
+        bugflow.subprocess.run, bugflow.time.sleep = fake_run, slept.append
+        try:
+            self.assertEqual(bugflow.gql("q"), answer["data"])
+        finally:
+            bugflow.subprocess.run, bugflow.time.sleep = real_run, real_sleep
+        self.assertEqual((len(calls), slept), (2, [2]))
+
     def test_a_real_error_is_not_asked_again(self):
         results = [(1, "", "GraphQL: Could not resolve to a PullRequest with the number of 95.")]
         with self.assertRaisesRegex(RuntimeError, "Could not resolve"):
@@ -1624,7 +1643,8 @@ class GqlCurlTests(unittest.TestCase):
     def test_the_token_only_in_the_header_on_stdin(self):
         answers, runs = self.run_curl(["a", "b"], answers={1: {"data": None, "errors": [{"message": "x"}]}})
         self.assertEqual(answers, [{"n": 0}, None])
-        self.assertEqual([cmd for cmd, _ in runs], [["curl", "--config", "-"]])
+        # -q first: ~/.curlrc isn't read.
+        self.assertEqual([cmd for cmd, _ in runs], [["curl", "-q", "--config", "-"]])
         config = runs[0][1]["input"]
         self.assertTrue(all(self.TOKEN not in arg for cmd, _ in runs for arg in cmd))
         self.assertTrue(bugflow.GITHUB_GRAPHQL.startswith("https://api.github.com/"))
@@ -1648,14 +1668,30 @@ class GqlCurlTests(unittest.TestCase):
             answers, runs = self.run_curl(["a", "b"], token=token)
             self.assertEqual((answers, runs), ([None, None], []))
 
+    def test_a_curl_that_fails_says_nothing(self):
+        # Its error never carries the config (and so the token) anywhere: gql_curl answers None, and gh asks.
+        real_run, real_token = bugflow.subprocess.run, bugflow.gh_token
+        self.addCleanup(setattr, bugflow.subprocess, "run", real_run)
+        self.addCleanup(setattr, bugflow, "gh_token", real_token)
+        bugflow.gh_token = lambda: self.TOKEN
+        for error in (OSError("no curl"), bugflow.subprocess.TimeoutExpired(["curl"], 60)):
+            def fake_run(cmd, error=error, **kwargs):
+                raise error
+            bugflow.subprocess.run = fake_run
+            self.assertEqual(REAL_GQL_CURL(["a", "b"]), [None, None])
+
     def test_gh_token_checks_what_gh_gives(self):
         real_run = bugflow.subprocess.run
         self.addCleanup(setattr, bugflow.subprocess, "run", real_run)
+        asked = []
         for given, kept in ((self.TOKEN + "\n", self.TOKEN), ('bad"token', ""), ("", "")):
             bugflow.gh_token.cache_clear()
-            bugflow.subprocess.run = lambda cmd, **kw: bugflow.subprocess.CompletedProcess(cmd, 0, given, "")
+            bugflow.subprocess.run = lambda cmd, **kw: asked.append(cmd) or bugflow.subprocess.CompletedProcess(
+                cmd, 0, given, "")
             self.assertEqual(bugflow.gh_token(), kept)
         bugflow.gh_token.cache_clear()
+        # github.com's token, whatever host gh is set to: it's sent only to github.com.
+        self.assertEqual(asked[0], ["gh", "auth", "token", "--hostname", "github.com"])
 
 
 class PackagesTests(unittest.TestCase):

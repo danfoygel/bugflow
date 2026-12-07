@@ -427,7 +427,8 @@ def gh(*args):
                     answer = json.loads(out.stdout or "null")
                 except ValueError:
                     answer = None
-                if isinstance(answer, dict) and answer.get("errors"):
+                # Unless it's the network's or GitHub's (a timeout): that's asked again, as below.
+                if isinstance(answer, dict) and answer.get("errors") and (wait is None or not FLAKY.search(out.stderr)):
                     return answer
             if wait is None or not FLAKY.search(out.stderr):
                 raise RuntimeError(f"gh {' '.join(args[:3])}: {out.stderr.strip()[:200]}")
@@ -1575,9 +1576,10 @@ def gql_many(queries):
 @functools.lru_cache(maxsize=None)
 def gh_token():
     """gh's token for github.com, for gql_curl ("" without one), asked once: status_json asks for it alongside the
-    repos' configs, so it isn't waited for after them."""
+    repos' configs, so it isn't waited for after them. github.com's even when gh is set to another host (GH_HOST), as
+    it's sent only there."""
     try:
-        token = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=10).stdout.strip()
+        token = subprocess.run(["gh", "auth", "token", "--hostname", "github.com"], capture_output=True, text=True, timeout=10).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         return ""
     return token if re.fullmatch(r"[\w.-]+", token) else ""
@@ -1591,7 +1593,8 @@ def gql_curl(queries):
     The token can push to every repo gh can reach, so it goes nowhere but GITHUB_GRAPHQL's Authorization header, by
     curl's config on stdin: never in an argument (any process can read those), a file, the output or a message
     (curl's own stdout and stderr are dropped, never shown), and never with an option that would show it or send it
-    elsewhere (`verbose`, `trace`, `include`, `location`: no redirect is followed; `proto` holds it to https).
+    elsewhere (`verbose`, `trace`, `include`, `location`: no redirect is followed; `proto` holds it to https). `-q`
+    comes first so the owner's ~/.curlrc, whatever it sets (a trace, a proxy), is never read for it.
     GqlCurlTests checks all of it."""
     token = gh_token()
     if not re.fullmatch(r"[\w.-]+", token or ""):   # here too, where it goes into the config: nothing that ends a line
@@ -1607,7 +1610,7 @@ def gql_curl(queries):
                 f'data-binary = "@{os.path.join(directory, f"{i}.query")}"',
                 f'output = "{os.path.join(directory, f"{i}.answer")}"']
         try:
-            subprocess.run(["curl", "--config", "-"], input="\n".join(config) + "\n", capture_output=True, text=True,
+            subprocess.run(["curl", "-q", "--config", "-"], input="\n".join(config) + "\n", capture_output=True, text=True,
                            timeout=60)
         except (OSError, subprocess.TimeoutExpired):
             return [None] * len(queries)
