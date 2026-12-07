@@ -77,7 +77,7 @@
 # `run --wake` goes ahead, in epoch seconds; apps.next is the updates'), fixer.paused and apps.paused (`bugflow
 # pause`: when it was paused), and per repo <owner>--<name>/
 # with optimize.last, optimize.since and optimize.checked (when the optimizer last started, where its count starts
-# before its first go, and when it last counted the merged fixes; its digests are in OPTIMIZE_DIR), runs.log (a start and an end line per session), runs/<time>-<session>.jsonl (each run's stream) and
+# before its first go, and when it last counted the merged fixes; its digests are in OPTIMIZE_DIR), runs.log (a start and an end line per session, each with how long the Mac had slept: asleep), runs/<time>-<session>.jsonl (each run's stream) and
 # .prompt.txt (what it was asked; a fixer session's instructions also on their own in .instructions.txt), check.log (warnings and stopped fixes, for the owner), jobs.last (the last run's
 # jobs: the same again wait five minutes, not one), resume (a session `update --interrupt` stopped, which the next run
 # resumes first) and run.lock (with queue: the sessions the run still has lined up; launchd when it's launchd's run,
@@ -147,7 +147,14 @@ mkdir -p "$HOME_DIR"
 touch "$REPOS"
 
 stamp() { date '+%F %T'; }
-py() { python3 -I "$PY" "$@"; }
+# For a runs.log start or end line's parentheses: "; asleep <seconds>", how long the Mac has slept since it booted
+# (the clock that counts sleep less the one that doesn't), so a reader can take the sleep out of a run's time:
+# the end's figure less the start's. Nothing where those clocks aren't there (not a Mac).
+asleep() {
+    python3 -I -c 'import time; print("; asleep %d" % round(time.clock_gettime(time.CLOCK_MONOTONIC_RAW)
+        - time.clock_gettime(time.CLOCK_UPTIME_RAW)))' 2>/dev/null
+}
+py(){ python3 -I "$PY" "$@"; }
 rpy() { python3 -I "$REVIEW_PY" "$@"; }
 new_session() { uuidgen | tr '[:upper:]' '[:lower:]'; }
 # job_outcome <failed> <reason> <review.py command and args>: a no-Claude job (merge, ask), logged in $state's
@@ -557,7 +564,7 @@ resume_session() {
 inside one), and it's updated now. Carry on with your job from where you left off: first check where things stand (the
 worktree, the branch, anything you'd pushed or posted), then finish as your instructions say, and end the way you were
 asked to end."
-        echo "$(stamp) start $r_session ($r_tier: $r_model, $r_effort): $r_reasons (resumed after bugflow's update)" \
+        echo "$(stamp) start $r_session ($r_tier: $r_model, $r_effort$(asleep)): $r_reasons (resumed after bugflow's update)" \
             >>"$state/runs.log"
         local again; instructions_again "$r_log"
         "$CLAUDE" -p "$prompt" --resume "$r_session" --model "$r_model" --effort "$r_effort" --settings "$hooks" \
@@ -568,7 +575,7 @@ asked to end."
         # isn't left labeled fixing with nothing to resume it.
         rm -f "$state/resume"
         summary=$(py result summary "$r_log")
-        echo "$(stamp) end   $r_session (exit $code): $summary" >>"$state/runs.log"
+        echo "$(stamp) end   $r_session (exit $code$(asleep)): $summary" >>"$state/runs.log"
         stopped_for_update "${saved[@]}" "$r_spent" && return 0
         if login_failed $code "$summary" "$r_log"; then
             RESUME_STOPPED=$r_stopped save_resume "${saved[@]}" "$r_spent"
@@ -609,7 +616,7 @@ run_session() {
     esac
     session=$(new_session)
     log="$state/runs/$(date +%Y%m%d-%H%M%S)-$session.jsonl"
-    echo "$(stamp) start $session ($tier: $model, $effort): $(echo "$reasons" | paste -sd ';' -)" >>"$state/runs.log"
+    echo "$(stamp) start $session ($tier: $model, $effort$(asleep)): $(echo "$reasons" | paste -sd ';' -)" >>"$state/runs.log"
 
     prompt="This is an automated run of the bug fixer, started by bugflow's launchd job because GitHub showed work:
 $reasons
@@ -637,7 +644,7 @@ characters, by issue number only (no names, no report text), e.g. \`Title: Close
         --output-format stream-json --verbose </dev/null >"$log" 2>&1
     code=$?
     summary=$(py result summary "$log")
-    echo "$(stamp) end   $session (exit $code): $summary" >>"$state/runs.log"
+    echo "$(stamp) end   $session (exit $code$(asleep)): $summary" >>"$state/runs.log"
     stopped_for_update "$session" "$log" "$tier" "$model" "$effort" "$budget" "$kind" "$issue" \
         "$(echo "$reasons" | paste -sd ';' -)" "$started" && return 3
 
@@ -701,9 +708,9 @@ local_review() {
         if [ -z "$own" ]; then
             review=$(new_session) rlog="$state/runs/$(date +%Y%m%d-%H%M%S)-$review.jsonl"
             cp "$dir/review.prompt" "${rlog%.jsonl}.prompt.txt"
-            echo "$(stamp) start $review (review: $model, $effort): $reason" >>"$state/runs.log"
+            echo "$(stamp) start $review (review: $model, $effort$(asleep)): $reason" >>"$state/runs.log"
         fi
-        echo "$(stamp) start $risk (risk: $model, $effort): $reason" >>"$state/runs.log"
+        echo "$(stamp) start $risk (risk: $model, $effort$(asleep)): $reason" >>"$state/runs.log"
         [ -n "$own" ] || { check_session review "$dir" "$rlog" "$review" "$model" "$effort" "$budget" & rpid=$!; }
         check_session risk "$dir" "$klog" "$risk" "$model" "$effort" "$budget" & kpid=$!
         rcode=0 rsum=""
@@ -713,8 +720,8 @@ local_review() {
         fi
         wait $kpid; kcode=$?
         ksum=$(py result summary "$klog")
-        [ -n "$own" ] || echo "$(stamp) end   $review (exit $rcode): $rsum" >>"$state/runs.log"
-        echo "$(stamp) end   $risk (exit $kcode): $ksum" >>"$state/runs.log"
+        [ -n "$own" ] || echo "$(stamp) end   $review (exit $rcode$(asleep)): $rsum" >>"$state/runs.log"
+        echo "$(stamp) end   $risk (exit $kcode$(asleep)): $ksum" >>"$state/runs.log"
         if { [ -z "$own" ] && login_failed $rcode "$rsum" "$rlog"; } || login_failed $kcode "$ksum" "$klog"; then
             notify "Claude couldn't log in: run claude setup-token (see bugflow's README)" \
                 "https://github.com/danfoygel/bugflow#the-fixer-on-the-mac"
@@ -752,7 +759,7 @@ Address it now, as step 1b says, items 4 to 8, for this PR alone: this is round 
 opinion to judge, not orders. Push and comment as item 8 says; the runner reviews your push as soon as you finish. Then
 end with the Finish line."
     reasons="$refp#$issue: review of $pr has findings (round $round)"
-    echo "$(stamp) start $last_session ($last_tier: $last_model, $last_effort): $reasons" >>"$state/runs.log"
+    echo "$(stamp) start $last_session ($last_tier: $last_model, $last_effort$(asleep)): $reasons" >>"$state/runs.log"
     local again; instructions_again "$last_log"
     "$CLAUDE" -p "$prompt" --resume "$last_session" --model "$last_model" --effort "$last_effort" \
         --settings "$hooks" --permission-mode auto --max-budget-usd "$last_budget" "${SESSION_FLAGS[@]}" \
@@ -760,7 +767,7 @@ end with the Finish line."
         </dev/null >>"$last_log" 2>&1
     code=$?
     summary=$(py result summary "$last_log")
-    echo "$(stamp) end   $last_session (exit $code): $summary" >>"$state/runs.log"
+    echo "$(stamp) end   $last_session (exit $code$(asleep)): $summary" >>"$state/runs.log"
     # Resumed after the update as a review: what follows is the local review of its push.
     stopped_for_update "$last_session" "$last_log" "$last_tier" "$last_model" "$last_effort" "$last_budget" review \
         "$issue" "$reasons" "" && return 3
@@ -885,7 +892,7 @@ print(time.strftime("%Y-%m-%d %H:%M", time.localtime(int(sys.argv[1]))))' "$sinc
     session=$(new_session)
     log="$state/runs/$(date +%Y%m%d-%H%M%S)-$session.jsonl"
     started="$app · $(date '+%b %-d · %H:%M')"
-    echo "$(stamp) start $session (optimize: $model, $effort): $reason" >>"$state/runs.log"
+    echo "$(stamp) start $session (optimize: $model, $effort$(asleep)): $reason" >>"$state/runs.log"
     prompt="This is an automated run of bugflow's optimizer for $app, started by bugflow's launchd job: $reason.
 Your inputs are in $dir: digest.md (the fixer's sessions since then), filed.json and fixes.json. The sessions'
 streams are in $state/runs, and the repo as the fixer sees it (main) is $w.
@@ -902,7 +909,7 @@ instructions call for (or none), and end with the summary and the Title line the
         </dev/null >"$log" 2>&1
     code=$?
     summary=$(py result summary "$log")
-    echo "$(stamp) end   $session (exit $code): $summary" >>"$state/runs.log"
+    echo "$(stamp) end   $session (exit $code$(asleep)): $summary" >>"$state/runs.log"
     # Stopped for bugflow's update: nothing filed, and due again at the next run after it (whose GitHub count is up
     # to an hour on).
     if [ -e "$lock/stopped" ]; then rm -f "$lock/stopped"; return 0; fi

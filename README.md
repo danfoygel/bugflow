@@ -464,7 +464,7 @@ the strip ends with a light for each device that has the app, marked with the de
 merged it stays listed, green on each device whose build has the merge commit, yellow on one the updates will get to,
 red on one only you can (not answering), and grayed out on a held one, until every device that isn't held has it.
 bugflow's own repo gets one more column, marked with a laptop: the bugflow running on this Mac (the checkout launchd's
-jobs run, which the menubar app is built from too). Each change merged in the last 30 days, a fix or your own PR,
+jobs run, which the menubar app is built from too). Each change merged in the last 30 days, a fix or any other PR (yours, a bot's),
 stays listed until that checkout's HEAD has its merge commit: red until then ("not running here yet: bugflow
 update", since only [`bugflow update`](#versions) brings it there), then green and off the list.
 With anything red, **N for you** and **Open all** next to the repo's name open each in its own browser tab. Under the list, how many fixes closed in the

@@ -1302,7 +1302,7 @@ def fixed_commit(cfg, issue):
 
 def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=()):
     """The menubar's list: each open bug report, each fixed one still waiting for the devices, each open PR that
-    isn't a fix, and each of `merged` (merged_prs: for bugflow's own repo, the owner's PRs still waiting for the
+    isn't a fix, and each of `merged` (merged_prs: for bugflow's own repo, its other PRs still waiting for the
     bugflow running here), newest first, with its steps (in STEPS order, the bug reports' first two left out of a
     PR's) and a caption."""
     open_prs = {pr["number"]: pr for pr in prs}
@@ -1353,7 +1353,7 @@ def status_data(cfg, issues, prs, fixed=(), merged=()):
     """The status as data (`status --json`): `issues` from gh issue list (number,title,url,labels,comments,
     createdAt; a code repo issue tagged `source` "code", as fetch_status does), `prs` from gh pr view
     (number,title,url,isDraft,mergeable,commits,comments,labels,statusCheckRollup,headRefOid,createdAt), `fixed` the
-    issues closed lately (fetch_status) and `merged` the owner's PRs merged lately (merged_prs), for `items`."""
+    issues closed lately (fetch_status) and `merged` the other PRs merged lately (merged_prs), for `items`."""
     cfg = primary(cfg)
     groups, fix_prs = issue_groups(cfg, issues)
     group_of = {ref: key for key, refs in groups.items() for ref in refs}
@@ -1462,7 +1462,7 @@ def status(cfg):
 # bugflow's own repo gets a column of its own in the menubar, as an app's devices do: whether the bugflow running on
 # this Mac has each change. That's the checkout launchd's fixer job runs (its bin/bugflow, read afresh each run, and
 # the menubar app's build, both brought up to date by `bugflow update`), at its HEAD. Its merged changes stay listed
-# until it has them: the fixes, as any repo's, and the owner's own PRs too (merged_prs).
+# until it has them: the fixes, as any repo's, and every other merged PR too, the owner's or a bot's (merged_prs).
 
 RUNNER_PLIST = os.path.expanduser("~/Library/LaunchAgents/bugflow.runner.plist")
 
@@ -1511,7 +1511,7 @@ def merged_prs(cfg, now=None):
 def status_json(checkouts, home):
     """Every checkout's status_data, plus its state directory under `home`; a repo that can't be read gets an
     `error` instead, so one bad repo doesn't hide the others. bugflow's own repo (the one the bugflow running here
-    is a checkout of) also gets `running` (running_state), and its owner's merged PRs among its items."""
+    is a checkout of) also gets `running` (running_state), and its other merged PRs among its items."""
     out = []
     here = running_checkout()
     own = origin_repo(here)
@@ -2093,7 +2093,19 @@ def optimize_post(cfg, folder, now=None):
 
 
 RUN_START = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) start +(\S+)(?: \(([^)]*)\))?: (.*)$")
-RUN_END = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) end +(\S+) \(exit (\S+)\): (.*)$")
+RUN_END = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) end +(\S+) \(exit ([^;)\s]+)(?:; asleep (\d+))?\): (.*)$")
+# The end of a start line's parentheses: how long the Mac had slept since it booted (bin/bugflow's asleep).
+ASLEEP = re.compile(r"; asleep (\d+)$")
+
+
+def awake_minutes(start, end, slept_start, slept_end):
+    """A run's minutes from its start and end lines (epoch seconds), less the time the Mac slept in between: the
+    lines' asleep figures, when both have one and they count from the same boot (a later figure that's smaller
+    would be a reboot's)."""
+    seconds = end - start
+    if slept_start is not None and slept_end is not None and slept_end >= slept_start:
+        seconds -= slept_end - slept_start
+    return max(0, seconds) / 60
 
 
 def stamp_epoch(stamp):
@@ -2210,14 +2222,16 @@ def digest(cfg, since, limit=OPTIMIZE_MAX_SESSIONS):
             session = sessions.get(start.group(2))
             if session is None:
                 session = sessions[start.group(2)] = {"id": start.group(2), "start": start.group(1), "goes": [],
-                                                      "settings": start.group(3) or "", "ends": []}
+                                                      "settings": ASLEEP.sub("", start.group(3) or ""), "ends": []}
                 order.append(start.group(2))
-            session["goes"].append([at, None, start.group(4)])
+            slept = ASLEEP.search(start.group(3) or "")
+            session["goes"].append([at, None, start.group(4), int(slept.group(1)) if slept else None, None])
         elif end and end.group(2) in sessions:
             session = sessions[end.group(2)]
             if session["goes"] and session["goes"][-1][1] is None:
                 session["goes"][-1][1] = stamp_epoch(end.group(1))
-            session["ends"].append((end.group(3), end.group(4)))
+                session["goes"][-1][4] = int(end.group(4)) if end.group(4) else None
+            session["ends"].append((end.group(3), end.group(5)))
     out = [f"# {cfg.app}: the fixer's sessions since {datetime.fromtimestamp(since):%Y-%m-%d %H:%M}", ""]
     totals, blocks, ranks = {}, {}, {}
     for sid in order:
@@ -2228,12 +2242,14 @@ def digest(cfg, since, limit=OPTIMIZE_MAX_SESSIONS):
         costs = [r.get("total_cost_usd") or 0 for r in stats["results"]]
         costs += [float(m.group(1)) for _, text in session["ends"] for m in [re.match(r"\$([\d.]+)", text)] if m]
         cost = max(costs or [0])
-        minutes = sum((end - start) / 60 for start, end, _ in session["goes"] if end is not None)
+        # Time it was going, not the Mac's sleep: a run started before the lid closed waits until it opens.
+        minutes = sum(awake_minutes(start, end, slept, woke)
+                      for start, end, _, slept, woke in session["goes"] if end is not None)
         total = totals.setdefault(tier, [0, 0.0, 0.0])
         total[0] += 1
         total[1] += cost
         total[2] += minutes
-        reasons = "; ".join(dict.fromkeys(reason for _, _, reason in session["goes"]))
+        reasons = "; ".join(dict.fromkeys(go[2] for go in session["goes"]))
         ended = ", ".join(r.get("subtype", "?") for r in stats["results"]) or "no result"
         tokens = stats["tokens"]
         block = [f"## {session['start'][:16]} · {session['settings'] or 'untiered'} · ${cost:.2f} · "
