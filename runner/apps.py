@@ -747,10 +747,14 @@ def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK
         going = [name for name, _ in targets]
 
         def installing():
+            # Only a hint for the menubar's lights: never what stops an install.
             path = os.path.join(lock.path, "installing")
-            with open(path + ".tmp", "w") as f:
-                json.dump({"repo": app["repo"], "devices": going}, f)
-            os.replace(path + ".tmp", path)
+            try:
+                with open(path + ".tmp", "w") as f:
+                    json.dump({"repo": app.get("repo"), "devices": going}, f)
+                os.replace(path + ".tmp", path)
+            except OSError:
+                pass
 
         installing()
 

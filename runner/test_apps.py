@@ -858,6 +858,23 @@ class UpdateTests(Base):
         self.assertEqual(seen, [{"repo": "me/demo", "devices": ["sam"]}])
         self.assertFalse(os.path.exists(path))
 
+    def test_install_goes_ahead_when_it_cannot_say_which_devices(self):
+        # The `installing` file is only the menubar's hint: failing to write it doesn't stop the install.
+        self.log("sam", "main", self.a)
+        replace = apps.os.replace
+
+        def refuse(src, dst):
+            if dst.endswith("installing"):
+                raise OSError("disk full")
+            return replace(src, dst)
+
+        apps.os.replace = refuse
+        try:
+            self.run_update()
+        finally:
+            apps.os.replace = replace
+        self.assertEqual(self.installs, ["00008130-BBBB0000000000000"])
+
     def test_second_look_is_under_the_install_lock(self):
         # The device is asked which build it has, and the verdict decided again, only while the pass holds the
         # install lock: a worktree install can't land in between and be overwritten.
