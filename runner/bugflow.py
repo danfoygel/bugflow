@@ -1359,7 +1359,8 @@ PR_GROUPS = (
 #   todo   not reached yet
 #   skip   not needed for this one (no screenshots for a change with nothing on screen, no triage for broken-main)
 # with a line saying why. A fix that's merged and closed stays in the list (`fixed`, with its merge commit) until the
-# app's devices have it: the menubar asks the app updates which do (`apps status --json --contains`).
+# app's devices have it: the menubar asks the app updates which do (`apps status --json --contains`). So does every
+# other PR merged into an app whose updates are on (merged_prs), since main takes it to the devices just the same.
 
 STEPS = ("triage", "approve", "fix", "review", "checks", "screenshots", "merge")
 FIXED = "✅ Fixed (Claude, desktop)"
@@ -1375,8 +1376,10 @@ BACK_TO_OWNER = (
 )
 
 
-def step(state, why=""):
-    return {"state": state, "why": why}
+def step(state, why="", going=False):
+    """A step's light and why. `going`: an "auto" step that's under way now (the menubar names it "Reviewing", say),
+    not one only left to bugflow (the fixer's turn, or its next check)."""
+    return {"state": state, "why": why, **({"going": True} if going else {})}
 
 
 def caption(steps):
@@ -1413,7 +1416,7 @@ def pr_steps(cfg, pr, issue):
                                                          if autofix(pr, conflicts_since())
                                                          else "its conflicts with main are resolved"))
     elif not reviewed_head:
-        out["review"] = step("auto", "Claude reviews the latest push")
+        out["review"] = step("auto", "Claude reviews the latest push", going=True)
     elif fixer and any(feedback(cfg, c) and when(c["createdAt"]) > last_commit for c in comments):
         out["review"] = step("auto", f"The fixer answers {cfg.owner_name}'s comment")
     elif good:
@@ -1428,7 +1431,7 @@ def pr_steps(cfg, pr, issue):
                                                                  or (" (the fixer's rounds are done)" if fixer else "")))
 
     if checks == "running":
-        out["checks"] = step("auto", "Checks running")
+        out["checks"] = step("auto", "Checks running", going=True)
     elif checks == "failing":
         if fixer and checks_for_fixer(pr):
             out["checks"] = step("auto", "The fixer fixes the failing checks")
@@ -1494,7 +1497,7 @@ def issue_steps(cfg, issue, group, pr):
     if broken:
         out["triage"] = step("skip", "Filed by the app updates: main doesn't build")
     elif group == "triage":
-        out["triage"] = step("auto", "Triage reads it")
+        out["triage"] = step("auto", "Triage reads it", going=True)
     elif group == "device":
         out["triage"] = step("auto", "The fixer pulls device data, then triage plans again")
     elif group == "answer":
@@ -1518,7 +1521,7 @@ def issue_steps(cfg, issue, group, pr):
     if has_pr:
         out["fix"] = step("done", f"PR #{pr['number']}" if pr else "PR opened")
     elif "fixing" in labels:
-        out["fix"] = step("auto", "The fixer is working on it")
+        out["fix"] = step("auto", "The fixer is working on it", going=True)
     elif group == "fixer":
         out["fix"] = step("auto", f"The fixer starts it at its next check (a {size(labels)} fix)")
     else:
@@ -1596,9 +1599,10 @@ def fixed_commit(cfg, issue):
 
 def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=()):
     """The menubar's list: each open bug report, each fixed one still waiting for the devices, each open PR that
-    isn't a fix, and each of `merged` (merged_prs: for bugflow's own repo, its other PRs still waiting for the
-    bugflow running here), newest first, with its steps (in STEPS order, the bug reports' first two left out of a
-    PR's) and a caption."""
+    isn't a fix, and each of `merged` (merged_prs: the other PRs merged lately, for an app whose updates are on
+    and for bugflow's own repo, which the menubar keeps listed until the devices, or the bugflow running here, have
+    them), newest first, with its steps (in STEPS order, the bug reports' first two left out of a PR's) and a
+    caption."""
     open_prs = {pr["number"]: pr for pr in prs}
     pr_of = {issue_ref(cfg, issue): pr for pr, issue in fix_prs.items()}
     pr_link = f"https://github.com/{cfg.code_repo}/pull/"
@@ -2111,7 +2115,8 @@ def status(cfg):
 # bugflow's own repo gets a column of its own in the menubar, as an app's devices do: whether the bugflow running on
 # this Mac has each change. That's the checkout launchd's fixer job runs (its bin/bugflow, read afresh each run, and
 # the menubar app's build, both brought up to date by `bugflow update`), at its HEAD. Its merged changes stay listed
-# until it has them: the fixes, as any repo's, and every other merged PR too, the owner's or a bot's (merged_prs).
+# until it has them: the fixes, as any repo's, and every other merged PR too, the owner's or a bot's (merged_prs), as an
+# app's devices do theirs.
 
 RUNNER_PLIST = os.path.expanduser("~/Library/LaunchAgents/bugflow.runner.plist")
 
@@ -2169,12 +2174,23 @@ def merged_prs(nodes):
             and "fixer" not in {label["name"] for label in pr["labels"]}]
 
 
+def updates_on(state_dir):
+    """Whether the app registered in `state_dir` (its app.json, apps.py's) has its updates on: main goes to its
+    devices by itself (`to`), so every PR merged into it, the owner's as much as a fix, is on its way to them."""
+    try:
+        with open(os.path.join(state_dir, "app.json")) as f:
+            return bool(json.load(f).get("to"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def status_json(checkouts, home):
     """Every checkout's status_data, plus its state directory under `home`; a repo that can't be read gets an
     `error` instead, so one bad repo doesn't hide the others. bugflow's own repo (the one the bugflow running here
-    is a checkout of) also gets `running` (running_state), and its other merged PRs among its items. Every repo's
-    lists are asked for at once (one gql_many), then each repo's is finished on its own thread (what more it asks
-    for: a next page, a new fix's PR)."""
+    is a checkout of) also gets `running` (running_state). It, and every repo whose app's updates are on
+    (updates_on), gets its other merged PRs among its items, so each stays listed until it's everywhere it goes.
+    Every repo's lists are asked for at once (one gql_many), then each repo's is finished on its own thread (what
+    more it asks for: a next page, a new fix's PR)."""
     def config(checkout):
         try:
             return load(checkout, source="bugs")   # every source's issues, whichever pass a caller is in
@@ -2196,17 +2212,20 @@ def status_json(checkouts, home):
                      state_dir=os.path.join(home, cfg.code_repo.replace("/", "--")))
         plan = status_plan(cfg, cache=os.path.join(entry["state_dir"], "status.cache"))
         is_own = own is not None and cfg.code_repo.lower() == own
-        plans.append((entry, cfg, plan, plan["lists"] + ([merged_read(cfg, plan["now"])] if is_own else [])))
-    firsts = iter(gql_many([list_fields(*part[:3]) for _, _, _, lists in plans for part in lists]))
-    jobs = [(entry, cfg, plan, lists, [next(firsts) for _ in lists]) for entry, cfg, plan, lists in plans]
+        wanted = is_own or updates_on(entry["state_dir"])
+        plans.append((entry, cfg, plan, is_own,
+                      plan["lists"] + ([merged_read(cfg, plan["now"])] if wanted else [])))
+    firsts = iter(gql_many([list_fields(*part[:3]) for _, _, _, _, lists in plans for part in lists]))
+    jobs = [(entry, cfg, plan, is_own, lists, [next(firsts) for _ in lists])
+            for entry, cfg, plan, is_own, lists in plans]
 
-    def finish(entry, cfg, plan, lists, pages):
+    def finish(entry, cfg, plan, is_own, lists, pages):
         try:
             mine = len(plan["lists"])
             merged = merged_prs(gql_list(*lists[mine], first=pages[mine])) if len(lists) > mine else ()
             issues, prs, fixed = status_finish(cfg, plan, pages[:mine])
             entry.update(status_data(cfg, issues, with_autofix(cfg, prs, sessions), fixed, merged=merged))
-            if len(lists) > mine:
+            if is_own:
                 entry["running"] = running_state(here, [i["fixed"]["commit"] for i in entry["items"] if i["fixed"]])
         except ConfigError as error:
             entry["error"] = str(error)

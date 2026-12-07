@@ -1210,6 +1210,10 @@ class StatusTests(unittest.TestCase):
                          [("issue", 9), ("issue", 8), ("pr", 10), ("issue", 6), ("issue", 5), ("issue", 4),
                           ("issue", 3), ("issue", 2), ("issue", 1), ("issue", 11)])
         self.assertEqual(states(1), ("a------", "Triage reads it"))
+        # A step under way says so (the menubar's "Triaging"); one only left to bugflow doesn't.
+        self.assertEqual(bugflow.step("auto", "Triage reads it", going=True)["going"], True)
+        self.assertNotIn("going", bugflow.step("auto", "The fixer merges main in"))
+        self.assertTrue(next(i for i in found if i["number"] == 1)["steps"][0].get("going"))
         self.assertEqual(states(2), ("dy-----", "Approve the plan: 👍 or /approve"))
         self.assertEqual(states(3), ("y------", "Triage has questions for you: answer them in a comment"))
         self.assertEqual(states(4), ("dda----", "The fixer is working on it"))
@@ -1355,6 +1359,34 @@ class StatusTests(unittest.TestCase):
         self.assertNotIn("running", data[1])
         self.assertEqual(data[1]["items"], [])
         self.assertEqual(sum("is:pr is:merged" in q for q in asked), 1)
+
+    def test_an_apps_merged_prs_wait_for_its_devices(self):
+        # An app whose updates are on: its own merged PRs are listed, as its fixes are, until the devices have them.
+        home = tempfile.mkdtemp()
+        os.makedirs(os.path.join(home, "me--demo"))
+        with open(os.path.join(home, "me--demo", "app.json"), "w") as f:
+            json.dump({"repo": "me/demo", "to": ["list1"]}, f)
+        os.makedirs(os.path.join(home, "me--off"))
+        with open(os.path.join(home, "me--off", "app.json"), "w") as f:
+            json.dump({"repo": "me/off", "to": []}, f)   # updates off: nothing goes to the devices by itself
+        mine = {"number": 30, "title": "Mine", "url": "p30", "labels": [], "createdAt": "2026-01-03T00:00:00Z",
+                "mergedAt": "2026-01-04T00:00:00Z", "mergeCommit": {"oid": "a" * 40}}
+        fix = dict(mine, number=31, labels=[{"name": "fixer"}], mergeCommit={"oid": "b" * 40})
+        asked = []
+        real_gh, real_running = bugflow.gh, bugflow.running_checkout
+        bugflow.gh = fake_graphql(merged_prs=[mine, fix], asked=asked)
+        bugflow.running_checkout = lambda: tempfile.mkdtemp()   # no origin: none of these is bugflow's own
+        try:
+            app, off = checkout(), checkout(dict(VALUES, code_repo="me/off"))
+            data = bugflow.status_json([app, off], home)
+        finally:
+            bugflow.gh, bugflow.running_checkout = real_gh, real_running
+        self.assertEqual([(i["kind"], i["number"], i["fixed"]["commit"]) for i in data[0]["items"]],
+                         [("pr", 30, "a" * 40)])
+        self.assertNotIn("running", data[0])   # its devices' column, not bugflow's
+        self.assertEqual(data[1]["items"], [])
+        self.assertEqual(sum("is:pr is:merged" in q for q in asked), 1)
+        self.assertFalse(bugflow.updates_on(os.path.join(home, "none")))
 
     def test_the_running_checkout_is_launchds(self):
         folder = tempfile.mkdtemp()

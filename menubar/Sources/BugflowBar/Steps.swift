@@ -14,6 +14,8 @@ struct StatusStep: Codable, Hashable {
     let key: String
     let state: Light
     let why: String
+    /// An `auto` step under way now ("Reviewing"), rather than only left to bugflow: the runner says which.
+    var going: Bool? = nil
 }
 
 struct FixedCommit: Codable, Hashable {
@@ -68,8 +70,36 @@ struct StatusItem: Codable, Hashable, Identifiable {
 /// leaves those two slots empty, so the columns line up.
 enum Step {
     static let keys = ["triage", "approve", "fix", "review", "checks", "screenshots", "merge"]
-    static let names = ["triage": "Triaged", "approve": "Approved", "fix": "Fixed (a PR)", "review": "Reviewed",
-                        "checks": "Checks", "screenshots": "Screenshots (your 👍)", "merge": "Merged"]
+    /// Each step's name in each state, so a tooltip says where it stands: done ("Reviewed"), under way ("Reviewing"),
+    /// left to bugflow, waiting on the owner, not reached yet, or skipped.
+    static let names: [String: (done: String, going: String, noun: String)] = [
+        "triage": ("Triaged", "Triaging", "Triage"),
+        "approve": ("Approved", "Approving", "Approval"),
+        "fix": ("Fixed (a PR)", "Fixing", "Fix"),
+        "review": ("Reviewed", "Reviewing", "Review"),
+        "checks": ("Checks passed", "Checks running", "Checks"),
+        "screenshots": ("Screenshots 👍", "Adding screenshots", "Screenshots (your 👍)"),
+        "merge": ("Merged", "Merging", "Merge"),
+    ]
+
+    /// A step's name as it stands now. A yellow (`auto`) step is "-ing" only while it's under way (`going`): one
+    /// that's the fixer's turn, or waits for bugflow's next check, is left to bugflow.
+    static func name(_ key: String, _ state: Light, going: Bool = false) -> String {
+        guard let names = names[key] else { return key }
+        switch state {
+        case .done: return names.done
+        case .auto: return going ? names.going : "\(names.noun), left to bugflow"
+        case .you: return "\(names.noun), waiting on you"
+        case .todo: return "\(names.noun), not yet"
+        case .skip: return "\(names.noun), skipped"
+        }
+    }
+
+    /// A step's tooltip: its name as it stands now, then why (unless that only says the same).
+    static func help(_ step: StatusStep) -> String {
+        let name = name(step.key, step.state, going: step.going == true)
+        return step.why.isEmpty || step.why == name ? name : "\(name): \(step.why)"
+    }
     static let symbols = ["triage": "doc.text.magnifyingglass", "approve": "hand.thumbsup", "fix": "hammer",
                           "review": "eye", "checks": "checklist", "screenshots": "photo",
                           "merge": "arrow.triangle.merge"]
@@ -321,8 +351,7 @@ struct StripView: View {
             ForEach(Array(Step.slots(item).enumerated()), id: \.offset) { index, step in
                 let key = Step.keys[index]
                 if let step {
-                    LightView(light: step.state, symbol: Step.symbols[key] ?? "circle",
-                              help: "\(Step.names[key] ?? key)" + (step.why.isEmpty ? "" : ": \(step.why)"))
+                    LightView(light: step.state, symbol: Step.symbols[key] ?? "circle", help: Step.help(step))
                 } else {
                     Color.clear.frame(width: 20, height: 20)
                 }

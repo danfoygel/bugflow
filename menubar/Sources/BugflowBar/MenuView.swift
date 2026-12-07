@@ -252,7 +252,7 @@ struct RepoSection: View {
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else if items.isEmpty {
                 Text(columns == 0 ? "Nothing open."
-                     : "Nothing open: every \(repo.running == nil ? "fix" : "change") is merged and "
+                     : "Nothing open: every \(repo.listsMerges ? "change" : "fix") is merged and "
                        + "\(Devices.everywhere(app, running: repo.running)).")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
@@ -265,7 +265,7 @@ struct RepoSection: View {
                 }
             }
             if let done = repo.fixedAndInstalled(apps: store.apps), done > 0 {
-                Label("\(done) \(repo.running == nil ? "fixed" : "merged") in the last 30 days and "
+                Label("\(done) \(repo.listsMerges ? "merged" : "fixed") in the last 30 days and "
                       + Devices.everywhere(app, running: repo.running), systemImage: "checkmark.circle")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -288,6 +288,10 @@ extension RepoStatus {
         let app = self.app(in: apps)
         return (items ?? []).filter { Devices.waiting($0, app, running: running) }
     }
+
+    /// Whether what it keeps listed till it's everywhere is every merged change, not just the fixes: bugflow's own
+    /// repo, and an app's whose own PRs (or a bot's) are among its merged items.
+    var listsMerges: Bool { running != nil || (items ?? []).contains { $0.isPR && $0.fixed != nil } }
 
     /// How many changes merged lately are everywhere they go: on every device, held ones aside (Devices.every says
     /// so), and for bugflow's own repo, running here (nil with no devices to go to and not bugflow's own).

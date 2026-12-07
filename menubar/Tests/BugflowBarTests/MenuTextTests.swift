@@ -17,6 +17,28 @@ final class MenuTextTests: XCTestCase {
                    error: nil, stateDir: nil, issueGroups: nil, prGroups: nil, issues: nil, prs: nil, items: items)
     }
 
+    func testTooltipsNameWhereAStepStands() {
+        XCTAssertEqual(Step.help(StatusStep(key: "review", state: .auto, why: "Claude reviews the latest push",
+                                            going: true)),
+                       "Reviewing: Claude reviews the latest push")
+        // Yellow but not under way: the fixer's turn, or bugflow's next check.
+        XCTAssertEqual(Step.help(step("merge", .auto, "The fixer merges main in")),
+                       "Merge, left to bugflow: The fixer merges main in")
+        XCTAssertEqual(Step.help(step("checks", .auto, "The fixer fixes the failing checks")),
+                       "Checks, left to bugflow: The fixer fixes the failing checks")
+        XCTAssertEqual(Step.help(step("review", .done, "Claude's review: looks good to merge")),
+                       "Reviewed: Claude's review: looks good to merge")
+        XCTAssertEqual(Step.help(step("review", .you, "Review findings for you")),
+                       "Review, waiting on you: Review findings for you")
+        XCTAssertEqual(Step.help(step("merge", .todo, "Once it's reviewed and its checks pass")),
+                       "Merge, not yet: Once it's reviewed and its checks pass")
+        XCTAssertEqual(Step.help(step("screenshots", .skip, "Your own PR")),
+                       "Screenshots (your 👍), skipped: Your own PR")
+        XCTAssertEqual(Step.help(StatusStep(key: "checks", state: .auto, why: "Checks running", going: true)),
+                       "Checks running")
+        XCTAssertEqual(Step.help(step("merge", .done)), "Merged")
+    }
+
     func testOwnerURLsGoWhereTheFirstRedStepIs() {
         let status = repo([
             item(1, [.you, .todo, .todo, .todo, .todo, .todo, .todo]),                 // answer: the issue
@@ -86,6 +108,15 @@ final class MenuTextTests: XCTestCase {
         XCTAssertTrue(Devices.targets(app([has], updates: false)).isEmpty)
         XCTAssertFalse(Devices.waiting(fixed, app([has], updates: false)))
         XCTAssertNil(repo([fixed]).fixedAndInstalled(apps: [app([has], updates: false)]))
+
+        // The owner's own PR, merged: listed like a fix until every device has it, and the repo's merged ones are
+        // changes, not just fixes.
+        XCTAssertFalse(repo([fixed]).listsMerges)
+        let mine = item(7, kind: "pr", [.done, .done, .skip, .done], fixed: "m9")
+        XCTAssertEqual(repo([mine, fixed]).visible(apps: [app([has])]).map(\.number), [7])
+        XCTAssertEqual(Devices.caption(Devices.lights(mine, app([has]))), "Merged · next update: dan")
+        XCTAssertTrue(repo([mine, fixed]).listsMerges)
+        XCTAssertFalse(repo([item(8, kind: "pr", [.done, .auto, .skip, .todo])]).listsMerges)   // open: not merged
     }
 
     func testBugflowsOwnColumnLightsUpOnceItRunsHere() throws {
