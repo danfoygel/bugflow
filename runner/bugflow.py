@@ -941,6 +941,18 @@ def find_work(cfg):
                 tier = {"review": size(labels_of(issue)), "localreview": "review", "merge": "none", "ask": "none"}.get(
                     kind, "housekeeping")
                 job(kind, n, tier, reason)
+    # A fix whose issue GitHub closed at the merge (a closing keyword in its PR): no close-out ran, so it has no
+    # "✅ Fixed" comment and keeps pr-open. Closed out now as an open one would be, the comment checked and posted, in
+    # the last FIXED_DAYS (the menubar follows fixes that long). One the owner closed as not planned is theirs.
+    since = (datetime.now(timezone.utc) - timedelta(days=FIXED_DAYS)).strftime("%Y-%m-%d")
+    for issue in gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "closed", "--label", "pr-open", "--search",
+                    f"closed:>={since}", "--json", "number,comments,stateReason", "--limit", "50"):
+        n = issue["number"]
+        number = fix_pr(cfg, issue)
+        if fixed_comment(cfg, issue) or issue.get("stateReason", "COMPLETED") != "COMPLETED" or not number:
+            continue
+        if gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "state")["state"] == "MERGED":
+            job("close", n, "housekeeping", f"{cfg.ref(n)}: PR #{number} is merged, and GitHub closed it at the merge")
     for issue in sorted(gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", NEEDS_DEVICE,
                            "--json", "number", "--limit", "50"), key=lambda i: i["number"]):
         n = issue["number"]
@@ -1281,20 +1293,23 @@ def fixed_comment(cfg, issue):
 
 
 def fixed_pr(cfg, issue):
-    """The number of the PR a closed issue's "✅ Fixed" comment says fixed it, or None."""
+    """The number of the PR a closed issue's "✅ Fixed" comment says fixed it; without one (GitHub closed it at the
+    merge, from a closing keyword in the PR, before any close-out), the PR its latest "Fix ready" comment names; or
+    None."""
     c = fixed_comment(cfg, issue)
-    found = c and re.search(rf"github\.com/{re.escape(cfg.code_repo)}/pull/(\d+)", body(c))
+    if not c:
+        number = fix_pr(cfg, issue)
+        return int(number) if number else None
+    found = re.search(rf"github\.com/{re.escape(cfg.code_repo)}/pull/(\d+)", body(c))
     return int(found.group(1)) if found else None
 
 
 def fixed_commit(cfg, issue):
-    """A closed issue's fix: {commit, merged_at}, the commit GitHub merged its PR as (fetch_status's `fixMerge`),
-    else the one the fixer's "✅ Fixed" comment's marker names (the fixer writes it, and has been known to get all but
-    the short SHA wrong); None without either."""
+    """A closed issue's fix: {commit, merged_at}, the commit GitHub merged its PR as (fetch_status's `fixMerge`, for
+    the PR fixed_pr names), else the one the fixer's "✅ Fixed" comment's marker names (the fixer writes it, and has
+    been known to get all but the short SHA wrong); None without either."""
     c = fixed_comment(cfg, issue)
-    if not c:
-        return None
-    found = FIX_MARKER.search(body(c))
+    found = c and FIX_MARKER.search(body(c))
     try:
         marker = json.loads(found.group(1)) if found else {}
     except ValueError:

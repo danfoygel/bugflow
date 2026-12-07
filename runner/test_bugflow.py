@@ -477,6 +477,7 @@ class WorkTests(unittest.TestCase):
         fix = comment("me", f"{bugflow.MARK}\n### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/7",
                       "2026-01-01T00:00:00Z")
         self.answers = {
+            ("closed", "pr-open"): [],
             ("pr-open",): [{"number": 3, "comments": [fix], "labels": [{"name": "size-small"}]}],
             ("approved",): [{"number": 6, "labels": []}, {"number": 5, "labels": [{"name": "size-small"}]}],
             ("fixing",): [],
@@ -781,6 +782,31 @@ class WorkTests(unittest.TestCase):
         self.cfg = bugflow.load(checkout(notes=NOTES + "\n## Devices\n\n"))
         self.assertEqual([j["kind"] for j in bugflow.find_work(self.cfg)[0]], ["fix", "fix"])
 
+    def test_closed_by_github_at_the_merge(self):
+        # A closing keyword in the PR closed the issue at the merge: no close-out ran, so no "✅ Fixed" comment. Closed
+        # out now; not once it has the comment, nor one closed as not planned, nor one whose PR didn't merge.
+        self.pr()
+        fix = comment("me", f"{bugflow.MARK}\n### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/8",
+                      "2026-01-01T00:00:00Z")
+        done = comment("me", f"{bugflow.MARK}\n### {bugflow.FIXED}\nFixed by https://github.com/me/demo/pull/9",
+                       "2026-01-02T00:00:00Z")
+        self.answers[("closed", "pr-open")] = [
+            {"number": 4, "comments": [fix], "stateReason": "COMPLETED"},
+            {"number": 10, "comments": [fix, done], "stateReason": "COMPLETED"},
+            {"number": 11, "comments": [fix], "stateReason": "NOT_PLANNED"},
+            {"number": 12, "comments": [], "stateReason": "COMPLETED"},
+        ]
+        self.answers[("pr", "view", "8", "state")] = {"state": "MERGED"}
+        jobs, warnings = bugflow.find_work(self.cfg)
+        self.assertEqual([(j["kind"], j["issue"], j["tier"], j["reason"]) for j in jobs], [
+            ("close", 4, "housekeeping", "#4: PR #8 is merged, and GitHub closed it at the merge"),
+            ("fix", 5, "small", "#5: approved"),
+            ("fix", 6, "large", "#6: approved"),
+        ])
+        self.assertEqual(warnings, [])
+        self.answers[("pr", "view", "8", "state")] = {"state": "CLOSED"}
+        self.assertEqual(self.reasons(), ["#5: approved", "#6: approved"])
+
     def test_pr_open_without_a_link_warns(self):
         self.pr()
         self.answers[("pr-open",)] = [{"number": 3, "comments": []}]
@@ -1014,6 +1040,15 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(bugflow.fixed_commit(cfg, mine), {"commit": "abc1234999", "merged_at": "y"})
         self.assertIsNone(bugflow.fixed_pr(cfg, issue(11, [], [fixed])))
         self.assertIsNone(bugflow.fixed_commit(cfg, issue(11, [])))
+        # GitHub closed it at the merge (a closing keyword in the PR), so no "✅ Fixed" comment: its "Fix ready"
+        # comment's PR, and GitHub's merge commit for it.
+        ready = comment("me", f"{bugflow.MARK}\n### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/13",
+                        "2026-01-05")
+        by_github = issue(11, [], [ready])
+        self.assertEqual(bugflow.fixed_pr(cfg, by_github), 13)
+        self.assertIsNone(bugflow.fixed_commit(cfg, by_github))  # its PR didn't merge in the window
+        by_github["fixMerge"] = {"commit": "abc1234777", "mergedAt": "z"}
+        self.assertEqual(bugflow.fixed_commit(cfg, by_github), {"commit": "abc1234777", "merged_at": "z"})
 
         # A 👍 on it (a reaction counts) leaves it to bugflow; a high rating doesn't.
         liked = dict(pr7, reactions=[{"user": {"login": "me"}, "content": "+1", "created_at": "2026-01-03T00:00:01Z"}])
