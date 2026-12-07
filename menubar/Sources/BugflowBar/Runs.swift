@@ -2,8 +2,10 @@ import Foundation
 
 /// A fixer run, from a repo's state directory (bin/bugflow run_one): runs.log has a start and an end line per run,
 /// runs/<time>-<session>.jsonl its stream (and .prompt.txt its prompt), and run.lock/pid the process holding the repo
-/// while it's going. A session can run more than once: a fix whose local review has findings is resumed
-/// (address_review), with a start and end line of its own and its stream going on in the same file.
+/// while it's going. Side jobs (device data, a local review) go beside it, or with no run going: each under a claim on
+/// its issue, claims/<source>-<issue>, with its process's pid and its sessions. A session can run more than once: a fix
+/// whose local review has findings is resumed (address_review), with a start and end line of its own and its stream
+/// going on in the same file.
 struct FixerRun: Identifiable, Hashable, Codable {
     enum State: String, Codable { case running, finished, stopped }
 
@@ -161,7 +163,10 @@ struct RepoRuns: Equatable {
     var byLaunchd = false
     var latest: FixerRun? { all.last }
     var lastFinished: FixerRun? { all.last { $0.state == .finished } }
-    var current: FixerRun? { latest?.state == .running ? latest : nil }
+    /// Every session going now, oldest first: the run's, and side jobs' beside it.
+    var running: [FixerRun] { all.filter { $0.state == .running } }
+    /// The latest of them.
+    var current: FixerRun? { all.last { $0.state == .running } }
     /// A session's run in that round, or its latest when the round is nil.
     func run(_ session: String, round: Int? = nil) -> FixerRun? {
         all.last { $0.session == session && (round == nil || $0.round == round) }
@@ -239,18 +244,21 @@ enum Runs {
         let byLaunchd = held && FileManager.default.fileExists(atPath: stateDir + "/run.lock/launchd")
         // A start with no end is going if the repo's lock is held by a live process and the run holding it started
         // it: the last one, and any other since the lock was taken (the local review and its risk check go side by
-        // side, so the review's start is the one before the risk check's). Otherwise it was cut short.
+        // side, so the review's start is the one before the risk check's); or a live side job's claim names it.
+        // Otherwise it was cut short.
         let taken = held ? lockTaken(stateDir: stateDir) : nil
+        let claimed = runs.contains { $0.ended == nil } ? claimedSessions(stateDir: stateDir) : []
         var streams: [String: String]?
         for i in runs.indices.reversed() where runs[i].ended == nil {
             let last = i == runs.count - 1
-            guard last || (taken != nil && (runs[i].started ?? .distantPast) >= taken!) else { continue }
+            let side = claimed.contains(runs[i].session)
+            guard side || last || (taken != nil && (runs[i].started ?? .distantPast) >= taken!) else { continue }
             // The stream file may show up after the start line does.
             if runs[i].logPath == nil {
                 if streams == nil { streams = logPaths(stateDir: stateDir) }
                 runs[i].logPath = streams?[runs[i].session]
             }
-            runs[i].state = held ? .running : .stopped
+            runs[i].state = held || side ? .running : .stopped
         }
         return RepoRuns(all: runs, queued: queued, byLaunchd: byLaunchd)
     }
@@ -349,10 +357,26 @@ enum Runs {
         return (nonEmpty(halves.first), nonEmpty(rest.first), nonEmpty(rest.count > 1 ? rest[1] : nil))
     }
 
-    static func lockHeld(stateDir: String) -> Bool {
-        guard let text = try? String(contentsOfFile: stateDir + "/run.lock/pid", encoding: .utf8),
+    static func lockHeld(stateDir: String) -> Bool { alive(pidFile: stateDir + "/run.lock/pid") }
+
+    static func alive(pidFile: String) -> Bool {
+        guard let text = try? String(contentsOfFile: pidFile, encoding: .utf8),
               let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
         return kill(pid, 0) == 0 || errno == EPERM
+    }
+
+    /// The sessions of the jobs going under a claim on their issue (bin/bugflow's claim): claims/<source>-<issue>/
+    /// sessions, a line each, while its pid's process is alive.
+    static func claimedSessions(stateDir: String) -> Set<String> {
+        let dir = stateDir + "/claims"
+        var found = Set<String>()
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] {
+            guard alive(pidFile: "\(dir)/\(name)/pid"),
+                  let text = try? String(contentsOfFile: "\(dir)/\(name)/sessions", encoding: .utf8) else { continue }
+            found.formUnion(text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty })
+        }
+        return found
     }
 
     /// When the run going now took the repo's lock: bin/bugflow run_one writes run.lock/pid once, before any start
