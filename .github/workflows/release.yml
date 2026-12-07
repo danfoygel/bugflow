@@ -86,7 +86,7 @@ jobs:
     # every run's `move`, and the entries would never be folded. Its own `if:` repeats `move`'s conditions (a green
     # Test of a push to main) rather than resting on them, so loosening `move`'s never lets this push.
     # The script runs with no credential for main kept in git (persist-credentials: false); only the push gets the
-    # token, and only once the fold is checked to have touched nothing but CHANGELOG.md and changelog/unreleased/.
+    # token, and only once the fold's commit is checked to change nothing but CHANGELOG.md and changelog/unreleased/.
     needs: move
     if: >-
       !cancelled() && needs.move.result != 'skipped' &&
@@ -107,23 +107,28 @@ jobs:
         shell: bash
         run: |
           python3 .github/changelog.py fold
-          changed=$(git status --porcelain --untracked-files=all)
-          if [ -z "$changed" ]; then
+          if [ -z "$(git status --porcelain --untracked-files=all)" ]; then
             echo "pushed=nothing" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # Anything but CHANGELOG.md and the entries going (the folder's README stays) is the script misbehaving:
-          # push nothing.
-          stray=$(grep -vE '^( M CHANGELOG\.md| D changelog/unreleased/[^/]+\.md)$' <<<"$changed" || true)
-          stray+=$(grep -xF ' D changelog/unreleased/README.md' <<<"$changed" || true)
-          if [ -n "$stray" ]; then
-            printf '::error::The fold changed more than CHANGELOG.md and changelog/unreleased/:\n%s\n' "$stray"
-            exit 1
-          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Only these paths go in the commit; anything the fold changed outside them is the script misbehaving, and
+          # fails the job rather than being left out quietly. Then the commit, which is what gets pushed, is checked
+          # to change only CHANGELOG.md and take entries out of changelog/unreleased/ (its README stays). Each guard
+          # backs the others: whichever trips, nothing is pushed.
           git add -A CHANGELOG.md changelog/unreleased
+          left=$(git diff --name-only; git ls-files --others --exclude-standard)  # not staged, or new
+          if [ -n "$left" ]; then
+            printf '::error::The fold changed files outside CHANGELOG.md and changelog/unreleased/:\n%s\n' "$left"
+            exit 1
+          fi
           git commit -q -m "Fold changelog entries into CHANGELOG.md"
+          # Read from git's NUL-separated output, so no path is quoted; unit-tested in runner/test_changelog.py.
+          if ! python3 .github/changelog.py guard "$SHA"; then
+            echo "::error::The fold's commit changes more than CHANGELOG.md and the entries it took out: not pushed."
+            exit 1
+          fi
       - name: Push the fold to main
         if: steps.fold.outputs.pushed != 'nothing'
         shell: bash

@@ -32,6 +32,7 @@ jobs:
       - name: Runner
         run: |
           python3 -m unittest discover runner
+          python3 .github/changelog.py check
           runner/test_run.sh
           runner/test_apps.sh
       - name: Lint
