@@ -56,7 +56,14 @@ final class Store: ObservableObject {
         }
     }
 
-    /// Asks GitHub (`bugflow status --json`), then, unless `apps` is false, the app updates (in the background).
+    /// The menu opened: asks GitHub again, so it doesn't show a PR as it was minutes ago (a push since, its checks
+    /// running again). Not in --snapshot, which never start()s: its drawings keep the data they were given.
+    func menuOpened() {
+        guard started else { return }
+        Task { await refresh() }
+    }
+
+    /// Asks GitHub (`bugflow status --json`) and, unless `apps` is false, the app updates (in the background).
     func refresh(apps: Bool = true) async {
         guard !refreshing else { return }
         guard let bin = Setup.bugflowBin else {
@@ -71,6 +78,9 @@ final class Store: ObservableObject {
         let asked = fixCommits
         if apps { Task { await refreshApps() } }
         defer { if apps && fixCommits != asked { Task { await refreshApps() } } }
+        // "Updated" counts from when it began asking: a status of several repos takes a while, and the first repo's
+        // answer is as old as the asking, not the last one's.
+        let began = Date()
         let (status, out, err) = await Shell.run("/bin/bash", [bin, "status", "--json"], env: ["BUGFLOW_HOME": Setup.home])
         guard status == 0 else {
             problem = "bugflow status failed: " + (err.split(separator: "\n").last.map(String.init) ?? "exit \(status)")
@@ -81,7 +91,7 @@ final class Store: ObservableObject {
             decoder.keyDecodingStrategy = .convertFromSnakeCase
             repos = try decoder.decode([RepoStatus].self, from: out)
             problem = nil
-            refreshed = Date()
+            refreshed = began
             pollRuns()
         } catch {
             problem = "Couldn't read bugflow's status: \(error.localizedDescription)"
