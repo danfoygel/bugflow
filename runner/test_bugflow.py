@@ -319,6 +319,20 @@ class RenderTests(unittest.TestCase):
         same = bugflow.load(checkout(dict(VALUES, bugs_repo="me/demo")))
         self.assertEqual(bugflow.render(same, template), "P-same.")
 
+    def test_the_fixer_skill_names_the_bugs_repo_only_where_private(self):
+        # Fix PRs never carry a closing keyword, and name the report by the bugs repo only when the code repo is
+        # private: a public one's PRs say nothing of the private bugs repo.
+        with open(os.path.join(ROOT, "plugin", "skills", "fix-approved-bugs", "SKILL.md")) as f:
+            template = bugflow.strip_front_matter(f.read())
+        public = bugflow.render(bugflow.load(checkout(dict(VALUES, public=True))), template)
+        private = bugflow.render(bugflow.load(checkout(dict(VALUES, public=False))), template)
+        same = bugflow.render(bugflow.load(checkout(dict(VALUES, bugs_repo="me/demo"))), template)
+        self.assertNotIn("Bug me/demo-bugs#N", public)
+        self.assertIn("Bug me/demo-bugs#N", private)
+        self.assertIn("say `Bug #N` in the PR body", same)
+        for text in (public, private, same):
+            self.assertIn('Never "Fixes", "Closes" or "Resolves"', text)
+
     def test_the_fixer_skill_for_code_issues(self):
         with open(os.path.join(ROOT, "plugin", "skills", "fix-approved-bugs", "SKILL.md")) as f:
             template = bugflow.strip_front_matter(f.read())
@@ -545,6 +559,7 @@ class WorkTests(unittest.TestCase):
         fix = comment("me", f"{bugflow.MARK}\n### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/7",
                       "2026-01-01T00:00:00Z")
         self.answers = {
+            ("closed", "pr-open"): [],
             ("pr-open",): [{"number": 3, "comments": [fix], "labels": [{"name": "size-small"}]}],
             ("approved",): [{"number": 6, "labels": []}, {"number": 5, "labels": [{"name": "size-small"}]}],
             ("fixing",): [],
@@ -949,6 +964,37 @@ class WorkTests(unittest.TestCase):
         self.cfg = bugflow.load(checkout(notes=NOTES + "\n## Devices\n\n"))
         self.assertEqual([j["kind"] for j in bugflow.find_work(self.cfg)[0]], ["fix", "fix"])
 
+    def test_closed_by_github_at_the_merge(self):
+        # A closing keyword in the PR closed the issue at the merge: no close-out ran, so no "✅ Fixed" comment. Closed
+        # out now; not once it has the comment, nor one closed as not planned, nor one whose PR didn't merge.
+        self.pr()
+        fix = comment("me", f"{bugflow.MARK}\n### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/8",
+                      "2026-01-01T00:00:00Z")
+        done = comment("me", f"{bugflow.MARK}\n### {bugflow.FIXED}\nFixed by https://github.com/me/demo/pull/9",
+                       "2026-01-02T00:00:00Z")
+        at = "2026-01-03T00:00:02Z"
+        self.answers[("closed", "pr-open")] = [
+            {"number": 4, "comments": [fix], "stateReason": "COMPLETED", "closedAt": at},
+            {"number": 10, "comments": [fix, done], "stateReason": "COMPLETED", "closedAt": at},
+            {"number": 11, "comments": [fix], "stateReason": "NOT_PLANNED", "closedAt": at},
+            {"number": 12, "comments": [], "stateReason": "COMPLETED", "closedAt": at},
+            {"number": 13, "comments": [fix], "closedAt": at},  # no reason: not taken for completed
+            {"number": 14, "comments": [fix], "stateReason": "COMPLETED", "closedAt": "2026-01-03T01:00:00Z"},  # by hand
+            # The fixer left a note on it since it closed ("Merged, but not closing"): the owner's now.
+            {"number": 15, "comments": [fix, comment("me", f"{bugflow.MARK}\n### ⚠️ Merged, but not closing",
+                                                      "2026-01-03T02:00:00Z")], "stateReason": "COMPLETED", "closedAt": at},
+        ]
+        self.answers[("pr", "list", "merged")] = [{"number": 8, "mergedAt": "2026-01-03T00:00:01Z"}]
+        jobs, warnings = bugflow.find_work(self.cfg)
+        self.assertEqual([(j["kind"], j["issue"], j["tier"], j["reason"]) for j in jobs], [
+            ("close", 4, "housekeeping", "#4: PR #8 is merged, and GitHub closed it at the merge"),
+            ("fix", 5, "small", "#5: approved"),
+            ("fix", 6, "large", "#6: approved"),
+        ])
+        self.assertEqual(warnings, [])
+        self.answers[("pr", "list", "merged")] = []  # closed unmerged
+        self.assertEqual(self.reasons(), ["#5: approved", "#6: approved"])
+
     def test_pr_open_without_a_link_warns(self):
         self.pr()
         self.answers[("pr-open",)] = [{"number": 3, "comments": []}]
@@ -1182,6 +1228,23 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(bugflow.fixed_commit(cfg, mine), {"commit": "abc1234999", "merged_at": "y"})
         self.assertIsNone(bugflow.fixed_pr(cfg, issue(11, [], [fixed])))
         self.assertIsNone(bugflow.fixed_commit(cfg, issue(11, [])))
+        # GitHub closed it at the merge (a closing keyword in the PR), so no "✅ Fixed" comment: its "Fix ready"
+        # comment's PR, and GitHub's merge commit for it.
+        ready = comment("me", f"{bugflow.MARK}\n### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/13",
+                        "2026-01-05")
+        by_github = dict(issue(11, [], [ready]), stateReason="COMPLETED")
+        self.assertEqual(bugflow.fixed_pr(cfg, by_github), 13)
+        self.assertIsNone(bugflow.fixed_commit(cfg, by_github))  # its PR didn't merge in the window
+        by_github["fixMerge"] = {"commit": "abc1234777", "mergedAt": "z"}
+        self.assertEqual(bugflow.fixed_commit(cfg, by_github), {"commit": "abc1234777", "merged_at": "z"})
+        # Closed as not planned (say after a failed close-out): the owner's call, not a fix for the devices.
+        by_github["stateReason"] = "NOT_PLANNED"
+        self.assertIsNone(bugflow.fixed_pr(cfg, by_github))
+        self.assertIsNone(bugflow.fixed_commit(cfg, by_github))
+        by_github["stateReason"] = "COMPLETED"
+        self.assertEqual(bugflow.fixed_pr(cfg, by_github), 13)
+        del by_github["stateReason"]  # no reason: not taken for completed
+        self.assertIsNone(bugflow.fixed_pr(cfg, by_github))
 
         # A 👍 on it (a reaction counts) leaves it to bugflow; a high rating doesn't.
         liked = dict(pr7, reactions=[{"user": {"login": "me"}, "content": "+1", "created_at": "2026-01-03T00:00:01Z"}])
@@ -1402,6 +1465,35 @@ class GhRetryTests(unittest.TestCase):
         self.assertEqual(results, [])
 
 
+class ClosedAtMergeStatusTests(unittest.TestCase):
+    """fetch_status's fixMerge for a closed issue with no "✅ Fixed" comment: only one GitHub closed at the merge."""
+
+    def test_only_closed_at_the_merge(self):
+        cfg = bugflow.load(checkout(), source="bugs")
+        ready = comment("me", f"{bugflow.MARK}\n### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/7",
+                        "2026-01-01T00:00:00Z")
+        declined = comment("me", f"{bugflow.MARK}\n### ⚠️ Merged, but not closing (Claude, desktop)",
+                           "2026-01-02T01:00:00Z")
+
+        def closed(number, at, comments=(ready,)):
+            return {"number": number, "title": f"Bug {number}", "url": f"u{number}", "createdAt": "2026-01-01T00:00:00Z",
+                    "updatedAt": at, "closedAt": at, "stateReason": "COMPLETED", "comments": list(comments)}
+
+        bugflow.gh, real = fake_graphql(
+            closed={"me/demo-bugs": [closed(3, "2026-01-02T00:00:03Z"), closed(4, "2026-01-02T05:00:00Z"),
+                                     closed(5, "2026-01-02T00:00:03Z", (ready, declined))]},
+            merged={7: {"state": "MERGED", "mergedAt": "2026-01-02T00:00:01Z", "mergeCommit": {"oid": "abc1234def"}}},
+        ), bugflow.gh
+        try:
+            fixed = bugflow.fetch_status(cfg, now=datetime(2026, 1, 10, tzinfo=timezone.utc))[2]
+        finally:
+            bugflow.gh = real
+        found = {i["number"]: bugflow.fixed_commit(cfg, i) for i in fixed}
+        # #3 closed two seconds after the merge (GitHub, from a closing keyword); #4 hours later, by hand; #5 at the
+        # merge too, but its close-out turned the fix down ("Merged, but not closing", left closed): not followed.
+        self.assertEqual(found, {3: {"commit": "abc1234def", "merged_at": "2026-01-02T00:00:01Z"}, 4: None, 5: None})
+
+
 class TwoSourcesStatusTests(unittest.TestCase):
     """The status of a repo with code_issues: both sources' issues, told apart."""
 
@@ -1462,6 +1554,25 @@ class GraphQLStatusTests(unittest.TestCase):
     def fetch(self, asked=None, **answers):
         bugflow.gh = fake_graphql(asked=asked, **answers)
         return bugflow.fetch_status(self.cfg, now=self.NOW, cache=self.cache)
+
+    def test_an_entry_cached_before_close_reasons_is_read_again(self):
+        # Kept by a bugflow before this change: no stateReason, and only a "✅ Fixed" comment (none here). Read again
+        # once, so an issue GitHub closed at the merge gets its "Fix ready" PR followed though it hasn't changed.
+        at = "2026-02-27T00:00:03Z"
+        ready = comment("me", f"{bugflow.MARK}\n### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/7",
+                        "2026-02-26T00:00:00Z")
+        issue = {"number": 3, "title": "bug 3", "url": "u3", "createdAt": "2026-02-03T00:00:00Z", "updatedAt": at,
+                 "closedAt": at, "stateReason": "COMPLETED", "state": "CLOSED", "labels": [], "comments": [ready]}
+        old = {k: issue[k] for k in ("number", "title", "url", "createdAt", "updatedAt", "closedAt")}
+        bugflow.write_cache(self.cache, {"closed": {"me/demo-bugs ": {
+            "full": "2026-03-01T09:00:00Z", "read": "2026-03-01T09:00:00Z", "issues": {"3": dict(old, comments=[])}}},
+            "merged": {}})
+        asked = []
+        _, _, fixed = self.fetch(asked=asked, closed={"me/demo-bugs": [issue]}, merged={7: {
+            "state": "MERGED", "mergedAt": "2026-02-27T00:00:01Z", "mergeCommit": {"oid": "abc1234def"}}})
+        self.assertTrue(any("issue(number: 3)" in q for q in asked), asked)
+        self.assertEqual(bugflow.fixed_commit(self.cfg, fixed[0]),
+                         {"commit": "abc1234def", "merged_at": "2026-02-27T00:00:01Z"})
 
     def test_shaped_as_gh_gives_it(self):
         pr = {"number": 4, "title": "t", "url": "u", "isDraft": False, "mergeable": "MERGEABLE", "createdAt": "c",

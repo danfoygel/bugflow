@@ -115,9 +115,10 @@ CLAUDE=${BUGFLOW_CLAUDE:-claude}   # a stand-in for tests (runner/test_run.sh)
 # prompt kept from the session's start and reused on every resume (on is Claude Code's default, but a setting can turn
 # it off): it holds the instructions, which a resume would otherwise lose. No skills, whose listing of every one on the
 # Mac (~10,000 tokens, in the first message, so never cached) the fixer never used, and no Workflow tool, whose own
-# description grows by most of that once skills are off: together ~9,000 tokens less a session.
+# description grows by most of that once skills are off: together ~9,000 tokens less a session. And never `gh issue
+# reopen`: no step reopens an issue, and a close-out of one GitHub closed at the merge leaves it closed for the owner.
 SESSION_FLAGS=(--strict-mcp-config --exclude-dynamic-system-prompt-sections --system-prompt-snapshot on
-    --disable-slash-commands --disallowedTools Workflow)
+    --disable-slash-commands --disallowedTools Workflow "Bash(gh issue reopen:*)")
 # With review.local, the fixer reviews its own change before it pushes (SKILL.md's step 4b): a subagent of its session,
 # defined here (reviewer_flags) so it has only the file tools (Read, Glob and Grep to read the change, Write for its
 # answer) and the review's model and effort. Its prompt file says what to review; this only says to follow it.

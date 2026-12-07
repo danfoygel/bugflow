@@ -118,6 +118,8 @@ grep -A8 -x -- --append-system-prompt "$T/claude-args" | grep -q '^You fix appro
 [ "$(grep -A1 -x -- --system-prompt-snapshot "$T/claude-args" | grep -cx on)" = 3 ] \
     || fail "every session keeps its system prompt for its resumes"
 [ "$(grep -A1 -x -- --disallowedTools "$T/claude-args" | grep -cx Workflow)" = 3 ] || fail "every session without Workflow"
+[ "$(grep -A2 -x -- --disallowedTools "$T/claude-args" | grep -cxF 'Bash(gh issue reopen:*)')" = 3 ] \
+    || fail "every session without gh issue reopen"
 for flag in --strict-mcp-config --exclude-dynamic-system-prompt-sections --disable-slash-commands; do
     [ "$(grep -cx -- "$flag" "$T/claude-args")" = 3 ] || fail "every session has $flag"
 done
@@ -585,7 +587,8 @@ grep -qF " · small: haiku, medium · \$0.25 · " "${digest[0]}" || fail "the di
 # Read-only: file tools confined to its inputs, the streams and the fixer's worktree, Write only to its proposals.
 grep -qx 'Read,Glob,Grep,Write' "$T/claude-args" || fail "the optimizer's tools"
 grep -A1 -x -- --permission-mode "$T/claude-args" | grep -qx dontAsk || fail "the optimizer asks nothing"
-grep -q '^Bash' "$T/claude-args" && fail "the optimizer has Bash"
+# (every session's --disallowedTools names a Bash rule: a denial, not Bash)
+grep -vxF 'Bash(gh issue reopen:*)' "$T/claude-args" | grep -q '^Bash' && fail "the optimizer has Bash"
 grep -qx "Edit(/$T/optimize/me--demo/.*/out/\*\*)" "$T/claude-args" || fail "the optimizer writes only its proposals"
 grep -qx "Read(/$T/home/me--demo/runs/\*\*)" "$T/claude-args" || fail "the optimizer reads the streams"
 grep -qx "Read(/$(cd "$T/repo" && pwd -P)/.claude/worktrees/bugflow-fixer/\*\*)" "$T/claude-args" \

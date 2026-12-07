@@ -1030,6 +1030,33 @@ def find_work(cfg):
                 tier = {"review": size(labels_of(issue)), "localreview": "review", "merge": "none", "ask": "none"}.get(
                     kind, "housekeeping")
                 job(kind, n, tier, reason)
+    # A fix whose issue GitHub closed at the merge (a closing keyword in its PR): no close-out ran, so it has no
+    # "✅ Fixed" comment and keeps pr-open. Closed out now as an open one would be, the comment checked and posted, in
+    # the last FIXED_DAYS (the menubar follows fixes that long). Only one closed as completed within CLOSED_AT_MERGE of
+    # its PR's merge: GitHub closes it a second or so after; one the owner closed by hand later (or as not planned) is
+    # theirs. Once the fixer has said anything on it since it closed (its "✅ Fixed", or a "Merged, but not closing"
+    # it leaves closed for the owner), it's done: a run that said nothing doesn't make every later one take it up again
+    # past that. A normal close-out leaves pr-open on too, so this lists every fix closed in that time: a high limit,
+    # so a busy month doesn't push the oldest of these past it.
+    # Their PRs' merges in one call for all of them, only when there are any (GitHub's quota is shared with the
+    # menubar and every other run).
+    since = (datetime.now(timezone.utc) - timedelta(days=FIXED_DAYS)).strftime("%Y-%m-%d")
+    waiting = [(issue, fix_pr(cfg, issue)) for issue in gh(
+        "issue", "list", "--repo", cfg.bugs_repo, "--state", "closed", "--label", "pr-open", "--search",
+        f"closed:>={since}", "--json", "number,comments,stateReason,closedAt", "--limit", "200")]
+    waiting = [(issue, number) for issue, number in waiting
+               if number and issue.get("stateReason") == "COMPLETED" and issue.get("closedAt")
+               and not fixed_comment(cfg, issue) and not said_since_closed(cfg, issue)]
+    if waiting:
+        # A day further back than the issues: an issue closed just after midnight, its PR merged just before.
+        before = (datetime.now(timezone.utc) - timedelta(days=FIXED_DAYS + 1)).strftime("%Y-%m-%d")
+        merged = {str(p["number"]): p.get("mergedAt") for p in gh(
+            "pr", "list", "--repo", cfg.code_repo, "--state", "merged", "--search", f"merged:>={before}",
+            "--json", "number,mergedAt", "--limit", "500")}
+        for issue, number in waiting:
+            if closed_at_merge(issue, merged.get(number)):
+                n = issue["number"]
+                job("close", n, "housekeeping", f"{cfg.ref(n)}: PR #{number} is merged, and GitHub closed it at the merge")
     for issue in sorted(gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", NEEDS_DEVICE,
                            "--json", "number", "--limit", "50"), key=lambda i: i["number"]):
         n = issue["number"]
@@ -1207,6 +1234,7 @@ STEPS = ("triage", "approve", "fix", "review", "checks", "screenshots", "merge")
 FIXED = "✅ Fixed (Claude, desktop)"
 FIX_MARKER = re.compile(r"<!-- bugfiler-fix (\{.*?\}) -->")
 FIXED_DAYS = 30  # how long a fixed issue can wait for the devices in the menubar
+CLOSED_AT_MERGE = timedelta(minutes=2)  # an issue closed this close to its PR's merge was closed by it
 # The fixer's last word on an issue that's back with the owner, and what the owner does about it.
 BACK_TO_OWNER = (
     ("Fix blocked (Claude, desktop)", "Fix blocked: answer its questions, then 👍"),
@@ -1369,21 +1397,44 @@ def fixed_comment(cfg, issue):
     return None
 
 
+def closed_at_merge(issue, merged_at):
+    """Whether GitHub closed `issue` (gh's number,stateReason,closedAt) at its PR's merge (`merged_at`), from a closing
+    keyword in the PR: closed as completed within CLOSED_AT_MERGE of it. One the owner closed by hand later isn't."""
+    return bool(issue.get("stateReason") == "COMPLETED" and issue.get("closedAt") and merged_at
+                and abs(when(issue["closedAt"]) - when(merged_at)) <= CLOSED_AT_MERGE)
+
+
+def said_since_closed(cfg, issue):
+    """Whether the fixer has commented on a closed issue (gh's comments,closedAt) since it closed: a close-out of an
+    issue GitHub closed at the merge, which posts its "✅ Fixed", or a "Merged, but not closing" and leaves it closed."""
+    closed = issue.get("closedAt")
+    return bool(closed) and any(MARK in body(c) and author(c) == cfg.owner and when(c["createdAt"]) > when(closed)
+                                for c in issue.get("comments") or [])
+
+
 def fixed_pr(cfg, issue):
-    """The number of the PR a closed issue's "✅ Fixed" comment says fixed it, or None."""
+    """The number of the PR a closed issue's "✅ Fixed" comment says fixed it; without one (GitHub closed it at the
+    merge, from a closing keyword in the PR, before any close-out), the PR its latest "Fix ready" comment names, unless
+    it was closed as anything but completed (the owner's call: not a fix to follow) or the fixer has commented since it
+    closed (with no "✅ Fixed", that's a "Merged, but not closing": a fix its close-out turned down); or None."""
     c = fixed_comment(cfg, issue)
-    found = c and re.search(rf"github\.com/{re.escape(cfg.code_repo)}/pull/(\d+)", body(c))
+    if not c:
+        if issue.get("stateReason") != "COMPLETED" or said_since_closed(cfg, issue):
+            return None
+        number = fix_pr(cfg, issue)
+        return int(number) if number else None
+    found = re.search(rf"github\.com/{re.escape(cfg.code_repo)}/pull/(\d+)", body(c))
     return int(found.group(1)) if found else None
 
 
 def fixed_commit(cfg, issue):
-    """A closed issue's fix: {commit, merged_at}, the commit GitHub merged its PR as (fetch_status's `fixMerge`),
-    else the one the fixer's "✅ Fixed" comment's marker names (the fixer writes it, and has been known to get all but
-    the short SHA wrong); None without either."""
+    """A closed issue's fix: {commit, merged_at}, the commit GitHub merged its PR as (fetch_status's `fixMerge`, for
+    the PR fixed_pr names), else the one the fixer's "✅ Fixed" comment's marker names (the fixer writes it, and has
+    been known to get all but the short SHA wrong); None without either."""
     c = fixed_comment(cfg, issue)
-    if not c:
+    if not c and fixed_pr(cfg, issue) is None:
         return None
-    found = FIX_MARKER.search(body(c))
+    found = c and FIX_MARKER.search(body(c))
     try:
         marker = json.loads(found.group(1)) if found else {}
     except ValueError:
@@ -1531,7 +1582,7 @@ PR_PARTS = (f"number title url isDraft createdAt headRefOid {LABELS} "
 # The closed issues, for the fixes the devices may not have yet (fetch_status): the CLOSED_MOST newest of a source,
 # kept in a cache with their "✅ Fixed" comments, and read whole every CLOSED_FULL_EVERY; in between, only the issues
 # updated since the last read (and CLOSED_OVERLAP before it, for a clock that's off).
-CLOSED_FIELDS = "number title url createdAt updatedAt closedAt"
+CLOSED_FIELDS = "number title url createdAt updatedAt closedAt stateReason"
 CLOSED_MOST = 100
 CLOSED_FULL_EVERY = timedelta(hours=1)
 CLOSED_OVERLAP = timedelta(minutes=5)
@@ -1741,14 +1792,23 @@ def write_cache(path, data):
 
 
 def closed_entry(cfg, repo, node, comments):
-    """A closed issue as the cache keeps it: its fields, and of its comments (GraphQL's COMMENTS, or None) only the
-    "✅ Fixed" one, all `items` reads of them. More comments than NESTED: all of them read again with gh."""
+    """A closed issue as the cache keeps it: its fields, and of its comments (GraphQL's COMMENTS, or None) only those
+    `items` reads: the "✅ Fixed" one; without it (GitHub closed it at the merge), the latest "Fix ready" and the
+    fixer's since it closed (fixed_pr, said_since_closed). More comments than NESTED: all of them read again with gh."""
     comments = comments or {"totalCount": 0, "nodes": []}
     if comments["totalCount"] > len(comments["nodes"]):
         comments = {"nodes": gh("issue", "view", str(node["number"]), "--repo", repo, "--json", "comments")["comments"]}
-    mine = fixed_comment(cfg, {"comments": comments["nodes"]})
-    return dict({key: node.get(key) for key in ("number", "title", "url", "createdAt", "updatedAt", "closedAt")},
-                comments=[mine] if mine else [])
+    nodes = comments["nodes"]
+    mine = fixed_comment(cfg, {"comments": nodes})
+    if mine:
+        kept = [mine]
+    else:
+        ready = [c for c in nodes if FIX_READY in body(c) and author(c) == cfg.owner][-1:]
+        closed = node.get("closedAt")
+        kept = ready + [c for c in nodes if c not in ready and closed and MARK in body(c) and author(c) == cfg.owner
+                        and when(c["createdAt"]) > when(closed)]
+    return dict({key: node.get(key) for key in ("number", "title", "url", "createdAt", "updatedAt", "closedAt",
+                                                "stateReason")}, comments=kept)
 
 
 def recent(prior, now):
@@ -1792,8 +1852,9 @@ def closed_issues(cfg, repo, label, since, prior, found, now):
                 issues.pop(str(node["number"]), None)
         full = prior["full"]
     else:
+        # Changed since, or kept before the cache had a close's reason (and the comments fixed_pr falls back on).
         stale = {node["number"] for node in found if (old.get(str(node["number"])) or {}).get("updatedAt")
-                 != node["updatedAt"]}
+                 != node["updatedAt"] or "stateReason" not in (old.get(str(node["number"])) or {})}
         comments = by_number(repo, "issue", stale, COMMENTS)
         issues = {str(node["number"]): closed_entry(cfg, repo, node, (comments[node["number"]] or {}).get("comments"))
                   if node["number"] in stale else dict(old[str(node["number"])], **node) for node in found}
@@ -1860,7 +1921,7 @@ def status_finish(cfg, plan, firsts):
         issues += [dict(status_gh(node, repo), source=source) for node in found[2 * i]]
         closed[key] = closed_issues(cfg, repo, label, since, prior, found[2 * i + 1], now)
         newest = sorted(closed[key]["issues"].values(), key=lambda issue: issue["createdAt"] or "", reverse=True)
-        fixed += [dict({k: v for k, v in issue.items() if k not in ("updatedAt", "closedAt")}, source=source)
+        fixed += [dict({k: v for k, v in issue.items() if k != "updatedAt"}, source=source)
                   for issue in newest[:CLOSED_MOST]]
     # A PR in every part (one opened or closed between them isn't), its parts as one node.
     parts = [{node["number"]: node for node in nodes} for nodes in found[-len(PR_PARTS):]]
@@ -1883,7 +1944,9 @@ def status_finish(cfg, plan, firsts):
             merges[str(n)] = {}
     for issue in fixed:
         merge = merges.get(str(fixed_pr(cfg, issue)))
-        if merge and (merge.get("mergedAt") or "")[:10] >= since:
+        # Without a "✅ Fixed" comment, only a fix GitHub closed at the merge: not one the owner closed by hand.
+        if (merge and (merge.get("mergedAt") or "")[:10] >= since
+                and (fixed_comment(cfg, issue) or closed_at_merge(issue, merge.get("mergedAt")))):
             issue["fixMerge"] = dict(merge)
     if cache:
         write_cache(cache, {"closed": closed, "merged": {str(n): merges[str(n)] for n in wanted if str(n) in merges}})
