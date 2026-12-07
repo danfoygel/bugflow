@@ -464,7 +464,12 @@ steps: triaged, approved, fixed (a PR), reviewed, checks, screenshots and merged
 out; one of the code repo's own issues (`code_issues`) is marked `</>`. **Green** is done, **blinking yellow** is under way or left to bugflow (triage reading it, the fixer at work,
 checks running, a merge at the next check), **red** waits on you (approve, answer triage, close, 👍 the screenshots,
 merge your own PR or a high-risk or held fix, findings after two rounds, checks or conflicts the fixer couldn't fix),
-and a dashed outline isn't reached yet. Each step's tooltip says why, and the line under the title says what it waits
+and a dashed outline isn't reached yet. Your own PR's findings, failing checks and conflicts are yellow, not red, while
+a Claude Code session in the desktop app has Auto-fix on for it: bugflow reads the app's session files on this Mac
+(`~/Library/Application Support/Claude/claude-code-sessions`), and counts a session that isn't archived, was touched in
+the last week, and whose last turn didn't end waiting for you, while the app is running. Findings it hasn't been active
+since, 30 minutes after the review, are red again. The app's files are its own, not a documented format: if they change,
+these are simply red, as before. Each step's tooltip says why, and the line under the title says what it waits
 on; a click opens the issue, or its PR when what's red is there. For an app with [updates](#apps-on-the-familys-devices),
 the strip ends with a light for each device that has the app, marked with the device's short name: once a fix is
 merged it stays listed, green on each device whose build has the merge commit, yellow on one the updates will get to (blinking only while it's being installed on),
