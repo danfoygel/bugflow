@@ -247,14 +247,16 @@ claim_held() {
 # Whether claim $1's process is alive and is the one that wrote its pid: one started after that is another that got
 # the same pid once it was gone, which mustn't hold the issue (its merges, 👍s and resumes) for good.
 claim_live() {
-    local pid age written
+    local pid now age written
     pid=$(cat "$1/pid" 2>/dev/null) && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 1
-    # How long it has run ([[dd-]hh:]mm:ss), against when its pid was written; a second's slack either way.
+    # How long it has run ([[dd-]hh:]mm:ss), against when its pid was written; a second's slack for the rounding. The
+    # clock read first: read after ps, a second ticking over between them would put the start a second too late.
+    now=$(date +%s)
     age=$(ps -o etime= -p "$pid" 2>/dev/null \
         | awk -F'[-:]' '{ s = 0; for (i = 1; i <= NF; i++) s = s * (i == 2 && NF == 4 ? 24 : 60) + $i; print s }')
     written=$(date -r "$1/pid" +%s 2>/dev/null)
     [ -n "$age" ] && [ -n "$written" ] || return 0
-    [ $(($(date +%s) - age)) -le $((written + 1)) ]
+    [ $((now - age)) -le $((written + 1)) ]
 }
 # This process's pid in claim $1, whole or not at all (a check reading it half-written would take the claim over).
 claim_pid() { sh -c 'echo $PPID' >"$1/pid.tmp" && mv "$1/pid.tmp" "$1/pid"; }
