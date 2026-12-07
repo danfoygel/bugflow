@@ -472,7 +472,8 @@ last 30 days are on every device (that isn't held), and the repo's last run.
 While a fixer run is going the ladybug icon fills in, and the list shows a blinking yellow ladybug: beside the latest
 step on the rows of the issues it's working on, or on a card of its own at the top when it's on none of them; **Watch** opens a window that follows the run's stream live (messages,
 tool calls with their commands and output, and the result). Each repo's **Runs** opens every fixer run it has had,
-newest first (or every repo's, with their total cost): when, which tier, how long, what it cost, and what it said at
+newest first (or every repo's, with their total cost): when, which step of the state machine (close out,
+address review, fix, device data, review, risk check, optimize), which tier, how long, what it cost, and what it said at
 the end. Above the runs are the sessions still to come: **Queued**, the ones the run going now has lined up (the next
 just above it), and **Next check**, approved issues it didn't find, which the next check starts. **View** opens a
 run's stream; **Open** opens its session in the Claude desktop app, to read or continue (finished sessions no longer

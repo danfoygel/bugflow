@@ -73,6 +73,8 @@ struct HistoryView: View {
                 .width(min: 110, ideal: 130, max: 150)
                 TableColumn("Repo") { row in Text(row.app) }
                     .width(min: 60, ideal: 90, max: 120)
+                TableColumn("Step") { row in StepLabel(steps: row.steps) }
+                    .width(min: 80, ideal: 120, max: 160)
                 TableColumn("Tier") { row in Text(row.tier ?? "–").foregroundStyle(.secondary) }
                     .width(min: 50, ideal: 90, max: 100)
                 TableColumn("Took") { row in
@@ -187,6 +189,12 @@ struct HistoryRow: Identifiable {
         case .queued(let queued): return queued.app
         }
     }
+    var steps: [RunStep] {
+        switch item {
+        case .run(let run): return run.steps
+        case .queued(let queued): return queued.steps
+        }
+    }
     var tier: String? {
         switch item {
         case .run(let run): return run.tier
@@ -197,6 +205,24 @@ struct HistoryRow: Identifiable {
         switch item {
         case .run(let run): return run.issues
         case .queued(let queued): return queued.issues
+        }
+    }
+}
+
+/// The state machine's step a session took or will take (RunStep): its symbol and name, the arrow in its tooltip.
+/// An old session that took several jobs names each.
+private struct StepLabel: View {
+    let steps: [RunStep]
+
+    var body: some View {
+        if steps.isEmpty {
+            Text("–").foregroundStyle(.secondary)
+        } else {
+            HStack(spacing: 5) {
+                Image(systemName: steps[0].symbol).foregroundStyle(.secondary).frame(width: 16)
+                Text(steps.map(\.name).joined(separator: " + ")).lineLimit(1)
+            }
+            .help(steps.map(\.help).joined(separator: "\n"))
         }
     }
 }
@@ -226,7 +252,8 @@ private struct QueuedDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("\(queued.app) · \(queued.state == .linedUp ? "queued" : "next check")").font(.headline)
+                Text(([queued.app] + queued.steps.map(\.name) + [queued.state == .linedUp ? "queued" : "next check"])
+                    .joined(separator: " · ")).font(.headline)
                 if let tier = queued.tier { Text(tier).font(.callout).foregroundStyle(.secondary) }
                 Spacer()
             }
@@ -280,7 +307,8 @@ private struct Detail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("\(run.app) · \(Format.span(run.started, run.ended))").font(.headline)
+                Text(([run.app] + run.steps.map(\.name) + [Format.span(run.started, run.ended)])
+                    .joined(separator: " · ")).font(.headline)
                 if let settings = [run.model, run.effort].compactMap({ $0 }).nonEmpty {
                     Text(settings.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary)
                 }
