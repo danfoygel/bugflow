@@ -1585,6 +1585,9 @@ def gh_token():
     return token if re.fullmatch(r"[\w.-]+", token) else ""
 
 
+CURL_ENV = ("PATH", "HOME", "TMPDIR")   # all of the environment gql_curl's curl gets
+
+
 def gql_curl(queries):
     """gql_many's fast way: `queries` with curl, all at once over one connection, with gh's token (on curl's stdin,
     so no other process sees it): each one's data, or None where it didn't answer with data and no errors (gh asks
@@ -1595,7 +1598,8 @@ def gql_curl(queries):
     (curl's own stdout and stderr are dropped, never shown), and never with an option that would show it or send it
     elsewhere (`verbose`, `trace`, `include`, `location`: no redirect is followed; `proto` holds it to https). `-q`
     comes first so the owner's ~/.curlrc, whatever it sets (a trace, a proxy), is never read for it; `noproxy` and an
-    environment without SSLKEYLOGFILE keep it from a proxy (gh answers where one is needed) and its TLS keys on disk.
+    environment of only CURL_ENV (no *_PROXY, SSLKEYLOGFILE, CURL_HOME) keep it from a proxy (gh answers where one is
+    needed) and its TLS keys off disk.
     GqlCurlTests checks all of it."""
     token = gh_token()
     if not re.fullmatch(r"[\w.-]+", token or ""):   # here too, where it goes into the config: nothing that ends a line
@@ -1612,7 +1616,7 @@ def gql_curl(queries):
                 f'output = "{os.path.join(directory, f"{i}.answer")}"']
         try:
             subprocess.run(["curl", "-q", "--config", "-"], input="\n".join(config) + "\n", capture_output=True, text=True,
-                           timeout=60, env={k: v for k, v in os.environ.items() if k.upper() != "SSLKEYLOGFILE"})
+                           timeout=60, env={k: v for k, v in os.environ.items() if k in CURL_ENV})
         except (OSError, subprocess.TimeoutExpired):
             return [None] * len(queries)
         answers = []
@@ -1852,9 +1856,14 @@ def status_finish(cfg, plan, firsts):
            for n in sorted(set.intersection(*(set(part) for part in parts)))]
 
     merges = dict(saved.get("merged") or {}) if cache else {}
+    if not all(recent(prior, now) for *_, prior in plan["sources"]):
+        # With the closed issues read whole, a PR that wasn't merged or wasn't there is asked about again too: once an
+        # hour, in case GitHub's answer was wrong for a while.
+        merges = {n: merge for n, merge in merges.items() if merge}
     wanted = {fixed_pr(cfg, issue) for issue in fixed} - {None}
     unknown = {n for n in wanted if str(n) not in merges}
-    # Kept once it's settled: merged, closed without, or no such PR ({}); one still open is asked about again.
+    # Kept once it's settled: merged, or (till the next whole read) closed without, or no such PR ({}); one still
+    # open is asked about again.
     for n, pr in by_number(cfg.code_repo, "pullRequest", unknown, "state mergedAt mergeCommit {oid}").items():
         if pr and pr.get("state") == "MERGED" and (pr.get("mergeCommit") or {}).get("oid"):
             merges[str(n)] = {"commit": pr["mergeCommit"]["oid"], "mergedAt": pr.get("mergedAt")}

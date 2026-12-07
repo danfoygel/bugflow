@@ -6,6 +6,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -1529,13 +1530,18 @@ class GraphQLStatusTests(unittest.TestCase):
         self.assertEqual(len(fixed), 4)
         self.assertFalse(any("number: " in q for q in asked))
 
-        # An hour after the last whole read: the search again, and an issue it no longer finds is gone.
+        # An hour after the last whole read: the search again, and an issue it no longer finds is gone. A merged PR
+        # stays known; one that wasn't merged (6) is asked about again, in case GitHub's answer was wrong for a while.
         asked.clear()
         self.NOW += bugflow.CLOSED_FULL_EVERY
-        _, _, fixed = self.fetch(asked=asked, closed={"me/demo-bugs": [self.fixed(22, 7)]}, merged={})
-        self.assertEqual([i["number"] for i in fixed], [22])
+        _, _, fixed = self.fetch(asked=asked, closed={"me/demo-bugs": [self.fixed(22, 7), self.fixed(23, 6)]},
+                                 merged=merged)
+        self.assertEqual([i["number"] for i in fixed], [23, 22])
         self.assertTrue(any("search(" in q for q in asked))
-        self.assertFalse(any("number: " in q for q in asked))   # 22 unchanged, its PR known
+        by_number = [q for q in asked if "number: " in q]   # 22 and 23 unchanged: no comments asked
+        self.assertEqual(len(by_number), 1)
+        self.assertIn("pullRequest(number: 6)", by_number[0])
+        self.assertNotIn("pullRequest(number: 7)", by_number[0])
 
     def test_an_error_beside_the_data_is_not_cached(self):
         # GitHub answers part of a query with nulls and an error that isn't NOT_FOUND (an outage, a timeout): that
@@ -1623,8 +1629,11 @@ class GqlCurlTests(unittest.TestCase):
 
     def run_curl(self, queries, token=TOKEN, answers=None):
         runs = []
-        self.addCleanup(os.environ.pop, "SSLKEYLOGFILE", None)
-        os.environ["SSLKEYLOGFILE"] = "/tmp/keys"   # curl would write its TLS keys there
+        # The owner's environment might send it through a proxy, log its TLS keys or read another curlrc.
+        environ = mock.patch.dict(os.environ, {"SSLKEYLOGFILE": "/tmp/keys", "HTTPS_PROXY": "http://127.0.0.1:9",
+                                               "CURL_HOME": "/tmp"})
+        environ.start()
+        self.addCleanup(environ.stop)
 
         def fake_run(cmd, **kwargs):
             runs.append((cmd, kwargs))
@@ -1648,7 +1657,9 @@ class GqlCurlTests(unittest.TestCase):
         # -q first: ~/.curlrc isn't read.
         self.assertEqual([cmd for cmd, _ in runs], [["curl", "-q", "--config", "-"]])
         config = runs[0][1]["input"]
-        self.assertNotIn("SSLKEYLOGFILE", runs[0][1]["env"])
+        # Only an allowlisted environment: no proxy, TLS key log or curl home from the owner's.
+        self.assertLessEqual(set(runs[0][1]["env"]), set(bugflow.CURL_ENV))
+        self.assertIn("PATH", runs[0][1]["env"])
         self.assertTrue(all(self.TOKEN not in arg for cmd, _ in runs for arg in cmd))
         self.assertTrue(bugflow.GITHUB_GRAPHQL.startswith("https://api.github.com/"))
         lines = [line for line in config.split("\n") if line]
