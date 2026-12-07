@@ -1244,8 +1244,10 @@ BACK_TO_OWNER = (
 )
 
 
-def step(state, why=""):
-    return {"state": state, "why": why}
+def step(state, why="", going=False):
+    """A step's light and why. `going`: an "auto" step that's under way now (the menubar names it "Reviewing", say),
+    not one only left to bugflow (the fixer's turn, or its next check)."""
+    return {"state": state, "why": why, **({"going": True} if going else {})}
 
 
 def caption(steps):
@@ -1280,7 +1282,7 @@ def pr_steps(cfg, pr, issue):
         out["review"] = step("todo", "Reviewed once " + ("its conflicts with main are resolved" if stuck
                                                          else "the fixer merges main in"))
     elif not reviewed_head:
-        out["review"] = step("auto", "Claude reviews the latest push")
+        out["review"] = step("auto", "Claude reviews the latest push", going=True)
     elif fixer and any(feedback(cfg, c) and when(c["createdAt"]) > last_commit for c in comments):
         out["review"] = step("auto", f"The fixer answers {cfg.owner_name}'s comment")
     elif good:
@@ -1292,7 +1294,7 @@ def pr_steps(cfg, pr, issue):
         out["review"] = step("you", "Review findings for you" + (" (the fixer's rounds are done)" if fixer else ""))
 
     if checks == "running":
-        out["checks"] = step("auto", "Checks running")
+        out["checks"] = step("auto", "Checks running", going=True)
     elif checks == "failing":
         out["checks"] = (step("auto", "The fixer fixes the failing checks") if fixer and checks_for_fixer(pr)
                          else step("you", "Failing checks" + (": the fixer couldn't fix them" if fixer else "")))
@@ -1348,7 +1350,7 @@ def issue_steps(cfg, issue, group, pr):
     if broken:
         out["triage"] = step("skip", "Filed by the app updates: main doesn't build")
     elif group == "triage":
-        out["triage"] = step("auto", "Triage reads it")
+        out["triage"] = step("auto", "Triage reads it", going=True)
     elif group == "device":
         out["triage"] = step("auto", "The fixer pulls device data, then triage plans again")
     elif group == "answer":
@@ -1372,7 +1374,7 @@ def issue_steps(cfg, issue, group, pr):
     if has_pr:
         out["fix"] = step("done", f"PR #{pr['number']}" if pr else "PR opened")
     elif "fixing" in labels:
-        out["fix"] = step("auto", "The fixer is working on it")
+        out["fix"] = step("auto", "The fixer is working on it", going=True)
     elif group == "fixer":
         out["fix"] = step("auto", f"The fixer starts it at its next check (a {size(labels)} fix)")
     else:

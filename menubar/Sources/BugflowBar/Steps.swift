@@ -14,6 +14,8 @@ struct StatusStep: Codable, Hashable {
     let key: String
     let state: Light
     let why: String
+    /// An `auto` step under way now ("Reviewing"), rather than only left to bugflow: the runner says which.
+    var going: Bool? = nil
 }
 
 struct FixedCommit: Codable, Hashable {
@@ -69,23 +71,24 @@ struct StatusItem: Codable, Hashable, Identifiable {
 enum Step {
     static let keys = ["triage", "approve", "fix", "review", "checks", "screenshots", "merge"]
     /// Each step's name in each state, so a tooltip says where it stands: done ("Reviewed"), under way ("Reviewing"),
-    /// waiting on the owner, not reached yet, or skipped.
+    /// left to bugflow, waiting on the owner, not reached yet, or skipped.
     static let names: [String: (done: String, going: String, noun: String)] = [
         "triage": ("Triaged", "Triaging", "Triage"),
         "approve": ("Approved", "Approving", "Approval"),
         "fix": ("Fixed (a PR)", "Fixing", "Fix"),
         "review": ("Reviewed", "Reviewing", "Review"),
         "checks": ("Checks passed", "Checks running", "Checks"),
-        "screenshots": ("Screenshots 👍", "Screenshots coming", "Screenshots (your 👍)"),
+        "screenshots": ("Screenshots 👍", "Adding screenshots", "Screenshots (your 👍)"),
         "merge": ("Merged", "Merging", "Merge"),
     ]
 
-    /// A step's name as it stands now.
-    static func name(_ key: String, _ state: Light) -> String {
+    /// A step's name as it stands now. A yellow (`auto`) step is "-ing" only while it's under way (`going`): one
+    /// that's the fixer's turn, or waits for bugflow's next check, is left to bugflow.
+    static func name(_ key: String, _ state: Light, going: Bool = false) -> String {
         guard let names = names[key] else { return key }
         switch state {
         case .done: return names.done
-        case .auto: return names.going
+        case .auto: return going ? names.going : "\(names.noun), left to bugflow"
         case .you: return "\(names.noun), waiting on you"
         case .todo: return "\(names.noun), not yet"
         case .skip: return "\(names.noun), skipped"
@@ -94,7 +97,7 @@ enum Step {
 
     /// A step's tooltip: its name as it stands now, then why (unless that only says the same).
     static func help(_ step: StatusStep) -> String {
-        let name = name(step.key, step.state)
+        let name = name(step.key, step.state, going: step.going == true)
         return step.why.isEmpty || step.why == name ? name : "\(name): \(step.why)"
     }
     static let symbols = ["triage": "doc.text.magnifyingglass", "approve": "hand.thumbsup", "fix": "hammer",

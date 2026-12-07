@@ -1207,6 +1207,10 @@ class StatusTests(unittest.TestCase):
                          [("issue", 9), ("issue", 8), ("pr", 10), ("issue", 6), ("issue", 5), ("issue", 4),
                           ("issue", 3), ("issue", 2), ("issue", 1), ("issue", 11)])
         self.assertEqual(states(1), ("a------", "Triage reads it"))
+        # A step under way says so (the menubar's "Triaging"); one only left to bugflow doesn't.
+        self.assertEqual(bugflow.step("auto", "Triage reads it", going=True)["going"], True)
+        self.assertNotIn("going", bugflow.step("auto", "The fixer merges main in"))
+        self.assertTrue(next(i for i in found if i["number"] == 1)["steps"][0].get("going"))
         self.assertEqual(states(2), ("dy-----", "Approve the plan: 👍 or /approve"))
         self.assertEqual(states(3), ("y------", "Triage has questions for you: answer them in a comment"))
         self.assertEqual(states(4), ("dda----", "The fixer is working on it"))

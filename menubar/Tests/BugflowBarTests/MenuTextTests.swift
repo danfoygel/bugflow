@@ -18,8 +18,14 @@ final class MenuTextTests: XCTestCase {
     }
 
     func testTooltipsNameWhereAStepStands() {
-        XCTAssertEqual(Step.help(step("review", .auto, "Claude reviews the latest push")),
+        XCTAssertEqual(Step.help(StatusStep(key: "review", state: .auto, why: "Claude reviews the latest push",
+                                            going: true)),
                        "Reviewing: Claude reviews the latest push")
+        // Yellow but not under way: the fixer's turn, or bugflow's next check.
+        XCTAssertEqual(Step.help(step("merge", .auto, "The fixer merges main in")),
+                       "Merge, left to bugflow: The fixer merges main in")
+        XCTAssertEqual(Step.help(step("checks", .auto, "The fixer fixes the failing checks")),
+                       "Checks, left to bugflow: The fixer fixes the failing checks")
         XCTAssertEqual(Step.help(step("review", .done, "Claude's review: looks good to merge")),
                        "Reviewed: Claude's review: looks good to merge")
         XCTAssertEqual(Step.help(step("review", .you, "Review findings for you")),
@@ -28,7 +34,8 @@ final class MenuTextTests: XCTestCase {
                        "Merge, not yet: Once it's reviewed and its checks pass")
         XCTAssertEqual(Step.help(step("screenshots", .skip, "Your own PR")),
                        "Screenshots (your 👍), skipped: Your own PR")
-        XCTAssertEqual(Step.help(step("checks", .auto, "Checks running")), "Checks running")
+        XCTAssertEqual(Step.help(StatusStep(key: "checks", state: .auto, why: "Checks running", going: true)),
+                       "Checks running")
         XCTAssertEqual(Step.help(step("merge", .done)), "Merged")
     }
 
