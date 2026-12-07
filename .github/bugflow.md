@@ -28,10 +28,17 @@ Dan writes and merges the PRs; other repos (ScreenThyme and others) depend on wh
 - Strings shared between the workflows, the runner and SKILL.md (`MARK`, `FIX_READY`, `ADDRESSED`,
   `STILL_FINDINGS`, `SUMMARY` in `runner/bugflow.py`) must change together everywhere.
 - The reusable workflows are called at `@v1`: a change to their inputs, secrets, permissions or required config is
-  breaking for callers and needs the `breaking` label and a CHANGELOG note. `templates/` must match the workflows.
-- User-visible changes get a CHANGELOG "Unreleased" entry and a README update; the CLI usage in `bin/bugflow`'s header
-  stays in sync with the commands.
+  breaking for callers and needs the `breaking` label and a changelog entry. `templates/` must match the workflows.
+- User-visible changes get a changelog entry, as a new file in `changelog/unreleased/` (never an edit to
+  CHANGELOG.md's Unreleased list: see that folder's README), and a README update; the CLI usage in `bin/bugflow`'s
+  header stays in sync with the commands.
 - `runner/test_run.sh` must stay isolated (temporary `BUGFLOW_HOME`, stand-in `claude`, fake keychain item).
+
+## Ship
+
+- A changelog entry is a new file in `changelog/unreleased/`, never an edit to CHANGELOG.md's Unreleased list (the
+  Release workflow moves the files there after the merge), so the two don't conflict. A conflict in CHANGELOG.md
+  itself means both sides edited an entry already there: keep both edits.
 
 ## Risk
 
@@ -45,6 +52,7 @@ runs (the runner, the skills, the reusable workflows, the templates).
 - Never run `bin/bugflow install`, `uninstall`, `register`, `unregister`, `run` or `labels` against the real setup,
   and never touch launchd, the keychain, `~/.claude/bugflow` or `~/Applications`. Test the runner only through
   `runner/test_run.sh` and the unit tests; `bin/bugflow config`, `check` and `status` (read-only) are fine.
+- A changelog entry is a new file in `changelog/unreleased/`, not an edit to CHANGELOG.md (see that folder's README).
 - Never run `menubar/build.sh --install` (it replaces Dan's running app); `swift test --package-path menubar` is enough.
 - Never create, move or push tags (`v1` moves only by Dan's hand), and never edit the main checkout: the running
   fixer is that checkout's `bin/bugflow`.
