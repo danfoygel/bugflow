@@ -16,6 +16,7 @@ anything under .github/ never merges by itself (GUARDED_DIR in runner/bugflow.py
 """
 
 import os
+import re
 import subprocess
 import sys
 import time
@@ -28,10 +29,33 @@ def fragments(repo):
     folder = os.path.join(repo, FOLDER)
     if not os.path.isdir(folder):
         return []
+    # A link counts whatever it points at, so that check() refuses it rather than it being left behind.
     return sorted(
         os.path.join(FOLDER, name) for name in os.listdir(folder)
-        if name.endswith(".md") and name != "README.md" and os.path.isfile(os.path.join(folder, name))
+        if name.endswith(".md") and name != "README.md"
+        and (os.path.islink(os.path.join(folder, name)) or os.path.isfile(os.path.join(folder, name)))
     )
+
+
+# A markdown heading, or an HTML comment, in an entry would move where the next fold puts entries (insert() looks for
+# the "## Unreleased" line and the comment under it), so an entry may have neither.
+STRUCTURE = re.compile(r"^\s{0,3}#{1,6}(\s|$)|<!--", re.M)
+
+
+def check(repo, path):
+    """The entry's text, or SystemExit, before anything is changed: a symlink (the fold runs unattended with its
+    output pushed to a public file, so it reads only files the entry's PR added as files), or an entry with a heading
+    or an HTML comment in it."""
+    full = os.path.join(repo, path)
+    if os.path.islink(full):
+        raise SystemExit("%s is a symlink: an entry must be a file of its own. Nothing folded." % path)
+    with open(full, encoding="utf-8") as f:
+        text = f.read().strip()
+    match = STRUCTURE.search(text)
+    if match:
+        raise SystemExit("%s has %r in it: an entry can't hold a heading or an HTML comment. Nothing folded."
+                         % (path, match.group(0).strip()))
+    return text
 
 
 def added_at(repo, path):
@@ -73,12 +97,8 @@ def fold(repo):
         return []
     # Newest first; entries that came in together, by name.
     paths.sort(key=lambda p: (-added_at(repo, p), p))
-    entries = []
-    for path in paths:
-        with open(os.path.join(repo, path), encoding="utf-8") as f:
-            text = f.read().strip()
-        if text:
-            entries.append(text)
+    # Every entry is checked before CHANGELOG.md or any entry changes: one that's refused stops the whole fold.
+    entries = [text for text in (check(repo, path) for path in paths) if text]
     changelog_path = os.path.join(repo, "CHANGELOG.md")
     with open(changelog_path, encoding="utf-8") as f:
         changelog = f.read()

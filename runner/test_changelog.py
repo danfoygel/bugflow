@@ -114,6 +114,36 @@ class FoldTest(unittest.TestCase):
         changelog.fold(self.repo)
         self.assertIn("-->\n\nZ.\n\nA.\n\nOld entry.\n", self.read("CHANGELOG.md"))
 
+    def refused(self, name, text=None, link_to=None):
+        """Adds entry `name` beside a good one; fold must refuse and change nothing."""
+        self.write("changelog/unreleased/good.md", "Good.\n")
+        path = os.path.join(self.repo, "changelog/unreleased", name)
+        if link_to:
+            os.symlink(link_to, path)
+        else:
+            self.write("changelog/unreleased/" + name, text)
+        with self.assertRaises(SystemExit):
+            changelog.fold(self.repo)
+        self.assertEqual(self.read("CHANGELOG.md"), HEAD)
+        self.assertTrue(os.path.exists(os.path.join(self.repo, "changelog/unreleased/good.md")))
+        self.assertTrue(os.path.lexists(path))
+
+    def test_symlink_refused(self):
+        self.write("secret.txt", "not for the changelog\n")
+        self.refused("link.md", link_to=os.path.join(self.repo, "secret.txt"))
+
+    def test_heading_refused(self):
+        self.refused("h.md", "**A.** Text.\n\n## Unreleased\n")
+
+    def test_comment_refused(self):
+        self.refused("c.md", "**A.** Text <!-- unclosed\n")
+
+    def test_issue_number_at_line_start_is_fine(self):
+        # Wrapped text can start a line with a reference: not a heading.
+        self.write("changelog/unreleased/a.md", "**A.** Fixes\n#12 and\n#13.\n")
+        changelog.fold(self.repo)
+        self.assertIn("**A.** Fixes\n#12 and\n#13.\n\nOld entry.", self.read("CHANGELOG.md"))
+
     def test_parallel_branches_merge_without_conflicts(self):
         # The point of it all: two branches that each add an entry merge cleanly, in either order, also after a fold.
         self.branch("a", "changelog/unreleased/a.md", "A.\n", 2000)
