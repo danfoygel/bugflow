@@ -1972,7 +1972,10 @@ class MayThumbTests(unittest.TestCase):
                         "T='👍'; gh pr comment 7 --body \"$T\"", "T=👍 && gh pr comment 7 --body \"$T\"",
                         "subprocess.run([\"gh\", \"pr\", \"comment\", \"7\", \"--body\", \"👍\"])",
                         "python3 -c 'print(chr(0x1F44D))' | gh pr comment 7 --body-file -",
-                        "python3 -c 'print(\"\\N{THUMBS UP SIGN}\")'"]:
+                        "python3 -c 'print(\"\\N{THUMBS UP SIGN}\")'", "python3 -c 'print(chr(128077))'",
+                        # A reaction whose field is built, or read from a file it didn't write here.
+                        "c=content; gh api repos/me/demo/issues/7/reactions -f \"$c=+1\"",
+                        "gh api repos/me/demo/issues/7/reactions --input body.json"]:
             self.assertTrue(self.calls(("Bash", {"command": command})), command)
         # A file it wrote to post from, a subagent's call, any tool's.
         self.assertTrue(self.calls(("Write", {"file_path": "/tmp/body.md", "content": "👍\n"})))
@@ -2008,8 +2011,12 @@ class MayThumbTests(unittest.TestCase):
         self.assertFalse(bugflow.may_thumb(self.state, "s-1"))  # not asked about a time
         self.assertFalse(bugflow.may_thumb(self.state, "s-1", now - timedelta(seconds=61)))
         self.assertTrue(bugflow.may_thumb(self.state, "s-1", now - timedelta(seconds=30)))
-        self.calls(("Bash", {"command": "ls"}), tail=json.dumps({"type": "result", "subtype": "success"}) + "\n")
+        result = json.dumps({"type": "result", "subtype": "success"}) + "\n"
+        self.calls(("Bash", {"command": "ls"}), tail=result)
         self.assertFalse(bugflow.may_thumb(self.state, "s-1", now))
+        # Resumed (after bugflow's update, or for a review's findings): its stream goes on after the first go's result.
+        self.calls(("Bash", {"command": "ls"}), tail=result + json.dumps({"type": "system", "subtype": "init"}) + "\n")
+        self.assertTrue(bugflow.may_thumb(self.state, "s-1", now))
 
     def test_read_again_once_it_grows(self):
         self.assertFalse(self.calls(("Bash", {"command": "ls"})))

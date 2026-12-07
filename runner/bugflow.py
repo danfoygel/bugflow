@@ -131,7 +131,8 @@ THUMB_POSTS = [
         r"<<<\s*" + _THUMB]), re.M),
     re.compile(r"\\U0001F44D|\\u\{?1F44D|\\ud83d\\udc4d|\\xf0\\x9f\\x91\\x8d|\\360\\237\\221\\215|&#128077;|"
                r"&#x1F44D;|U\+1F44D|0x1F44D|\b128077\b|THUMBS UP SIGN", re.I),
-    re.compile(r"addReaction|THUMBS_UP|content[\"'\\]*\s*[=:]\s*[\"'\\]*\+1", re.I),
+    re.compile(r"addReaction|THUMBS_UP|content[\"'\\]*\s*[=:]\s*[\"'\\]*\+1|[=:][\"'\\]*\s*\+1\b(?!\s*[\d(\w])|"
+               r"/reactions\b.*?(?:\s-[fF]\s|--(?:raw-)?field|--input|-X\s*POST|--method\s*POST)", re.I),
 ]
 
 # Each run of the fixer gets a tier, and each tier its model, effort and budget (bugflow.json's fixer.<tier> over these).
@@ -713,7 +714,7 @@ def may_thumb(state, session, at=None):
     """Whether runner session `session` (of state directory `state`) may have posted a 👍, at time `at` if given: some
     tool call in its stream (runs/*-<session>.jsonl, its subagents' included) was given text THUMB_POSTS finds. Yes
     too when nothing says it didn't: no stream, one that can't be read, a line that isn't JSON (a damaged one, or the
-    last, half written) with a 👍 or a reaction in it at all, or, with `at`, a session not over (no result line) whose
+    last, half written) with a 👍 or a reaction in it at all, or, with `at`, a session not over (no result last) whose
     stream wasn't written since SESSION_MARGIN after `at`: a call is written before it runs, but a later write is what
     shows it's there. Read once per stream as it stands (STREAMS_READ): a run asks for each PR."""
     if session is None:
@@ -742,7 +743,8 @@ STREAMS_READ = {}   # stream_thumbs' answers, by stream and its size and time
 
 
 def stream_thumbs(stream):
-    """may_thumb for one stream, as (whether a call in it could post a 👍, whether it has its session's result)."""
+    """may_thumb for one stream, as (whether a call in it could post a 👍, whether it ends with its session's result:
+    a resume, after bugflow's update or for a review's findings, appends to it after the first go's)."""
     over = False
     with open(stream, errors="replace") as f:
         for line in f:
@@ -754,7 +756,7 @@ def stream_thumbs(stream):
                 continue
             if not isinstance(event, dict):
                 continue
-            over = over or event.get("type") == "result"
+            over = event.get("type") == "result"   # the last event: a resume appends to the same stream
             message = event.get("message") if event.get("type") == "assistant" else None
             content = message.get("content") if isinstance(message, dict) else None
             for block in content if isinstance(content, list) else ():
