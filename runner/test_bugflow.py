@@ -57,10 +57,12 @@ def graphql_node(item):
     return node
 
 
-def fake_graphql(open_issues=None, prs=(), closed=None, updated=None, merged=None, merged_prs=(), asked=None):
+def fake_graphql(open_issues=None, prs=(), closed=None, updated=None, merged=None, merged_prs=(), asked=None,
+                 by_number_error="NOT_FOUND"):
     """A stand-in for gh that answers the status's GraphQL queries: `open_issues` and `closed` (search) by repo,
     `updated` (the closed issues' delta read) by repo, `prs` the code repo's, `merged` PR number → node, `merged_prs`
-    the merged PRs' search (merged_read); each a gh --json item. Every query goes in `asked`."""
+    the merged PRs' search (merged_read); each a gh --json item. Every query goes in `asked`. An issue or PR asked
+    for by number that isn't there is null with an error of type `by_number_error`, as GitHub answers."""
     import re
 
     def nodes(items):
@@ -78,7 +80,9 @@ def fake_graphql(open_issues=None, prs=(), closed=None, updated=None, merged=Non
             issues = {item["number"]: graphql_node(item) for item in (closed or {}).get(repo, [])}
             found = {f"n{n}": (merged or {}).get(int(n)) if field == "pullRequest" else issues.get(int(n))
                      for n in re.findall(r"number: (\d+)", query)}
-            return {"data": {"repository": found}}
+            errors = [{"type": by_number_error, "path": ["repository", key], "message": f"{key}: {by_number_error}"}
+                      for key, node in found.items() if node is None]
+            return dict({"data": {"repository": found}}, **({"errors": errors} if errors else {}))
         if "pullRequests(" in query:
             listed = nodes(prs)
         elif "issues(states: OPEN" in query:
@@ -1246,6 +1250,25 @@ class GhRetryTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "502"):
             self.run_gh([flaky, flaky, flaky])
 
+    def test_graphql_errors_beside_data_go_to_gql(self):
+        # gh exits 1 when a GraphQL answer has errors, even a NOT_FOUND beside the rest of the data.
+        answer = {"data": {"repository": {"n9": None}}, "errors": [{"type": "NOT_FOUND", "message": "no 9"}]}
+        calls, slept = [], []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return bugflow.subprocess.CompletedProcess(cmd, 1, json.dumps(answer), "gh: no 9")
+
+        real_run, real_sleep = bugflow.subprocess.run, bugflow.time.sleep
+        bugflow.subprocess.run, bugflow.time.sleep = fake_run, slept.append
+        try:
+            self.assertEqual(bugflow.gql("q", missing_ok=True), answer["data"])
+            with self.assertRaisesRegex(RuntimeError, "no 9"):
+                bugflow.gql("q")
+        finally:
+            bugflow.subprocess.run, bugflow.time.sleep = real_run, real_sleep
+        self.assertEqual((len(calls), slept), (2, []))
+
     def test_a_real_error_is_not_asked_again(self):
         results = [(1, "", "GraphQL: Could not resolve to a PullRequest with the number of 95.")]
         with self.assertRaisesRegex(RuntimeError, "Could not resolve"):
@@ -1391,6 +1414,23 @@ class GraphQLStatusTests(unittest.TestCase):
         self.assertEqual([i["number"] for i in fixed], [22])
         self.assertTrue(any("search(" in q for q in asked))
         self.assertFalse(any("number: " in q for q in asked))   # 22 unchanged, its PR known
+
+    def test_an_error_beside_the_data_is_not_cached(self):
+        # GitHub answers part of a query with nulls and an error that isn't NOT_FOUND (an outage, a timeout): that
+        # refresh fails, and nothing it didn't get is kept as known.
+        searched = {"me/demo-bugs": [self.fixed(20, 9)]}
+        bugflow.gh = fake_graphql(closed=searched, merged={}, by_number_error="SERVICE_UNAVAILABLE")
+        with self.assertRaisesRegex(RuntimeError, "SERVICE_UNAVAILABLE"):
+            bugflow.fetch_status(self.cfg, now=self.NOW, cache=self.cache)
+        self.assertFalse(os.path.exists(self.cache))
+        # The next refresh, answered: PR 9 isn't there (NOT_FOUND), which is settled; the issue's fix is found.
+        asked = []
+        _, _, fixed = self.fetch(asked=asked, closed=searched)
+        self.assertEqual([c["body"].split("\n")[1] for c in fixed[0]["comments"]], [f"### {bugflow.FIXED}"])
+        self.assertTrue(any("pullRequest(number: 9)" in q for q in asked))
+        asked.clear()
+        self.fetch(asked=asked, closed=searched)
+        self.assertFalse(any("number: " in q for q in asked))
 
     def test_no_cache_reads_whole_every_time(self):
         for _ in range(2):

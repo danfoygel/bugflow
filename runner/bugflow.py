@@ -420,6 +420,15 @@ def gh(*args):
         else:
             if out.returncode == 0:
                 return json.loads(out.stdout or "null")
+            if args[:2] == ("api", "graphql"):
+                # gh fails a GraphQL answer that has errors, even one of a node that isn't there beside the data:
+                # gql weighs them.
+                try:
+                    answer = json.loads(out.stdout or "null")
+                except ValueError:
+                    answer = None
+                if isinstance(answer, dict) and answer.get("errors"):
+                    return answer
             if wait is None or not FLAKY.search(out.stderr):
                 raise RuntimeError(f"gh {' '.join(args[:3])}: {out.stderr.strip()[:200]}")
         time.sleep(wait)
@@ -1463,12 +1472,17 @@ NEWEST = "{field: CREATED_AT, direction: DESC}"   # as gh lists them, so a list 
 GITHUB_ERRORS = (RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError)   # what a read of GitHub raises
 
 
-def gql(fields, partial=False):
-    """`fields` (GraphQL, the root's) asked of GitHub with gh: the data. An error fails it, unless `partial`, when
-    what didn't resolve (an issue number that's a PR, say) is just null."""
+def gql(fields, missing_ok=False):
+    """`fields` (GraphQL, the root's) asked of GitHub with gh: the data. Any error fails it, but with `missing_ok`
+    one that only says a node isn't there (NOT_FOUND: an issue or PR number there's no such one of), whose node is
+    then null. Never another kind: GitHub can answer a big query with some nodes null for a timeout or an outage, and
+    a caller would take those for missing (and cache it)."""
     answer = gh("api", "graphql", "-f", "query={" + fields + "}")
-    if not isinstance(answer, dict) or "data" not in answer or (answer.get("errors") and not partial):
-        raise RuntimeError(f"gh api graphql: {json.dumps((answer or {}).get('errors'))[:200]}")
+    errors = (answer.get("errors") if isinstance(answer, dict) else None) or []
+    missing = missing_ok and all(isinstance(e, dict) and e.get("type") == "NOT_FOUND" for e in errors)
+    if not isinstance(answer, dict) or not isinstance(answer.get("data"), dict) or (errors and not missing):
+        said = "; ".join(str(e.get("message") if isinstance(e, dict) else e) for e in errors) or "no data"
+        raise RuntimeError(f"gh api graphql: {said[:200]}")
     return answer["data"]
 
 
@@ -1699,12 +1713,12 @@ def closed_issues(cfg, repo, label, since, prior, found, now):
 
 def by_number(repo, field, numbers, fields):
     """`field` (issue, pullRequest) number N of `repo` for each of `numbers`, in one query: number → the node, or
-    None where there's no such one."""
+    None where there's no such one (gql's missing_ok: any other error raises, so nothing is cached from it)."""
     if not numbers:
         return {}
     owner, name = repo.split("/", 1)
     asks = " ".join(f"n{n}: {field}(number: {n}) {{{fields}}}" for n in sorted(numbers))
-    found = gql(f"repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{{asks}}}", partial=True)
+    found = gql(f"repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{{asks}}}", missing_ok=True)
     found = found.get("repository") or {}
     return {n: found.get(f"n{n}") for n in numbers}
 
