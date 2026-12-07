@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**Fixer runs name their step.** The menubar's Fixer runs window has a Step column: the state machine's step each
+session took or will take, Close out, Address review, Fix, Device data, Review, Risk check or Optimize, with the
+arrow it is in its tooltip. Only the tier said it before, and a small or large tier is a fix, a device-data pull or
+an answer to a review alike. The selected session's header and the menu's last-run line name it too.
+
 **The menu asks GitHub each time it opens.** It asked only every 3 minutes, so a PR could show "Checks passed" and
 "Ready: merge it" for minutes after a push started its checks again. Now opening the menu refreshes it too, and
 "Updated" counts from when it began asking GitHub, not when the last repo answered (a status of several repos takes
