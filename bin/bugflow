@@ -4,12 +4,14 @@
 # code repo it asks GitHub whether the fixer has work (runner/bugflow.py check: no tokens spent) and only then starts
 # Claude headless in that repo's checkout, with plugin/skills/fix-approved-bugs/SKILL.md filled in from the repo's
 # .github/bugflow.json and .github/bugflow.md: one session per job (closing out merged fixes together, then each PR's
-# review feedback, then device data for each issue triage handed over, then each approved issue), each on the model,
+# review feedback, then each approved issue, one at a time in the fixer's worktree; and beside them, the jobs that
+# write no code: device data for each issue triage handed over, and local reviews; see side_jobs), each on the model,
 # effort and budget of its tier (the issue's size-*
 # label from triage, or housekeeping). With bugflow.json's code_issues, a run goes through the bug repository's reports,
 # then the code repo's own (run_one: a pass per source, BUGFLOW_SOURCE), and, once enough fixes have merged since its last go, ends
 # with the optimizer (optimize). Each repo runs on its own, one run at a time; `bugflow open` (or the menubar
-# app's Open) shows a session in the Claude desktop app. With bugflow.json's review.local, the fixer's PRs are reviewed
+# app's Open) shows a session in the Claude desktop app; a check that finds a run going starts only the side jobs.
+# With bugflow.json's review.local, the fixer's PRs are reviewed
 # and risk-checked here too: each fixer session reviews its change before it pushes, with a reviewer subagent
 # (REVIEWER), and right after the run the runner posts that review and runs the risk check (runner/review.py; see
 # local_review).
@@ -80,8 +82,9 @@
 # before its first go, and when it last counted the merged fixes; its digests are in OPTIMIZE_DIR), runs.log (a start and an end line per session, each with how long the Mac had slept: asleep), runs/<time>-<session>.jsonl (each run's stream) and
 # .prompt.txt (what it was asked; a fixer session's instructions also on their own in .instructions.txt), check.log (warnings and stopped fixes, for the owner), jobs.last (the last run's
 # jobs: the same again wait five minutes, not one), resume (a session `update --interrupt` stopped, which the next run
-# resumes first) and run.lock (with queue: the sessions the run still has lined up; launchd when it's launchd's run,
-# which a pause stops; interrupt, update --interrupt's ask to stop), reviews.log (each merge of a fix once its checks passed, and with
+# resumes first), run.lock (with queue: the sessions the run still has lined up; launchd when it's launchd's run,
+# which a pause stops; interrupt, update --interrupt's ask to stop) and claims/ (the jobs going, a folder per issue:
+# claim), reviews.log (each merge of a fix once its checks passed, and with
 # review.local each local review's outcome) and with review.local reviews/ (its marks); what each review read and wrote is in ~/Library/Caches/bugflow/reviews (BUGFLOW_REVIEW_DIR).
 # Claude's login: a long-lived token (`claude setup-token`) in the keychain item $BUGFLOW_KEYCHAIN_ITEM (default
 # bugflow-claude), or the CLI's own login if there's none.
@@ -203,6 +206,72 @@ abs() { (cd "$1" 2>/dev/null && pwd -P) || die "no directory $1"; }
 paused() { { [ "$BY_LAUNCHD" = 1 ] && [ -e "$FIXER_PAUSED" ]; } || [ -e "${lock:-/nonexistent}/interrupt" ]; }
 # Whether the run with lock $1 is going (its process alive).
 run_going() { local holder; holder=$(cat "$1/pid" 2>/dev/null); [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; }
+
+# The side jobs: sessions that write no code (device data, and the local review of a push), so they needn't wait their
+# turn in the fixer's worktree. Each starts as soon as a check finds it, beside the run's other sessions and whatever
+# run holds the repo's lock (a fix can take an hour or two): run_source and side_pass start them (side_jobs), each in
+# a process of its own under a claim on its issue. The rest (housekeeping, which builds and tests main there too,
+# reviews and fixes) go one at a time in the fixer's worktree, under run.lock, each claiming its issue as it starts.
+# At most SIDE_MAX side jobs per repo at once; the rest wait for a later check.
+SIDE_MAX=4
+# claim <issue> [side]: this source's issue $1 for the job about to start, in $state/claims/<source>-<issue> (with the
+# pid of the process holding it, the sessions it starts, and `side` for a side job's), so a check that finds the same
+# job (or another for the same issue: a review job while the local review of its last push goes) doesn't start it
+# again. Sets `claimed`. 1 when a live process holds it already. One whose process is gone, or that never got its pid
+# (killed between the two), is taken over, only under <claim>.takeover (mkdir) and with the claim looked at again
+# inside it: two checks finding the same dead claim can't both remove and remake it, the second deleting the first's.
+# One a killed takeover left goes after a minute.
+claim() {
+    local dir="$state/claims/${BUGFLOW_SOURCE:-bugs}-$1"
+    mkdir -p "$state/claims"
+    if ! mkdir "$dir" 2>/dev/null; then
+        claim_held "$dir" && return 1
+        [ -n "$(find "$dir.takeover" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rmdir "$dir.takeover" 2>/dev/null
+        mkdir "$dir.takeover" 2>/dev/null || return 1
+        if claim_held "$dir"; then rmdir "$dir.takeover"; return 1; fi
+        rm -rf "$dir"
+        if ! mkdir "$dir" 2>/dev/null; then rmdir "$dir.takeover"; return 1; fi
+        claim_pid "$dir"
+        rmdir "$dir.takeover"
+    fi
+    claim_pid "$dir"
+    [ -z "${2:-}" ] || : >"$dir/side"
+    claimed=$dir
+}
+# Whether claim $1 (there already) is held: its process alive, or just made and its pid not written yet.
+claim_held() {
+    if [ -e "$1/pid" ]; then claim_live "$1"
+    else [ -d "$1" ] && [ -z "$(find "$1" -maxdepth 0 -mmin +1 2>/dev/null)" ]
+    fi
+}
+# Whether claim $1's process is alive and is the one that wrote its pid: one started after that is another that got
+# the same pid once it was gone, which mustn't hold the issue (its merges, 👍s and resumes) for good.
+claim_live() {
+    local pid now age written
+    pid=$(cat "$1/pid" 2>/dev/null) && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 1
+    # How long it has run ([[dd-]hh:]mm:ss), against when its pid was written; a second's slack for the rounding. The
+    # clock read first: read after ps, a second ticking over between them would put the start a second too late.
+    now=$(date +%s)
+    age=$(ps -o etime= -p "$pid" 2>/dev/null \
+        | awk -F'[-:]' '{ s = 0; for (i = 1; i <= NF; i++) s = s * (i == 2 && NF == 4 ? 24 : 60) + $i; print s }')
+    written=$(date -r "$1/pid" +%s 2>/dev/null)
+    [ -n "$age" ] && [ -n "$written" ] || return 0
+    [ $((now - age)) -le $((written + 1)) ]
+}
+# This process's pid in claim $1, whole or not at all (a check reading it half-written would take the claim over).
+claim_pid() { sh -c 'echo $PPID' >"$1/pid.tmp" && mv "$1/pid.tmp" "$1/pid"; }
+unclaim() { [ -z "${claimed:-}" ] || rm -rf "$claimed"; claimed=""; }
+# A session the job under the claim started, for the menubar's Fixer runs and the 👍 check (runner/bugflow.py's
+# session_windows): a side job's sessions are going while its claim's process is, whatever run holds the lock.
+claim_session() { [ -z "${claimed:-}" ] || echo "$1" >>"$claimed/sessions"; }
+# How many side jobs are going in the repo.
+side_count() {
+    local dir n=0
+    for dir in "$state"/claims/*; do
+        [ -e "$dir/side" ] && claim_live "$dir" && n=$((n + 1))
+    done
+    echo $n
+}
 state_dir() { echo "$HOME_DIR/$(py config "$1" code_repo | sed 's|/|--|')"; }
 # The checkouts named, or every registered one.
 checkouts() {
@@ -401,8 +470,13 @@ stopped_for_update() {
 }
 # The app's own simulator, "bugflow-<app>" (the skill's), shut down once a run that started sessions ends: its fixes
 # leave it booted from one to the next, so each skips the boot. Nothing when there's none, or it's shut down already.
+# Not under a side job going (a repo's Devices notes may use it): the last of them shuts it down as it ends, if no run
+# is going then (side_job). sim_down [<state>]: the repo's state directory, for run_one's trap, which runs once its
+# locals are gone.
 sim_down() {
+    local state=${1:-${state:-}}
     [ -n "${sim_app:-}" ] && command -v xcrun >/dev/null 2>&1 || return 0
+    [ -z "$state" ] || [ "$(side_count)" -eq 0 ] || return 0
     xcrun simctl shutdown "bugflow-$sim_app" >/dev/null 2>&1 || true
 }
 
@@ -534,6 +608,11 @@ resume_session() {
     load_resume "$state/resume" || return 0
     local saved=("$r_session" "$r_log" "$r_tier" "$r_model" "$r_effort" "$r_budget" "$r_kind" "$r_issue" "$r_reasons"
                  "$r_started")
+    # Its issue claimed, as run_source's jobs are, so a side job doesn't review its push meanwhile (run_one's trap
+    # lets it go). One a side job holds (the review of its last push) is resumed by a later run, once that's done, so
+    # the two never post, rate or merge the same PR at once.
+    claim "$r_issue" || return 0
+    claim_session "$r_session"
     # Never resumed for too long: given up.
     if [ $(($(date +%s) - r_stopped)) -gt $RESUME_MAX ]; then give_up_resume "over a day ago"; return; fi
     still_wanted "$r_kind" "$r_issue" "$r_reasons"
@@ -615,6 +694,7 @@ run_session() {
             && budget=$(awk -v a="$budget" -v b="$reviewer_budget" 'BEGIN { printf "%.2f", a + b }') ;;
     esac
     session=$(new_session)
+    claim_session "$session"
     log="$state/runs/$(date +%Y%m%d-%H%M%S)-$session.jsonl"
     echo "$(stamp) start $session ($tier: $model, $effort$(asleep)): $(echo "$reasons" | paste -sd ';' -)" >>"$state/runs.log"
 
@@ -704,9 +784,11 @@ local_review() {
         # The fixer reviewed this commit itself (prepare copied its answer): only the risk check runs.
         own=""; [ -e "$dir/self" ] && own=1
         risk=$(new_session) klog="$state/runs/$(date +%Y%m%d-%H%M%S)-$risk.jsonl"
+        claim_session "$risk"
         cp "$dir/risk.prompt" "${klog%.jsonl}.prompt.txt"
         if [ -z "$own" ]; then
             review=$(new_session) rlog="$state/runs/$(date +%Y%m%d-%H%M%S)-$review.jsonl"
+            claim_session "$review"
             cp "$dir/review.prompt" "${rlog%.jsonl}.prompt.txt"
             echo "$(stamp) start $review (review: $model, $effort$(asleep)): $reason" >>"$state/runs.log"
         fi
@@ -783,13 +865,16 @@ run_one() {
     local checkout=$1 force=$2 state lock jobs status token app owner_name bugs instructions last_status code hooks
     local local_reviews reviewer reviewer_budget last_session last_log last_tier last_model last_effort last_budget
     local prefix refp source
+    # The claim on the issue of the job going (claim): not local, so the trap finds it once run_one has returned.
+    claimed=""
     state=$(state_dir "$checkout") || return 1
     lock="$state/run.lock"
     mkdir -p "$state/runs"
-    # One run per repo: a fix can take an hour or two, so later checks find the lock and leave.
+    # One run per repo: a fix can take an hour or two, so later checks find the lock and only start the side jobs
+    # (side_pass).
     if ! mkdir "$lock" 2>/dev/null; then
         local holder; holder=$(cat "$lock/pid" 2>/dev/null)
-        if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then return 0; fi
+        if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then side_pass; return 0; fi
         rm -rf "$lock"; mkdir "$lock" || return 0
     fi
     # Its sessions can be stopped for an update (interrupt_hooks): `update --interrupt` asks only a run that says so.
@@ -803,7 +888,7 @@ run_one() {
     # a merge) and whatever came in meanwhile. `worked` isn't local: the trap reads it once run_one has returned.
     worked=""
     # shellcheck disable=SC2064 # expanded now: $lock is gone by the time the subshell exits
-    trap "sim_down; rm -rf $(printf %q "$lock"); [ -z \"\${worked:-}\" ] || wake_in $WAKE_BUSY" EXIT
+    trap "sim_down $(printf %q "$state"); unclaim; rm -rf $(printf %q "$lock"); [ -z \"\${worked:-}\" ] || wake_in $WAKE_BUSY" EXIT
 
     # The config, the checks and the fixer's worktrees all work from origin/main.
     git -C "$checkout" fetch origin --quiet 2>/dev/null || true
@@ -961,26 +1046,34 @@ run_source() {
     session_env || return 1
 
     # A session per job, each on its tier's model: first one housekeeping run for every merged or closed fix (and
-    # the owner notes), then each open PR's review feedback, conflicts or failing checks, then each issue that needs
-    # device data (needs-device), then each approved issue, oldest first. With
-    # review.local, each review or fix session that pushed is followed by the local review of its PR, and a push no
-    # review has looked at gets one (localreview).
+    # the owner notes), then each open PR's review feedback, conflicts or failing checks, then each approved issue,
+    # oldest first, one at a time in the fixer's worktree. With review.local, each review or fix session that pushed
+    # is followed by the local review of its PR. The side jobs (device data for each issue that needs it, and with
+    # review.local the review of a push no review has looked at: localreview) start at once beside them (side_jobs).
     local kind issue tier reason housekeeping="" others=""
     while IFS=$'\t' read -r kind issue tier reason; do
         case $kind in
             # A low-risk fix that looks good, whose checks were still running at its review: merged now they've
             # passed, before any session (no Claude, nothing queued).
+            # Each under its issue's claim, as the sessions are: one a side job has (the review of a new push) is
+            # left for a later run.
             merge)
                 paused && continue   # the next run after the resume merges it
-                job_outcome "couldn't merge" "$reason" merge "$checkout" "$issue" ;;
+                claim "$issue" || continue
+                job_outcome "couldn't merge" "$reason" merge "$checkout" "$issue"
+                unclaim ;;
             # A low-risk fix on screen, ready but for the owner's 👍: labeled awaiting-approval and said so on
             # it; or the label off one no longer so. No Claude.
             ask)
-                job_outcome "couldn't label" "$reason" ask "$checkout" "$issue" ;;
+                claim "$issue" || continue
+                job_outcome "couldn't label" "$reason" ask "$checkout" "$issue"
+                unclaim ;;
             close|notify) housekeeping+="$reason"$'\n' ;;
-            review|localreview|device|fix) others+="$kind"$'\t'"$issue"$'\t'"$tier"$'\t'"$reason"$'\n' ;;
+            review|fix) others+="$kind"$'\t'"$issue"$'\t'"$tier"$'\t'"$reason"$'\n' ;;
         esac
     done <<<"$jobs"
+    # Device data and local reviews write no code: started now, beside the sessions below.
+    side_jobs "$jobs"
     # What this run has lined up, for the menubar's Fixer runs: a "<tier><tab><reasons>" line per session still to
     # start (reasons separated by ";", as runs.log has them), each taken off as it starts. In the lock, so it goes
     # when the run does.
@@ -1013,11 +1106,10 @@ applies; nothing else)." "${housekeeping%$'\n'}" housekeeping </dev/null
             rm -f "$state"/jobs*.last
             return 3
         fi
-        if [ "$kind" = localreview ]; then
-            dequeue
-            local_review "$issue" </dev/null || return 1
-            continue
-        fi
+        # Its issue claimed until its local review is done; one a side job has (the review of its last push, going
+        # still) is left for a later run.
+        unclaim
+        claim "$issue" || { dequeue; continue; }
         if [ "$kind" = review ]; then
             fixer_worktree || { dequeue; continue; }
             run_session "$tier" "review $refp#$issue (step 1b for its PR alone; a $tier run)." "$reason" review \
@@ -1025,13 +1117,6 @@ applies; nothing else)." "${housekeeping%$'\n'}" housekeeping </dev/null
             code=$?
             case $code in 1) return 1 ;; 3) return 3 ;; esac
             if [ $code -eq 0 ]; then local_review "$issue" resume </dev/null || return 1; fi
-            continue
-        fi
-        if [ "$kind" = device ]; then
-            run_session "$tier" "device data for $refp#$issue (step 7 for it alone; a $tier run)." "$reason" device \
-                "$issue" </dev/null
-            case $? in 1) return 1 ;; 3) return 3 ;; esac
-            unstick_device "$issue"
             continue
         fi
         fixer_worktree || { dequeue; continue; }
@@ -1052,12 +1137,74 @@ applies; nothing else)." "${housekeeping%$'\n'}" housekeeping </dev/null
         unstick "$issue" "${last_status:-no result}"
         if [ $code -eq 0 ]; then local_review "$issue" resume </dev/null || return 1; fi
     done <<<"$others"
+    unclaim
     return 0
+}
+
+# The side jobs among a check's jobs ($1, runner/bugflow.py jobs' lines): device data and localreview, each started in
+# a process of its own (side_job) under a claim on its issue, unless one is going for it already (or a review or fix
+# of the issue is) or SIDE_MAX are going. Not while paused: the next run after the resume starts them. Uses run_one's
+# locals, with this source's instructions and session_env's done. When the next check comes is left to the jobs, as
+# run_source has it (one that keeps coming back, a review that can't post, say, starts again in five minutes, not one).
+side_jobs() {
+    local kind issue tier reason
+    while IFS=$'\t' read -r kind issue tier reason; do
+        case $kind in device|localreview) ;; *) continue ;; esac
+        paused && return 0
+        [ "$(side_count)" -lt $SIDE_MAX ] || return 0
+        claim "$issue" side || continue
+        # A subshell of its own, not a bare `side_job &`: bash 3.2 never runs the EXIT trap of a function put in the
+        # background, so its claim would stay.
+        (side_job "$kind" "$issue" "$tier" "$reason") </dev/null >/dev/null 2>&1 &
+        claimed=""
+    done <<<"$1"
+    return 0
+}
+# One side job, in its own process: side_job <kind> <issue> <tier> <reason>. Its claim takes this process's pid and
+# goes when it ends. Its session isn't stopped for bugflow's update (no hooks, and no run.lock: `update --interrupt`
+# waits for it to end instead), and it takes nothing off the run's queue.
+side_job() {
+    local kind=$1 issue=$2 tier=$3 reason=$4 code
+    claim_pid "$claimed"
+    # shellcheck disable=SC2064 # expanded now
+    trap "rm -rf $(printf %q "$claimed"); run_going $(printf %q "$state/run.lock") || sim_down" EXIT
+    # Its claim lasts as long as its sessions: stopped (TERM, INT, HUP), it ends only once its Claude sessions have
+    # (bash waits out a foreground one before running the trap; a local review's two go in the background), so the 👍
+    # check never takes a session still going for one that ended.
+    trap 'wait; exit 143' TERM INT HUP
+    lock=$claimed hooks='{}'
+    if [ "$kind" = localreview ]; then
+        local_review "$issue"
+        return
+    fi
+    run_session "$tier" "device data for $refp#$issue (step 7 for it alone; a $tier run)." "$reason" device "$issue"
+    code=$?
+    [ $code -eq 1 ] || unstick_device "$issue"
+}
+
+# A check that finds the repo's run.lock held (run_one): only the side jobs, for each source, beside that run. Its
+# warnings are the run's to report, and its jobs.last stays the run's. A run by hand waits for them (cmd_run).
+side_pass() {
+    local source sources jobs token app owner_name bugs instructions prefix refp local_reviews reviewer reviewer_budget hooks
+    local last_status last_session last_log last_tier last_model last_effort last_budget
+    # Not even a check of GitHub when none could start.
+    paused && return 0
+    [ "$(side_count)" -lt $SIDE_MAX ] || return 0
+    sources=$(py sources "$checkout" 2>/dev/null) || sources=bugs
+    for source in $sources; do
+        export BUGFLOW_SOURCE=$source
+        jobs=$(py jobs "$checkout" 2>/dev/null) || continue
+        grep -qE '^(device|localreview)'$'\t' <<<"$jobs" || continue
+        instructions=$(BUGFLOW_RUNNER=1 py render "$checkout" "$SKILL" 2>/dev/null) || continue
+        session_env || return 1
+        side_jobs "$jobs"
+    done
 }
 
 # Takes the next job off run_one's queue file, as its session starts (run_session's, or a localreview's). A run_session
 # from outside run_one's job loop (none today) would take another job's line.
 dequeue() {
+    [ -e "$lock/queue" ] || return 0
     sed 1d "$lock/queue" >"$lock/queue.tmp" 2>/dev/null && mv "$lock/queue.tmp" "$lock/queue"
 }
 
@@ -1110,11 +1257,12 @@ cmd_run() {
     fi
     local checkout
     # Each repo in its own process, left running when this one exits (the plist's AbandonProcessGroup), so a long fix
-    # in one repo doesn't hold up the others' checks.
+    # in one repo doesn't hold up the others' checks; and so are its side jobs (side_jobs), past the end of its run.
+    # A run by hand waits for them.
     while IFS= read -r checkout; do
         [ -n "$checkout" ] || continue
         if [ $# -gt 0 ] || [ $force = 1 ]; then
-            (run_one "$checkout" "$force")
+            (run_one "$checkout" "$force"; code=$?; wait; exit $code)
         else
             (run_one "$checkout" "$force") </dev/null >/dev/null 2>&1 &
         fi
@@ -1547,7 +1695,7 @@ cmd_open() {
 # need no restart: each pass is a new process, with its code read at its start. With --interrupt, the runs going are
 # asked to stop first (interrupt_runs), and once updated, launchd's next run resumes their sessions.
 cmd_update() {
-    local force=0 interrupt=0 before after lock repo busy="" old="" pause holder locks=()
+    local force=0 interrupt=0 before after lock repo busy="" old="" pause holder locks=() runs=0
     case "${1:-}" in
         --force) force=1; shift ;;
         --interrupt) interrupt=1; shift ;;
@@ -1599,7 +1747,16 @@ cmd_update() {
         repo=$(basename "$(dirname "$lock")" | sed 's|--|/|')
         busy+=" $repo"
         locks+=("$lock")
+        runs=$((runs + 1))
         [ -e "$lock/interruptible" ] || old+=" $repo"
+    done
+    # A side job going (device data, a local review: side_jobs) is a run going too. It isn't stopped for the update:
+    # --interrupt waits for it to end, and it starts no further round meanwhile (paused, by its claim's interrupt).
+    for lock in "$HOME_DIR"/*/claims/*; do
+        { [ -e "$lock/side" ] && claim_live "$lock"; } || continue
+        repo=$(basename "$(dirname "$(dirname "$lock")")" | sed 's|--|/|')
+        case " $busy " in *" $repo "*) ;; *) busy+=" $repo" ;; esac
+        locks+=("$lock")
     done
     if [ -n "$busy" ] && [ $force = 0 ]; then
         [ $interrupt = 1 ] || die "a fixer run is going (${busy# }), and updating under it would mix its old code with" \
@@ -1626,7 +1783,8 @@ cmd_update() {
     if [ "$before" = "$after" ]; then echo "bugflow: already up to date at $after"
     else echo "bugflow: $before -> $after"; git -C "$ROOT" log --oneline --no-decorate "$before..$after"
     fi
-    [ ${#locks[@]} -gt 0 ] && [ $interrupt = 1 ] && resume_after_update
+    # Only a run's session is stopped to resume: side jobs ran to their end.
+    [ $runs -gt 0 ] && [ $interrupt = 1 ] && resume_after_update
     "$ROOT/menubar/build.sh" --install || die "the menubar app didn't build, so it's left off"
 }
 
@@ -1646,10 +1804,13 @@ interrupt_runs() {
     # shellcheck disable=SC2064 # expanded now: these runs' asks
     trap "$undo echo >&2; die $(printf %q "$why")" INT TERM
     echo "bugflow: asked the fixer run in $repos to stop its session at the end of the step it's on, to resume it" \
-        "after the update; waiting for it to stop (Ctrl-C to give up)…"
+        "after the update (device data and local reviews going finish first); waiting for it to stop (Ctrl-C to" \
+        "give up)…"
     while :; do
         going=""
-        for lock in "$@"; do run_going "$lock" && going=1; done
+        for lock in "$@"; do
+            case $lock in */claims/*) claim_live "$lock" ;; *) run_going "$lock" ;; esac && going=1
+        done
         [ -z "$going" ] && break
         sleep 2
     done

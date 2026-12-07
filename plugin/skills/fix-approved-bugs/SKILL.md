@@ -41,7 +41,8 @@ bugflow's runner gives each run one job, named at the top of its prompt:
 - **Fix #N**: steps 3–6 for issue N alone. The runner has labeled it `fixing` already. The prompt says whether it's
   a small or a large run.
 - **Device data for #N**: step 7 for issue N alone.
-Do that job and nothing else: every other issue and PR has a run of its own, before or after yours. A job that
+Do that job and nothing else: every other issue and PR has a run of its own, before, after or beside yours (device
+data runs go beside the others). A job that
 finds nothing to do (a forced test run) ends with one line, "Nothing to close or fix."
 Started by hand, with no job named: do them all, in order: step 1, step 1b for each open PR, step 7 for each issue
 labeled `needs-device`, then steps 2–6.
