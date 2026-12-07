@@ -644,8 +644,9 @@ def session_windows(cfg):
     """When the runner's sessions were going, in every repo on this Mac (each fixer session's `gh` is the owner's for
     all of them, and repos' runs go side by side): each state directory's runs.log start and end lines (local time), as
     aware (start, end) pairs widened by SESSION_MARGIN. A start with no end (going now, or killed) lasts until now when
-    it's its log's last start and a live run holds that repo's lock (run_going), or a live side job's claim names it
-    (claimed_sessions), else until its stream (runs/*-<session>.jsonl) was last written."""
+    a live run holds that repo's lock (run_going) and it's its log's last start or one since the run took the lock
+    (lock_taken), or a live side job's claim names it (claimed_sessions), else until its stream
+    (runs/*-<session>.jsonl) was last written."""
     windows = []
     for log in glob(os.path.join(os.path.dirname(state_dir(cfg)), "*", "runs.log")):
         try:
@@ -697,6 +698,17 @@ def claimed_sessions(state):
     return found
 
 
+def lock_taken(lock):
+    """When the live run holding `lock` took it (its pid file's time, to the second, as runs.log's stamps are), or
+    None when no live run holds it (run_going)."""
+    if not run_going(lock):
+        return None
+    try:
+        return datetime.fromtimestamp(int(os.path.getmtime(os.path.join(lock, "pid")))).astimezone()
+    except OSError:
+        return None
+
+
 def repo_windows(state):
     """session_windows for one repo's state directory, unwidened."""
     try:
@@ -711,14 +723,17 @@ def repo_windows(state):
             continue
         earliest, latest = local_times(found.group(1))
         if found.group(2) == "start":
-            opened[found.group(3)] = earliest
+            opened[found.group(3)] = (earliest, latest)
             last = found.group(3)
         elif found.group(3) in opened:
-            windows.append((opened.pop(found.group(3)), latest))
+            windows.append((opened.pop(found.group(3))[0], latest))
     claimed = claimed_sessions(state) if opened else set()
-    for session, start in opened.items():
+    taken = lock_taken(os.path.join(state, "run.lock")) if opened else None
+    for session, (start, latest) in opened.items():
         logs = glob(os.path.join(state, "runs", f"*-{session}.jsonl"))
-        if (session == last and run_going(os.path.join(state, "run.lock"))) or session in claimed:
+        # The run holding the lock started it: its last start, or any since it took the lock (side jobs write starts
+        # of their own beside its session, so its housekeeping or fix needn't be the last).
+        if (taken and (session == last or latest >= taken)) or session in claimed:
             end = datetime.now().astimezone()
         else:
             end = max([start] + [datetime.fromtimestamp(os.path.getmtime(log)).astimezone() for log in logs])

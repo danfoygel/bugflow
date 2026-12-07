@@ -722,6 +722,42 @@ class WorkTests(unittest.TestCase):
             f.write("999999\n")
         self.assertEqual(first([during, note, late])[0], "merge")
 
+    def test_a_run_s_session_before_a_side_job_s_start_is_going(self):
+        """The run's housekeeping (or fix), no longer its log's last start once a side job's starts beside it, still
+        lasts until now while the run holds the lock: a quiet build in it leaves no gap a 👍 could fall in."""
+        import time
+        state = tempfile.mkdtemp()
+        os.makedirs(os.path.join(state, "runs"))
+        lock = os.path.join(state, "run.lock")
+        os.makedirs(lock)
+        with open(os.path.join(lock, "pid"), "w") as f:
+            f.write(f"{os.getpid()}\n")
+        taken = int(time.time()) - 1200
+        os.utime(os.path.join(lock, "pid"), (taken, taken))
+
+        def stamp(at):
+            return datetime.fromtimestamp(at).strftime("%Y-%m-%d %H:%M:%S")
+
+        with open(os.path.join(state, "runs.log"), "w") as f:
+            f.write(f"{stamp(taken - 3600)} start old (large: opus, high): #1: approved\n"
+                    f"{stamp(taken)} start h (housekeeping: sonnet, low): #2: PR #9 is merged\n"
+                    f"{stamp(taken + 300)} start s (large: opus, high): #4: needs device data\n"
+                    f"{stamp(taken + 400)} end   s (exit 0): $0.10 done\n")
+        quiet = time.time() - 600
+        for name in ("old", "h"):
+            path = os.path.join(state, "runs", f"20260101-000000-{name}.jsonl")
+            open(path, "w").close()
+            os.utime(path, (quiet, quiet))
+        windows = dict(zip(("old", "h", "s"), sorted(bugflow.repo_windows(state))))
+        self.assertGreater(windows["h"][1].timestamp(), time.time() - 5)
+        # One an earlier run left without an end, before this run took the lock: only until its stream's last write.
+        self.assertLess(windows["old"][1].timestamp(), quiet + 1)
+        # The run gone: the housekeeping's window too ends at its stream's last write.
+        with open(os.path.join(lock, "pid"), "w") as f:
+            f.write("999999\n")
+        windows = sorted(bugflow.repo_windows(state))
+        self.assertLess(windows[1][1].timestamp(), quiet + 1)
+
     def local(self):
         """review.local on, with a state directory of its own."""
         home = tempfile.mkdtemp()
