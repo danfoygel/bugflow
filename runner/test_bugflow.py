@@ -1982,6 +1982,7 @@ class MayThumbTests(unittest.TestCase):
         self.assertTrue(self.calls(("Write", {"file_path": "/tmp/r.json", "content": '{"content":"+1"}'})))
         self.assertTrue(self.calls(("Bash", {"command": "gh pr comment 7 --body 👍"}), sub=True))
         self.assertTrue(self.calls(("Agent", {"prompt": "React with addReaction on PR 7"})))
+        self.assertTrue(self.calls(("mcp__github__comment", {"issue": 7, "fields": {"👍": True}})))  # a key
 
     def test_not_posting_one(self):
         self.assertFalse(self.calls(

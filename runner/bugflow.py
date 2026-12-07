@@ -767,11 +767,12 @@ def stream_thumbs(stream):
 
 
 def texts(value):
-    """Every string in a tool call's input, however nested."""
+    """Every string in a tool call's input, however nested: keys too (a tool's own fields can be named anything)."""
     if isinstance(value, str):
         yield value
     elif isinstance(value, dict):
-        for item in value.values():
+        for key, item in value.items():
+            yield from texts(key)
             yield from texts(item)
     elif isinstance(value, list):
         for item in value:
