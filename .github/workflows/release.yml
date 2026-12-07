@@ -113,10 +113,16 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # Only these paths go in the commit; then the commit, which is what gets pushed, is checked to change only
-          # CHANGELOG.md and take entries out of changelog/unreleased/ (its README stays). Two guards, each backing
-          # the other: anything else is the script misbehaving, and nothing is pushed.
+          # Only these paths go in the commit; anything the fold changed outside them is the script misbehaving, and
+          # fails the job rather than being left out quietly. Then the commit, which is what gets pushed, is checked
+          # to change only CHANGELOG.md and take entries out of changelog/unreleased/ (its README stays). Each guard
+          # backs the others: whichever trips, nothing is pushed.
           git add -A CHANGELOG.md changelog/unreleased
+          left=$(git diff --name-only; git ls-files --others --exclude-standard)  # not staged, or new
+          if [ -n "$left" ]; then
+            printf '::error::The fold changed files outside CHANGELOG.md and changelog/unreleased/:\n%s\n' "$left"
+            exit 1
+          fi
           git commit -q -m "Fold changelog entries into CHANGELOG.md"
           changed=$(git diff --name-status --no-renames "$SHA" HEAD)
           # Each grep's "nothing found" (exit 1) is the good outcome here, so neither may stop the step under -e.
