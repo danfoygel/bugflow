@@ -1399,9 +1399,11 @@ def fixed_comment(cfg, issue):
 
 def closed_at_merge(issue, merged_at):
     """Whether GitHub closed `issue` (gh's number,stateReason,closedAt) at its PR's merge (`merged_at`), from a closing
-    keyword in the PR: closed as completed within CLOSED_AT_MERGE of it. One the owner closed by hand later isn't."""
-    return bool(issue.get("stateReason") == "COMPLETED" and issue.get("closedAt") and merged_at
-                and abs(when(issue["closedAt"]) - when(merged_at)) <= CLOSED_AT_MERGE)
+    keyword in the PR: closed as completed within CLOSED_AT_MERGE after it (GitHub closes it a second or so after,
+    never before). One the owner closed by hand later, or before the merge, isn't."""
+    if not (issue.get("stateReason") == "COMPLETED" and issue.get("closedAt") and merged_at):
+        return False
+    return timedelta(0) <= when(issue["closedAt"]) - when(merged_at) <= CLOSED_AT_MERGE
 
 
 def said_since_closed(cfg, issue):
