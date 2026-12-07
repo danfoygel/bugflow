@@ -32,7 +32,7 @@ struct StatusItem: Codable, Hashable, Identifiable {
     let created: String?
     let pr: Int?
     let prUrl: String?
-    let steps: [StatusStep]
+    var steps: [StatusStep]
     let caption: String
     /// A fix that's merged and closed, still listed until the devices have it.
     let fixed: FixedCommit?
@@ -43,6 +43,19 @@ struct StatusItem: Codable, Hashable, Identifiable {
     /// A bug report in the bug repository, which the fixer's runs name by number (not one of the code repo's own).
     var inBugsRepo: Bool { !isPR && name == "#\(number)" }
     var needsYou: Bool { steps.contains { $0.state == .you } }
+
+    /// How the menu shows it, with `fixing` the issues a fixer run is on now: while one is, nothing of it waits on
+    /// the owner (the run may be doing that very thing, merging main in say, and what it pushes changes what's left),
+    /// so each of the owner's steps shows in progress until the run ends and GitHub's side is asked again.
+    func shown(fixing: [Int]) -> StatusItem {
+        guard inBugsRepo, fixing.contains(number) else { return self }
+        var copy = self
+        copy.steps = steps.map {
+            $0.state == .you ? StatusStep(key: $0.key, state: .auto, why: "The fixer is on it (before it: \($0.why))")
+                             : $0
+        }
+        return copy
+    }
     /// Where a click goes: the PR when what waits on the owner is there, else the issue (or the PR, for a PR).
     var link: String {
         let prSteps: Set<String> = ["review", "checks", "screenshots", "merge"]
@@ -125,7 +138,7 @@ enum Devices {
         } + (running.map { [here(item, $0)] } ?? [])
     }
 
-    /// The symbol of the bugflow running here's column, over it and on its lights.
+    /// The symbol of the bugflow running here's column, on its lights.
     static let hereSymbol = "laptopcomputer"
 
     /// The bugflow running here's light for an item: green once its checkout's HEAD has the merge commit; red until
@@ -293,42 +306,6 @@ struct RunningBug: View {
             .onAppear {
                 withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) { dim = true }
             }
-    }
-}
-
-/// The column heads over a repo's strips: each step's symbol, the devices', and the bugflow running here's.
-struct StripHeader: View {
-    let devices: [AppDevice]
-    var running: RunningBugflow? = nil
-
-    var body: some View {
-        HStack(spacing: 3) {
-            ForEach(Step.keys, id: \.self) { key in
-                Image(systemName: Step.symbols[key] ?? "circle")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 14)
-                    .help(Step.names[key] ?? key)
-            }
-            if !devices.isEmpty || running != nil {
-                Divider().frame(height: 14).padding(.horizontal, 3)
-            }
-            if !devices.isEmpty {
-                Image(systemName: "iphone")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .frame(width: CGFloat(devices.count) * 22 + CGFloat(devices.count - 1) * 3, height: 14)
-                    .help("Has the fix: " + devices.map(\.name).joined(separator: ", "))
-            }
-            if let running {
-                Image(systemName: Devices.hereSymbol)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 22, height: 14)
-                    .help("Running here: bugflow on this Mac (\(running.checkout), at \(running.short)); "
-                          + "bugflow update brings it up to date")
-            }
-        }
     }
 }
 
