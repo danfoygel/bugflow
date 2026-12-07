@@ -208,7 +208,6 @@ struct RepoSection: View {
         let fixing = store.fixing(in: repo.checkout)
         let items = repo.visible(apps: store.apps).map { $0.shown(fixing: fixing) }
         let forOwner = repo.forOwner(fixing: fixing)
-        let devices = Devices.targets(app)
         let columns = Devices.columns(app, running: repo.running)
         VStack(alignment: .leading, spacing: 6) {
             HStack {
