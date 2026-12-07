@@ -1049,6 +1049,12 @@ class StatusTests(unittest.TestCase):
         self.assertIsNone(bugflow.fixed_commit(cfg, by_github))  # its PR didn't merge in the window
         by_github["fixMerge"] = {"commit": "abc1234777", "mergedAt": "z"}
         self.assertEqual(bugflow.fixed_commit(cfg, by_github), {"commit": "abc1234777", "merged_at": "z"})
+        # Closed as not planned (say after a failed close-out): the owner's call, not a fix for the devices.
+        by_github["stateReason"] = "NOT_PLANNED"
+        self.assertIsNone(bugflow.fixed_pr(cfg, by_github))
+        self.assertIsNone(bugflow.fixed_commit(cfg, by_github))
+        by_github["stateReason"] = "COMPLETED"
+        self.assertEqual(bugflow.fixed_pr(cfg, by_github), 13)
 
         # A 👍 on it (a reaction counts) leaves it to bugflow; a high rating doesn't.
         liked = dict(pr7, reactions=[{"user": {"login": "me"}, "content": "+1", "created_at": "2026-01-03T00:00:01Z"}])

@@ -943,13 +943,15 @@ def find_work(cfg):
                 job(kind, n, tier, reason)
     # A fix whose issue GitHub closed at the merge (a closing keyword in its PR): no close-out ran, so it has no
     # "✅ Fixed" comment and keeps pr-open. Closed out now as an open one would be, the comment checked and posted, in
-    # the last FIXED_DAYS (the menubar follows fixes that long). One the owner closed as not planned is theirs.
+    # the last FIXED_DAYS (the menubar follows fixes that long). One the owner closed as not planned is theirs. A
+    # normal close-out leaves pr-open on too, so this lists every fix closed in that time: a high limit, so a busy month
+    # doesn't push the oldest of these past it.
     since = (datetime.now(timezone.utc) - timedelta(days=FIXED_DAYS)).strftime("%Y-%m-%d")
     for issue in gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "closed", "--label", "pr-open", "--search",
-                    f"closed:>={since}", "--json", "number,comments,stateReason", "--limit", "50"):
+                    f"closed:>={since}", "--json", "number,comments,stateReason", "--limit", "200"):
         n = issue["number"]
         number = fix_pr(cfg, issue)
-        if fixed_comment(cfg, issue) or issue.get("stateReason", "COMPLETED") != "COMPLETED" or not number:
+        if fixed_comment(cfg, issue) or (issue.get("stateReason") or "COMPLETED") != "COMPLETED" or not number:
             continue
         if gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "state")["state"] == "MERGED":
             job("close", n, "housekeeping", f"{cfg.ref(n)}: PR #{number} is merged, and GitHub closed it at the merge")
@@ -1294,10 +1296,13 @@ def fixed_comment(cfg, issue):
 
 def fixed_pr(cfg, issue):
     """The number of the PR a closed issue's "✅ Fixed" comment says fixed it; without one (GitHub closed it at the
-    merge, from a closing keyword in the PR, before any close-out), the PR its latest "Fix ready" comment names; or
+    merge, from a closing keyword in the PR, before any close-out), the PR its latest "Fix ready" comment names, unless
+    it was closed as anything but completed (the owner's call, say after a failed close-out: not a fix to follow); or
     None."""
     c = fixed_comment(cfg, issue)
     if not c:
+        if (issue.get("stateReason") or "COMPLETED") != "COMPLETED":
+            return None
         number = fix_pr(cfg, issue)
         return int(number) if number else None
     found = re.search(rf"github\.com/{re.escape(cfg.code_repo)}/pull/(\d+)", body(c))
@@ -1309,6 +1314,8 @@ def fixed_commit(cfg, issue):
     the PR fixed_pr names), else the one the fixer's "✅ Fixed" comment's marker names (the fixer writes it, and has
     been known to get all but the short SHA wrong); None without either."""
     c = fixed_comment(cfg, issue)
+    if not c and fixed_pr(cfg, issue) is None:
+        return None
     found = c and FIX_MARKER.search(body(c))
     try:
         marker = json.loads(found.group(1)) if found else {}
@@ -1454,7 +1461,7 @@ def fetch_status(cfg, now=None):
                                                        "200", *only, "--json", "number,title,url,labels,comments,createdAt")]
         fixed += [dict(i, source=source) for i in gh("issue", "list", "--repo", repo, "--state", "closed", "--limit",
                                                       "100", *only, "--search", f"closed:>={since}",
-                                                      "--json", "number,title,url,comments,createdAt")]
+                                                      "--json", "number,title,url,comments,createdAt,stateReason")]
     numbers = sorted(p["number"] for p in gh("pr", "list", "--repo", cfg.code_repo, "--state", "open",
                                              "--limit", "200", "--json", "number"))
     prs = [gh("pr", "view", str(n), "--repo", cfg.code_repo, "--json",
