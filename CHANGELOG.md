@@ -5,6 +5,11 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**Changelog entries no longer conflict.** Every branch put its entry at the top of CHANGELOG.md's Unreleased list, so
+branches made in parallel conflicted there whichever merged first. Each change now adds its entry as a file of its own
+in `changelog/unreleased/`, and the Release workflow moves them into CHANGELOG.md, newest first, once main's tests pass
+(`.github/changelog.py fold`).
+
 **Only the sessions that write code wait their turn.** A fixer run went through its jobs one at a time, and while it
 went (a fix can take an hour or two) later checks did nothing, so device data and local reviews sat queued behind
 fixes they had nothing to do with. Now only housekeeping, reviews of open PRs and fixes, which work in the fixer's
