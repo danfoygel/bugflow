@@ -5,6 +5,10 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**A fold can't drop a changelog entry.** Before it pushes, the Release workflow's fold now checks that every entry it
+took out of `changelog/unreleased/` has its text in the new CHANGELOG.md, so a fold that deleted one without writing it
+in would push nothing.
+
 **A changelog entry the fold would refuse fails its own PR.** The Test workflow runs `.github/changelog.py check`, so
 an entry that is a symlink or holds a heading or an HTML comment is caught before it merges, rather than stopping
 every fold after it until it's fixed. And the fold's commit, which is what it pushes, is what gets checked for
