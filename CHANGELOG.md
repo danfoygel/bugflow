@@ -8,6 +8,12 @@ back on the Wi-Fi. Now that light is steady yellow, and it blinks only while an 
 hand) is putting a build on that device; its tooltip says "installing now". The install lock names the devices it's
 installing on, and the menubar reads it every few seconds.
 
+**The menu's tooltips show, every time and quickly.** In the menubar window, hovering a step's light, a device's
+light, an item's number or title, an app's line or the last run showed nothing, or AppKit's tooltip only some of the
+time and a second or more late: the window is a panel of an app that isn't active, where SwiftUI's `.help` shows
+nothing (except on a button). Those tips now show in a small window of their own under the pointer, after 0.3 s, and
+at once when moving from one to the next.
+
 **A PR that conflicts with main doesn't blink "reviewing".** In the menubar, a PR pushed since its last review showed
 a yellow, blinking review light ("Claude reviews the latest push") even when it conflicted with main, beside the red
 "Conflicts with main" that made it yours. But GitHub starts no workflow on a PR with conflicts, so no review was
