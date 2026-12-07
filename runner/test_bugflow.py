@@ -1357,6 +1357,34 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(data[1]["items"], [])
         self.assertEqual(sum("is:pr is:merged" in q for q in asked), 1)
 
+    def test_an_apps_merged_prs_wait_for_its_devices(self):
+        # An app whose updates are on: its own merged PRs are listed, as its fixes are, until the devices have them.
+        home = tempfile.mkdtemp()
+        os.makedirs(os.path.join(home, "me--demo"))
+        with open(os.path.join(home, "me--demo", "app.json"), "w") as f:
+            json.dump({"repo": "me/demo", "to": ["list1"]}, f)
+        os.makedirs(os.path.join(home, "me--off"))
+        with open(os.path.join(home, "me--off", "app.json"), "w") as f:
+            json.dump({"repo": "me/off", "to": []}, f)   # updates off: nothing goes to the devices by itself
+        mine = {"number": 30, "title": "Mine", "url": "p30", "labels": [], "createdAt": "2026-01-03T00:00:00Z",
+                "mergedAt": "2026-01-04T00:00:00Z", "mergeCommit": {"oid": "a" * 40}}
+        fix = dict(mine, number=31, labels=[{"name": "fixer"}], mergeCommit={"oid": "b" * 40})
+        asked = []
+        real_gh, real_running = bugflow.gh, bugflow.running_checkout
+        bugflow.gh = fake_graphql(merged_prs=[mine, fix], asked=asked)
+        bugflow.running_checkout = lambda: tempfile.mkdtemp()   # no origin: none of these is bugflow's own
+        try:
+            app, off = checkout(), checkout(dict(VALUES, code_repo="me/off"))
+            data = bugflow.status_json([app, off], home)
+        finally:
+            bugflow.gh, bugflow.running_checkout = real_gh, real_running
+        self.assertEqual([(i["kind"], i["number"], i["fixed"]["commit"]) for i in data[0]["items"]],
+                         [("pr", 30, "a" * 40)])
+        self.assertNotIn("running", data[0])   # its devices' column, not bugflow's
+        self.assertEqual(data[1]["items"], [])
+        self.assertEqual(sum("is:pr is:merged" in q for q in asked), 1)
+        self.assertFalse(bugflow.updates_on(os.path.join(home, "none")))
+
     def test_the_running_checkout_is_launchds(self):
         folder = tempfile.mkdtemp()
         plist = os.path.join(folder, "bugflow.runner.plist")
