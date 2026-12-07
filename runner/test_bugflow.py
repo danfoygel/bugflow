@@ -779,6 +779,9 @@ class WorkTests(unittest.TestCase):
             return sorted(bugflow.repo_windows(state))[starts.index(session)]
 
         self.assertGreater(window("d")[1].timestamp(), time.time() - 5)
+        # Its pid another process's, started after it was written: the claim's process is gone.
+        os.utime(os.path.join(claim, "pid"), (0, 0))
+        self.assertLess(window("d")[1].timestamp(), quiet + 1)
         with open(os.path.join(claim, "pid"), "w") as f:
             f.write("999999\n")
         self.assertLess(window("d")[1].timestamp(), quiet + 1)

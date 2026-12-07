@@ -169,6 +169,13 @@ echo 999999 >"$state/claims/bugs-4/pid"
 "$ROOT/bin/bugflow" run "$T/repo"
 grep -q 'Your job this run: device data for #4' "$T/claude-args" || fail "a dead claim held its issue"
 [ -e "$state/claims/bugs-4" ] && fail "a dead claim left behind"
+# So is one whose pid another process got once its own was gone (one started after the pid was written).
+: >"$T/claude-args"; mkdir -p "$state/claims/bugs-4"; : >"$state/claims/bugs-4/side"
+sleep 30 & reused=$!
+echo $reused >"$state/claims/bugs-4/pid"; touch -t 202001010000 "$state/claims/bugs-4/pid"
+"$ROOT/bin/bugflow" run "$T/repo"
+kill $reused 2>/dev/null; wait $reused 2>/dev/null
+grep -q 'Your job this run: device data for #4' "$T/claude-args" || fail "a claim with a reused pid held its issue"
 # Checks racing for the same side job (launchd's and one by hand, say, beside a held lock), over a claim a killed job
 # left: one takes it over (the others find it held, or are kept off by its takeover), and only one device data
 # session starts.
@@ -180,10 +187,11 @@ rm "$T/slow-device"
     || fail "racing checks started $(grep -c 'Your job this run: device data for #4' "$T/claude-args") device sessions for #4"
 [ -n "$(ls -A "$state/claims" 2>/dev/null)" ] && fail "racing checks left a claim behind: $(ls "$state/claims")"
 # A side job stopped (TERM) while its session goes keeps its claim until that session ends, then lets it go.
-touch "$T/slow-device"
+# (Once its Claude has started: stopped before that, it has no session to wait for.)
+touch "$T/slow-device"; : >"$T/claude-args"
 "$ROOT/bin/bugflow" run "$T/repo" & stopping=$!
-for _ in $(seq 100); do [ -s "$state/claims/bugs-4/sessions" ] && break; sleep 0.1; done
-[ -s "$state/claims/bugs-4/sessions" ] || fail "no side job to stop"
+for _ in $(seq 100); do grep -q 'device data for #4' "$T/claude-args" && break; sleep 0.1; done
+grep -q 'device data for #4' "$T/claude-args" || fail "no side job to stop"
 kill -TERM "$(cat "$state/claims/bugs-4/pid")"; sleep 0.5
 [ -d "$state/claims/bugs-4" ] || fail "a stopped side job let its claim go with its session still going"
 wait "$stopping"; rm "$T/slow-device"

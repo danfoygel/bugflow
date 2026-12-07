@@ -64,6 +64,8 @@ KEEP_DAYS = 30
 # What a token or key looks like: an answer holding one is never posted (the sessions can read only the PR's checkout
 # and their inputs, but the checkout is the fixer's work, and the fixer reads bug reports).
 SECRET = bugflow.SECRET
+# git's word for a ref, index or config another git holds locked (a fetch, a worktree add going beside it).
+LOCKED = re.compile(r"cannot lock ref|Unable to create '[^']*\.lock'|\.lock': File exists|is locked|lock file")
 
 
 class Skip(Exception):
@@ -71,7 +73,13 @@ class Skip(Exception):
 
 
 def git(checkout, *args, check=True):
-    out = subprocess.run(["git", "-C", checkout, *args], capture_output=True, text=True)
+    # The checkout is shared with the fix going beside a local review (and other reviews): a ref or index another git
+    # holds locked for the moment is waited out, not counted as the review failing.
+    for wait in (1, 2, 4, 8, 0):
+        out = subprocess.run(["git", "-C", checkout, *args], capture_output=True, text=True)
+        if out.returncode == 0 or not wait or not LOCKED.search(out.stderr):
+            break
+        time.sleep(wait)
     if check and out.returncode != 0:
         raise RuntimeError(f"git {' '.join(args[:2])}: {out.stderr.strip()[:200]}")
     return out.stdout

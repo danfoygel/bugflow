@@ -240,9 +240,18 @@ claim() {
 }
 # Whether claim $1 (there already) is held: its process alive, or just made and its pid not written yet.
 claim_held() {
-    if [ -e "$1/pid" ]; then run_going "$1"
+    if [ -e "$1/pid" ]; then claim_live "$1"
     else [ -d "$1" ] && [ -z "$(find "$1" -maxdepth 0 -mmin +1 2>/dev/null)" ]
     fi
+}
+# Whether claim $1's process is alive and is the one that wrote its pid: one started after that is another that got
+# the same pid once it was gone, which mustn't hold the issue (its merges, 👍s and resumes) for good.
+claim_live() {
+    local pid started
+    pid=$(cat "$1/pid" 2>/dev/null) && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 1
+    started=$(LC_ALL=C ps -o lstart= -p "$pid" 2>/dev/null | sed 's/ *$//')
+    started=$(LC_ALL=C date -j -f "%a %b %e %T %Y" "$started" +%s 2>/dev/null) || return 0
+    [ "$started" -le "$(stat -f %m "$1/pid")" ]
 }
 # This process's pid in claim $1, whole or not at all (a check reading it half-written would take the claim over).
 claim_pid() { sh -c 'echo $PPID' >"$1/pid.tmp" && mv "$1/pid.tmp" "$1/pid"; }
@@ -254,7 +263,7 @@ claim_session() { [ -z "${claimed:-}" ] || echo "$1" >>"$claimed/sessions"; }
 side_count() {
     local dir n=0
     for dir in "$state"/claims/*; do
-        [ -e "$dir/side" ] && run_going "$dir" && n=$((n + 1))
+        [ -e "$dir/side" ] && claim_live "$dir" && n=$((n + 1))
     done
     echo $n
 }
@@ -1739,7 +1748,7 @@ cmd_update() {
     # A side job going (device data, a local review: side_jobs) is a run going too. It isn't stopped for the update:
     # --interrupt waits for it to end, and it starts no further round meanwhile (paused, by its claim's interrupt).
     for lock in "$HOME_DIR"/*/claims/*; do
-        { [ -e "$lock/side" ] && run_going "$lock"; } || continue
+        { [ -e "$lock/side" ] && claim_live "$lock"; } || continue
         repo=$(basename "$(dirname "$(dirname "$lock")")" | sed 's|--|/|')
         case " $busy " in *" $repo "*) ;; *) busy+=" $repo" ;; esac
         locks+=("$lock")
@@ -1794,7 +1803,9 @@ interrupt_runs() {
         "give up)…"
     while :; do
         going=""
-        for lock in "$@"; do run_going "$lock" && going=1; done
+        for lock in "$@"; do
+            case $lock in */claims/*) claim_live "$lock" ;; *) run_going "$lock" ;; esac && going=1
+        done
         [ -z "$going" ] && break
         sleep 2
     done

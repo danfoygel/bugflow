@@ -791,6 +791,22 @@ class SelfReviewTests(unittest.TestCase):
     def sha(self):
         return review.git(self.work, "rev-parse", "HEAD").strip()
 
+    def test_a_lock_another_git_holds_is_waited_out(self):
+        """A ref the fix going beside the review holds locked: its fetch waits, not failing the review."""
+        import threading
+        import time
+        lock = os.path.join(self.work, ".git", "refs", "bugflow", "x.lock")
+        os.makedirs(os.path.dirname(lock))
+        open(lock, "w").close()
+        threading.Timer(1.5, os.remove, [lock]).start()
+        started = time.time()
+        review.git(self.work, "update-ref", "refs/bugflow/x", "HEAD")
+        self.assertGreater(time.time() - started, 1)
+        self.assertEqual(review.git(self.work, "rev-parse", "refs/bugflow/x").strip(), self.sha())
+        # Anything else fails at once.
+        with self.assertRaises(RuntimeError):
+            review.git(self.work, "rev-parse", "--verify", "no-such-ref")
+
     def test_before_the_pr(self):
         cfg = bugflow.load(self.work)
         task = review.self_review(cfg, self.work, self.root)

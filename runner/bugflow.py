@@ -682,13 +682,29 @@ def local_times(stamp):
     return min(both), max(both)
 
 
+def claim_live(claim):
+    """Whether `claim`'s process is alive and is the one that wrote its pid (bin/bugflow's claim_live): one started
+    after that got the pid once the claim's process was gone."""
+    if not run_going(claim):
+        return False
+    try:
+        with open(os.path.join(claim, "pid")) as f:
+            pid = f.read().strip()
+        started = subprocess.run(["ps", "-o", "lstart=", "-p", pid], capture_output=True, text=True, timeout=10,
+                                 env=dict(os.environ, LC_ALL="C")).stdout.strip()
+        started = datetime.strptime(" ".join(started.split()), "%a %b %d %H:%M:%S %Y").timestamp()
+        return started <= os.path.getmtime(os.path.join(claim, "pid"))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return True
+
+
 def claimed_sessions(state):
     """The sessions of the jobs going under a claim on their issue (bin/bugflow's claim: claims/<source>-<issue>, with
     the pid of the process holding it and a line per session it started): a side job's (device data, a local review)
     go beside the run holding the repo's lock, or with none."""
     found = set()
     for claim in glob(os.path.join(state, "claims", "*")):
-        if not run_going(claim):
+        if not claim_live(claim):
             continue
         try:
             with open(os.path.join(claim, "sessions"), errors="replace") as f:
