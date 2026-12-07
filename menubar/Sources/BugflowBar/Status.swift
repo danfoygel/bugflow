@@ -53,6 +53,9 @@ struct RepoStatus: Codable, Identifiable {
     /// The menu's list: each bug report and PR as its steps (runner/bugflow.py items), newest first. Nil from a
     /// bugflow from before it said.
     var items: [StatusItem]? = nil
+    /// For bugflow's own repo: the bugflow running on this Mac, and which listed changes it has (nil for any other
+    /// repo, or from a bugflow from before it said).
+    var running: RunningBugflow? = nil
 
     var id: String { checkout }
     var name: String { app ?? (checkout as NSString).lastPathComponent }
@@ -75,6 +78,16 @@ struct RepoStatus: Codable, Identifiable {
         return URL(string: url)
     }
     var pullsURL: URL? { codeRepo.flatMap { URL(string: "https://github.com/\($0)/pulls") } }
+}
+
+/// The bugflow running on this Mac (runner/bugflow.py running_state): the checkout launchd's jobs run, which the
+/// menubar app is built from too, at its HEAD, and which of the listed changes' merge commits that has.
+struct RunningBugflow: Codable, Hashable {
+    let checkout: String
+    let commit: String
+    let contains: [String]
+
+    var short: String { String(commit.prefix(7)) }
 }
 
 /// Where bugflow is on this Mac: the checkout this app was built from (Info.plist `BugflowBin`, the version whose

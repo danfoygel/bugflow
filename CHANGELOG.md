@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**bugflow shows what's running here.** In the menubar, bugflow's own repo has a column, as an app's devices do, for
+the bugflow running on this Mac: the checkout launchd runs. A merged fix, or any other merged PR (yours, a bot's), stays
+listed after it merges, red ("not running here yet: bugflow update") until `bugflow update` brings that checkout to a main with its
+merge commit, then leaves the list. Its tooltip names the checkout and the commit it's at.
+
 **Nothing the fixer is on waits on you.** In the menubar, an item the fixer was running on could still show a red
 step and a red caption, and count toward "for you" and the menubar icon's number: GitHub's side, asked every few
 minutes, said it waited on the owner (conflicts with main, say) while the run was dealing with it. While a run is on
