@@ -10,6 +10,15 @@ merged PRs their fixes name are kept in `status.cache` in each repo's state dire
 hour, only the issues updated since the last refresh are read. And the app updates' status is read alongside, not
 after. What the menu shows is unchanged.
 
+**Only the sessions that write code wait their turn.** A fixer run went through its jobs one at a time, and while it
+went (a fix can take an hour or two) later checks did nothing, so device data and local reviews sat queued behind
+fixes they had nothing to do with. Now only housekeeping, reviews of open PRs and fixes, which work in the fixer's
+worktree, go one after another. Device data and the local review of a push nobody reviewed start as soon as a check
+finds them, beside the run's sessions or a run already going, each under a claim on its issue (`claims/` in the
+repo's state): a check never starts one twice, a review or fix of the same issue waits for a later run rather than
+go beside it, and at most four go at once per repo. The menubar shows every session going, and `bugflow update`
+waits for these too (`--interrupt` lets them finish rather than stop them).
+
 **A device's light blinks only while it's being installed on.** In the menubar, a device's yellow light blinked
 whenever the fix wasn't on it yet, though usually it was only waiting: for the next update, to be locked, to come
 back on the Wi-Fi. Now that light is steady yellow, and it blinks only while an install (the updates', or one by

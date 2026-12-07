@@ -659,8 +659,9 @@ def session_windows(cfg):
     """When the runner's sessions were going, in every repo on this Mac (each fixer session's `gh` is the owner's for
     all of them, and repos' runs go side by side): each state directory's runs.log start and end lines (local time), as
     aware (start, end) pairs widened by SESSION_MARGIN. A start with no end (going now, or killed) lasts until now when
-    it's its log's last start and a live run holds that repo's lock (run_going), else until its stream
-    (runs/*-<session>.jsonl) was last written."""
+    a live run holds that repo's lock (run_going) and it's its log's last start or one since the run took the lock
+    (lock_taken), or a live side job's claim names it (claimed_sessions), or a process still names it (live_sessions),
+    else until its stream (runs/*-<session>.jsonl) was last written."""
     windows = []
     for log in glob(os.path.join(os.path.dirname(state_dir(cfg)), "*", "runs.log")):
         try:
@@ -696,6 +697,63 @@ def local_times(stamp):
     return min(both), max(both)
 
 
+def claim_live(claim):
+    """Whether `claim`'s process is alive and is the one that wrote its pid (bin/bugflow's claim_live): one started
+    after that got the pid once the claim's process was gone."""
+    if not run_going(claim):
+        return False
+    try:
+        with open(os.path.join(claim, "pid")) as f:
+            pid = f.read().strip()
+        started = subprocess.run(["ps", "-o", "lstart=", "-p", pid], capture_output=True, text=True, timeout=10,
+                                 env=dict(os.environ, LC_ALL="C")).stdout.strip()
+        started = datetime.strptime(" ".join(started.split()), "%a %b %d %H:%M:%S %Y").timestamp()
+        return started <= os.path.getmtime(os.path.join(claim, "pid"))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return True
+
+
+def claimed_sessions(state):
+    """The sessions of the jobs going under a claim on their issue (bin/bugflow's claim: claims/<source>-<issue>, with
+    the pid of the process holding it and a line per session it started): a side job's (device data, a local review)
+    go beside the run holding the repo's lock, or with none."""
+    found = set()
+    for claim in glob(os.path.join(state, "claims", "*")):
+        if not claim_live(claim):
+            continue
+        try:
+            with open(os.path.join(claim, "sessions"), errors="replace") as f:
+                found.update(line.strip() for line in f if line.strip())
+        except FileNotFoundError:
+            pass
+    return found
+
+
+def live_sessions(sessions):
+    """Those of `sessions` some process on this Mac still names in its command line (claude's --session-id or
+    --resume): going, whatever became of the run or side job that started it (killed with -9, its claim taken over)."""
+    try:
+        commands = subprocess.run(["ps", "-ax", "-o", "command="], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    named = set()
+    for command in commands.splitlines():
+        words = command.split()
+        named.update(after for flag, after in zip(words, words[1:]) if flag in ("--session-id", "--resume"))
+    return set(sessions) & named
+
+
+def lock_taken(lock):
+    """When the live run holding `lock` took it (its pid file's time, to the second, as runs.log's stamps are), or
+    None when no live run holds it (run_going)."""
+    if not run_going(lock):
+        return None
+    try:
+        return datetime.fromtimestamp(int(os.path.getmtime(os.path.join(lock, "pid")))).astimezone()
+    except OSError:
+        return None
+
+
 def repo_windows(state):
     """session_windows for one repo's state directory, unwidened."""
     try:
@@ -710,13 +768,20 @@ def repo_windows(state):
             continue
         earliest, latest = local_times(found.group(1))
         if found.group(2) == "start":
-            opened[found.group(3)] = earliest
+            opened[found.group(3)] = (earliest, latest)
             last = found.group(3)
         elif found.group(3) in opened:
-            windows.append((opened.pop(found.group(3)), latest))
-    for session, start in opened.items():
+            windows.append((opened.pop(found.group(3))[0], latest))
+    claimed = claimed_sessions(state) if opened else set()
+    taken = lock_taken(os.path.join(state, "run.lock")) if opened else None
+    # The rest: going if a process still names it.
+    alive = live_sessions([session for session, (start, latest) in opened.items()
+                           if session not in claimed and not (taken and (session == last or latest >= taken))])
+    for session, (start, latest) in opened.items():
         logs = glob(os.path.join(state, "runs", f"*-{session}.jsonl"))
-        if session == last and run_going(os.path.join(state, "run.lock")):
+        # The run holding the lock started it: its last start, or any since it took the lock (side jobs write starts
+        # of their own beside its session, so its housekeeping or fix needn't be the last).
+        if (taken and (session == last or latest >= taken)) or session in claimed or session in alive:
             end = datetime.now().astimezone()
         else:
             end = max([start] + [datetime.fromtimestamp(os.path.getmtime(log)).astimezone() for log in logs])
