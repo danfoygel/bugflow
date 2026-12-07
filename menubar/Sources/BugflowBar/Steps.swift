@@ -32,7 +32,7 @@ struct StatusItem: Codable, Hashable, Identifiable {
     let created: String?
     let pr: Int?
     let prUrl: String?
-    let steps: [StatusStep]
+    var steps: [StatusStep]
     let caption: String
     /// A fix that's merged and closed, still listed until the devices have it.
     let fixed: FixedCommit?
@@ -43,6 +43,19 @@ struct StatusItem: Codable, Hashable, Identifiable {
     /// A bug report in the bug repository, which the fixer's runs name by number (not one of the code repo's own).
     var inBugsRepo: Bool { !isPR && name == "#\(number)" }
     var needsYou: Bool { steps.contains { $0.state == .you } }
+
+    /// How the menu shows it, with `fixing` the issues a fixer run is on now: while one is, nothing of it waits on
+    /// the owner (the run may be doing that very thing, merging main in say, and what it pushes changes what's left),
+    /// so each of the owner's steps shows in progress until the run ends and GitHub's side is asked again.
+    func shown(fixing: [Int]) -> StatusItem {
+        guard inBugsRepo, fixing.contains(number) else { return self }
+        var copy = self
+        copy.steps = steps.map {
+            $0.state == .you ? StatusStep(key: $0.key, state: .auto, why: "The fixer is on it (before it: \($0.why))")
+                             : $0
+        }
+        return copy
+    }
     /// Where a click goes: the PR when what waits on the owner is there, else the issue (or the PR, for a PR).
     var link: String {
         let prSteps: Set<String> = ["review", "checks", "screenshots", "merge"]

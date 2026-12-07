@@ -24,8 +24,21 @@ final class MenuTextTests: XCTestCase {
             item(3, pr: 30, [.done, .done, .done, .auto, .auto, .todo, .todo]),        // nothing for the owner
             item(4, kind: "pr", [.done, .done, .done, .you]),                          // own PR: itself
         ])
-        XCTAssertEqual(status.waitingOnOwner, 3)
-        XCTAssertEqual(status.ownerURLs, ["u1", "p20", "u4"])
+        XCTAssertEqual(status.forOwner(fixing: []).map(\.link), ["u1", "p20", "u4"])
+    }
+
+    func testNothingTheFixerIsOnWaitsOnTheOwner() {
+        let conflicts = item(2, pr: 20, [.done, .done, .done, .done, .done, .skip, .you])
+        let status = repo([item(1, [.you, .todo, .todo, .todo, .todo, .todo, .todo]), conflicts])
+        XCTAssertEqual(status.forOwner(fixing: [2]).map(\.number), [1])
+        let shown = conflicts.shown(fixing: [2])
+        XCTAssertFalse(shown.needsYou)
+        XCTAssertEqual(shown.steps.map(\.state), [.done, .done, .done, .done, .done, .skip, .auto])
+        XCTAssertEqual(conflicts.shown(fixing: [1]), conflicts)
+        // A run names only the bug repository's issues by number: a code repo issue #2 isn't the one it's on.
+        var own = conflicts
+        own.ref = "demo#2"
+        XCTAssertTrue(own.shown(fixing: [2]).needsYou)
     }
 
     func testStripLeavesAPRsTriageAndApprovalEmpty() {
