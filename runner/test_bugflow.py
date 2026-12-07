@@ -1975,7 +1975,8 @@ class MayThumbTests(unittest.TestCase):
                         "python3 -c 'print(\"\\N{THUMBS UP SIGN}\")'", "python3 -c 'print(chr(128077))'",
                         # A reaction whose field is built, or read from a file it didn't write here.
                         "c=content; gh api repos/me/demo/issues/7/reactions -f \"$c=+1\"",
-                        "gh api repos/me/demo/issues/7/reactions --input body.json"]:
+                        "gh api repos/me/demo/issues/7/reactions --input body.json",
+                        "gh api repos/me/demo/issues/7/reactions -F content=@thumb.txt"]:
             self.assertTrue(self.calls(("Bash", {"command": command})), command)
         # A file it wrote to post from, a subagent's call, any tool's.
         self.assertTrue(self.calls(("Write", {"file_path": "/tmp/body.md", "content": "👍\n"})))
@@ -1990,6 +1991,7 @@ class MayThumbTests(unittest.TestCase):
             ("Bash", {"command": "gh pr comment 7 --body-file - <<'EOF'\nReact 👍 to the PR, or comment just 👍.\nEOF"}),
             ("Edit", {"file_path": "a.swift", "old_string": "i + 1", "new_string": "count += 1; n+1"}),
             ("Bash", {"command": "gh api repos/me/demo/issues/7/reactions"}),  # reading them
+            ("Bash", {"command": "gh api repos/me/demo/issues/7/comments -F body=@reply.md"}),
             ("Write", {"file_path": "notes.md", "content": "It waits for Sam's 👍 once its checks pass (a 👍 merges)."}),
             ("Write", {"file_path": "summary.md", "content": "Sam has 👍'd the PR. Read as Sam's 👍 \"eval bar\" says."}),
             ("Bash", {"command": "gh issue view 9 --comments | grep -iE \"agreed|plan|👍\" | head"}),
@@ -2005,19 +2007,37 @@ class MayThumbTests(unittest.TestCase):
         self.assertFalse(self.calls(tail='{"type":"assistant","message":{"content":[{"type":"tool_use","input":{"c":"ls'))
 
     def test_a_session_going_clears_a_thumbs_up_once_written_past_it(self):
-        """A call is written before it runs, but only a later write shows it's there: a session not over holds back a
-        👍 until its stream is written SESSION_MARGIN after it; one over (its result line) doesn't."""
-        self.calls(("Bash", {"command": "ls"}))
+        """A call is written before it runs, but only a later write shows it's there: a go without its end line in
+        runs.log holds back a 👍 until its stream is written SESSION_MARGIN after it; one with its end line doesn't. A
+        resume (after bugflow's update, or for a review's findings) appends to the first go's stream and is a go of its
+        own: going, though the stream holds the first go's result."""
+        result = json.dumps({"type": "result", "subtype": "success"}) + "\n"
+        self.calls(("Bash", {"command": "ls"}), tail=result)
         now = datetime.now(timezone.utc)
         self.assertFalse(bugflow.may_thumb(self.state, "s-1"))  # not asked about a time
         self.assertFalse(bugflow.may_thumb(self.state, "s-1", now - timedelta(seconds=61)))
         self.assertTrue(bugflow.may_thumb(self.state, "s-1", now - timedelta(seconds=30)))
-        result = json.dumps({"type": "result", "subtype": "success"}) + "\n"
-        self.calls(("Bash", {"command": "ls"}), tail=result)
-        self.assertFalse(bugflow.may_thumb(self.state, "s-1", now))
-        # Resumed (after bugflow's update, or for a review's findings): its stream goes on after the first go's result.
-        self.calls(("Bash", {"command": "ls"}), tail=result + json.dumps({"type": "system", "subtype": "init"}) + "\n")
-        self.assertTrue(bugflow.may_thumb(self.state, "s-1", now))
+
+        def stamp(at):
+            return at.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+        first, resumed = now - timedelta(hours=2), now - timedelta(minutes=5)
+        with open(os.path.join(self.state, "runs.log"), "w") as f:
+            f.write(f"{stamp(first)} start s-1 (small: sonnet, medium): #9: approved\n"
+                    f"{stamp(first + timedelta(minutes=10))} end   s-1 (exit 0): $0.10 done\n"
+                    f"{stamp(resumed)} start s-1 (small: sonnet, medium): #9: review of PR #7 has findings (round 1)\n")
+        lock = os.path.join(self.state, "run.lock")
+        os.makedirs(lock)
+        with open(os.path.join(lock, "pid"), "w") as f:
+            f.write(f"{os.getpid()}\n")
+        windows = [(start, end, self.state, session, ended)
+                   for start, end, session, ended in bugflow.repo_windows(self.state)]
+        self.assertEqual(sorted(ended for *_, ended in windows), [False, True])
+        # In the first go, ended: its calls are all in the stream.
+        self.assertFalse(bugflow.in_session(first + timedelta(minutes=5), windows))
+        # In the resume, going: the stream wasn't written a minute past the 👍.
+        self.assertTrue(bugflow.in_session(now - timedelta(seconds=30), windows))
+        self.assertFalse(bugflow.in_session(now - timedelta(seconds=30), windows, given=False))
 
     def test_read_again_once_it_grows(self):
         self.assertFalse(self.calls(("Bash", {"command": "ls"})))
@@ -2028,8 +2048,8 @@ class MayThumbTests(unittest.TestCase):
         with open(os.path.join(self.state, "runs.log"), "w") as f:
             f.write("2026-01-03 00:05:00 start s-1: #9: approved\n2026-01-03 00:09:00 end   s-1 (exit 0): $0.10 done\n")
         open(self.stream, "w").close()
-        (start, end, session), = bugflow.repo_windows(self.state)
-        self.assertEqual((session, (end - start).total_seconds()), ("s-1", 240))
+        (start, end, session, ended), = bugflow.repo_windows(self.state)
+        self.assertEqual((session, ended, (end - start).total_seconds()), ("s-1", True, 240))
 
 
 class ResultTests(unittest.TestCase):

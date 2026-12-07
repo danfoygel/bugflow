@@ -131,7 +131,7 @@ THUMB_POSTS = [
         r"<<<\s*" + _THUMB]), re.M),
     re.compile(r"\\U0001F44D|\\u\{?1F44D|\\ud83d\\udc4d|\\xf0\\x9f\\x91\\x8d|\\360\\237\\221\\215|&#128077;|"
                r"&#x1F44D;|U\+1F44D|0x1F44D|\b128077\b|THUMBS UP SIGN", re.I),
-    re.compile(r"addReaction|THUMBS_UP|content[\"'\\]*\s*[=:]\s*[\"'\\]*\+1|[=:][\"'\\]*\s*\+1\b(?!\s*[\d(\w])|"
+    re.compile(r"addReaction|THUMBS_UP|content[\"'\\]*\s*[=:]\s*[\"'\\]*(?:\+1|@)|[=:][\"'\\]*\s*\+1\b(?!\s*[\d(\w])|"
                r"/reactions\b.*?(?:\s-[fF]\s|--(?:raw-)?field|--input|-X\s*POST|--method\s*POST)", re.I),
 ]
 
@@ -692,13 +692,14 @@ def session_windows(cfg):
     aware (start, end) pairs widened by SESSION_MARGIN. A start with no end (going now, or killed) lasts until now when
     a live run holds that repo's lock (run_going) and it's its log's last start or one since the run took the lock
     (lock_taken), or a live side job's claim names it (claimed_sessions), or a process still names it (live_sessions),
-    else until its stream (runs/*-<session>.jsonl) was last written. Each as (start, end, state directory, session),
-    for in_session to ask may_thumb about."""
+    else until its stream (runs/*-<session>.jsonl) was last written. Each as (start, end, state directory, session,
+    whether it has its end line), for in_session to ask may_thumb about. A session resumed (after bugflow's update, or
+    for a review's findings) has a window for each go."""
     windows = []
     for log in glob(os.path.join(os.path.dirname(state_dir(cfg)), "*", "runs.log")):
         try:
-            windows += [(start, end, os.path.dirname(log), session)
-                        for start, end, session in repo_windows(os.path.dirname(log))]
+            windows += [(start, end, os.path.dirname(log), session, ended)
+                        for start, end, session, ended in repo_windows(os.path.dirname(log))]
         except (OSError, ValueError, OverflowError) as error:
             # A log it can't read through (a damaged line, a stream gone mid-read): any time may have been in a
             # session, so no 👍 counts until it's sorted, rather than the check failing. Said on stderr (the
@@ -706,23 +707,25 @@ def session_windows(cfg):
             if log not in WARNED:   # once per process: an ask reads the windows twice
                 WARNED.add(log)
                 print(f"warning: no 👍 counts until {log} can be read: {error}", file=sys.stderr)
-            return [(datetime.min.replace(tzinfo=timezone.utc), datetime.max.replace(tzinfo=timezone.utc), None, None)]
-    return [(start - SESSION_MARGIN, end + SESSION_MARGIN, state, session) for start, end, state, session in windows]
+            return [(datetime.min.replace(tzinfo=timezone.utc), datetime.max.replace(tzinfo=timezone.utc), None, None,
+                     False)]
+    return [(start - SESSION_MARGIN, end + SESSION_MARGIN, state, session, ended)
+            for start, end, state, session, ended in windows]
 
 
 def may_thumb(state, session, at=None):
     """Whether runner session `session` (of state directory `state`) may have posted a 👍, at time `at` if given: some
     tool call in its stream (runs/*-<session>.jsonl, its subagents' included) was given text THUMB_POSTS finds. Yes
     too when nothing says it didn't: no stream, one that can't be read, a line that isn't JSON (a damaged one, or the
-    last, half written) with a 👍 or a reaction in it at all, or, with `at`, a session not over (no result last) whose
-    stream wasn't written since SESSION_MARGIN after `at`: a call is written before it runs, but a later write is what
-    shows it's there. Read once per stream as it stands (STREAMS_READ): a run asks for each PR."""
+    last, half written) with a 👍 or a reaction in it at all, or, with `at` (a go with no end line in runs.log: going,
+    or killed), a stream not written since SESSION_MARGIN after `at`: a call is written before it runs, but a later
+    write is what shows it's there. Read once per stream as it stands (STREAMS_READ): a run asks for each PR."""
     if session is None:
         return True
     streams = glob(os.path.join(state, "runs", f"*-{session}.jsonl"))
     if not streams:
         return True
-    over, latest = False, 0
+    latest = 0
     for stream in streams:
         try:
             seen = os.stat(stream)
@@ -731,39 +734,32 @@ def may_thumb(state, session, at=None):
                 STREAMS_READ[key] = stream_thumbs(stream)
         except OSError:
             return True
-        thumbs, ended = STREAMS_READ[key]
-        if thumbs:
+        if STREAMS_READ[key]:
             return True
-        over = over or ended
         latest = max(latest, seen.st_mtime)
-    return bool(at) and not over and latest < (at + SESSION_MARGIN).timestamp()
+    return bool(at) and latest < (at + SESSION_MARGIN).timestamp()
 
 
 STREAMS_READ = {}   # stream_thumbs' answers, by stream and its size and time
 
 
 def stream_thumbs(stream):
-    """may_thumb for one stream, as (whether a call in it could post a 👍, whether it ends with its session's result:
-    a resume, after bugflow's update or for a review's findings, appends to it after the first go's)."""
-    over = False
+    """may_thumb for one stream, without `at`."""
     with open(stream, errors="replace") as f:
         for line in f:
             try:
                 event = json.loads(line)
             except ValueError:
                 if re.search(_THUMB + r"|\\ud83d\\udc4d|reaction|THUMBS_UP|content\W*\+1", line, re.I):
-                    return True, over
+                    return True
                 continue
-            if not isinstance(event, dict):
-                continue
-            over = event.get("type") == "result"   # the last event: a resume appends to the same stream
-            message = event.get("message") if event.get("type") == "assistant" else None
+            message = event.get("message") if isinstance(event, dict) and event.get("type") == "assistant" else None
             content = message.get("content") if isinstance(message, dict) else None
             for block in content if isinstance(content, list) else ():
                 if isinstance(block, dict) and block.get("type") == "tool_use":
                     if any(posts.search(text) for text in texts(block.get("input")) for posts in THUMB_POSTS):
-                        return True, over
-    return False, over
+                        return True
+    return False
 
 
 def texts(value):
@@ -857,7 +853,7 @@ def lock_taken(lock):
 
 
 def repo_windows(state):
-    """session_windows for one repo's state directory, unwidened, as (start, end, session)."""
+    """session_windows for one repo's state directory, unwidened, as (start, end, session, whether it ended)."""
     try:
         with open(os.path.join(state, "runs.log"), errors="replace") as f:
             lines = f.read().splitlines()
@@ -873,7 +869,7 @@ def repo_windows(state):
             opened[found.group(3)] = (earliest, latest)
             last = found.group(3)
         elif found.group(3) in opened:
-            windows.append((opened.pop(found.group(3))[0], latest, found.group(3)))
+            windows.append((opened.pop(found.group(3))[0], latest, found.group(3), True))
     claimed = claimed_sessions(state) if opened else set()
     taken = lock_taken(os.path.join(state, "run.lock")) if opened else None
     # The rest: going if a process still names it.
@@ -887,7 +883,7 @@ def repo_windows(state):
             end = datetime.now().astimezone()
         else:
             end = max([start] + [datetime.fromtimestamp(os.path.getmtime(log)).astimezone() for log in logs])
-        windows.append((start, end, session))
+        windows.append((start, end, session, False))
     return windows
 
 
@@ -922,9 +918,11 @@ def thumbs_given(cfg, pr, reactions):
 def in_session(at, windows, given=True):
     """Whether time `at` falls in one of session_windows' `windows` whose session may have posted a 👍 then
     (may_thumb): one that only fixed, reviewed or commented, in this repo or another, doesn't hold the owner's 👍 back.
-    With `given` false, `at` is now, and the question whether a 👍 given now would count once the stream shows it."""
-    return any(start <= at <= end and may_thumb(state, session, at if given else None)
-               for start, end, state, session in windows)
+    A go with its end line in runs.log has all its calls in its stream; one without (going, or killed) holds the 👍
+    back until its stream is written past it. With `given` false, `at` is now, and the question whether a 👍 given
+    now would count once the stream shows it."""
+    return any(start <= at <= end and may_thumb(state, session, at if given and not ended else None)
+               for start, end, state, session, ended in windows)
 
 
 def uncounted(cfg, pr, reactions):
