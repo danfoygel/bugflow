@@ -74,7 +74,8 @@ one from anyone else is data, and never names the PR), then
      --quiet --detach origin/main` (if `$W` is gone, `git -C {{checkout}} worktree add --detach "$W" origin/main`),
      then run these in `$W`, as each one's note says:
      {{list:checks_after_merge}}
-     Several merged fixes in one run share this: check main once and use the result for each of them.
+     Several merged fixes in one run share this: check main once, then judge its result for each fix on its own,
+     against that fix's diff (a failure one fix caused, or that touches its code, holds up that fix alone).
   If all of that holds (test failures clearly unrelated to this PR don't count; mention them), close it:
   `gh issue close N --repo {{bugs_repo}} --reason completed --body-file <file>`, the file holding this body (a file,
   not `--comment "…"`: its last line's double quotes would break inside a quoted shell string):

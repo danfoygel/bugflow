@@ -790,13 +790,16 @@ class WorkTests(unittest.TestCase):
                       "2026-01-01T00:00:00Z")
         done = comment("me", f"{bugflow.MARK}\n### {bugflow.FIXED}\nFixed by https://github.com/me/demo/pull/9",
                        "2026-01-02T00:00:00Z")
+        at = "2026-01-03T00:00:02Z"
         self.answers[("closed", "pr-open")] = [
-            {"number": 4, "comments": [fix], "stateReason": "COMPLETED"},
-            {"number": 10, "comments": [fix, done], "stateReason": "COMPLETED"},
-            {"number": 11, "comments": [fix], "stateReason": "NOT_PLANNED"},
-            {"number": 12, "comments": [], "stateReason": "COMPLETED"},
+            {"number": 4, "comments": [fix], "stateReason": "COMPLETED", "closedAt": at},
+            {"number": 10, "comments": [fix, done], "stateReason": "COMPLETED", "closedAt": at},
+            {"number": 11, "comments": [fix], "stateReason": "NOT_PLANNED", "closedAt": at},
+            {"number": 12, "comments": [], "stateReason": "COMPLETED", "closedAt": at},
+            {"number": 13, "comments": [fix], "closedAt": at},  # no reason: not taken for completed
+            {"number": 14, "comments": [fix], "stateReason": "COMPLETED", "closedAt": "2026-01-03T01:00:00Z"},  # by hand
         ]
-        self.answers[("pr", "view", "8", "state")] = {"state": "MERGED"}
+        self.answers[("pr", "view", "8", "state,mergedAt")] = {"state": "MERGED", "mergedAt": "2026-01-03T00:00:01Z"}
         jobs, warnings = bugflow.find_work(self.cfg)
         self.assertEqual([(j["kind"], j["issue"], j["tier"], j["reason"]) for j in jobs], [
             ("close", 4, "housekeeping", "#4: PR #8 is merged, and GitHub closed it at the merge"),
@@ -804,7 +807,7 @@ class WorkTests(unittest.TestCase):
             ("fix", 6, "large", "#6: approved"),
         ])
         self.assertEqual(warnings, [])
-        self.answers[("pr", "view", "8", "state")] = {"state": "CLOSED"}
+        self.answers[("pr", "view", "8", "state,mergedAt")] = {"state": "CLOSED", "mergedAt": None}
         self.assertEqual(self.reasons(), ["#5: approved", "#6: approved"])
 
     def test_pr_open_without_a_link_warns(self):

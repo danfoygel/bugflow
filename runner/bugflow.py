@@ -943,17 +943,20 @@ def find_work(cfg):
                 job(kind, n, tier, reason)
     # A fix whose issue GitHub closed at the merge (a closing keyword in its PR): no close-out ran, so it has no
     # "✅ Fixed" comment and keeps pr-open. Closed out now as an open one would be, the comment checked and posted, in
-    # the last FIXED_DAYS (the menubar follows fixes that long). One the owner closed as not planned is theirs. A
-    # normal close-out leaves pr-open on too, so this lists every fix closed in that time: a high limit, so a busy month
-    # doesn't push the oldest of these past it.
+    # the last FIXED_DAYS (the menubar follows fixes that long). Only one closed as completed within CLOSED_AT_MERGE of
+    # its PR's merge: GitHub closes it a second or so after; one the owner closed by hand later (or as not planned) is
+    # theirs. A normal close-out leaves pr-open on too, so this lists every fix closed in that time: a high limit, so a
+    # busy month doesn't push the oldest of these past it.
     since = (datetime.now(timezone.utc) - timedelta(days=FIXED_DAYS)).strftime("%Y-%m-%d")
     for issue in gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "closed", "--label", "pr-open", "--search",
-                    f"closed:>={since}", "--json", "number,comments,stateReason", "--limit", "200"):
+                    f"closed:>={since}", "--json", "number,comments,stateReason,closedAt", "--limit", "200"):
         n = issue["number"]
         number = fix_pr(cfg, issue)
-        if fixed_comment(cfg, issue) or (issue.get("stateReason") or "COMPLETED") != "COMPLETED" or not number:
+        if fixed_comment(cfg, issue) or issue.get("stateReason") != "COMPLETED" or not number or not issue.get("closedAt"):
             continue
-        if gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "state")["state"] == "MERGED":
+        pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "state,mergedAt")
+        if (pr["state"] == "MERGED" and pr.get("mergedAt")
+                and abs(when(issue["closedAt"]) - when(pr["mergedAt"])) <= CLOSED_AT_MERGE):
             job("close", n, "housekeeping", f"{cfg.ref(n)}: PR #{number} is merged, and GitHub closed it at the merge")
     for issue in sorted(gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", NEEDS_DEVICE,
                            "--json", "number", "--limit", "50"), key=lambda i: i["number"]):
@@ -1132,6 +1135,7 @@ STEPS = ("triage", "approve", "fix", "review", "checks", "screenshots", "merge")
 FIXED = "✅ Fixed (Claude, desktop)"
 FIX_MARKER = re.compile(r"<!-- bugfiler-fix (\{.*?\}) -->")
 FIXED_DAYS = 30  # how long a fixed issue can wait for the devices in the menubar
+CLOSED_AT_MERGE = timedelta(minutes=2)  # an issue closed this close to its PR's merge was closed by it
 # The fixer's last word on an issue that's back with the owner, and what the owner does about it.
 BACK_TO_OWNER = (
     ("Fix blocked (Claude, desktop)", "Fix blocked: answer its questions, then 👍"),
