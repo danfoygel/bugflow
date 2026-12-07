@@ -67,15 +67,19 @@ enum Step {
     }
 }
 
-/// A device's light for a fix: why, for its tooltip, and the reason without its name, for the caption.
+/// A device's light for a fix: why, for its tooltip, and the reason without its name, for the caption. Or, for
+/// bugflow's own repo, the light of the bugflow running on this Mac (`running`): drawn as a symbol rather than a
+/// short name, its reason stands alone in the caption, and `help` is its tooltip.
 struct DeviceLight: Hashable, Identifiable {
     let name: String
     let light: Light
     let reason: String
     /// Being installed on now: its yellow blinks. Yellow and waiting (to be locked, for the next update) is steady.
     var blink = false
-    var why: String { "\(name): \(reason)" }
-    var id: String { name }
+    var running = false
+    var help: String? = nil
+    var why: String { help ?? "\(name): \(reason)" }
+    var id: String { running ? "\n" + name : name }
 }
 
 enum Devices {
@@ -90,8 +94,10 @@ enum Devices {
     /// owner can get it there (not answering); yellow where the updates will (behind, waiting to be locked); grayed
     /// out (skip) where it's held, since it's testing something else on purpose; not reached yet (todo) for anything
     /// not merged. `installing`: the devices being installed on now (Store.key), whose yellow blinks.
-    static func lights(_ item: StatusItem, _ app: AppStatus?, installing: Set<String> = []) -> [DeviceLight] {
-        targets(app).map { device in
+    /// With `running` (bugflow's own repo), the bugflow running here's light last (here).
+    static func lights(_ item: StatusItem, _ app: AppStatus?, installing: Set<String> = [],
+                       running: RunningBugflow? = nil) -> [DeviceLight] {
+        targets(app).map { device -> DeviceLight in
             guard let fixed = item.fixed else {
                 return DeviceLight(name: device.name, light: .todo, reason: "gets it once it's merged")
             }
@@ -116,14 +122,33 @@ enum Devices {
                 }
                 return DeviceLight(name: device.name, light: .auto, reason: "next update")
             }
+        } + (running.map { [here(item, $0)] } ?? [])
+    }
+
+    /// The symbol of the bugflow running here's column, over it and on its lights.
+    static let hereSymbol = "laptopcomputer"
+
+    /// The bugflow running here's light for an item: green once its checkout's HEAD has the merge commit; red until
+    /// then, since only the owner brings it up to date (`bugflow update`); not reached yet for anything not merged.
+    static func here(_ item: StatusItem, _ running: RunningBugflow) -> DeviceLight {
+        let at = "bugflow on this Mac (\(running.checkout), at \(running.short))"
+        guard let fixed = item.fixed else {
+            return DeviceLight(name: "bugflow", light: .todo, reason: "runs it once it's merged", running: true,
+                               help: "\(at): runs it once it's merged and bugflow update brings it here")
         }
+        if running.contains.contains(fixed.commit) {
+            return DeviceLight(name: "bugflow", light: .done, reason: "running here", running: true,
+                               help: "\(at) runs it")
+        }
+        return DeviceLight(name: "bugflow", light: .you, reason: "not running here yet: bugflow update",
+                           running: true, help: "\(at) doesn't have it yet: bugflow update brings it here")
     }
 
     /// Whether a fixed item is still listed: some device that should have it doesn't yet. A held device doesn't keep
     /// it listed. With no devices to go to, a fix leaves the list when it closes.
-    static func waiting(_ item: StatusItem, _ app: AppStatus?) -> Bool {
+    static func waiting(_ item: StatusItem, _ app: AppStatus?, running: RunningBugflow? = nil) -> Bool {
         guard item.fixed != nil else { return true }
-        return lights(item, app).contains { $0.light != .done && $0.light != .skip }
+        return lights(item, app, running: running).contains { $0.light != .done && $0.light != .skip }
     }
 
     /// Where every listed fix's done once it leaves the list: "every device", or, while one is held (and so doesn't
@@ -132,14 +157,32 @@ enum Devices {
         targets(app).contains(where: \.held) ? "every device that isn't held" : "every device"
     }
 
+    /// Where every listed change is once it leaves the list: "on every device", "running here", or both.
+    static func everywhere(_ app: AppStatus?, running: RunningBugflow?) -> String {
+        var parts: [String] = []
+        if !targets(app).isEmpty { parts.append("on " + every(app)) }
+        if running != nil { parts.append("running here") }
+        return parts.joined(separator: " and ")
+    }
+
+    /// How many columns a repo's strips have after the steps: its devices', and the bugflow running here's.
+    static func columns(_ app: AppStatus?, running: RunningBugflow?) -> Int {
+        targets(app).count + (running == nil ? 0 : 1)
+    }
+
     /// A fixed item's caption: where the devices stand, the ones waiting on the owner first, each reason once:
     /// "Merged · not answering: sam · next update: stella, simon · has it: dan". A held device's gray light says it;
     /// the caption leaves it out.
     static func caption(_ lights: [DeviceLight]) -> String {
         var reasons: [(light: Light, reason: String, names: [String])] = []
         for light in lights {
+            // The bugflow running here: its reason says it all ("running here", "not running here yet: …").
+            if light.running {
+                reasons.append((light.light, light.reason, []))
+                continue
+            }
             let reason = light.light == .done ? "has it" : light.reason
-            if let at = reasons.firstIndex(where: { $0.reason == reason }) {
+            if let at = reasons.firstIndex(where: { $0.reason == reason && !$0.names.isEmpty }) {
                 reasons[at].names.append(light.name)
             } else {
                 reasons.append((light.light, reason, [light.name]))
@@ -147,7 +190,9 @@ enum Devices {
         }
         let order: [Light] = [.you, .auto, .done]
         let parts = order.flatMap { light in
-            reasons.filter { $0.light == light }.map { "\($0.reason): \($0.names.joined(separator: ", "))" }
+            reasons.filter { $0.light == light }.map {
+                $0.names.isEmpty ? $0.reason : "\($0.reason): \($0.names.joined(separator: ", "))"
+            }
         }
         return (["Merged"] + parts).joined(separator: " · ")
     }
@@ -251,9 +296,10 @@ struct RunningBug: View {
     }
 }
 
-/// The column heads over a repo's strips: each step's symbol, and each device's name.
+/// The column heads over a repo's strips: each step's symbol, the devices', and the bugflow running here's.
 struct StripHeader: View {
     let devices: [AppDevice]
+    var running: RunningBugflow? = nil
 
     var body: some View {
         HStack(spacing: 3) {
@@ -264,13 +310,23 @@ struct StripHeader: View {
                     .frame(width: 20, height: 14)
                     .help(Step.names[key] ?? key)
             }
-            if !devices.isEmpty {
+            if !devices.isEmpty || running != nil {
                 Divider().frame(height: 14).padding(.horizontal, 3)
+            }
+            if !devices.isEmpty {
                 Image(systemName: "iphone")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .frame(width: CGFloat(devices.count) * 22 + CGFloat(devices.count - 1) * 3, height: 14)
                     .help("Has the fix: " + devices.map(\.name).joined(separator: ", "))
+            }
+            if let running {
+                Image(systemName: Devices.hereSymbol)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22, height: 14)
+                    .help("Running here: bugflow on this Mac (\(running.checkout), at \(running.short)); "
+                          + "bugflow update brings it up to date")
             }
         }
     }
@@ -296,11 +352,12 @@ struct StripView: View {
             }
             if columns > 0 {
                 Divider().frame(height: 16).padding(.horizontal, 3)
-                let short = Devices.short(devices.map(\.name))
+                let short = Devices.short(devices.filter { !$0.running }.map(\.name))
                 ForEach(devices) { device in
-                    LightView(light: device.light, symbol: "iphone", help: device.why, width: 22, text: short[device.name],
+                    LightView(light: device.light, symbol: device.running ? Devices.hereSymbol : "iphone",
+                              help: device.why, width: 22, text: device.running ? nil : short[device.name],
                               blink: device.blink)
-                        .id("\(device.name) \(device.light) \(device.blink)")   // a new light starts (or stops) blinking
+                        .id("\(device.id) \(device.light) \(device.blink)")   // a new light starts (or stops) blinking
                 }
             }
         }

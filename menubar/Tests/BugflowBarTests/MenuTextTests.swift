@@ -75,6 +75,44 @@ final class MenuTextTests: XCTestCase {
         XCTAssertNil(repo([fixed]).fixedAndInstalled(apps: [app([has], updates: false)]))
     }
 
+    func testBugflowsOwnColumnLightsUpOnceItRunsHere() throws {
+        let running = RunningBugflow(checkout: "/Users/x/bugflow", commit: "c7280e5abc", contains: ["m1"])
+        var status = repo([])
+        status.running = running
+        let here = item(20, kind: "pr", [.done, .done, .done, .done], fixed: "m1")
+        let behind = item(21, kind: "pr", [.done, .done, .done, .done], fixed: "m2")
+        let open = item(22, kind: "pr", [.done, .auto, .skip, .todo])
+        // No app, so no devices: the one column is the bugflow running here.
+        XCTAssertEqual(Devices.columns(nil, running: running), 1)
+        XCTAssertEqual(Devices.lights(here, nil, running: running).map(\.light), [.done])
+        let red = Devices.lights(behind, nil, running: running)
+        XCTAssertEqual(red.map(\.light), [.you])
+        XCTAssertEqual(Devices.caption(red), "Merged · not running here yet: bugflow update")
+        XCTAssertEqual(red[0].why, "bugflow on this Mac (/Users/x/bugflow, at c7280e5) doesn't have it yet: "
+                       + "bugflow update brings it here")
+        XCTAssertEqual(Devices.lights(open, nil, running: running).map(\.light), [.todo])
+        // Merged and running here: off the list, and counted.
+        status.items = [here, behind, open]
+        XCTAssertEqual(status.visible(apps: []).map(\.number), [21, 22])
+        XCTAssertEqual(status.fixedAndInstalled(apps: []), 1)
+        XCTAssertEqual(Devices.everywhere(nil, running: running), "running here")
+        // With devices too (not bugflow's case, but it holds): both, the bugflow light last.
+        var has = device("dan", "current", installed: true)
+        has.contains = ["m2"]
+        let both = Devices.lights(behind, app([has]), running: running)
+        XCTAssertEqual(both.map(\.light), [.done, .you])
+        XCTAssertEqual(Devices.caption(both), "Merged · not running here yet: bugflow update · has it: dan")
+        XCTAssertEqual(Devices.everywhere(app([has]), running: running), "on every device and running here")
+        // Another repo: no running, no column.
+        XCTAssertNil(repo([here]).fixedAndInstalled(apps: []))
+
+        let json = #"[{"checkout":"/b","app":"bugflow","code_repo":"me/bugflow","error":null,"items":[],"running":{"checkout":"/b","commit":"c7280e5abc","contains":["m1"]}}]"#
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let decoded = try decoder.decode([RepoStatus].self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.first?.running, RunningBugflow(checkout: "/b", commit: "c7280e5abc", contains: ["m1"]))
+    }
+
     func testItemsDecodeFromTheRunnersJSON() throws {
         let json = """
         {"kind": "issue", "number": 7, "title": "Crash", "url": "u7", "created": "2026-12-01T00:00:00Z", "pr": 70,
