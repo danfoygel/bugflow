@@ -1357,7 +1357,10 @@ class ClosedAtMergeStatusTests(unittest.TestCase):
         ready = comment("me", f"{bugflow.MARK}\n### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/7",
                         "2026-01-01T00:00:00Z")
         closed = [{"number": 3, "comments": [ready], "stateReason": "COMPLETED", "closedAt": "2026-01-02T00:00:03Z"},
-                  {"number": 4, "comments": [ready], "stateReason": "COMPLETED", "closedAt": "2026-01-02T05:00:00Z"}]
+                  {"number": 4, "comments": [ready], "stateReason": "COMPLETED", "closedAt": "2026-01-02T05:00:00Z"},
+                  {"number": 5, "stateReason": "COMPLETED", "closedAt": "2026-01-02T00:00:03Z", "comments": [
+                      ready, comment("me", f"{bugflow.MARK}\n### ⚠️ Merged, but not closing (Claude, desktop)",
+                                     "2026-01-02T01:00:00Z")]}]
 
         def fake_gh(*args):
             if args[:2] == ("issue", "list"):
@@ -1373,8 +1376,9 @@ class ClosedAtMergeStatusTests(unittest.TestCase):
         finally:
             bugflow.gh = real
         found = {i["number"]: bugflow.fixed_commit(cfg, i) for i in fixed}
-        # #3 closed two seconds after the merge (GitHub, from a closing keyword); #4 hours later, by hand.
-        self.assertEqual(found, {3: {"commit": "abc1234def", "merged_at": "2026-01-02T00:00:01Z"}, 4: None})
+        # #3 closed two seconds after the merge (GitHub, from a closing keyword); #4 hours later, by hand; #5 at the
+        # merge too, but its close-out turned the fix down ("Merged, but not closing", left closed): not followed.
+        self.assertEqual(found, {3: {"commit": "abc1234def", "merged_at": "2026-01-02T00:00:01Z"}, 4: None, 5: None})
 
 
 class TwoSourcesStatusTests(unittest.TestCase):

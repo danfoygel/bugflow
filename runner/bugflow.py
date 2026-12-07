@@ -1021,8 +1021,7 @@ def find_work(cfg):
         number = fix_pr(cfg, issue)
         if fixed_comment(cfg, issue) or issue.get("stateReason") != "COMPLETED" or not number or not issue.get("closedAt"):
             continue
-        if any(MARK in body(c) and author(c) == cfg.owner and when(c["createdAt"]) > when(issue["closedAt"])
-               for c in issue["comments"]):
+        if said_since_closed(cfg, issue):
             continue
         pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "state,mergedAt")
         if pr["state"] == "MERGED" and closed_at_merge(issue, pr.get("mergedAt")):
@@ -1374,14 +1373,22 @@ def closed_at_merge(issue, merged_at):
                 and abs(when(issue["closedAt"]) - when(merged_at)) <= CLOSED_AT_MERGE)
 
 
+def said_since_closed(cfg, issue):
+    """Whether the fixer has commented on a closed issue (gh's comments,closedAt) since it closed: a close-out of an
+    issue GitHub closed at the merge, which posts its "✅ Fixed", or a "Merged, but not closing" and leaves it closed."""
+    closed = issue.get("closedAt")
+    return bool(closed) and any(MARK in body(c) and author(c) == cfg.owner and when(c["createdAt"]) > when(closed)
+                                for c in issue.get("comments") or [])
+
+
 def fixed_pr(cfg, issue):
     """The number of the PR a closed issue's "✅ Fixed" comment says fixed it; without one (GitHub closed it at the
     merge, from a closing keyword in the PR, before any close-out), the PR its latest "Fix ready" comment names, unless
-    it was closed as anything but completed (the owner's call, say after a failed close-out: not a fix to follow); or
-    None."""
+    it was closed as anything but completed (the owner's call: not a fix to follow) or the fixer has commented since it
+    closed (with no "✅ Fixed", that's a "Merged, but not closing": a fix its close-out turned down); or None."""
     c = fixed_comment(cfg, issue)
     if not c:
-        if issue.get("stateReason") != "COMPLETED":
+        if issue.get("stateReason") != "COMPLETED" or said_since_closed(cfg, issue):
             return None
         number = fix_pr(cfg, issue)
         return int(number) if number else None
