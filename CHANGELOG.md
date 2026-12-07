@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+<!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
+those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
+
 **The menu's tooltips show, every time and quickly.** In the menubar window, hovering a step's light, a device's
 light, an item's number or title, an app's line or the last run showed nothing, or AppKit's tooltip only some of the
 time and a second or more late: the window is a panel of an app that isn't active, where SwiftUI's `.help` shows

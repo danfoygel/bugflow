@@ -1,0 +1,121 @@
+import os
+import subprocess
+import tempfile
+import unittest
+
+import changelog
+
+HEAD = (
+    "# Changelog\n\n## Unreleased\n\n<!-- Add entries as files in changelog/unreleased/.\n-->\n\n"
+    "Old entry.\n\n## 0.1.0\n\nFirst.\n"
+)
+
+
+def git(repo, *args, env=None):
+    subprocess.run(["git", "-C", repo] + list(args), check=True, capture_output=True, env=env)
+
+
+def dated(when):
+    """An environment that dates a commit `when` seconds into the test's timeline."""
+    date = "@%d +0000" % (1700000000 + when)
+    return dict(os.environ, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
+
+
+class InsertTest(unittest.TestCase):
+    def test_after_the_opening_comment(self):
+        out = changelog.insert(HEAD, ["**New.** Two\nlines.", "Older new."])
+        self.assertEqual(
+            out,
+            "# Changelog\n\n## Unreleased\n\n<!-- Add entries as files in changelog/unreleased/.\n-->\n\n"
+            "**New.** Two\nlines.\n\nOlder new.\n\nOld entry.\n\n## 0.1.0\n\nFirst.\n",
+        )
+
+    def test_without_a_comment(self):
+        out = changelog.insert("## Unreleased\n\nOld.\n", ["New."])
+        self.assertEqual(out, "## Unreleased\n\nNew.\n\nOld.\n")
+
+    def test_empty_section(self):
+        out = changelog.insert("## Unreleased\n\n## 0.1.0\n", ["New."])
+        self.assertEqual(out, "## Unreleased\n\nNew.\n\n## 0.1.0\n")
+
+    def test_no_heading(self):
+        with self.assertRaises(SystemExit):
+            changelog.insert("# Changelog\n", ["New."])
+
+
+class FoldTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = self.tmp.name
+        git(self.repo, "init", "-q", "-b", "main")
+        git(self.repo, "config", "user.email", "t@example.com")
+        git(self.repo, "config", "user.name", "t")
+        self.write("CHANGELOG.md", HEAD)
+        self.write("changelog/unreleased/README.md", "How to add one.\n")
+        self.commit("start", 1000)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, path, text):
+        full = os.path.join(self.repo, path)
+        os.makedirs(os.path.dirname(full) or self.repo, exist_ok=True)
+        with open(full, "w") as f:
+            f.write(text)
+
+    def read(self, path):
+        with open(os.path.join(self.repo, path)) as f:
+            return f.read()
+
+    def commit(self, message, when):
+        env = dated(when)
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", message, env=env)
+
+    def branch(self, name, path, text, when):
+        git(self.repo, "checkout", "-q", "-b", name, "main")
+        self.write(path, text)
+        self.commit(name, when)
+        git(self.repo, "checkout", "-q", "main")
+
+    def merge(self, name, when):
+        env = dated(when)
+        git(self.repo, "merge", "-q", "--no-ff", "-m", "Merge " + name, name, env=env)
+
+    def test_nothing_to_fold(self):
+        self.assertEqual(changelog.fold(self.repo), [])
+        self.assertEqual(self.read("CHANGELOG.md"), HEAD)
+
+    def test_newest_merge_first_and_readme_stays(self):
+        # b was written first but merged last: it goes on top.
+        self.branch("b", "changelog/unreleased/b.md", "**B.** Merged last.\n", 2000)
+        self.branch("a", "changelog/unreleased/a.md", "**A.** Merged first.\n", 3000)
+        self.merge("a", 4000)
+        self.merge("b", 5000)
+        folded = changelog.fold(self.repo)
+        self.assertEqual(sorted(folded), ["changelog/unreleased/a.md", "changelog/unreleased/b.md"])
+        text = self.read("CHANGELOG.md")
+        self.assertIn("-->\n\n**B.** Merged last.\n\n**A.** Merged first.\n\nOld entry.\n", text)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.repo, "changelog/unreleased"))), ["README.md"])
+
+    def test_uncommitted_goes_on_top(self):
+        self.branch("a", "changelog/unreleased/a.md", "A.\n", 2000)
+        self.merge("a", 3000)
+        self.write("changelog/unreleased/z.md", "Z.\n")
+        changelog.fold(self.repo)
+        self.assertIn("-->\n\nZ.\n\nA.\n\nOld entry.\n", self.read("CHANGELOG.md"))
+
+    def test_parallel_branches_merge_without_conflicts(self):
+        # The point of it all: two branches that each add an entry merge cleanly, in either order, also after a fold.
+        self.branch("a", "changelog/unreleased/a.md", "A.\n", 2000)
+        self.branch("b", "changelog/unreleased/b.md", "B.\n", 2000)
+        self.merge("a", 3000)
+        changelog.fold(self.repo)
+        self.commit("Fold", 3100)
+        self.merge("b", 4000)  # check=True: raises on a conflict
+        changelog.fold(self.repo)
+        self.assertIn("-->\n\nB.\n\nA.\n\nOld entry.\n", self.read("CHANGELOG.md"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -76,3 +76,35 @@ jobs:
           fi
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/v1" -f sha="$SHA" -F force=true >/dev/null
           echo "v1: ${current:0:7} → ${SHA:0:7}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  changelog:
+    # Moves the entries in changelog/unreleased/ into CHANGELOG.md (runner/changelog.py), once v1 has had its turn so
+    # the commit this pushes never makes main look "moved on" to the move above. It pushes only on top of the commit
+    # tested here: if main has moved on, the push is refused and that commit's own run folds instead. A push with
+    # GITHUB_TOKEN starts no workflow, so the fold commit isn't tested or released by itself; the next merge carries it.
+    needs: move
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0  # the history says when each entry reached main, for their order
+      - name: Fold the changelog entries
+        shell: bash
+        run: |
+          python3 runner/changelog.py fold
+          if [ -z "$(git status --porcelain)" ]; then
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A CHANGELOG.md changelog/unreleased
+          git commit -q -m "Fold changelog entries into CHANGELOG.md"
+          if git push origin "HEAD:refs/heads/main"; then
+            echo "Folded into CHANGELOG.md on main." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Not pushed: main has most likely moved on past ${SHA:0:7}, and its own run folds the entries."
+          fi
