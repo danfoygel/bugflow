@@ -49,6 +49,10 @@ struct MenuView: View {
         }
         .frame(width: 540)
         .background(WindowAnchor())
+        // The menubar window becomes key each time it opens (and closes when it stops being key).
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            if let window = note.object as? NSWindow, window === WindowAnchor.menu { store.menuOpened() }
+        }
     }
 
     private var header: some View {
@@ -67,7 +71,7 @@ struct MenuView: View {
             }
             .buttonStyle(.borderless)
             .disabled(store.refreshing)
-            .help("Ask GitHub again (every \(Store.githubEvery / 60) minutes on its own)")
+            .help("Ask GitHub again (on its own each time the menu opens, and every \(Store.githubEvery / 60) minutes)")
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
     }
