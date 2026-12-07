@@ -21,12 +21,14 @@ struct MenuView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     // A run shows on the rows of the issues it's working on; one working on none of them (a close-out of
-                    // fixes no longer listed, say) gets a card of its own.
+                    // fixes no longer listed, say) gets a card of its own. Side jobs go beside the fixer's run, so a
+                    // repo can have several.
                     ForEach(store.repos) { repo in
-                        if let run = store.runs[repo.checkout]?.current,
-                           !repo.visible(apps: store.apps).contains(where: { $0.inBugsRepo && run.issues.contains($0.number) }) {
-                            RunningCard(run: run, checkout: repo.checkout)
-                            Divider()
+                        ForEach(store.runs[repo.checkout]?.running ?? []) { run in
+                            if !repo.visible(apps: store.apps).contains(where: { $0.inBugsRepo && run.issues.contains($0.number) }) {
+                                RunningCard(run: run, checkout: repo.checkout)
+                                Divider()
+                            }
                         }
                     }
                     ForEach(store.repos) { repo in

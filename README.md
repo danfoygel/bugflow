@@ -13,7 +13,7 @@ cloud, or bugflow's runner on the Mac (✦ where a Claude session does it).
 |---|---|---|
 | [`triage.yml`](.github/workflows/triage.yml) | reusable workflow, called from the bug repository (or the code repo) | Claude reads the report and the code, posts a plan, labels `recommend-fix` / `-investigate` / `-close` and sizes it `size-small` / `size-large`, retitling the issue when its title no longer fits (not when it's close enough, or someone with write access renamed it); a 👍 or `/approve` from the owner labels it `approved` and `recommend-fix`. When the answer is on a device, it [hands the report to the fixer](#device-data) for the data first (`needs-device`) |
 | [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs and, separately, rates its risk (`risk-low` / `risk-high`, in a comment that says, for a high one, what the impact is, why, and how to verify and mitigate it); the fixer's PRs are merged by bugflow's runner when low risk, the review looks good and the other checks have passed (never one that changes `.github/` or deletes or skips a test), or, when they change what's on screen, [on your 👍](#screenshots-and-your-); your own never do (or, with `review.local`, the fixer's PRs are [reviewed on the Mac](#local-review-of-the-fixers-prs)) |
-| [`bin/bugflow`](bin/bugflow) | this Mac, from launchd | checks GitHub for work (no tokens spent) and starts Claude headless with the fixer's instructions, a session per job on its tier's model, one at a time per repo |
+| [`bin/bugflow`](bin/bugflow) | this Mac, from launchd | checks GitHub for work (no tokens spent) and starts Claude headless with the fixer's instructions, a session per job on its tier's model: the ones that write code one at a time per repo, the rest beside them |
 | [`fix-approved-bugs`](plugin/skills/fix-approved-bugs/SKILL.md) | the plugin's skill, and the fixer's instructions | close out merged fixes, address reviews, pull device data for triage, implement approved plans in worktrees |
 | [`bugflow-setup`](plugin/skills/bugflow-setup/SKILL.md) | the plugin's skill | onboards a repo: config, bug repository, labels, workflows, secrets, the fixer |
 | [`shipit`](plugin/skills/shipit/SKILL.md) | the plugin's skill, run by hand | [finishes a session's change](#shipping-a-change-shipit): makes the fix it proposed, merges main, runs `verify`, commits, pushes, opens or updates the PR |
@@ -142,10 +142,15 @@ going finishes, and no other starts, so a run with more jobs lined up leaves the
 and [local reviews](#local-review-of-the-fixers-prs) wait for the resume too. `bugflow run` by hand
 still goes. **Resume fixer** (`bugflow resume fixer`) lets the next check go ahead within a minute.
 
-Each run that finds work starts one Claude session per job, one after another: a housekeeping session that closes
-out every merged or closed fix, then a session for each open PR with review feedback, merge conflicts or failing checks, then one
-for each issue that needs [device data](#device-data), then one for each approved issue, oldest first. Each session gets its tier's `model`, `effort` and `budget_usd` from
-`bugflow.json`'s `fixer`:
+Each run that finds work starts one Claude session per job. The ones that work in the fixer's worktree go one after
+another, so their changes don't collide: a housekeeping session that closes out every merged or closed fix (it builds
+and tests main there), then a session for each open PR with review feedback, merge conflicts or failing checks, then
+one for each approved issue, oldest first. The ones that write no code start at once, beside them: one for each issue
+that needs [device data](#device-data), and with `review.local` the review of a push no review has looked at. Those
+don't wait for a run going either: while a fix holds the repo for an hour or two, each check starts the new ones it
+finds. Each goes under a claim on its issue (`claims/` in the repo's state), so no check starts it twice, and no
+review or fix of the same issue starts beside it (that job waits for a later run); at most four go at once per repo.
+Each session gets its tier's `model`, `effort` and `budget_usd` from `bugflow.json`'s `fixer`:
 
 | Tier | For | Default |
 |---|---|---|
@@ -355,8 +360,9 @@ opens Script Editor's Open dialog.
 **State** lives in `~/.claude/bugflow` (`BUGFLOW_HOME`): `repos`, and per repo `<owner>--<name>/` with `runs.log`,
 `runs/<time>-<session>.jsonl` and `.prompt.txt` (one each per session), `optimize.last`, `optimize.since` and
 `optimize.checked` (when [the optimizer](#the-optimizer) last started, where its count starts before its first go, and
-when it last counted the merged fixes), `check.log` and `run.lock` (with `queue`:
-the sessions the run going now still has lined up, each taken off as it starts); with
+when it last counted the merged fixes), `check.log`, `run.lock` (with `queue`:
+the sessions the run going now still has lined up, each taken off as it starts) and `claims/` (a folder per job going,
+`<source>-<issue>`, with its process's pid and its sessions); with
 `review.local`, `reviews.log` and `reviews/` (each commit's done or failed mark); each review's inputs and answers are
 in `~/Library/Caches/bugflow/reviews/` (`BUGFLOW_REVIEW_DIR`), kept 30 days.
 
@@ -465,8 +471,9 @@ merged it stays listed, green on each device whose build has the merge commit, y
 red on one only you can (not answering), and grayed out on a held one, until every device that isn't held has it.
 With anything red, **N for you** and **Open all** next to the repo's name open each in its own browser tab. Under the list, how many fixes closed in the
 last 30 days are on every device (that isn't held), and the repo's last run.
-While a fixer run is going the ladybug icon fills in, and the list shows a blinking yellow ladybug: beside the latest
-step on the rows of the issues it's working on, or on a card of its own at the top when it's on none of them; **Watch** opens a window that follows the run's stream live (messages,
+While a fixer run is going the ladybug icon fills in, and the list shows a blinking yellow ladybug for each session
+going (device data and local reviews go beside the fixes): beside the latest step on the rows of the issues it's
+working on, or on a card of its own at the top when it's on none of them; **Watch** opens a window that follows the run's stream live (messages,
 tool calls with their commands and output, and the result). Each repo's **Runs** opens every fixer run it has had,
 newest first (or every repo's, with their total cost): when, which tier, how long, what it cost, and what it said at
 the end. Above the runs are the sessions still to come: **Queued**, the ones the run going now has lined up (the next

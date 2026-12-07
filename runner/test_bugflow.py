@@ -1,6 +1,7 @@
 """Tests for runner/bugflow.py: python3 -m unittest discover runner (no network: `gh` is replaced)."""
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -700,6 +701,26 @@ class WorkTests(unittest.TestCase):
         with open(os.path.join(other, "run.lock", "pid"), "w") as f:
             f.write(f"{os.getpid()}\n")
         self.assertEqual(first([during])[0], "fix")
+        # Nor while a side job goes (device data, a local review), beside the run holding the lock or with none: its
+        # claim names its sessions, though another session started after it.
+        with open(os.path.join(other, "runs.log"), "a") as f:
+            f.write(f"{local('2026-01-03T01:00:00')} end   o-3 (exit 0): $0.10 done\n"
+                    f"{local('2026-01-03T01:10:00')} start o-4 (large: sonnet, high): #8: needs device data\n"
+                    f"{local('2026-01-03T01:11:00')} start o-5 (small: sonnet, medium): #9: approved\n"
+                    f"{local('2026-01-03T01:12:00')} end   o-5 (exit 0): $0.10 done\n")
+        shutil.rmtree(os.path.join(other, "run.lock"))
+        late = comment("me", "👍", "2026-01-03T01:30:00Z")
+        claim = os.path.join(other, "claims", "bugs-8")
+        os.makedirs(claim)
+        with open(os.path.join(claim, "pid"), "w") as f:
+            f.write(f"{os.getpid()}\n")
+        with open(os.path.join(claim, "sessions"), "w") as f:
+            f.write("o-4\n")
+        self.assertEqual(first([during, note, late])[0], "fix")
+        # Its process gone: only until its stream was last written (none here: its start), so the 👍 counts.
+        with open(os.path.join(claim, "pid"), "w") as f:
+            f.write("999999\n")
+        self.assertEqual(first([during, note, late])[0], "merge")
 
     def local(self):
         """review.local on, with a state directory of its own."""
