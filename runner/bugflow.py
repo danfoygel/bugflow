@@ -1594,7 +1594,8 @@ def gql_curl(queries):
     curl's config on stdin: never in an argument (any process can read those), a file, the output or a message
     (curl's own stdout and stderr are dropped, never shown), and never with an option that would show it or send it
     elsewhere (`verbose`, `trace`, `include`, `location`: no redirect is followed; `proto` holds it to https). `-q`
-    comes first so the owner's ~/.curlrc, whatever it sets (a trace, a proxy), is never read for it.
+    comes first so the owner's ~/.curlrc, whatever it sets (a trace, a proxy), is never read for it; `noproxy` and an
+    environment without SSLKEYLOGFILE keep it from a proxy (gh answers where one is needed) and its TLS keys on disk.
     GqlCurlTests checks all of it."""
     token = gh_token()
     if not re.fullmatch(r"[\w.-]+", token or ""):   # here too, where it goes into the config: nothing that ends a line
@@ -1605,13 +1606,13 @@ def gql_curl(queries):
             with open(os.path.join(directory, f"{i}.query"), "w") as f:
                 json.dump({"query": "{" + query + "}"}, f)
             config += ["next"] * (i > 0) + [
-                "http2", 'proto = "=https"', "max-time = 50", f'url = "{GITHUB_GRAPHQL}"',
+                "http2", 'proto = "=https"', 'noproxy = "*"', "max-time = 50", f'url = "{GITHUB_GRAPHQL}"',
                 f'header = "Authorization: bearer {token}"', 'header = "Content-Type: application/json"',
                 f'data-binary = "@{os.path.join(directory, f"{i}.query")}"',
                 f'output = "{os.path.join(directory, f"{i}.answer")}"']
         try:
             subprocess.run(["curl", "-q", "--config", "-"], input="\n".join(config) + "\n", capture_output=True, text=True,
-                           timeout=60)
+                           timeout=60, env={k: v for k, v in os.environ.items() if k.upper() != "SSLKEYLOGFILE"})
         except (OSError, subprocess.TimeoutExpired):
             return [None] * len(queries)
         answers = []

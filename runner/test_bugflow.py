@@ -1623,6 +1623,8 @@ class GqlCurlTests(unittest.TestCase):
 
     def run_curl(self, queries, token=TOKEN, answers=None):
         runs = []
+        self.addCleanup(os.environ.pop, "SSLKEYLOGFILE", None)
+        os.environ["SSLKEYLOGFILE"] = "/tmp/keys"   # curl would write its TLS keys there
 
         def fake_run(cmd, **kwargs):
             runs.append((cmd, kwargs))
@@ -1646,6 +1648,7 @@ class GqlCurlTests(unittest.TestCase):
         # -q first: ~/.curlrc isn't read.
         self.assertEqual([cmd for cmd, _ in runs], [["curl", "-q", "--config", "-"]])
         config = runs[0][1]["input"]
+        self.assertNotIn("SSLKEYLOGFILE", runs[0][1]["env"])
         self.assertTrue(all(self.TOKEN not in arg for cmd, _ in runs for arg in cmd))
         self.assertTrue(bugflow.GITHUB_GRAPHQL.startswith("https://api.github.com/"))
         lines = [line for line in config.split("\n") if line]
@@ -1657,8 +1660,9 @@ class GqlCurlTests(unittest.TestCase):
             self.assertEqual(transfer.count(self.TOKEN), 1)
             self.assertIn(f'header = "Authorization: bearer {self.TOKEN}"', transfer)
             self.assertIn('proto = "=https"', transfer)
+            self.assertIn('noproxy = "*"', transfer)
         keys = {re.split(r"[ =]", line, 1)[0] for line in lines}
-        self.assertEqual(keys, {"silent", "parallel", "parallel-max", "next", "http2", "proto", "max-time", "url",
+        self.assertEqual(keys, {"silent", "parallel", "parallel-max", "next", "http2", "proto", "noproxy", "max-time", "url",
                                 "header", "data-binary", "output"})
         # Nothing it writes holds the token: only the queries go to files.
         self.assertTrue(all("Authorization" not in line for line in lines if line.startswith(("data-binary", "output"))))

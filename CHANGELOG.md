@@ -2,13 +2,13 @@
 
 ## Unreleased
 
-**The menubar refreshes in about a second.** A refresh (`bugflow status --json`) took around 40 seconds with five
-repos: it made each repo's GitHub reads one after another, ~37 `gh` calls in all, with a `gh pr view` and a reactions
-call per PR. Now it asks GraphQL for each list (open issues, open PRs in three parts, closed issues), every repo's at
-once over one HTTP/2 connection (curl, with gh's token; gh for whatever curl doesn't get). The closed issues and the
-merged PRs their fixes name are kept in `status.cache` in each repo's state directory: between whole reads, once an
-hour, only the issues updated since the last refresh are read. And the app updates' status is read alongside, not
-after. What the menu shows is unchanged.
+<!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
+those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
+
+**Changelog entries no longer conflict.** Every branch put its entry at the top of CHANGELOG.md's Unreleased list, so
+branches made in parallel conflicted there whichever merged first. Each change now adds its entry as a file of its own
+in `changelog/unreleased/`, and the Release workflow moves them into CHANGELOG.md, newest first, once main's tests pass
+(`.github/changelog.py fold`).
 
 **Only the sessions that write code wait their turn.** A fixer run went through its jobs one at a time, and while it
 went (a fix can take an hour or two) later checks did nothing, so device data and local reviews sat queued behind
