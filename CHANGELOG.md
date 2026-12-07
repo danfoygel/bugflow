@@ -14,8 +14,9 @@ its PR's merge; the runner closes out such an issue from the last 30 days that t
 check and the "✅ Fixed" comment, without closing it again; if the check fails, a note and the labels off, but it stays
 closed for you to decide); and the fixer never writes a closing keyword before an issue reference, in any repo.
 Close-outs in one run can share one check of main; a failure is set aside for a fix only when re-running it twice shows
-it fails just before the fix merged, or passes at the fix's merge (a flaky result, or an old commit that won't build,
-counts against the fix), and a "✅ Fixed" names each one. Fixer sessions can no longer run `gh issue reopen`.
+the same failure just before the fix merged, or that it passes at the fix's merge (a flaky result, a different failure,
+or an old commit that won't build counts against the fix; only checks that test are re-run, never one that installs or
+deploys), and a "✅ Fixed" names each one. Fixer sessions can no longer run `gh issue reopen`.
 
 **The menubar refreshes in about a second.** A refresh (`bugflow status --json`) took around 40 seconds with five
 repos: it made each repo's GitHub reads one after another, ~37 `gh` calls in all, with a `gh pr view` and a reactions
