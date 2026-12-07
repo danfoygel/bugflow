@@ -86,6 +86,15 @@ final class MenuTextTests: XCTestCase {
         XCTAssertTrue(Devices.targets(app([has], updates: false)).isEmpty)
         XCTAssertFalse(Devices.waiting(fixed, app([has], updates: false)))
         XCTAssertNil(repo([fixed]).fixedAndInstalled(apps: [app([has], updates: false)]))
+
+        // The owner's own PR, merged: listed like a fix until every device has it, and the repo's merged ones are
+        // changes, not just fixes.
+        XCTAssertFalse(repo([fixed]).listsMerges)
+        let mine = item(7, kind: "pr", [.done, .done, .skip, .done], fixed: "m9")
+        XCTAssertEqual(repo([mine, fixed]).visible(apps: [app([has])]).map(\.number), [7])
+        XCTAssertEqual(Devices.caption(Devices.lights(mine, app([has]))), "Merged · next update: dan")
+        XCTAssertTrue(repo([mine, fixed]).listsMerges)
+        XCTAssertFalse(repo([item(8, kind: "pr", [.done, .auto, .skip, .todo])]).listsMerges)   // open: not merged
     }
 
     func testBugflowsOwnColumnLightsUpOnceItRunsHere() throws {
