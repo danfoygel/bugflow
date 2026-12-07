@@ -160,11 +160,11 @@ echo 999999 >"$state/claims/bugs-4/pid"
 "$ROOT/bin/bugflow" run "$T/repo"
 grep -q 'Your job this run: device data for #4' "$T/claude-args" || fail "a dead claim held its issue"
 [ -e "$state/claims/bugs-4" ] && fail "a dead claim left behind"
-# Paused: no side job starts either.
+# Paused: no side job starts either. (The next wake a minute on again after, as a run with work leaves it.)
 : >"$T/claude-args"; touch "$T/home/fixer.paused"; echo 0 >"$T/home/runner.next"
 "$ROOT/bin/bugflow" run --wake; sleep 1
 [ -s "$T/claude-args" ] && fail "started a side job while paused"
-rm -f "$T/home/fixer.paused"
+rm -f "$T/home/fixer.paused"; echo $(($(date +%s) + 60)) >"$T/home/runner.next"
 rm -rf "$state/run.lock"
 # As launchd runs it (--wake, every minute): nothing until the next wake is due.
 "$ROOT/bin/bugflow" run --wake || fail "early wake"
