@@ -66,7 +66,7 @@ final class Store: ObservableObject {
         Task { await refresh() }
     }
 
-    /// Asks GitHub (`bugflow status --json`), then, unless `apps` is false, the app updates (in the background).
+    /// Asks GitHub (`bugflow status --json`) and, unless `apps` is false, the app updates (in the background).
     func refresh(apps: Bool = true) async {
         guard !refreshing else { return }
         guard let bin = Setup.bugflowBin else {
@@ -75,9 +75,12 @@ final class Store: ObservableObject {
         }
         refreshing = true
         defer { refreshing = false }
-        // After the status, so it can ask which devices have each fix that's merged; and when the status fails too, since
-        // the devices are local and don't need GitHub.
-        defer { if apps { Task { await refreshApps() } } }
+        // Alongside the status, since the devices are local and don't need GitHub (so a failed status doesn't stop them
+        // either); and again after it, when it lists other fixes than the ones they were asked about, so they say which
+        // devices have each fix that's merged.
+        let asked = fixCommits
+        if apps { Task { await refreshApps() } }
+        defer { if apps && fixCommits != asked { Task { await refreshApps() } } }
         // "Updated" counts from when it began asking: a status of several repos takes a while, and the first repo's
         // answer is as old as the asking, not the last one's.
         let began = Date()

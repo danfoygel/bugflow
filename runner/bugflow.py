@@ -41,15 +41,21 @@
 
 Every command but `config` alone reads the config from the checkout's origin/main (the working tree's when main has
 none); `config` alone prefers the working tree. Read-only but for `verify`, which runs the repo's own commands, `optimize-due`'s marks, `optimize-inputs`'s files,
-`optimize-post`, which files the optimizer's issues, and `unpin-packages`: it only asks GitHub (through `gh`, logged in as the owner) and reads files. Python 3.9, no packages.
+`optimize-post`, which files the optimizer's issues, `unpin-packages`, and `status-json`'s cache of closed issues (status.cache in each
+repo's state directory): it only asks GitHub (through `gh`, logged in as the owner; status's lists with curl and gh's token, over one
+connection) and reads files. Python 3.9, no packages.
 """
+import functools
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from glob import glob
 
@@ -402,6 +408,14 @@ FLAKY = re.compile(r"timed out|timeout|connection (reset|refused)|unexpected EOF
 GH_WAITS = (2, 5)   # seconds before each retry
 
 
+class GraphQLErrors(RuntimeError):
+    """gh's failure of a GraphQL answer that has errors, with the answer (`answer`): only gql looks at it."""
+
+    def __init__(self, message, answer):
+        super().__init__(message)
+        self.answer = answer
+
+
 def gh(*args):
     """A gh read, parsed as JSON. Every call here only reads, so a timeout or a blip in the network or GitHub is
     asked again (GH_WAITS) rather than failing the whole run."""
@@ -415,7 +429,17 @@ def gh(*args):
             if out.returncode == 0:
                 return json.loads(out.stdout or "null")
             if wait is None or not FLAKY.search(out.stderr):
-                raise RuntimeError(f"gh {' '.join(args[:3])}: {out.stderr.strip()[:200]}")
+                said = f"gh {' '.join(args[:3])}: {out.stderr.strip()[:200]}"
+                if args[:2] == ("api", "graphql"):
+                    # gh fails a GraphQL answer that has errors, even one of a node that isn't there beside the data:
+                    # it fails here too, but with the answer, for gql to weigh.
+                    try:
+                        answer = json.loads(out.stdout or "null")
+                    except ValueError:
+                        answer = None
+                    if isinstance(answer, dict) and answer.get("errors"):
+                        raise GraphQLErrors(said, answer)
+                raise RuntimeError(said)
         time.sleep(wait)
 
 
@@ -1539,41 +1563,393 @@ def code_issues_label(cfg):
     return (cfg.values.get("code_issues") or {}).get("label") or ""
 
 
-def fetch_status(cfg, now=None):
+# What fetch_status asks GraphQL for: each node's fields, which status_gh turns into gh's --json shapes. Nested lists
+# are the last NESTED (the latest comments, commits); an item with more comments than that is read again with gh
+# (status_gh).
+NESTED = 100
+COMMENTS = f"comments(last: {NESTED}) {{totalCount nodes {{author {{login}} body createdAt}}}}"
+LABELS = f"labels(first: {NESTED}) {{nodes {{name}}}}"
+ISSUE_FIELDS = f"number title url createdAt {LABELS} {COMMENTS}"
+# A PR's, in parts asked for at once and put together by number: GitHub works out one query's fields one after the
+# other, and a PR's comments (long reviews), checks and mergeable take it the longest.
+PR_PARTS = (f"number title url isDraft createdAt headRefOid {LABELS} "
+            f"commits(last: {NESTED}) {{nodes {{commit {{committedDate}}}}}} "
+            f"reactions(last: {NESTED}, content: THUMBS_UP) {{nodes {{content createdAt user {{login}}}}}}",
+            f"number {COMMENTS}",
+            "number mergeable head: commits(last: 1) {nodes {commit {statusCheckRollup {contexts(first: 100) {nodes {"
+            "__typename ... on CheckRun {name status conclusion startedAt checkSuite {workflowRun {workflow {name}}}} "
+            "... on StatusContext {context state createdAt}}}}}}}")
+# The closed issues, for the fixes the devices may not have yet (fetch_status): the CLOSED_MOST newest of a source,
+# kept in a cache with their "✅ Fixed" comments, and read whole every CLOSED_FULL_EVERY; in between, only the issues
+# updated since the last read (and CLOSED_OVERLAP before it, for a clock that's off).
+CLOSED_FIELDS = "number title url createdAt updatedAt closedAt stateReason"
+CLOSED_MOST = 100
+CLOSED_FULL_EVERY = timedelta(hours=1)
+CLOSED_OVERLAP = timedelta(minutes=5)
+# Page sizes. GraphQL's rate limit charges a list by its page size times the lists in each of its nodes (comments,
+# labels…), so a list with them asks for fewer at a time: few repos have more open than that, and more is a page more.
+PAGE = 100   # GraphQL's most per page: a search's, which has no lists in its nodes
+ISSUE_PAGE = 50
+PR_PAGE = 25
+NEWEST = "{field: CREATED_AT, direction: DESC}"   # as gh lists them, so a list cut short drops the oldest
+
+
+GITHUB_ERRORS = (RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError)   # what a read of GitHub raises
+
+
+def gql(fields, missing_ok=False):
+    """`fields` (GraphQL, the root's) asked of GitHub with gh: the data. Any error fails it, but with `missing_ok`
+    one that only says a node isn't there (NOT_FOUND: an issue or PR number there's no such one of), whose node is
+    then null. Never another kind: GitHub can answer a big query with some nodes null for a timeout or an outage, and
+    a caller would take those for missing (and cache it)."""
+    try:
+        answer = gh("api", "graphql", "-f", "query={" + fields + "}")
+    except GraphQLErrors as failed:
+        answer = failed.answer
+    errors = (answer.get("errors") if isinstance(answer, dict) else None) or []
+    missing = missing_ok and all(isinstance(e, dict) and e.get("type") == "NOT_FOUND" for e in errors)
+    if not isinstance(answer, dict) or not isinstance(answer.get("data"), dict) or (errors and not missing):
+        said = "; ".join(str(e.get("message") if isinstance(e, dict) else e) for e in errors) or "no data"
+        raise RuntimeError(f"gh api graphql: {said[:200]}")
+    return answer["data"]
+
+
+GITHUB_GRAPHQL = "https://api.github.com/graphql"   # gql_curl sends gh's token here, and only here
+
+
+def gql_many(queries):
+    """Each of `queries` (gql's fields) asked of GitHub at once: its data, or the error that stopped it. First all
+    together over one HTTP/2 connection with curl (gql_curl: a gh per query pays for its own process and TLS
+    handshake, a good part of the menubar's refresh), then with gh, each on its own thread, whichever curl didn't
+    get (gh asks again when the network blips)."""
+    answers = gql_curl(queries) if len(queries) > 1 else [None] * len(queries)
+
+    def one(query, answer):
+        if answer is not None:
+            return answer
+        try:
+            return gql(query)
+        except GITHUB_ERRORS as error:
+            return error
+
+    return in_parallel(lambda query=query, answer=answer: one(query, answer) for query, answer in zip(queries, answers))
+
+
+@functools.lru_cache(maxsize=None)
+def gh_token():
+    """gh's token for github.com, for gql_curl ("" without one), asked once: status_json asks for it alongside the
+    repos' configs, so it isn't waited for after them. github.com's even when gh is set to another host (GH_HOST), as
+    it's sent only there."""
+    try:
+        token = subprocess.run(["gh", "auth", "token", "--hostname", "github.com"], capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return token if re.fullmatch(r"[\w.-]+", token) else ""
+
+
+CURL = "/usr/bin/curl"   # macOS's own: never another found first on PATH
+CURL_ENV = ("PATH", "HOME", "TMPDIR")   # all of the environment gql_curl's curl gets
+
+
+def gql_curl(queries):
+    """gql_many's fast way: `queries` with curl, all at once over one connection, with gh's token (on curl's stdin,
+    so no other process sees it): each one's data, or None where it didn't answer with data and no errors (gh asks
+    again, and says why).
+
+    The token can push to every repo gh can reach, so it goes nowhere but GITHUB_GRAPHQL's Authorization header, by
+    curl's config on stdin: never in an argument (any process can read those), a file, the output or a message
+    (curl's own stdout and stderr are dropped, never shown), and never with an option that would show it or send it
+    elsewhere (`verbose`, `trace`, `include`, `location`: no redirect is followed; `proto` holds it to https). `-q`
+    comes first so the owner's ~/.curlrc, whatever it sets (a trace, a proxy), is never read for it; `noproxy` and an
+    environment of only CURL_ENV (no *_PROXY, SSLKEYLOGFILE, CURL_HOME) keep it from a proxy (gh answers where one is
+    needed) and its TLS keys off disk.
+    GqlCurlTests checks all of it."""
+    token = gh_token()
+    if not re.fullmatch(r"[\w.-]+", token or ""):   # here too, where it goes into the config: nothing that ends a line
+        return [None] * len(queries)
+    with tempfile.TemporaryDirectory() as directory:
+        config = ["silent", "parallel", "parallel-max = 50"]
+        for i, query in enumerate(queries):
+            with open(os.path.join(directory, f"{i}.query"), "w") as f:
+                json.dump({"query": "{" + query + "}"}, f)
+            config += ["next"] * (i > 0) + [
+                "http2", 'proto = "=https"', 'noproxy = "*"', "max-time = 50", f'url = "{GITHUB_GRAPHQL}"',
+                f'header = "Authorization: bearer {token}"', 'header = "Content-Type: application/json"',
+                f'data-binary = "@{os.path.join(directory, f"{i}.query")}"',
+                f'output = "{os.path.join(directory, f"{i}.answer")}"']
+        try:
+            subprocess.run([CURL, "-q", "--config", "-"], input="\n".join(config) + "\n", capture_output=True, text=True,
+                           timeout=60, env={k: v for k, v in os.environ.items() if k in CURL_ENV})
+        except (OSError, subprocess.TimeoutExpired):
+            return [None] * len(queries)
+        answers = []
+        for i in range(len(queries)):
+            try:
+                with open(os.path.join(directory, f"{i}.answer")) as f:
+                    answer = json.load(f)
+            except (OSError, ValueError):
+                answer = None
+            ok = isinstance(answer, dict) and isinstance(answer.get("data"), dict) and not answer.get("errors")
+            answers.append(answer["data"] if ok else None)
+        return answers
+
+
+def list_fields(repo, connection, nodes, after=None):
+    """gql's fields for a page of a GraphQL list (gql_list's arguments), from the cursor `after`."""
+    conn = (connection.replace("{after}", f", after: {json.dumps(after)}" if after else "")
+            + f" {{pageInfo {{hasNextPage endCursor}} nodes {{{nodes}}}}}")
+    if repo is None:
+        return f"list: {conn}"
+    owner, name = repo.split("/", 1)
+    return f"repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{list: {conn}}}"
+
+
+def gql_list(repo, connection, nodes, most, first=None):
+    """Up to `most` nodes of a GraphQL list, a page a query: `connection` a field of `repo` (owner/name), or of the
+    root when None (search), with its arguments, `{after}` among them for the cursor. `first`: the first page's data
+    when it's been asked for already (gql_many's: an error is raised)."""
+    out, after, data = [], None, first
+    while True:
+        if isinstance(data, Exception):
+            raise data
+        data = data if data is not None else gql(list_fields(repo, connection, nodes, after))
+        if repo is None:
+            found = data["list"]
+        elif data.get("repository") is None:
+            raise RuntimeError(f"GitHub has no repository {repo}")
+        else:
+            found = data["repository"]["list"]
+        out += [node for node in found["nodes"] if node]
+        if not found["pageInfo"]["hasNextPage"] or len(out) >= most:
+            return out[:most]
+        after, data = found["pageInfo"]["endCursor"], None
+
+
+def in_parallel(calls):
+    """Each of `calls` (no-argument functions) at once, each on its own thread: their results, in order. The first
+    to fail fails it, once they've all ended."""
+    calls = list(calls)
+    if len(calls) <= 1:
+        return [call() for call in calls]
+    with ThreadPoolExecutor(max_workers=len(calls)) as pool:
+        return list(pool.map(lambda call: call(), calls))
+
+
+def status_gh(node, repo, pr=False):
+    """A GraphQL issue or PR (ISSUE_FIELDS, PR_PARTS together) as gh issue list's or gh pr view's --json gives it,
+    with a fixer PR's 👍 reactions as REST's (user, content, created_at). One with more comments than NESTED is read
+    again with gh, for all of them."""
+    out = {key: node.get(key) for key in ("number", "title", "url", "createdAt")}
+    out["labels"] = [{"name": label["name"]} for label in node["labels"]["nodes"]]
+    comments = node["comments"]
+    if comments["totalCount"] > len(comments["nodes"]):
+        out["comments"] = gh("pr" if pr else "issue", "view", str(node["number"]), "--repo", repo,
+                             "--json", "comments")["comments"]
+    else:
+        out["comments"] = comments["nodes"]
+    if not pr:
+        return out
+    out.update({key: node.get(key) for key in ("isDraft", "mergeable", "headRefOid")})
+    out["commits"] = [{"committedDate": c["commit"]["committedDate"]} for c in node["commits"]["nodes"]]
+    head = node["head"]["nodes"]
+    rollup = head and head[0]["commit"]["statusCheckRollup"]
+    checks = []
+    for check in (rollup or {}).get("contexts", {}).get("nodes") or []:
+        if check.get("__typename") == "StatusContext":
+            checks.append({"__typename": "StatusContext", "context": check.get("context"),
+                           "state": check.get("state"), "startedAt": check.get("createdAt")})
+        else:
+            run = ((check.get("checkSuite") or {}).get("workflowRun") or {}).get("workflow") or {}
+            checks.append({"__typename": "CheckRun", "name": check.get("name"), "status": check.get("status"),
+                           "conclusion": check.get("conclusion"), "startedAt": check.get("startedAt"),
+                           "workflowName": run.get("name", "")})
+    out["statusCheckRollup"] = checks
+    if "fixer" in {label["name"] for label in out["labels"]}:
+        out["reactions"] = [{"content": "+1", "user": r.get("user"), "created_at": r.get("createdAt")}
+                            for r in node["reactions"]["nodes"]]
+    return out
+
+
+def read_cache(path):
+    try:
+        with open(path) as f:
+            found = json.load(f)
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_cache(path, data):
+    """Written whole or not at all (a temp file renamed), so two reads at once can't leave half of one."""
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        temp = f"{path}.{os.getpid()}.{threading.get_ident()}"
+        with open(temp, "w") as f:
+            json.dump(data, f)
+        os.replace(temp, path)
+    except OSError:
+        pass
+
+
+def closed_entry(cfg, repo, node, comments):
+    """A closed issue as the cache keeps it: its fields, and of its comments (GraphQL's COMMENTS, or None) only those
+    `items` reads: the "✅ Fixed" one; without it (GitHub closed it at the merge), the latest "Fix ready" and the
+    fixer's since it closed (fixed_pr, said_since_closed). More comments than NESTED: all of them read again with gh."""
+    comments = comments or {"totalCount": 0, "nodes": []}
+    if comments["totalCount"] > len(comments["nodes"]):
+        comments = {"nodes": gh("issue", "view", str(node["number"]), "--repo", repo, "--json", "comments")["comments"]}
+    nodes = comments["nodes"]
+    mine = fixed_comment(cfg, {"comments": nodes})
+    if mine:
+        kept = [mine]
+    else:
+        ready = [c for c in nodes if FIX_READY in body(c) and author(c) == cfg.owner][-1:]
+        closed = node.get("closedAt")
+        kept = ready + [c for c in nodes if c not in ready and closed and MARK in body(c) and author(c) == cfg.owner
+                        and when(c["createdAt"]) > when(closed)]
+    return dict({key: node.get(key) for key in ("number", "title", "url", "createdAt", "updatedAt", "closedAt",
+                                                "stateReason")}, comments=kept)
+
+
+def recent(prior, now):
+    """Whether a source's closed issues' cache entry (closed_issues') was read whole less than CLOSED_FULL_EVERY
+    ago; False for no entry, or one that isn't what closed_issues writes."""
+    try:
+        return (isinstance(prior.get("issues"), dict) and bool(when(prior["read"]))
+                and now - when(prior["full"]) < CLOSED_FULL_EVERY)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+
+
+def closed_read(repo, label, since, prior, now):
+    """What fetch_status asks for a source's closed issues (gql_list's arguments): with `prior` (its cache entry) less
+    than CLOSED_FULL_EVERY old, only the repo's issues updated since the last read (and CLOSED_OVERLAP before it),
+    open or closed, with their labels and comments; else a search for those closed since `since`, the CLOSED_MOST
+    newest, without comments (closed_issues reads those of the ones that changed)."""
+    if recent(prior, now):
+        after = (when(prior["read"]) - CLOSED_OVERLAP).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return (repo, f"issues(first: {ISSUE_PAGE}, filterBy: {{since: {json.dumps(after)}}}, "
+                      f"orderBy: {{field: UPDATED_AT, direction: DESC}}{{after}})",
+                f"{CLOSED_FIELDS} state {LABELS} {COMMENTS}", 1000)
+    search = (f"repo:{repo} is:issue is:closed closed:>={since} sort:created-desc"
+              + (f" label:{json.dumps(label)}" if label else ""))
+    return (None, f"search(type: ISSUE, first: {PAGE}, query: {json.dumps(search)}{{after}})",
+            "... on Issue {" + CLOSED_FIELDS + "}", CLOSED_MOST)
+
+
+def closed_issues(cfg, repo, label, since, prior, found, now):
+    """A source's closed issues' cache entry, from `prior` (its entry, or None) and `found`, what closed_read's list
+    gave: {full, read (when the last whole search and the last read started), issues (number → closed_entry))}."""
+    old = (prior or {}).get("issues") or {}
+    stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if recent(prior, now):
+        issues = dict(old)
+        for node in found:
+            names = {label["name"] for label in node["labels"]["nodes"]}
+            if node["state"] == "CLOSED" and (not label or label in names):
+                issues[str(node["number"])] = closed_entry(cfg, repo, node, node["comments"])
+            else:
+                issues.pop(str(node["number"]), None)
+        full = prior["full"]
+    else:
+        # Changed since, or kept before the cache had a close's reason (and the comments fixed_pr falls back on).
+        stale = {node["number"] for node in found if (old.get(str(node["number"])) or {}).get("updatedAt")
+                 != node["updatedAt"] or "stateReason" not in (old.get(str(node["number"])) or {})}
+        comments = by_number(repo, "issue", stale, COMMENTS)
+        issues = {str(node["number"]): closed_entry(cfg, repo, node, (comments[node["number"]] or {}).get("comments"))
+                  if node["number"] in stale else dict(old[str(node["number"])], **node) for node in found}
+        full = stamp
+    issues = {n: issue for n, issue in issues.items() if (issue.get("closedAt") or "")[:10] >= since}
+    return {"full": full, "read": stamp, "issues": issues}
+
+
+def by_number(repo, field, numbers, fields):
+    """`field` (issue, pullRequest) number N of `repo` for each of `numbers`, in one query: number → the node, or
+    None where there's no such one (gql's missing_ok: any other error raises, so nothing is cached from it)."""
+    if not numbers:
+        return {}
+    owner, name = repo.split("/", 1)
+    asks = " ".join(f"n{n}: {field}(number: {n}) {{{fields}}}" for n in sorted(numbers))
+    found = gql(f"repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{{asks}}}", missing_ok=True)
+    found = found.get("repository") or {}
+    return {n: found.get(f"n{n}") for n in numbers}
+
+
+def fetch_status(cfg, now=None, cache=None):
     """(issues, prs, fixed) for status_data and status_lines: the open bug reports of every source (cfg.sources),
     each a code repo issue tagged `source` "code", whatever source `cfg` is for; `fixed` the bug reports closed in the
-    last FIXED_DAYS, for the fixes the devices may not have yet, each with `fixMerge` ({commit, mergedAt}) when the PR
-    its "✅ Fixed" comment names was merged in that time. A fix PR gets its `reactions` too: a 👍 on it counts
-    (approved), as the runner's merge counts it."""
-    since = ((now or datetime.now(timezone.utc)) - timedelta(days=FIXED_DAYS)).strftime("%Y-%m-%d")
-    issues, fixed = [], []
+    last FIXED_DAYS (each source's CLOSED_MOST newest), for the fixes the devices may not have yet, each with
+    `fixMerge` ({commit, mergedAt}) when the PR its "✅ Fixed" comment names was merged in that time. A fix PR gets its
+    `reactions` too: a 👍 on it counts (approved), as the runner's merge counts it.
+    The menubar's refresh waits on this, so it's GraphQL, shaped as gh's --json (status_gh), with every list's first
+    page asked at once (gql_many); and with `cache`, a file, the closed issues are kept there, and read whole only
+    every CLOSED_FULL_EVERY (closed_read), and the merged PRs they name too, which don't change. status_json asks
+    for every repo's at once: status_plan, then status_finish."""
+    plan = status_plan(cfg, now, cache)
+    return status_finish(cfg, plan, gql_many([list_fields(*part[:3]) for part in plan["lists"]]))
+
+
+def status_plan(cfg, now=None, cache=None):
+    """What fetch_status asks for: its lists (gql_list's arguments), and what status_finish needs to make sense of
+    them."""
+    now = now or datetime.now(timezone.utc)
+    since = (now - timedelta(days=FIXED_DAYS)).strftime("%Y-%m-%d")
+    saved = read_cache(cache) if cache else {}
+    lists, sources = [], []
     for source in cfg.sources:
         repo = cfg.code_repo if source == "code" else cfg.values.get("bugs_repo") or cfg.code_repo
         label = code_issues_label(cfg) if source == "code" else cfg.values.get("bug_label")
-        only = ["--label", label] if label else []
-        issues += [dict(i, source=source) for i in gh("issue", "list", "--repo", repo, "--state", "open", "--limit",
-                                                       "200", *only, "--json", "number,title,url,labels,comments,createdAt")]
-        fixed += [dict(i, source=source) for i in gh("issue", "list", "--repo", repo, "--state", "closed", "--limit",
-                                                      "100", *only, "--search", f"closed:>={since}",
-                                                      "--json", "number,title,url,comments,createdAt,stateReason,closedAt")]
-    numbers = sorted(p["number"] for p in gh("pr", "list", "--repo", cfg.code_repo, "--state", "open",
-                                             "--limit", "200", "--json", "number"))
-    prs = [gh("pr", "view", str(n), "--repo", cfg.code_repo, "--json",
-              "number,title,url,isDraft,mergeable,commits,comments,labels,statusCheckRollup,headRefOid,createdAt")
-           for n in numbers]
-    for pr in prs:
-        if "fixer" in {label["name"] for label in pr["labels"]}:
-            pr["reactions"] = pr_reactions(cfg, pr["number"])
-    if fixed:
-        merged = {p["number"]: p for p in gh("pr", "list", "--repo", cfg.code_repo, "--state", "merged",
-                                             "--limit", "200", "--search", f"merged:>={since}",
-                                             "--json", "number,mergeCommit,mergedAt")}
-        for issue in fixed:
-            pr = merged.get(fixed_pr(cfg, issue))
-            # Without a "✅ Fixed" comment, only a fix GitHub closed at the merge: not one the owner closed by hand.
-            if (pr and (pr.get("mergeCommit") or {}).get("oid")
-                    and (fixed_comment(cfg, issue) or closed_at_merge(issue, pr.get("mergedAt")))):
-                issue["fixMerge"] = {"commit": pr["mergeCommit"]["oid"], "mergedAt": pr.get("mergedAt")}
+        key = f"{repo} {label or ''}"   # what a source's closed issues are: another key is read whole
+        prior = (saved.get("closed") or {}).get(key) if cache else None
+        sources.append((source, repo, label, key, prior))
+        only = f", labels: [{json.dumps(label)}]" if label else ""
+        lists += [(repo, f"issues(states: OPEN, first: {ISSUE_PAGE}{only}, orderBy: {NEWEST}{{after}})",
+                   ISSUE_FIELDS, 200),
+                  closed_read(repo, label, since, prior, now)]
+    lists += [(cfg.code_repo, f"pullRequests(states: OPEN, first: {PR_PAGE}, orderBy: {NEWEST}{{after}})", part, 200)
+              for part in PR_PARTS]
+    return {"now": now, "since": since, "cache": cache, "saved": saved, "sources": sources, "lists": lists}
+
+
+def status_finish(cfg, plan, firsts):
+    """fetch_status's (issues, prs, fixed), from a status_plan and its lists' first pages (gql_many's)."""
+    now, since, cache, saved = plan["now"], plan["since"], plan["cache"], plan["saved"]
+    found = [gql_list(*part, first=first) for part, first in zip(plan["lists"], firsts)]
+
+    issues, fixed, closed = [], [], {}
+    for i, (source, repo, label, key, prior) in enumerate(plan["sources"]):
+        issues += [dict(status_gh(node, repo), source=source) for node in found[2 * i]]
+        closed[key] = closed_issues(cfg, repo, label, since, prior, found[2 * i + 1], now)
+        newest = sorted(closed[key]["issues"].values(), key=lambda issue: issue["createdAt"] or "", reverse=True)
+        fixed += [dict({k: v for k, v in issue.items() if k != "updatedAt"}, source=source)
+                  for issue in newest[:CLOSED_MOST]]
+    # A PR in every part (one opened or closed between them isn't), its parts as one node.
+    parts = [{node["number"]: node for node in nodes} for nodes in found[-len(PR_PARTS):]]
+    prs = [status_gh(dict(pair for part in parts for pair in part[n].items()), cfg.code_repo, pr=True)
+           for n in sorted(set.intersection(*(set(part) for part in parts)))]
+
+    merges = dict(saved.get("merged") or {}) if cache else {}
+    if not all(recent(prior, now) for *_, prior in plan["sources"]):
+        # With the closed issues read whole, a PR that wasn't merged or wasn't there is asked about again too: once an
+        # hour, in case GitHub's answer was wrong for a while.
+        merges = {n: merge for n, merge in merges.items() if merge}
+    wanted = {fixed_pr(cfg, issue) for issue in fixed} - {None}
+    unknown = {n for n in wanted if str(n) not in merges}
+    # Kept once it's settled: merged, or (till the next whole read) closed without, or no such PR ({}); one still
+    # open is asked about again.
+    for n, pr in by_number(cfg.code_repo, "pullRequest", unknown, "state mergedAt mergeCommit {oid}").items():
+        if pr and pr.get("state") == "MERGED" and (pr.get("mergeCommit") or {}).get("oid"):
+            merges[str(n)] = {"commit": pr["mergeCommit"]["oid"], "mergedAt": pr.get("mergedAt")}
+        elif not pr or pr.get("state") == "CLOSED":
+            merges[str(n)] = {}
+    for issue in fixed:
+        merge = merges.get(str(fixed_pr(cfg, issue)))
+        # Without a "✅ Fixed" comment, only a fix GitHub closed at the merge: not one the owner closed by hand.
+        if (merge and (merge.get("mergedAt") or "")[:10] >= since
+                and (fixed_comment(cfg, issue) or closed_at_merge(issue, merge.get("mergedAt")))):
+            issue["fixMerge"] = dict(merge)
+    if cache:
+        write_cache(cache, {"closed": closed, "merged": {str(n): merges[str(n)] for n in wanted if str(n) in merges}})
     return issues, prs, fixed
 
 
@@ -1612,50 +1988,84 @@ def origin_repo(directory):
 
 def running_state(checkout, commits):
     """The bugflow running in `checkout`: {checkout, commit (its HEAD), contains (which of `commits` HEAD has: one
-    it hasn't fetched isn't in it)}, or None when its HEAD can't be read."""
+    it hasn't fetched isn't in it)}, or None when its HEAD can't be read. HEAD's history read once (a git per commit
+    was most of the menubar's refresh), a short SHA (a fix's marker can give one) matched by its start."""
     head = subprocess.run(["git", "-C", checkout, "rev-parse", "HEAD"], capture_output=True, text=True)
     if head.returncode != 0:
         return None
+    history = subprocess.run(["git", "-C", checkout, "rev-list", "HEAD"], capture_output=True, text=True)
+    known = set(history.stdout.split()) if history.returncode == 0 else set()
     has = [c for c in sorted(set(commits))
-           if subprocess.run(["git", "-C", checkout, "merge-base", "--is-ancestor", c, "HEAD"],
-                             capture_output=True).returncode == 0]
+           if c in known or (len(c) < 40 and any(sha.startswith(c) for sha in known))]
     return {"checkout": checkout, "commit": head.stdout.strip(), "contains": has}
 
 
-def merged_prs(cfg, now=None):
-    """The PRs merged into the code repo in the last FIXED_DAYS that aren't the fixer's (a fix is listed as its
-    issue), each with its mergeCommit."""
+MERGED_FIELDS = f"... on PullRequest {{number title url createdAt mergedAt mergeCommit {{oid}} {LABELS}}}"
+
+
+def merged_read(cfg, now=None):
+    """The PRs merged into the code repo in the last FIXED_DAYS, the 100 newest, as a list for status_json's batch
+    (gql_list's arguments), for merged_prs."""
     since = ((now or datetime.now(timezone.utc)) - timedelta(days=FIXED_DAYS)).strftime("%Y-%m-%d")
-    prs = gh("pr", "list", "--repo", cfg.code_repo, "--state", "merged", "--limit", "100", "--search",
-             f"merged:>={since}", "--json", "number,title,url,labels,createdAt,mergedAt,mergeCommit") or []
+    search = f"repo:{cfg.code_repo} is:pr is:merged merged:>={since} sort:created-desc"
+    return (None, f"search(type: ISSUE, first: {PAGE}, query: {json.dumps(search)}{{after}})", MERGED_FIELDS, 100)
+
+
+def merged_prs(nodes):
+    """Of merged_read's PRs, those that aren't the fixer's (a fix is listed as its issue), each with its
+    mergeCommit, as gh pr list's --json gives them (number,title,url,labels,createdAt,mergedAt,mergeCommit)."""
+    prs = [dict({key: node.get(key) for key in ("number", "title", "url", "createdAt", "mergedAt", "mergeCommit")},
+                labels=[{"name": label["name"]} for label in node["labels"]["nodes"]]) for node in nodes]
     return [pr for pr in prs if (pr.get("mergeCommit") or {}).get("oid")
-            and "fixer" not in {label["name"] for label in pr.get("labels") or []}]
+            and "fixer" not in {label["name"] for label in pr["labels"]}]
 
 
 def status_json(checkouts, home):
     """Every checkout's status_data, plus its state directory under `home`; a repo that can't be read gets an
     `error` instead, so one bad repo doesn't hide the others. bugflow's own repo (the one the bugflow running here
-    is a checkout of) also gets `running` (running_state), and its other merged PRs among its items."""
-    out = []
-    here = running_checkout()
-    own = origin_repo(here)
-    for checkout in checkouts:
-        entry = {"checkout": os.path.abspath(checkout)}
+    is a checkout of) also gets `running` (running_state), and its other merged PRs among its items. Every repo's
+    lists are asked for at once (one gql_many), then each repo's is finished on its own thread (what more it asks
+    for: a next page, a new fix's PR)."""
+    def config(checkout):
         try:
-            cfg = load(checkout, source="bugs")   # every source's issues, whichever pass a caller is in
-            entry.update(app=cfg.app, code_repo=cfg.code_repo)
-            is_own = own is not None and cfg.code_repo.lower() == own
-            entry.update(status_data(cfg, *fetch_status(cfg), merged=merged_prs(cfg) if is_own else ()))
-            if is_own:
+            return load(checkout, source="bugs")   # every source's issues, whichever pass a caller is in
+        except ConfigError as error:
+            return error
+
+    here = running_checkout()
+    found = in_parallel([gh_token, lambda: origin_repo(here)]
+                        + [lambda checkout=checkout: config(checkout) for checkout in checkouts])
+    own, configs = found[1], found[2:]
+    entries, plans = [], []
+    for checkout, cfg in zip(checkouts, configs):
+        entry = {"checkout": os.path.abspath(checkout)}
+        entries.append(entry)
+        if isinstance(cfg, ConfigError):
+            entry["error"] = str(cfg)
+            continue
+        entry.update(app=cfg.app, code_repo=cfg.code_repo,
+                     state_dir=os.path.join(home, cfg.code_repo.replace("/", "--")))
+        plan = status_plan(cfg, cache=os.path.join(entry["state_dir"], "status.cache"))
+        is_own = own is not None and cfg.code_repo.lower() == own
+        plans.append((entry, cfg, plan, plan["lists"] + ([merged_read(cfg, plan["now"])] if is_own else [])))
+    firsts = iter(gql_many([list_fields(*part[:3]) for _, _, _, lists in plans for part in lists]))
+    jobs = [(entry, cfg, plan, lists, [next(firsts) for _ in lists]) for entry, cfg, plan, lists in plans]
+
+    def finish(entry, cfg, plan, lists, pages):
+        try:
+            mine = len(plan["lists"])
+            merged = merged_prs(gql_list(*lists[mine], first=pages[mine])) if len(lists) > mine else ()
+            entry.update(status_data(cfg, *status_finish(cfg, plan, pages[:mine]), merged=merged))
+            if len(lists) > mine:
                 entry["running"] = running_state(here, [i["fixed"]["commit"] for i in entry["items"] if i["fixed"]])
         except ConfigError as error:
             entry["error"] = str(error)
-        except (RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError) as error:
+        except GITHUB_ERRORS as error:
             entry["error"] = f"can't read GitHub: {error}"
-        if "code_repo" in entry:
-            entry["state_dir"] = os.path.join(home, entry["code_repo"].replace("/", "--"))
-        out.append(entry)
-    return out
+        entry["state_dir"] = entry.pop("state_dir")   # last, where it's always been
+
+    in_parallel(lambda job=job: finish(*job) for job in jobs)
+    return entries
 
 
 # ------------------------------------------------------------------------------------------------------------ render
