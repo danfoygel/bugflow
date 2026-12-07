@@ -932,7 +932,8 @@ def open_pr_work(cfg, issue, number):
 def find_work(cfg):
     """(jobs, warnings): each job a dict of kind, issue, tier and reason, in the order the runner takes them (each
     kind together: close and notify in one housekeeping run, then each review, then each issue that needs device
-    data, then each fix, oldest first). Raises RuntimeError when GitHub can't be read."""
+    data, then each fix, oldest first). Raises RuntimeError when GitHub can't be read. The menubar's Fixer runs names
+    each session's step from its tier and these reasons' wording (RunStep, in menubar's Runs.swift)."""
     jobs, warnings = [], []
 
     def job(kind, issue, tier, reason):
@@ -2044,7 +2045,19 @@ def optimize_post(cfg, folder, now=None):
 
 
 RUN_START = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) start +(\S+)(?: \(([^)]*)\))?: (.*)$")
-RUN_END = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) end +(\S+) \(exit (\S+)\): (.*)$")
+RUN_END = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) end +(\S+) \(exit ([^;)\s]+)(?:; asleep (\d+))?\): (.*)$")
+# The end of a start line's parentheses: how long the Mac had slept since it booted (bin/bugflow's asleep).
+ASLEEP = re.compile(r"; asleep (\d+)$")
+
+
+def awake_minutes(start, end, slept_start, slept_end):
+    """A run's minutes from its start and end lines (epoch seconds), less the time the Mac slept in between: the
+    lines' asleep figures, when both have one and they count from the same boot (a later figure that's smaller
+    would be a reboot's)."""
+    seconds = end - start
+    if slept_start is not None and slept_end is not None and slept_end >= slept_start:
+        seconds -= slept_end - slept_start
+    return max(0, seconds) / 60
 
 
 def stamp_epoch(stamp):
@@ -2161,14 +2174,16 @@ def digest(cfg, since, limit=OPTIMIZE_MAX_SESSIONS):
             session = sessions.get(start.group(2))
             if session is None:
                 session = sessions[start.group(2)] = {"id": start.group(2), "start": start.group(1), "goes": [],
-                                                      "settings": start.group(3) or "", "ends": []}
+                                                      "settings": ASLEEP.sub("", start.group(3) or ""), "ends": []}
                 order.append(start.group(2))
-            session["goes"].append([at, None, start.group(4)])
+            slept = ASLEEP.search(start.group(3) or "")
+            session["goes"].append([at, None, start.group(4), int(slept.group(1)) if slept else None, None])
         elif end and end.group(2) in sessions:
             session = sessions[end.group(2)]
             if session["goes"] and session["goes"][-1][1] is None:
                 session["goes"][-1][1] = stamp_epoch(end.group(1))
-            session["ends"].append((end.group(3), end.group(4)))
+                session["goes"][-1][4] = int(end.group(4)) if end.group(4) else None
+            session["ends"].append((end.group(3), end.group(5)))
     out = [f"# {cfg.app}: the fixer's sessions since {datetime.fromtimestamp(since):%Y-%m-%d %H:%M}", ""]
     totals, blocks, ranks = {}, {}, {}
     for sid in order:
@@ -2179,12 +2194,14 @@ def digest(cfg, since, limit=OPTIMIZE_MAX_SESSIONS):
         costs = [r.get("total_cost_usd") or 0 for r in stats["results"]]
         costs += [float(m.group(1)) for _, text in session["ends"] for m in [re.match(r"\$([\d.]+)", text)] if m]
         cost = max(costs or [0])
-        minutes = sum((end - start) / 60 for start, end, _ in session["goes"] if end is not None)
+        # Time it was going, not the Mac's sleep: a run started before the lid closed waits until it opens.
+        minutes = sum(awake_minutes(start, end, slept, woke)
+                      for start, end, _, slept, woke in session["goes"] if end is not None)
         total = totals.setdefault(tier, [0, 0.0, 0.0])
         total[0] += 1
         total[1] += cost
         total[2] += minutes
-        reasons = "; ".join(dict.fromkeys(reason for _, _, reason in session["goes"]))
+        reasons = "; ".join(dict.fromkeys(go[2] for go in session["goes"]))
         ended = ", ".join(r.get("subtype", "?") for r in stats["results"]) or "no result"
         tokens = stats["tokens"]
         block = [f"## {session['start'][:16]} · {session['settings'] or 'untiered'} · ${cost:.2f} · "

@@ -68,6 +68,8 @@ chmod +x "$T/bin/gh" "$T/bin/claude" "$T/bin/xcrun"
 export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_KEYCHAIN_ITEM=bugflow-test-none
 export BUGFLOW_OPTIMIZE_DIR="$T/optimize"
 fail() { echo "FAIL: $*"; exit 1; }
+# runs.log without its lines' asleep figures (bin/bugflow's asleep), which vary: for matching a line's parentheses.
+logged() { sed -E 's/; asleep [0-9]+\)/)/' "$state/runs.log"; }
 # next_in <min> <max>: the next `run --wake` is that many seconds from now.
 next_in() { local d=$(($(cat "$T/home/runner.next") - $(date +%s))); [ "$d" -ge "$1" ] && [ "$d" -le "$2" ]; }
 
@@ -77,11 +79,15 @@ next_in() { local d=$(($(cat "$T/home/runner.next") - $(date +%s))); [ "$d" -ge 
 "$ROOT/bin/bugflow" run "$T/repo" || fail run
 state="$T/home/me--demo"
 # A session per issue, oldest first, each on its tier: #5 small (fixer.small), #6 large (the older fixer.model).
-grep -q 'start .* (small: haiku, medium): #5: approved' "$state/runs.log" || fail "runs.log start #5"
-grep -q 'start .* (large: sonnet, high): #6: approved' "$state/runs.log" || fail "runs.log start #6"
-grep -q 'start .* (large: sonnet, high): #4: needs device data' "$state/runs.log" || fail "runs.log start #4"
+# Each start and end line ends its parentheses with how long the Mac had slept (bin/bugflow's asleep), where there's
+# a Mac's clocks to say.
+slept='(; asleep [0-9]+)?'
+[ "$(uname)" = Darwin ] && slept='; asleep [0-9]+'
+grep -qE "start .* \(small: haiku, medium$slept\): #5: approved" "$state/runs.log" || fail "runs.log start #5"
+grep -qE "start .* \(large: sonnet, high$slept\): #6: approved" "$state/runs.log" || fail "runs.log start #6"
+grep -qE "start .* \(large: sonnet, high$slept\): #4: needs device data" "$state/runs.log" || fail "runs.log start #4"
 [ "$(grep -c 'start' "$state/runs.log")" = 3 ] || fail "three sessions"
-grep -qF "(exit 0): \$0.25 Opened a PR." "$state/runs.log" || fail "runs.log end"
+grep -qE "\(exit 0$slept\): \\\$0\.25 Opened a PR\." "$state/runs.log" || fail "runs.log end"
 prompts=("$state"/runs/*.prompt.txt)
 [ "${#prompts[@]}" -eq 3 ] || fail "a prompt file per session"
 grep -qF 'Your job this run:' "${prompts[0]}" || fail "prompt file has the prompt"
@@ -237,7 +243,7 @@ stopped="$(sed -n 's/^session=//p' "$state/resume") $(sed -n 's/^log=//p' "$stat
 "$ROOT/bin/bugflow" run "$T/repo" || fail "resumed run"
 [ -e "$state/resume" ] && fail "resume kept after resuming"
 [ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 3)) ] || fail "the resumed run started other sessions"
-grep -q "start ${stopped% *} (small: haiku, medium): #5: approved (resumed after bugflow's update)" "$state/runs.log" \
+logged | grep -q "start ${stopped% *} (small: haiku, medium): #5: approved (resumed after bugflow's update)" \
     || fail "runs.log resumed start"
 grep -A1 -x -- --resume "$T/claude-args" | grep -qx "${stopped% *}" || fail "didn't resume the stopped session"
 grep -q 'bugflow stopped this session to update itself' "$T/claude-args" || fail "resume prompt"
@@ -388,7 +394,7 @@ echo 0 >"$T/home/runner.next"
 next_in 290 300 || fail "the next wake isn't five minutes after a run with nothing to do"
 # Forced: one housekeeping session.
 "$ROOT/bin/bugflow" run --force "$T/repo" || fail "forced run"
-grep -q 'start .* (housekeeping: sonnet, low): forced test run' "$state/runs.log" || fail "forced housekeeping"
+logged | grep -q 'start .* (housekeeping: sonnet, low): forced test run' || fail "forced housekeeping"
 grep -q 'Your job this run: close out' "$T/claude-args" || fail "forced job"
 # A low-risk fix that looks good, its checks passed since its review: merged with no session.
 : >"$T/claude-args"; : >"$T/gh-calls"
@@ -461,7 +467,7 @@ touch "$T/bugs-six"
     || fail "check of both sources: $("$ROOT/bin/bugflow" check "$T/repo")"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "code issues run"
 grep -q 'issue list --repo me/demo-bugs --state open --label approved' "$T/gh-calls" || fail "bug repository's pass"
-grep -q 'start .* (small: haiku, medium): demo#6: approved' "$state/runs.log" || fail "runs.log start demo#6"
+logged | grep -q 'start .* (small: haiku, medium): demo#6: approved' || fail "runs.log start demo#6"
 grep -q 'Your job this run: fix demo#6 (steps 3 to 6' "$T/claude-args" || fail "code issue's job"
 grep -qx 'Demo · .* · demo#6' "$T/claude-args" || fail "code issue's session name"
 grep -q 'claude/issue-N-<short-slug>' "$T/claude-args" || fail "code issue's instructions"
@@ -469,7 +475,7 @@ grep -q 'gh issue list --repo me/demo ' "$T/claude-args" || fail "code issue's i
 grep -qx 'issue edit 6 --repo me/demo --add-label fixing' "$T/gh-calls" || fail "claimed demo#6"
 grep -qx 'issue edit 6 --repo me/demo-bugs --add-label fixing' "$T/gh-calls" || fail "claimed the bug repository's #6"
 [ "$(grep -c '^issue edit 6 .*--add-label fixing' "$T/gh-calls")" = 2 ] || fail "claimed a #6 twice: $(cat "$T/gh-calls")"
-grep -q 'start .* (small: haiku, medium): #6: approved' "$state/runs.log" || fail "runs.log start #6"
+logged | grep -q 'start .* (small: haiku, medium): #6: approved' || fail "runs.log start #6"
 grep -q 'claude/bug-N-<short-slug>' "$T/claude-args" || fail "the bug repository's #6 instructions"
 [ "$(sort -u "$T/claude-sources")" = $'source=bugs\nsource=code' ] \
     || fail "sessions' BUGFLOW_SOURCE: $(cat "$T/claude-sources")"
@@ -523,7 +529,7 @@ mkdir -p "$T/repo/.claude/worktrees/bugflow-fixer"   # main, as the fixer's work
 : >"$T/gh-calls"; : >"$T/claude-args"; starts=$(grep -c ' start ' "$state/runs.log")
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run with the optimizer due"
 [ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 1)) ] || fail "the optimizer's session"
-tail -2 "$state/runs.log" | grep -q 'start .* (optimize: opus, high): 10 fixes merged since ' \
+logged | tail -2 | grep -q 'start .* (optimize: opus, high): 10 fixes merged since ' \
     || fail "runs.log optimize start: $(tail -2 "$state/runs.log")"
 grep -q 'merged:>=' "$T/gh-calls" || fail "the optimizer's count"
 grep -q '^label create bugflow-optimize --repo me/demo' "$T/gh-calls" || fail "the optimizer's label"
@@ -690,9 +696,9 @@ second=$(cat "$L/head")
 [ "$first" != "$second" ] || fail "the resumed fixer didn't push"
 [ -e "$L/bad" ] && fail "$(cat "$L/bad")"
 # Two reviews and two risk checks, side by side, restricted, each in its own checkout of the PR's head.
-[ "$(grep -c " start .* (review: claude-opus-5-5, high): #5: review of PR #9 at ${first:0:7}" "$state/runs.log")" = 1 ] \
+[ "$(logged | grep -c " start .* (review: claude-opus-5-5, high): #5: review of PR #9 at ${first:0:7}")" = 1 ] \
     || fail "first review in runs.log"
-grep -q " start .* (risk: claude-opus-5-5, high): #5: review of PR #9 at ${second:0:7}" "$state/runs.log" \
+logged | grep -q " start .* (risk: claude-opus-5-5, high): #5: review of PR #9 at ${second:0:7}" \
     || fail "second risk check in runs.log"
 [ "$(grep -c ' end ' "$state/runs.log")" = 6 ] || fail "six sessions ended (fix, 2 reviews, 2 risk checks, the resume)"
 args=$(cat "$L/claude-args")
@@ -704,7 +710,7 @@ grep -qE "^-- in .*/work/me--demo/9-${first:0:12}/head$" <<<"$args" || fail "rev
 [ "$(stat -c %a "$L/work/me--demo" 2>/dev/null || stat -f %Lp "$L/work/me--demo")" = 700 ] || fail "review dir is private"
 # The findings went back to the fixer's own session, which pushed; the second review merged that commit.
 fixer=$(grep -m1 -oE 'start [0-9a-f-]+ \(small' "$state/runs.log" | cut -d' ' -f2)
-grep -q "start $fixer (small: sonnet, medium): #5: review of PR #9 has findings (round 1)" "$state/runs.log" \
+logged | grep -q "start $fixer (small: sonnet, medium): #5: review of PR #9 has findings (round 1)" \
     || fail "resume in runs.log"
 { grep -qx -- "--resume" <<<"$args" && grep -qx "$fixer" <<<"$args"; } || fail "resumed the fixer's session"
 grep -A24 -x -- --resume <<<"$args" | grep -qx -- --append-system-prompt || fail "review round without its instructions"
@@ -790,13 +796,13 @@ touch "$L/pr-open"
 # The review of that push is a side job: it goes at once, and #5's fix, which would push to the same PR, waits for the
 # next run rather than go beside it.
 "$ROOT/bin/bugflow" run "$L/repo" || fail "run (the push no session reviewed)"
-grep -q " start .* (review: claude-opus-5-5, high): #5: review of PR #9 at ${third:0:7}" "$state/runs.log" \
+logged | grep -q " start .* (review: claude-opus-5-5, high): #5: review of PR #9 at ${third:0:7}" \
     || fail "the push no session reviewed didn't get the runner's review"
 [ "$(cat "$L/head")" = "$third" ] || fail "#5's fix went beside the review of its PR's last push"
 touch "$L/self-during"; : >"$L/posted"
 "$ROOT/bin/bugflow" run "$L/repo" || fail "run (the fixer's own review)"
 fourth=$(cat "$L/head")
-grep -q " start .* (risk: claude-opus-5-5, high): #5: risk check of PR #9 at ${fourth:0:7}" "$state/runs.log" \
+logged | grep -q " start .* (risk: claude-opus-5-5, high): #5: risk check of PR #9 at ${fourth:0:7}" \
     || fail "no risk check of the fixer-reviewed push"
 grep -q " start .* (review: .*) .*${fourth:0:7}" "$state/runs.log" && fail "the runner reviewed a push the fixer had"
 grep -qx '<!-- bugflow-self-review -->' "$L/posted" || fail "the fixer's own review isn't marked as such"
@@ -806,7 +812,7 @@ grep -q "#5: risk check of PR #9 at ${fourth:0:7}: merged" "$state/reviews.log" 
 touch "$L/self-forged"
 "$ROOT/bin/bugflow" run "$L/repo" || fail "run (a forged review)"
 fifth=$(cat "$L/head")
-grep -q " start .* (review: claude-opus-5-5, high): #5: review of PR #9 at ${fifth:0:7}" "$state/runs.log" \
+logged | grep -q " start .* (review: claude-opus-5-5, high): #5: review of PR #9 at ${fifth:0:7}" \
     || fail "a review the fixer wrote itself was taken"
 grep -q "${fifth:0:7}: the fixer's own review isn't taken: the session's stream has no successful Write of summary.md" \
     "$state/reviews.log" || fail "reviews.log doesn't say why the fixer's own review wasn't taken"

@@ -319,12 +319,78 @@ final class RunsTests: XCTestCase {
         XCTAssertEqual(Format.running(since: start, now: start.addingTimeInterval(-5)), "0s")
     }
 
+    /// Start and end lines with the Mac's asleep figures: the run's time leaves out the sleep between them.
+    func testAsleepLeftOut() throws {
+        let runs = try read([
+            "2026-12-06 13:33:14 start rev (review: claude-opus-5-5, high; asleep 1000): #147: review of PR #180",
+            "2026-12-06 14:04:55 end   rev (exit 0; asleep 2771): $0.55 Looks good to merge.",
+            // Old lines: the clock's time.
+            "2026-12-06 15:00:00 start old (small: sonnet, medium): #1: approved",
+            "2026-12-06 15:10:00 end   old (exit 0): $0.10 Done.",
+        ])
+        let run = try XCTUnwrap(runs.run("rev"))
+        XCTAssertEqual(run.tier, "review")
+        XCTAssertEqual(run.model, "claude-opus-5-5")
+        XCTAssertEqual(run.effort, "high")
+        XCTAssertEqual(run.asleepAtStart, 1000)
+        XCTAssertEqual(run.asleepAtEnd, 2771)
+        XCTAssertEqual(run.exitCode, 0)
+        XCTAssertEqual(run.cost, "$0.55")
+        XCTAssertEqual(run.summaryText, "Looks good to merge.")
+        XCTAssertEqual(run.duration, 1901 - 1771)
+        XCTAssertEqual(Format.duration(run.duration!), "2m")
+        XCTAssertEqual(runs.run("old")?.duration, 600)
+    }
+
+    /// A run going now: the time since its start less the Mac's sleep since then, unless its figure is from
+    /// another boot.
+    func testElapsedLeavesOutSleep() throws {
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let run = FixerRun(app: "App", session: "s", started: start, reasons: [], issues: [], state: .running,
+                           asleepAtStart: 500)
+        let now = start.addingTimeInterval(3600)
+        XCTAssertEqual(run.elapsed(now: now, asleepNow: 2900, boot: start.addingTimeInterval(-60)), 1200)
+        XCTAssertEqual(run.elapsed(now: now, asleepNow: 2900, boot: start.addingTimeInterval(60)), 3600)
+        XCTAssertEqual(run.elapsed(now: now, asleepNow: nil, boot: nil), 3600)
+        // A figure gone down is a reboot's: never a negative sleep.
+        XCTAssertEqual(run.elapsed(now: now, asleepNow: 100, boot: start.addingTimeInterval(-60)), 3600)
+        XCTAssertEqual(Format.running(1200), "20m 0s")
+        XCTAssertNotNil(MacClock.asleep())
+        XCTAssertNotNil(MacClock.boot)
+    }
+
     /// Model names with brackets (`opus[1m]`) and a tier with no effort.
     func testSettings() {
         XCTAssertTrue(Runs.settings("large: opus[1m], xhigh") == ("large", "opus[1m]", "xhigh"))
         XCTAssertTrue(Runs.settings("small: sonnet") == ("small", "sonnet", nil))
         XCTAssertTrue(Runs.settings("small") == ("small", nil, nil))
         XCTAssertTrue(Runs.settings(nil) == (nil, nil, nil))
+    }
+
+    /// Each session's step, from its tier and reasons as bin/bugflow words them (every pattern runs.logs have had).
+    func testSteps() throws {
+        XCTAssertEqual(RunStep.of(tier: "housekeeping", reasons: ["#2: PR #28 is merged", "#4: PR #30 is closed"]),
+                       [.closeOut])
+        XCTAssertEqual(RunStep.of(tier: "review", reasons: ["#5: review of PR #31 at 1a2b3c4"]), [.review])
+        XCTAssertEqual(RunStep.of(tier: "risk", reasons: ["#5: risk check of PR #31 at 1a2b3c4"]), [.risk])
+        XCTAssertEqual(RunStep.of(tier: "optimize", reasons: ["12 fixes merged since 2026-11-28 23:11"]), [.optimize])
+        XCTAssertEqual(RunStep.of(tier: "small", reasons: ["#9: approved"]), [.fix])
+        XCTAssertEqual(RunStep.of(tier: "large", reasons: ["app#9: approved (resumed after bugflow's update)"]), [.fix])
+        XCTAssertEqual(RunStep.of(tier: "large", reasons: ["#7: needs device data"]), [.deviceData])
+        for reason in ["#5: review of PR #31 has findings (round 1)", "#5: PR #31 conflicts with main",
+                       "#5: PR #31 has failing checks", "#5: Dan commented on PR #31",
+                       "#5: PR #31 changes what's on screen but has no screenshots"] {
+            XCTAssertEqual(RunStep.of(tier: "small", reasons: [reason]), [.addressReview], reason)
+        }
+        // Before tiers, one session took every job, close-outs first.
+        XCTAssertEqual(RunStep.of(tier: nil, reasons: ["#80: approved", "#76: PR #166 is merged"]), [.closeOut, .fix])
+        // The notify reason has a `;` of its own, which runs.log's reasons are split on.
+        XCTAssertEqual(RunStep.of(tier: nil, reasons: Runs.reasonList(
+            "#76: PR #166 still has findings after two rounds; Dan needs telling")), [.closeOut])
+        let runs = try read(["2026-11-30 08:48:28 start fd27ccbb: #76: PR #166 still has findings after the fixer's own "
+                             + "review; Dan needs telling;#80: approved"])
+        XCTAssertEqual(runs.latest?.steps, [.closeOut, .fix])
+        XCTAssertEqual(RunStep.of(tier: nil, reasons: ["something else"]), [])
     }
 
     /// bin/bugflow's saved prompt, beside the stream.

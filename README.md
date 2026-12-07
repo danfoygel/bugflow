@@ -475,7 +475,8 @@ While a fixer run is going the ladybug icon fills in, and the list shows a blink
 going (device data and local reviews go beside the fixes): beside the latest step on the rows of the issues it's
 working on, or on a card of its own at the top when it's on none of them; **Watch** opens a window that follows the run's stream live (messages,
 tool calls with their commands and output, and the result). Each repo's **Runs** opens every fixer run it has had,
-newest first (or every repo's, with their total cost): when, which tier, how long, what it cost, and what it said at
+newest first (or every repo's, with their total cost): when, which step of the state machine (close out,
+address review, fix, device data, review, risk check, optimize), which tier, how long, what it cost, and what it said at
 the end. Above the runs are the sessions still to come: **Queued**, the ones the run going now has lined up (the next
 just above it), and **Next check**, approved issues it didn't find, which the next check starts. **View** opens a
 run's stream; **Open** opens its session in the Claude desktop app, to read or continue (finished sessions no longer
@@ -491,7 +492,7 @@ that it's paused; so does each app's line). Running the fixer or installing by h
 menubar/build.sh --install   # builds Bugflow.app into ~/Applications and opens it ("Open at login" is in its menu)
 ```
 
-It asks GitHub through `bin/bugflow status --json` every 3 minutes (and when a run ends), and the app updates
+It asks GitHub through `bin/bugflow status --json` each time the menu opens, every 3 minutes, and when a run ends, and the app updates
 through `bin/bugflow apps status --json` (local: the last fetch of main, and what the updates last saw on each
 device), and reads the runs from
 `~/.claude/bugflow` every few seconds. It runs the `bin/bugflow` of the checkout it was built from, so build it from

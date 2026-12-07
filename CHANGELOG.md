@@ -11,6 +11,26 @@ repo's state): a check never starts one twice, a review or fix of the same issue
 go beside it, and at most four go at once per repo. The menubar shows every session going, and `bugflow update`
 waits for these too (`--interrupt` lets them finish rather than stop them).
 
+**Run times leave out the Mac's sleep.** With the lid closed, a run goes on only in Power Nap's short wakes (about 45
+seconds every 15 minutes), so a review that took two minutes of work showed as 31 minutes in the menubar, and a fix as
+over an hour and a half. Each start and end line in runs.log now says how long the Mac had slept since it booted
+(`; asleep <seconds>`), and the menubar's run times (Took, the ticking clock of a run going now, "Running …") and the
+optimizer's digest take the sleep out. Runs from before this still show the clock's time.
+
+**Fixer runs name their step.** The menubar's Fixer runs window has a Step column: the state machine's step each
+session took or will take, Close out, Address review, Fix, Device data, Review, Risk check or Optimize, with the
+arrow it is in its tooltip. Only the tier said it before, and a small or large tier is a fix, a device-data pull or
+an answer to a review alike. The selected session's header and the menu's last-run line name it too.
+
+**The menu asks GitHub each time it opens.** It asked only every 3 minutes, so a PR could show "Checks passed" and
+"Ready: merge it" for minutes after a push started its checks again. Now opening the menu refreshes it too, and
+"Updated" counts from when it began asking GitHub, not when the last repo answered (a status of several repos takes
+a while).
+
+**Each light's tooltip shows again.** In the menubar, hovering a step's light, a device's light or an item's number
+showed the issue's link instead of its own tooltip (the step's name and why, where the device stands). Each now shows
+its own; only the title shows the link, and a click anywhere on the row still opens it.
+
 **A fixer run going blinks.** In the menubar, the card for a fixer run going had a still orange ladybug, and a row
 the fixer was on had only its hammer light, which blinks the same when the fixer just hasn't started it yet. Now the
 run's ladybug is yellow and blinking, like the lights of a step bugflow is on: on the card, and beside the caption of

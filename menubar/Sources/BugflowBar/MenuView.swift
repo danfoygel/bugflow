@@ -51,6 +51,10 @@ struct MenuView: View {
         }
         .frame(width: 540)
         .background(WindowAnchor())
+        // The menubar window becomes key each time it opens (and closes when it stops being key).
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            if let window = note.object as? NSWindow, window === WindowAnchor.menu { store.menuOpened() }
+        }
     }
 
     private var header: some View {
@@ -69,7 +73,7 @@ struct MenuView: View {
             }
             .buttonStyle(.borderless)
             .disabled(store.refreshing)
-            .help("Ask GitHub again (every \(Store.githubEvery / 60) minutes on its own)")
+            .help("Ask GitHub again (on its own each time the menu opens, and every \(Store.githubEvery / 60) minutes)")
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
     }
@@ -148,7 +152,7 @@ struct RunningCard: View {
             HStack {
                 RunningBug()
                 TimelineView(.periodic(from: .now, by: 30)) { context in
-                    Text("\(run.app) fixer · running since \(Format.when(run.started)) (\(Format.elapsed(since: run.started, now: context.date)))")
+                    Text("\(run.app) fixer · running since \(Format.when(run.started)) (\(Format.elapsed(run.elapsed(now: context.date) ?? 0)))")
                         .font(.subheadline.weight(.semibold))
                 }
                 Spacer()
@@ -306,33 +310,33 @@ private struct ItemRow: View {
     var body: some View {
         let run = store.run(for: item, in: checkout)
         VStack(alignment: .leading, spacing: 1) {
-            Button {
-                open(item.link)
-            } label: {
-                HStack(spacing: 8) {
-                    HStack(spacing: 3) {
-                        // A PR, or one of the code repo's own issues (code_issues), is marked as such; its tooltip
-                        // names it in full.
-                        if item.isPR {
-                            Image(systemName: "arrow.triangle.pull").font(.caption2).foregroundStyle(.secondary)
-                        } else if !item.inBugsRepo {
-                            Image(systemName: "chevron.left.forwardslash.chevron.right")
-                                .font(.caption2).foregroundStyle(.secondary)
-                        }
-                        Text("#\(item.number)").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-                            .fixedSize()
+            // Not a Button: a button's label is one view to AppKit, so its tooltip would cover the number's and each
+            // light's (a step's name and why) with the link.
+            HStack(spacing: 8) {
+                HStack(spacing: 3) {
+                    // A PR, or one of the code repo's own issues (code_issues), is marked as such; its tooltip
+                    // names it in full.
+                    if item.isPR {
+                        Image(systemName: "arrow.triangle.pull").font(.caption2).foregroundStyle(.secondary)
+                    } else if !item.inBugsRepo {
+                        Image(systemName: "chevron.left.forwardslash.chevron.right")
+                            .font(.caption2).foregroundStyle(.secondary)
                     }
-                    .frame(width: 58, alignment: .leading)
-                    .help(item.isPR ? "PR #\(item.number)" : item.inBugsRepo ? item.name
-                          : "\(item.name): one of the code repo's own issues")
-                    Text(item.title).font(.callout).lineLimit(1).truncationMode(.tail)
-                    Spacer(minLength: 4)
-                    StripView(item: item, devices: devices, columns: columns)
+                    Text("#\(item.number)").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                        .fixedSize()
                 }
-                .contentShape(Rectangle())
+                .frame(width: 58, alignment: .leading)
+                .help(item.isPR ? "PR #\(item.number)" : item.inBugsRepo ? item.name
+                      : "\(item.name): one of the code repo's own issues")
+                Text(item.title).font(.callout).lineLimit(1).truncationMode(.tail)
+                    .help(item.link)
+                Spacer(minLength: 4)
+                StripView(item: item, devices: devices, columns: columns)
             }
-            .buttonStyle(.plain)
-            .help(item.link)
+            .contentShape(Rectangle())
+            .onTapGesture { open(item.link) }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { open(item.link) }
             HStack(spacing: 6) {
                 if run != nil {
                     RunningBug(font: .caption)
@@ -408,6 +412,7 @@ private struct LastRun: View {
 
     private func line(_ run: FixerRun) -> String {
         var parts = ["Last run \(Format.span(run.started, run.ended))"]
+        parts += run.steps.map(\.name)
         if let tier = run.tier { parts.append(tier) }
         if run.state == .stopped { parts.append("stopped without a result") }
         if let cost = run.cost { parts.append(cost) }

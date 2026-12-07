@@ -27,6 +27,10 @@ struct FixerRun: Identifiable, Hashable, Codable {
     var exitCode: Int?
     var summary: String?
     var state: State
+    /// How long the Mac had slept since it booted when the start and end lines were written (bin/bugflow's asleep);
+    /// nil in logs from before it wrote them. The difference is the run's time asleep, which `duration` leaves out.
+    var asleepAtStart: TimeInterval? = nil
+    var asleepAtEnd: TimeInterval? = nil
 
     /// What this run cost, for its row and the totals: the end line's figure, less what the session had cost by its
     /// previous round's end (Runs.parse). Claude's result gives a resumed session's total so far, not the round's.
@@ -38,7 +42,21 @@ struct FixerRun: Identifiable, Hashable, Codable {
     var loggedCost: Double? {
         summary.flatMap { $0.hasPrefix("$") ? Double($0.split(separator: " ").first?.dropFirst() ?? "") : nil }
     }
-    var duration: TimeInterval? { started.flatMap { start in ended.map { $0.timeIntervalSince(start) } } }
+    /// How long the run was at it: start to end, less the time the Mac slept (a closed lid only lets it go on in
+    /// Power Nap's short wakes, so a run of a few minutes could otherwise show as hours).
+    var duration: TimeInterval? {
+        guard let started, let ended else { return nil }
+        return Runs.awake(from: started, to: ended, asleepFrom: asleepAtStart, asleepTo: asleepAtEnd)
+    }
+    /// How long a run going now has been at it, less the time the Mac has slept since it started: its start line's
+    /// figure against the Mac's now, when both count from the same boot.
+    func elapsed(now: Date = Date(), asleepNow: TimeInterval? = MacClock.asleep(), boot: Date? = MacClock.boot)
+        -> TimeInterval? {
+        guard let started else { return nil }
+        let sameBoot = boot.map { $0 <= started } ?? false
+        return Runs.awake(from: started, to: now, asleepFrom: sameBoot ? asleepAtStart : nil, asleepTo: asleepNow)
+    }
+    var steps: [RunStep] { RunStep.of(tier: tier, reasons: reasons) }
     var summaryText: String? {
         guard let summary else { return nil }
         guard loggedCost != nil, let space = summary.firstIndex(of: " ") else { return summary }
@@ -56,6 +74,85 @@ struct QueuedRun: Hashable {
     let reasons: [String]
     let issues: [Int]
     let state: State
+
+    var steps: [RunStep] { RunStep.of(tier: tier, reasons: reasons) }
+}
+
+/// The state machine's step a session takes (docs/state-machine.svg's Mac arrows, the fixer's skill's numbered steps):
+/// what bin/bugflow started it for. runs.log and the queue say it only through the tier and the reasons
+/// (runner/bugflow.py find_work and open_pr_work, runner/review.py's reason), so it's read from those, which works for
+/// every run the log has.
+enum RunStep: String, CaseIterable {
+    case closeOut, addressReview, fix, deviceData, review, risk, optimize
+
+    var name: String {
+        switch self {
+        case .closeOut: return "Close out"
+        case .addressReview: return "Address review"
+        case .fix: return "Fix"
+        case .deviceData: return "Device data"
+        case .review: return "Review"
+        case .risk: return "Risk check"
+        case .optimize: return "Optimize"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .closeOut: return "checkmark.seal"
+        case .addressReview: return "arrow.uturn.backward"
+        case .fix: return "hammer"
+        case .deviceData: return "iphone"
+        case .review: return "eye"
+        case .risk: return "shield"
+        case .optimize: return "gauge.with.dots.needle.67percent"
+        }
+    }
+
+    /// The arrow it is, for a tooltip.
+    var help: String {
+        switch self {
+        case .closeOut:
+            return "Close out (step 1, housekeeping): a merged fix's issue closed ✅, or a closed one handed back to you"
+        case .addressReview:
+            return "Address review (step 1b): Needs work → Pushed: the review's findings, conflicts with main, "
+                + "failing checks or your comment on the fix PR"
+        case .fix:
+            return "Fix (steps 3 to 6): Approved → PR open: a branch off main, the fix, verify, screenshots, push"
+        case .deviceData:
+            return "Device data (step 7): Needs device data → Triaged: the fixer pulls the data, triage plans from it"
+        case .review: return "Review: Pushed → Reviewed: the local review of the fix PR's push"
+        case .risk: return "Risk check: Pushed → Rated: risk-low or risk-high for the fix PR's push"
+        case .optimize: return "Optimize: the optimizer's proposals to make the fixer faster, cheaper or better"
+        }
+    }
+
+    /// A session's steps: its tier's, or, for the fixer's own tiers (small, large, and none in logs from before them,
+    /// when one session could take several jobs), each reason's, in the state machine's order.
+    static func of(tier: String?, reasons: [String]) -> [RunStep] {
+        switch tier {
+        case "housekeeping": return [.closeOut]
+        case "review": return [.review]
+        case "risk": return [.risk]
+        case "optimize": return [.optimize]
+        default:
+            let found = Set(reasons.compactMap(of(reason:)))
+            return allCases.filter(found.contains)
+        }
+    }
+
+    /// One reason's step, as bin/bugflow's jobs word it: `#N: approved` a fix, `#N: needs device data` device data,
+    /// `#N: PR #M is merged` (or closed) and `#N: PR #M still has findings after …; <owner> needs telling` a close-out
+    /// (runs.log's `;` splits that one in two, so each half is read as one), and anything else about the PR (findings,
+    /// conflicts, failing checks, the owner's comment, missing screenshots) addressed as step 1b does.
+    static func of(reason: String) -> RunStep? {
+        if reason.contains(": approved") { return .fix }
+        if reason.contains("needs device data") { return .deviceData }
+        if reason.range(of: #"PR #\d+ is (merged|closed)"#, options: .regularExpression) != nil
+            || reason.contains("still has findings after") || reason.contains("needs telling") { return .closeOut }
+        if reason.contains("PR #") { return .addressReview }
+        return nil
+    }
 }
 
 /// A repo's runs, oldest first: every one runs.log has, and the sessions the run going now has lined up.
@@ -76,6 +173,24 @@ struct RepoRuns: Equatable {
     }
 }
 
+/// The Mac's clocks, as bin/bugflow's asleep reads them for runs.log.
+enum MacClock {
+    /// How long the Mac has slept since it booted: the clock that counts sleep less the one that doesn't.
+    static func asleep() -> TimeInterval? {
+        let withSleep = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW), awake = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        guard withSleep > 0, awake > 0, withSleep >= awake else { return nil }
+        return TimeInterval(withSleep - awake) / 1e9
+    }
+
+    /// When the Mac booted: an asleep figure from before it counts from another boot.
+    static let boot: Date? = {
+        var time = timeval()
+        var size = MemoryLayout<timeval>.size
+        guard sysctlbyname("kern.boottime", &time, &size, nil, 0) == 0, time.tv_sec > 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(time.tv_sec) + TimeInterval(time.tv_usec) / 1e6)
+    }()
+}
+
 enum Runs {
     private static let stamp: DateFormatter = {
         let f = DateFormatter()
@@ -86,7 +201,26 @@ enum Runs {
     // `<stamp> start <session> (<tier>: <model>, <effort>): <reasons>`; logs from before per-job sessions have no
     // `(...)` part, so it's optional.
     private static let startLine = try! NSRegularExpression(pattern: #"^(\S+ \S+) start (\S+)(?: \(([^)]*)\))?: (.*)$"#)
-    private static let endLine = try! NSRegularExpression(pattern: #"^(\S+ \S+) end\s+(\S+) \(exit (-?\d+)\): (.*)$"#)
+    // `<stamp> end   <session> (exit <code>; asleep <seconds>): <summary>`; the asleep part is newer.
+    private static let endLine =
+        try! NSRegularExpression(pattern: #"^(\S+ \S+) end\s+(\S+) \(exit (-?\d+)(?:; asleep (\d+))?\): (.*)$"#)
+    /// The end of a start line's parentheses: `; asleep <seconds>`.
+    private static let asleepPart = try! NSRegularExpression(pattern: #"; asleep (\d+)$"#)
+
+    /// The time from one moment to another less the Mac's sleep between them: the difference of their asleep figures,
+    /// when there are both and the later isn't smaller (which would be a reboot's).
+    static func awake(from start: Date, to end: Date, asleepFrom: TimeInterval?, asleepTo: TimeInterval?) -> TimeInterval {
+        var seconds = end.timeIntervalSince(start)
+        if let asleepFrom, let asleepTo, asleepTo >= asleepFrom { seconds -= asleepTo - asleepFrom }
+        return max(0, seconds)
+    }
+
+    /// A start line's parentheses without their asleep part, and that part's figure.
+    static func splitAsleep(_ text: String?) -> (settings: String?, asleep: TimeInterval?) {
+        guard let text, let m = asleepPart.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let whole = Range(m.range, in: text), let figure = Range(m.range(at: 1), in: text) else { return (text, nil) }
+        return (String(text[..<whole.lowerBound]), TimeInterval(text[figure]))
+    }
 
     /// The runs parsed from each state directory's runs.log, kept while the file is unchanged: the menu reads it
     /// every few seconds and the log only grows.
@@ -163,20 +297,22 @@ enum Runs {
             if let m = startLine.firstMatch(in: line, range: whole) {
                 let group = { (i: Int) in String(line[Range(m.range(at: i), in: line)!]) }
                 let session = group(2)
-                let (tier, model, effort) = settings(Range(m.range(at: 3), in: line).map { String(line[$0]) })
+                let (parens, asleep) = splitAsleep(Range(m.range(at: 3), in: line).map { String(line[$0]) })
+                let (tier, model, effort) = settings(parens)
                 let reasons = reasonList(group(4))
                 let issues = issues(in: reasons)
                 let round = runs.filter { $0.session == session }.count
                 runs.append(FixerRun(app: app, session: session, round: round, started: stamp.date(from: group(1)),
                                      tier: tier, model: model, effort: effort, reasons: reasons, issues: issues,
-                                     logPath: logs[session], state: .stopped))
+                                     logPath: logs[session], state: .stopped, asleepAtStart: asleep))
             } else if let m = endLine.firstMatch(in: line, range: whole) {
                 let group = { (i: Int) in String(line[Range(m.range(at: i), in: line)!]) }
                 // The session's latest run with no end yet: an earlier round keeps the end it had.
                 if let i = runs.lastIndex(where: { $0.session == group(2) && $0.ended == nil }) {
                     runs[i].ended = stamp.date(from: group(1))
                     runs[i].exitCode = Int(group(3))
-                    runs[i].summary = group(4)
+                    runs[i].summary = group(5)
+                    runs[i].asleepAtEnd = Range(m.range(at: 4), in: line).flatMap { TimeInterval(line[$0]) }
                     runs[i].state = .finished
                     // A resumed session's figure is its total so far (Claude's total_cost_usd), so each round's own
                     // cost is what it adds to the last round's; one that went down wasn't a running total.
