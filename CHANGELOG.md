@@ -11,6 +11,12 @@ the last 30 days and that has no "✅ Fixed" comment (the check and comment, wit
 check fails); and the fixer never writes a closing keyword before an issue reference, in any repo. Close-outs in one
 run check main once between them.
 
+**A device's light blinks only while it's being installed on.** In the menubar, a device's yellow light blinked
+whenever the fix wasn't on it yet, though usually it was only waiting: for the next update, to be locked, to come
+back on the Wi-Fi. Now that light is steady yellow, and it blinks only while an install (the updates', or one by
+hand) is putting a build on that device; its tooltip says "installing now". The install lock names the devices it's
+installing on, and the menubar reads it every few seconds.
+
 **The menu's tooltips show, every time and quickly.** In the menubar window, hovering a step's light, a device's
 light, an item's number or title, an app's line or the last run showed nothing, or AppKit's tooltip only some of the
 time and a second or more late: the window is a panel of an app that isn't active, where SwiftUI's `.help` shows
