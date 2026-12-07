@@ -1014,18 +1014,23 @@ def find_work(cfg):
     # it leaves closed for the owner), it's done: a run that said nothing doesn't make every later one take it up again
     # past that. A normal close-out leaves pr-open on too, so this lists every fix closed in that time: a high limit,
     # so a busy month doesn't push the oldest of these past it.
+    # Their PRs' merges in one call for all of them, only when there are any (GitHub's quota is shared with the
+    # menubar and every other run).
     since = (datetime.now(timezone.utc) - timedelta(days=FIXED_DAYS)).strftime("%Y-%m-%d")
-    for issue in gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "closed", "--label", "pr-open", "--search",
-                    f"closed:>={since}", "--json", "number,comments,stateReason,closedAt", "--limit", "200"):
-        n = issue["number"]
-        number = fix_pr(cfg, issue)
-        if fixed_comment(cfg, issue) or issue.get("stateReason") != "COMPLETED" or not number or not issue.get("closedAt"):
-            continue
-        if said_since_closed(cfg, issue):
-            continue
-        pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "state,mergedAt")
-        if pr["state"] == "MERGED" and closed_at_merge(issue, pr.get("mergedAt")):
-            job("close", n, "housekeeping", f"{cfg.ref(n)}: PR #{number} is merged, and GitHub closed it at the merge")
+    waiting = [(issue, fix_pr(cfg, issue)) for issue in gh(
+        "issue", "list", "--repo", cfg.bugs_repo, "--state", "closed", "--label", "pr-open", "--search",
+        f"closed:>={since}", "--json", "number,comments,stateReason,closedAt", "--limit", "200")]
+    waiting = [(issue, number) for issue, number in waiting
+               if number and issue.get("stateReason") == "COMPLETED" and issue.get("closedAt")
+               and not fixed_comment(cfg, issue) and not said_since_closed(cfg, issue)]
+    if waiting:
+        merged = {str(p["number"]): p.get("mergedAt") for p in gh(
+            "pr", "list", "--repo", cfg.code_repo, "--state", "merged", "--search", f"merged:>={since}",
+            "--json", "number,mergedAt", "--limit", "500")}
+        for issue, number in waiting:
+            if closed_at_merge(issue, merged.get(number)):
+                n = issue["number"]
+                job("close", n, "housekeeping", f"{cfg.ref(n)}: PR #{number} is merged, and GitHub closed it at the merge")
     for issue in sorted(gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", NEEDS_DEVICE,
                            "--json", "number", "--limit", "50"), key=lambda i: i["number"]):
         n = issue["number"]

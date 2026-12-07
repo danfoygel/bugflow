@@ -903,7 +903,7 @@ class WorkTests(unittest.TestCase):
             {"number": 15, "comments": [fix, comment("me", f"{bugflow.MARK}\n### ⚠️ Merged, but not closing",
                                                       "2026-01-03T02:00:00Z")], "stateReason": "COMPLETED", "closedAt": at},
         ]
-        self.answers[("pr", "view", "8", "state,mergedAt")] = {"state": "MERGED", "mergedAt": "2026-01-03T00:00:01Z"}
+        self.answers[("pr", "list", "merged")] = [{"number": 8, "mergedAt": "2026-01-03T00:00:01Z"}]
         jobs, warnings = bugflow.find_work(self.cfg)
         self.assertEqual([(j["kind"], j["issue"], j["tier"], j["reason"]) for j in jobs], [
             ("close", 4, "housekeeping", "#4: PR #8 is merged, and GitHub closed it at the merge"),
@@ -911,7 +911,7 @@ class WorkTests(unittest.TestCase):
             ("fix", 6, "large", "#6: approved"),
         ])
         self.assertEqual(warnings, [])
-        self.answers[("pr", "view", "8", "state,mergedAt")] = {"state": "CLOSED", "mergedAt": None}
+        self.answers[("pr", "list", "merged")] = []  # closed unmerged
         self.assertEqual(self.reasons(), ["#5: approved", "#6: approved"])
 
     def test_pr_open_without_a_link_warns(self):
