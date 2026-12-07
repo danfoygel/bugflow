@@ -126,8 +126,9 @@ def check_all(repo):
 
 def stray(repo, base):
     """What the commits from `base` to HEAD change beyond a fold: anything but CHANGELOG.md modified and entries
-    (files directly in changelog/unreleased/, never its README) deleted, as "<status> <path>" lines. The Release
-    workflow pushes the fold's commit only when this is empty. Read with -z, so no path is quoted or escaped."""
+    (files directly in changelog/unreleased/, never its README) deleted, as "<status> <path>" lines, and any entry
+    taken out whose text isn't in HEAD's CHANGELOG.md ("lost <path>"), so a fold can't drop one. The Release workflow
+    pushes the fold's commit only when this is empty. Read with -z, so no path is quoted or escaped."""
     out = subprocess.run(
         ["git", "-C", repo, "diff", "--name-status", "--no-renames", "-z", base, "HEAD"],
         capture_output=True, text=True, check=True,
@@ -138,12 +139,25 @@ def stray(repo, base):
     if len(fields) % 2:
         raise SystemExit("Can't read git diff's output: %r" % out)
     found = []
+    folded = None  # HEAD's CHANGELOG.md, read once if an entry was taken out; "" if HEAD has none
     for status, path in zip(fields[0::2], fields[1::2]):
         folder, name = os.path.split(path)
         entry = folder == FOLDER.replace(os.sep, "/") and name.endswith(".md") and name != "README.md"
         if not ((status == "M" and path == "CHANGELOG.md") or (status == "D" and entry)):
             found.append("%s %s" % (status, path))
+        elif status == "D":
+            if folded is None:
+                folded = show(repo, "HEAD", "CHANGELOG.md") or ""
+            text = show(repo, base, path)
+            if text is None or text.strip() not in folded:
+                found.append("lost %s" % path)
     return found
+
+
+def show(repo, commit, path):
+    """`path`'s text at `commit`, or None if it has none there."""
+    result = subprocess.run(["git", "-C", repo, "show", "%s:%s" % (commit, path)], capture_output=True, text=True)
+    return result.stdout if result.returncode == 0 else None
 
 
 def main(argv):
