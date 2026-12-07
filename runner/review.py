@@ -65,7 +65,7 @@ KEEP_DAYS = 30
 # and their inputs, but the checkout is the fixer's work, and the fixer reads bug reports).
 SECRET = bugflow.SECRET
 # git's word for a ref, index or config another git holds locked (a fetch, a worktree add going beside it).
-LOCKED = re.compile(r"cannot lock ref|Unable to create '[^']*\.lock'|\.lock': File exists|is locked|lock file")
+LOCKED = re.compile(r"cannot lock ref|Unable to create '[^']*\.lock'|Another git process seems to be running")
 
 
 class Skip(Exception):
