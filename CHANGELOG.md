@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+**No icon row over a repo's items.** The menu no longer puts a row of step symbols (and the phone for the devices)
+above each repo's strips: every light already carries its step's symbol and names it in its tooltip.
+
 **Run times leave out the Mac's sleep.** With the lid closed, a run goes on only in Power Nap's short wakes (about 45
 seconds every 15 minutes), so a review that took two minutes of work showed as 31 minutes in the menubar, and a fix as
 over an hour and a half. Each start and end line in runs.log now says how long the Mac had slept since it booted

@@ -245,31 +245,6 @@ struct RunningBug: View {
     }
 }
 
-/// The column heads over a repo's strips: each step's symbol, and each device's name.
-struct StripHeader: View {
-    let devices: [AppDevice]
-
-    var body: some View {
-        HStack(spacing: 3) {
-            ForEach(Step.keys, id: \.self) { key in
-                Image(systemName: Step.symbols[key] ?? "circle")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 14)
-                    .help(Step.names[key] ?? key)
-            }
-            if !devices.isEmpty {
-                Divider().frame(height: 14).padding(.horizontal, 3)
-                Image(systemName: "iphone")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .frame(width: CGFloat(devices.count) * 22 + CGFloat(devices.count - 1) * 3, height: 14)
-                    .help("Has the fix: " + devices.map(\.name).joined(separator: ", "))
-            }
-        }
-    }
-}
-
 /// An item's strip: its steps, then its devices' lights.
 struct StripView: View {
     let item: StatusItem
