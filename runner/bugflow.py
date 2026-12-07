@@ -103,15 +103,32 @@ AWAITING = "awaiting-approval"
 ON_SCREEN = re.compile(r"^[ \t]*(?:[-*][ \t]+)?\*\*On screen:?\*\*:?[ \t]*(\w*)", re.I | re.M)
 # The owner's 👍: a comment of only that (any skin tone, :+1: or :thumbsup:), or a 👍 reaction on the PR. Anything
 # more in a comment is feedback for the fixer. The fixer posts as the owner too, so a 👍 made while one of the runner's
-# sessions was going, for any repo (their runs.log, give or take SESSION_MARGIN), doesn't count: only a session could
-# have made it. A fixer session started by hand isn't in runs.log: the owner is there for it, and its instructions
-# say never to 👍.
+# sessions was going, for any repo (their runs.log, give or take SESSION_MARGIN), doesn't count when that session may
+# have made it (may_thumb: its stream shows a tool call that could post one, or there's no stream to tell). A fixer
+# session started by hand isn't in runs.log: the owner is there for it, and its instructions say never to 👍.
 THUMBS_UP = re.compile(r"^\s*(\U0001F44D[\U0001F3FB-\U0001F3FF]?|:\+1:|:thumbsup:)\s*$")
 SESSION_MARGIN = timedelta(seconds=60)
-# The runner says so on the PR when every 👍 since its review fell in a session (review.py ask), once per 👍 and only
-# once no session is going: a 👍 given then would count.
+# The runner says so on the PR when every 👍 since its review fell in such a session (review.py ask), once per 👍 and
+# only once none is going: a 👍 given then would count.
 UNCOUNTED = "### 👍 That didn't count"
-RUN_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (start|end) +(\S+)")
+# The session's id without the colon older logs put after it on a start line ("start <id>: #9: approved").
+RUN_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (start|end) +(\S+?):?(?=\s|$)")
+# A tool call that could post a 👍 (may_thumb), in any text it was given (a command, a file it wrote, a subagent's
+# prompt): a body of just the 👍 (after a body field or flag, echoed or printed, or alone on its line or in its
+# string), the 👍 written as an escape, or a 👍 reaction (REST content +1, GraphQL addReaction or THUMBS_UP). A 👍 in
+# prose ("merges on Sam's 👍", a PR body saying so) isn't one. It catches a session doing it plainly, by mistake or
+# told to by a bug report; one bent on hiding it could, as a session started by hand could anyway.
+_THUMB = r"(?:\U0001F44D[\U0001F3FB-\U0001F3FF]?|:\+1:|:thumbsup:)"
+THUMB_POSTS = [
+    re.compile("|".join([
+        r"(?:body|\s-b)[\"'\\]*\s*[=:]?\s*[\"'\\]*\s*" + _THUMB + r"\s*(?:[\"'\\]|\s|$|[,}&;|)])",
+        r"\b(?:echo|printf)\b[^\n|;&>]*" + _THUMB,
+        r"<<<\s*[\"']?\s*" + _THUMB,
+        r"^\s*[\"'`]?\s*" + _THUMB + r"\s*[\"'`]?\s*$"]), re.M),
+    re.compile(r"\\U0001F44D|\\u\{?1F44D|\\ud83d\\udc4d|\\xf0\\x9f\\x91\\x8d|\\360\\237\\221\\215|&#128077;|"
+               r"&#x1F44D;|U\+1F44D", re.I),
+    re.compile(r"addReaction|THUMBS_UP|content[\"'\\]*\s*[=:]\s*[\"'\\]*\+1", re.I),
+]
 
 # Each run of the fixer gets a tier, and each tier its model, effort and budget (bugflow.json's fixer.<tier> over these).
 # A fix's tier is its size, from triage's size-* label (none is large); closing out merged fixes is housekeeping;
@@ -670,11 +687,13 @@ def session_windows(cfg):
     aware (start, end) pairs widened by SESSION_MARGIN. A start with no end (going now, or killed) lasts until now when
     a live run holds that repo's lock (run_going) and it's its log's last start or one since the run took the lock
     (lock_taken), or a live side job's claim names it (claimed_sessions), or a process still names it (live_sessions),
-    else until its stream (runs/*-<session>.jsonl) was last written."""
+    else until its stream (runs/*-<session>.jsonl) was last written. Each as (start, end, state directory, session),
+    for in_session to ask may_thumb about."""
     windows = []
     for log in glob(os.path.join(os.path.dirname(state_dir(cfg)), "*", "runs.log")):
         try:
-            windows += repo_windows(os.path.dirname(log))
+            windows += [(start, end, os.path.dirname(log), session)
+                        for start, end, session in repo_windows(os.path.dirname(log))]
         except (OSError, ValueError, OverflowError) as error:
             # A log it can't read through (a damaged line, a stream gone mid-read): any time may have been in a
             # session, so no 👍 counts until it's sorted, rather than the check failing. Said on stderr (the
@@ -682,8 +701,65 @@ def session_windows(cfg):
             if log not in WARNED:   # once per process: an ask reads the windows twice
                 WARNED.add(log)
                 print(f"warning: no 👍 counts until {log} can be read: {error}", file=sys.stderr)
-            return [(datetime.min.replace(tzinfo=timezone.utc), datetime.max.replace(tzinfo=timezone.utc))]
-    return [(start - SESSION_MARGIN, end + SESSION_MARGIN) for start, end in windows]
+            return [(datetime.min.replace(tzinfo=timezone.utc), datetime.max.replace(tzinfo=timezone.utc), None, None)]
+    return [(start - SESSION_MARGIN, end + SESSION_MARGIN, state, session) for start, end, state, session in windows]
+
+
+def may_thumb(state, session):
+    """Whether runner session `session` (of state directory `state`) may have posted a 👍: some tool call in its stream
+    (runs/*-<session>.jsonl, its subagents' included) was given text THUMB_POSTS finds. Yes too when nothing says it
+    didn't: no stream, one that can't be read, or a line that isn't JSON (a damaged one, or the last, half written)
+    with a 👍 or a reaction in it at all. Read once per stream as it stands (STREAMS_READ): a run asks for each PR."""
+    if session is None:
+        return True
+    streams = glob(os.path.join(state, "runs", f"*-{session}.jsonl"))
+    if not streams:
+        return True
+    for stream in streams:
+        try:
+            seen = os.stat(stream)
+            key = (stream, seen.st_size, seen.st_mtime_ns)
+            if key not in STREAMS_READ:
+                STREAMS_READ[key] = stream_thumbs(stream)
+        except OSError:
+            return True
+        if STREAMS_READ[key]:
+            return True
+    return False
+
+
+STREAMS_READ = {}   # may_thumb's answers, by stream and its size and time
+
+
+def stream_thumbs(stream):
+    """may_thumb for one stream."""
+    with open(stream, errors="replace") as f:
+        for line in f:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                if re.search(_THUMB + r"|\\ud83d\\udc4d|reaction|THUMBS_UP|content\W*\+1", line, re.I):
+                    return True
+                continue
+            message = event.get("message") if isinstance(event, dict) and event.get("type") == "assistant" else None
+            content = message.get("content") if isinstance(message, dict) else None
+            for block in content if isinstance(content, list) else ():
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    if any(posts.search(text) for text in texts(block.get("input")) for posts in THUMB_POSTS):
+                        return True
+    return False
+
+
+def texts(value):
+    """Every string in a tool call's input, however nested."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from texts(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from texts(item)
 
 
 def run_going(lock):
@@ -764,7 +840,7 @@ def lock_taken(lock):
 
 
 def repo_windows(state):
-    """session_windows for one repo's state directory, unwidened."""
+    """session_windows for one repo's state directory, unwidened, as (start, end, session)."""
     try:
         with open(os.path.join(state, "runs.log"), errors="replace") as f:
             lines = f.read().splitlines()
@@ -780,7 +856,7 @@ def repo_windows(state):
             opened[found.group(3)] = (earliest, latest)
             last = found.group(3)
         elif found.group(3) in opened:
-            windows.append((opened.pop(found.group(3))[0], latest))
+            windows.append((opened.pop(found.group(3))[0], latest, found.group(3)))
     claimed = claimed_sessions(state) if opened else set()
     taken = lock_taken(os.path.join(state, "run.lock")) if opened else None
     # The rest: going if a process still names it.
@@ -794,7 +870,7 @@ def repo_windows(state):
             end = datetime.now().astimezone()
         else:
             end = max([start] + [datetime.fromtimestamp(os.path.getmtime(log)).astimezone() for log in logs])
-        windows.append((start, end))
+        windows.append((start, end, session))
     return windows
 
 
@@ -804,7 +880,8 @@ def approved(cfg, pr, reactions):
     Since the later of its last commit and the first review summary of its head (the latest summary, without the
     head): the summary's time is GitHub's, after the push it reviewed, so a 👍 given to earlier code doesn't carry
     over to a commit dated before it (a clock behind, or a date set by hand), and a second review of the same commit
-    (a `/review`) doesn't cancel it. Never one made while a runner session was going (session_windows)."""
+    (a `/review`) doesn't cancel it. Never one made while a runner session that may have made it was going
+    (in_session)."""
     given = thumbs_given(cfg, pr, reactions)
     if not given:
         return False
@@ -826,15 +903,16 @@ def thumbs_given(cfg, pr, reactions):
 
 
 def in_session(at, windows):
-    """Whether time `at` falls in one of session_windows' `windows`."""
-    return any(start <= at <= end for start, end in windows)
+    """Whether time `at` falls in one of session_windows' `windows` whose session may have posted a 👍 (may_thumb):
+    one that only fixed, reviewed or commented, in this repo or another, doesn't hold the owner's 👍 back."""
+    return any(start <= at <= end and may_thumb(state, session) for start, end, state, session in windows)
 
 
 def uncounted(cfg, pr, reactions):
-    """The latest of the owner's 👍s when none of them counted because each came while a runner session was going
-    (approved), and the owner hasn't been told since it (UNCOUNTED, the runner's note on the PR); else None. None too
-    while a session is going now: a 👍 given then wouldn't count either, so it's said once they're all over, when
-    another will. Without this a PR waits for a 👍 it already has, as far as the owner can see, and nothing says why."""
+    """The latest of the owner's 👍s when none of them counted because each came while a runner session that may have
+    made it was going (approved), and the owner hasn't been told since it (UNCOUNTED, the runner's note on the PR);
+    else None. None too while such a session is going now: a 👍 given then wouldn't count either, so it's said once
+    they're all over, when another will. Without this a PR waits for a 👍 it already has, as far as the owner can see, and nothing says why."""
     given = thumbs_given(cfg, pr, reactions)
     if not given:
         return None
@@ -969,7 +1047,8 @@ def open_pr_work(cfg, issue, number):
     if state == "ready":
         return "merge", f"{cfg.ref(issue)}: PR #{number} is ready to merge (low risk, looks good, checks passed)"
     labels = {label["name"] for label in pr["labels"]}
-    # The owner's 👍 came while a session was going, so it didn't count: told so on the PR, to give another.
+    # The owner's 👍 came while a session that may have made it was going, so it didn't count: told so on the PR, to
+    # give another.
     if state in ("thumbs", "hold") and uncounted(cfg, pr, liked):
         return "ask", f"{cfg.ref(issue)}: {cfg.owner_name}'s 👍 on PR #{number} came while a bugflow session was going"
     # Ready but for the owner's 👍: labeled so (and told, once); the label comes off again if that changes.

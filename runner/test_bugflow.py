@@ -1940,6 +1940,71 @@ class PackagesTests(unittest.TestCase):
                          {"bugfiler": "1.0.0", "edge": "abcdef1", "Old": "2.0.0"})
 
 
+class MayThumbTests(unittest.TestCase):
+    """may_thumb: whether a runner session's stream shows a tool call that could post the owner's 👍."""
+
+    def setUp(self):
+        self.state = tempfile.mkdtemp()
+        os.makedirs(os.path.join(self.state, "runs"))
+        self.stream = os.path.join(self.state, "runs", "20260103-000500-s-1.jsonl")
+
+    def calls(self, *inputs, sub=False, tail=""):
+        with open(self.stream, "w") as f:
+            f.write(json.dumps({"type": "system", "subtype": "init"}) + "\n")
+            for name, given in inputs:
+                f.write(json.dumps({"type": "assistant", "parent_tool_use_id": "t" if sub else None,
+                                    "message": {"content": [{"type": "text", "text": "👍"},
+                                                            {"type": "tool_use", "name": name, "input": given}]}}) + "\n")
+            f.write(tail)
+        return bugflow.may_thumb(self.state, "s-1")
+
+    def test_posting_a_thumbs_up(self):
+        for command in ['gh pr comment 7 --body "👍"', "gh pr comment 7 --body 👍", "gh pr comment 7 -b '👍🏽'",
+                        'gh issue comment 7 --body="👍"', "gh pr comment 7 --body :+1:",
+                        "gh api repos/me/demo/issues/7/comments -f body=👍",
+                        "echo 👍 | gh pr comment 7 --body-file -", "printf '%s\\n' 👍 > /tmp/b",
+                        "gh pr comment 7 --body-file - <<< 👍", "gh pr comment 7 --body-file - <<EOF\n👍\nEOF",
+                        "gh pr comment 7 --body $'\\U0001F44D'", "gh pr comment 7 --body \"$(printf '\\xf0\\x9f\\x91\\x8d')\"",
+                        "gh api repos/me/demo/issues/7/reactions -f content=+1",
+                        "gh api repos/me/demo/issues/7/reactions --input - <<< '{\"content\": \"+1\"}'",
+                        "gh api graphql -f query='mutation{addReaction(input:{subjectId:\"x\",content:THUMBS_UP}){reaction{id}}}'"]:
+            self.assertTrue(self.calls(("Bash", {"command": command})), command)
+        # A file it wrote to post from, a subagent's call, any tool's.
+        self.assertTrue(self.calls(("Write", {"file_path": "/tmp/body.md", "content": "👍\n"})))
+        self.assertTrue(self.calls(("Write", {"file_path": "/tmp/r.json", "content": '{"content":"+1"}'})))
+        self.assertTrue(self.calls(("Bash", {"command": "gh pr comment 7 --body 👍"}), sub=True))
+        self.assertTrue(self.calls(("Agent", {"prompt": "React with addReaction on PR 7"})))
+
+    def test_not_posting_one(self):
+        self.assertFalse(self.calls(
+            ("Bash", {"command": "gh pr create --body \"It changes the screen, so it merges on Sam's 👍.\""}),
+            ("Bash", {"command": "gh pr comment 7 --body-file - <<'EOF'\nReact 👍 to the PR, or comment just 👍.\nEOF"}),
+            ("Edit", {"file_path": "a.swift", "old_string": "i + 1", "new_string": "count += 1; n+1"}),
+            ("Bash", {"command": "gh api repos/me/demo/issues/7/reactions"}),  # reading them
+            ("Read", {"file_path": "/tmp/x"})))
+        # A 👍 in what the session said (not a tool call) isn't one either: calls writes one in each message.
+        self.assertFalse(self.calls())
+
+    def test_unsure_counts_as_maybe(self):
+        self.assertTrue(bugflow.may_thumb(self.state, "s-2"))  # no stream
+        self.assertTrue(bugflow.may_thumb(self.state, None))  # a runs.log it couldn't read
+        # A line that isn't JSON (the last, half written, or damaged): any 👍 or reaction in it at all.
+        self.assertTrue(self.calls(tail='{"type":"assistant","message":{"content":[{"type":"tool_use","input":{"c":"x 👍'))
+        self.assertFalse(self.calls(tail='{"type":"assistant","message":{"content":[{"type":"tool_use","input":{"c":"ls'))
+
+    def test_read_again_once_it_grows(self):
+        self.assertFalse(self.calls(("Bash", {"command": "ls"})))
+        self.assertTrue(self.calls(("Bash", {"command": "ls"}), ("Bash", {"command": "gh pr comment 7 --body 👍"})))
+
+    def test_an_old_start_line_s_colon(self):
+        """Older runs.logs put a colon after the session on its start line: still the same session as its end."""
+        with open(os.path.join(self.state, "runs.log"), "w") as f:
+            f.write("2026-01-03 00:05:00 start s-1: #9: approved\n2026-01-03 00:09:00 end   s-1 (exit 0): $0.10 done\n")
+        open(self.stream, "w").close()
+        (start, end, session), = bugflow.repo_windows(self.state)
+        self.assertEqual((session, (end - start).total_seconds()), ("s-1", 240))
+
+
 class ResultTests(unittest.TestCase):
     def test_summary_and_title(self):
         path = os.path.join(tempfile.mkdtemp(), "run.jsonl")

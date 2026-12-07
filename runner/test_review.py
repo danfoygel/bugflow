@@ -1,6 +1,7 @@
 """Tests for runner/review.py: python3 -m unittest discover runner (no network; runner/test_run.sh runs it end to end)."""
 import contextlib
 import io
+import json
 import os
 import sys
 import unittest
@@ -236,6 +237,21 @@ class MergeTests(unittest.TestCase):
         with open(os.path.join(state, "run.lock", "pid"), "w") as f:
             f.write("999999999\n")
         self.assertEqual(bugflow.merge_state(cfg, ready, [], [liked]), "ready")
+        # A session whose stream shows it posted no 👍 (it only commented, say) doesn't hold one back; one whose stream
+        # shows it reacting 👍 does.
+        os.makedirs(os.path.join(state, "runs"))
+        stream = os.path.join(state, "runs", "20260103-000500-s-1.jsonl")
+
+        def ran(command):
+            with open(stream, "w") as f:
+                f.write(json.dumps({"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "name": "Bash", "input": {"command": command}}]}}) + "\n")
+
+        ran("gh pr comment 7 --body \"Fixed: merges on Sam's 👍 once its checks pass\"")
+        self.assertEqual(bugflow.merge_state(cfg, ready, [], []), "ready")
+        self.assertIsNone(bugflow.uncounted(cfg, ready, []))
+        ran("gh api repos/me/demo/issues/7/reactions -f content=+1")
+        self.assertEqual(bugflow.merge_state(cfg, ready, [], []), "thumbs")
 
 
     def test_a_window_in_the_hour_the_clocks_go_back_covers_both_readings(self):
@@ -520,7 +536,7 @@ class MergeLaterTests(unittest.TestCase):
         self.assertEqual(review.ask(self.cfg, 5), "#5: PR #9 labeled awaiting-approval; "
                                                   "#5: said on PR #9 that Sam's 👍 didn't count")
         said = "\n".join(self.calls)
-        self.assertIn("while any bugflow session was going on this Mac, for this repo or another", said)
+        self.assertIn("while a bugflow session on this Mac, for this repo or another, did something that could post", said)
         self.assertLess(said.index("Waiting for"), said.index(bugflow.UNCOUNTED))
         # Once said, not again.
         self.calls.clear()
