@@ -1010,14 +1010,19 @@ def find_work(cfg):
     # "✅ Fixed" comment and keeps pr-open. Closed out now as an open one would be, the comment checked and posted, in
     # the last FIXED_DAYS (the menubar follows fixes that long). Only one closed as completed within CLOSED_AT_MERGE of
     # its PR's merge: GitHub closes it a second or so after; one the owner closed by hand later (or as not planned) is
-    # theirs. A normal close-out leaves pr-open on too, so this lists every fix closed in that time: a high limit, so a
-    # busy month doesn't push the oldest of these past it.
+    # theirs. Once the fixer has said anything on it since it closed (its "✅ Fixed", or a "Merged, but not closing"
+    # it leaves closed for the owner), it's done: a run that said nothing doesn't make every later one take it up again
+    # past that. A normal close-out leaves pr-open on too, so this lists every fix closed in that time: a high limit,
+    # so a busy month doesn't push the oldest of these past it.
     since = (datetime.now(timezone.utc) - timedelta(days=FIXED_DAYS)).strftime("%Y-%m-%d")
     for issue in gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "closed", "--label", "pr-open", "--search",
                     f"closed:>={since}", "--json", "number,comments,stateReason,closedAt", "--limit", "200"):
         n = issue["number"]
         number = fix_pr(cfg, issue)
         if fixed_comment(cfg, issue) or issue.get("stateReason") != "COMPLETED" or not number or not issue.get("closedAt"):
+            continue
+        if any(MARK in body(c) and author(c) == cfg.owner and when(c["createdAt"]) > when(issue["closedAt"])
+               for c in issue["comments"]):
             continue
         pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "state,mergedAt")
         if pr["state"] == "MERGED" and closed_at_merge(issue, pr.get("mergedAt")):

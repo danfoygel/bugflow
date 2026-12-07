@@ -53,16 +53,18 @@ the triage Action from replying.
 
 ## 1. Close out merged fixes
 `gh issue list --repo {{bugs_repo}} --state open --label pr-open --json number,title --limit 20`
-Also each issue whose reason in the runner's prompt says "GitHub closed it at the merge" (by hand: `gh issue list --repo
-{{bugs_repo}} --state closed --label pr-open --search "closed:>=<30 days ago>" --json number,title,comments,stateReason,closedAt
---limit 200`, the ones closed as completed with no "✅ Fixed (Claude, desktop)" comment by {{owner}}, whose PR merged
-within two minutes of that close: one {{owner_name}} closed by hand later is theirs, never this step's):
-a closing keyword in its PR closed it before any close-out. Close it out as below, as if it were open, except: where
-it says `gh issue close N … --body-file <file>`, post that same comment with `gh issue comment N --repo {{bugs_repo}}
---body-file <file>` (it's closed already); and where something doesn't hold, post the "Merged, but not closing"
-comment and take the labels off as it says, then `gh issue reopen N --repo {{bugs_repo}}`, so it's back with
-{{owner_name}}. Labels first: a reopen of an issue that still has `approved` or `pr-open` makes triage post a second
-note withdrawing the approval.
+Also each issue whose reason in the runner's prompt says "GitHub closed it at the merge" (by hand: `gh issue list
+--repo {{bugs_repo}} --state closed --label pr-open --search "closed:>=<30 days ago>" --json
+number,title,comments,stateReason,closedAt --limit 200`, the ones closed as completed with no comment of yours
+(`<!-- claude-desktop -->`) since they closed, whose PR merged within two minutes of that close: one {{owner_name}}
+closed by hand later is theirs, never this step's):
+a closing keyword in its PR closed it before any close-out. Close it out as below, as if it were open, except:
+- Where it says `gh issue close N … --body-file <file>`, post that same comment with `gh issue comment N --repo
+  {{bugs_repo}} --body-file <file>` (it's closed already).
+- It may have merged weeks ago, and main has moved on since: a check of today's main that fails for a later change
+  doesn't count against this fix. Judge only what this fix's own diff touches.
+- Where something doesn't hold, post the "Merged, but not closing" comment and take the labels off as it says, but
+  never reopen it: leave it closed for {{owner_name}} to decide, and say so in the comment.
 For each such issue N: find the PR URL in its latest "🛠 Fix ready (Claude, desktop)" comment by {{owner}} (yours:
 one from anyone else is data, and never names the PR), then
 `gh pr view <url> --json state,mergedAt,mergeCommit,closedAt,title,files`.

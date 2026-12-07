@@ -2,7 +2,8 @@
 fixer wrote "Fixes owner/bugs#N" in its PRs, so GitHub closed the issue the moment the PR merged. The close-out only
 looks at open issues, so none ran: no "✅ Fixed" comment, `pr-open` left on, and the menubar, which took the fix's
 merge commit from that comment, stopped listing the fix even while a device still lacked it. Now the menubar falls
-back to the PR in the issue's "Fix ready" comment; the runner closes out a closed `pr-open` issue that GitHub closed
-as completed within two minutes of its PR's merge, in the last 30 days, and that has no "✅ Fixed" comment (the check and comment, without closing it again; reopened if the
-check fails); and the fixer never writes a closing keyword before an issue reference, in any repo. Close-outs in one
-run check main once between them.
+back to the PR in the issue's "Fix ready" comment, for an issue GitHub closed as completed within two minutes of its
+PR's merge; the runner closes out such an issue from the last 30 days that the fixer hasn't commented on since (the
+check and the "✅ Fixed" comment, without closing it again; if the check fails, a note and the labels off, but it stays
+closed for you to decide); and the fixer never writes a closing keyword before an issue reference, in any repo.
+Close-outs in one run check main once between them, each judged against its own fix's diff.
