@@ -124,12 +124,9 @@ jobs:
             exit 1
           fi
           git commit -q -m "Fold changelog entries into CHANGELOG.md"
-          changed=$(git diff --name-status --no-renames "$SHA" HEAD)
-          # Each grep's "nothing found" (exit 1) is the good outcome here, so neither may stop the step under -e.
-          stray=$({ grep -vE $'^(M\tCHANGELOG\\.md|D\tchangelog/unreleased/[^/]+\\.md)$' <<<"$changed" || true
-                    grep -xF $'D\tchangelog/unreleased/README.md' <<<"$changed" || true; })
-          if [ -n "$stray" ]; then
-            printf '::error::The fold changed more than CHANGELOG.md and changelog/unreleased/:\n%s\n' "$stray"
+          # Read from git's NUL-separated output, so no path is quoted; unit-tested in runner/test_changelog.py.
+          if ! python3 .github/changelog.py guard "$SHA"; then
+            echo "::error::The fold's commit changes more than CHANGELOG.md and the entries it took out: not pushed."
             exit 1
           fi
       - name: Push the fold to main

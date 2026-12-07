@@ -61,6 +61,7 @@ class FoldTest(unittest.TestCase):
         git(self.repo, "config", "user.name", "t")
         self.write("CHANGELOG.md", HEAD)
         self.write("changelog/unreleased/README.md", "How to add one.\n")
+        self.write(".gitignore", "")
         self.commit("start", 1000)
 
     def tearDown(self):
@@ -152,6 +153,57 @@ class FoldTest(unittest.TestCase):
         self.write("changelog/unreleased/a.md", "**A.** Fixes\n#12 and\n#13.\n")
         changelog.fold(self.repo)
         self.assertIn("**A.** Fixes\n#12 and\n#13.\n\nOld entry.", self.read("CHANGELOG.md"))
+
+    def guarded(self, change):
+        """What stray() finds in a commit that folds entry a.md in, plus `change` (a function on the repo)."""
+        self.write("changelog/unreleased/a.md", "A.\n")
+        self.commit("entry", 2000)
+        base = subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        changelog.fold(self.repo)
+        change()
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "fold", env=dated(3000))
+        return changelog.stray(self.repo, base)
+
+    def test_guard_passes_a_fold(self):
+        self.assertEqual(self.guarded(lambda: None), [])
+
+    def test_guard_finds_what_a_fold_mustnt_do(self):
+        def remove(path):
+            return lambda: os.remove(os.path.join(self.repo, path))
+        cases = {
+            "A evil.yml": lambda: self.write("evil.yml", "x\n"),
+            "A runner/x.py": lambda: self.write("runner/x.py", "x\n"),
+            "M .gitignore": lambda: self.write(".gitignore", "x\n"),
+            "D changelog/unreleased/README.md": remove("changelog/unreleased/README.md"),
+            "A changelog/unreleased/b.md": lambda: self.write("changelog/unreleased/b.md", "B.\n"),
+            "A changelog/unreleased/x/y.md": lambda: self.write("changelog/unreleased/x/y.md", "Y.\n"),
+            "A changelog/unreleased/odd\tname.md": lambda: self.write("changelog/unreleased/odd\tname.md", "O.\n"),
+            "D CHANGELOG.md": remove("CHANGELOG.md"),
+        }
+        for expected, change in cases.items():
+            with self.subTest(expected):
+                self.tearDown()
+                self.setUp()
+                self.assertIn(expected, self.guarded(change))
+
+    def test_guard_finds_an_entry_changed_not_taken_out(self):
+        self.write("changelog/unreleased/keep.md", "Keep.\n")
+        self.commit("keep", 1500)
+        found = self.guarded(lambda: self.write("changelog/unreleased/keep.md", "Changed.\n"))
+        # fold took keep.md out too; writing it back makes it modified, not deleted.
+        self.assertIn("M changelog/unreleased/keep.md", found)
+
+    def test_guard_cli(self):
+        self.write("changelog/unreleased/a.md", "A.\n")
+        self.commit("entry", 2000)
+        self.assertEqual(changelog.main(["changelog.py", "guard", "HEAD", self.repo]), 0)
+        self.write("evil.yml", "x\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "evil", env=dated(3000))
+        self.assertEqual(changelog.main(["changelog.py", "guard", "HEAD~1", self.repo]), 1)
+        self.assertEqual(changelog.main(["changelog.py", "guard"]), 2)
 
     def test_parallel_branches_merge_without_conflicts(self):
         # The point of it all: two branches that each add an entry merge cleanly, in either order, also after a fold.

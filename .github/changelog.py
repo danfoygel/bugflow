@@ -7,6 +7,7 @@ workflow runs `fold` on main once its tests pass and pushes the result.
 
     python3 .github/changelog.py fold [<repo>]    # moves the entries in, newest first; prints what it moved
     python3 .github/changelog.py check [<repo>]   # fails on an entry fold would refuse (the Test workflow runs it)
+    python3 .github/changelog.py guard <base> [<repo>]   # fails unless HEAD only folded entries in since <base>
 
 Entries go in newest first by when each reached main: the first-parent commit that added it (its merge), or now for
 one not committed yet; entries added together go in by file name. The folder's README.md stays. Python 3.9, no
@@ -123,15 +124,45 @@ def check_all(repo):
     return paths
 
 
+def stray(repo, base):
+    """What the commits from `base` to HEAD change beyond a fold: anything but CHANGELOG.md modified and entries
+    (files directly in changelog/unreleased/, never its README) deleted, as "<status> <path>" lines. The Release
+    workflow pushes the fold's commit only when this is empty. Read with -z, so no path is quoted or escaped."""
+    out = subprocess.run(
+        ["git", "-C", repo, "diff", "--name-status", "--no-renames", "-z", base, "HEAD"],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    fields = out.split("\0")
+    if fields and fields[-1] == "":
+        fields.pop()
+    if len(fields) % 2:
+        raise SystemExit("Can't read git diff's output: %r" % out)
+    found = []
+    for status, path in zip(fields[0::2], fields[1::2]):
+        folder, name = os.path.split(path)
+        entry = folder == FOLDER.replace(os.sep, "/") and name.endswith(".md") and name != "README.md"
+        if not ((status == "M" and path == "CHANGELOG.md") or (status == "D" and entry)):
+            found.append("%s %s" % (status, path))
+    return found
+
+
 def main(argv):
-    if len(argv) < 2 or argv[1] not in ("fold", "check") or len(argv) > 3:
-        sys.stderr.write("usage: changelog.py fold|check [<repo>]\n")
+    args = argv[2:]
+    if len(argv) < 2 or argv[1] not in ("fold", "check", "guard") or len(args) > (2 if argv[1] == "guard" else 1) \
+            or (argv[1] == "guard" and not args):
+        sys.stderr.write("usage: changelog.py fold|check [<repo>], or guard <base> [<repo>]\n")
         return 2
-    repo = argv[2] if len(argv) == 3 else "."
     if argv[1] == "fold":
-        fold(repo)
+        fold(args[0] if args else ".")
+    elif argv[1] == "check":
+        check_all(args[0] if args else ".")
     else:
-        check_all(repo)
+        found = stray(args[1] if len(args) == 2 else ".", args[0])
+        if found:
+            sys.stderr.write("The fold changed more than CHANGELOG.md and changelog/unreleased/:\n%s\n"
+                             % "\n".join(found))
+            return 1
+        print("The fold's commit changes only CHANGELOG.md and the entries it took out.")
     return 0
 
 
