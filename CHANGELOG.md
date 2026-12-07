@@ -11,6 +11,11 @@ repo's state): a check never starts one twice, a review or fix of the same issue
 go beside it, and at most four go at once per repo. The menubar shows every session going, and `bugflow update`
 waits for these too (`--interrupt` lets them finish rather than stop them).
 
+**bugflow shows what's running here.** In the menubar, bugflow's own repo has a column, as an app's devices do, for
+the bugflow running on this Mac: the checkout launchd runs. A merged fix, or any other merged PR (yours, a bot's), stays
+listed after it merges, red ("not running here yet: bugflow update") until `bugflow update` brings that checkout to a main with its
+merge commit, then leaves the list. Its tooltip names the checkout and the commit it's at.
+
 **Run times leave out the Mac's sleep.** With the lid closed, a run goes on only in Power Nap's short wakes (about 45
 seconds every 15 minutes), so a review that took two minutes of work showed as 31 minutes in the menubar, and a fix as
 over an hour and a half. Each start and end line in runs.log now says how long the Mac had slept since it booted
