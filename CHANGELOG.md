@@ -5,6 +5,11 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**A changelog entry the fold would refuse fails its own PR.** The Test workflow runs `.github/changelog.py check`, so
+an entry that is a symlink or holds a heading or an HTML comment is caught before it merges, rather than stopping
+every fold after it until it's fixed. And the fold's commit, which is what it pushes, is what gets checked for
+changing nothing but CHANGELOG.md and the entries it took out.
+
 **A fix GitHub closed at the merge waits for the devices too.** When a fix's bug reports are in a separate repo, the
 fixer wrote "Fixes owner/bugs#N" in its PRs, so GitHub closed the issue the moment the PR merged. The close-out only
 looks at open issues, so none ran: no "✅ Fixed" comment, `pr-open` left on, and the menubar, which took the fix's
