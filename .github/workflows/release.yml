@@ -113,13 +113,15 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
+          # Only these paths go in the commit; then the commit, which is what gets pushed, is checked to change only
+          # CHANGELOG.md and take entries out of changelog/unreleased/ (its README stays). Two guards, each backing
+          # the other: anything else is the script misbehaving, and nothing is pushed.
+          git add -A CHANGELOG.md changelog/unreleased
           git commit -q -m "Fold changelog entries into CHANGELOG.md"
-          # The commit, which is what gets pushed, may only change CHANGELOG.md and take entries out of
-          # changelog/unreleased/ (its README stays). Anything else is the script misbehaving: push nothing.
           changed=$(git diff --name-status --no-renames "$SHA" HEAD)
-          stray=$(grep -vE $'^(M\tCHANGELOG\\.md|D\tchangelog/unreleased/[^/]+\\.md)$' <<<"$changed"
-                  grep -xF $'D\tchangelog/unreleased/README.md' <<<"$changed" || true)
+          # Each grep's "nothing found" (exit 1) is the good outcome here, so neither may stop the step under -e.
+          stray=$({ grep -vE $'^(M\tCHANGELOG\\.md|D\tchangelog/unreleased/[^/]+\\.md)$' <<<"$changed" || true
+                    grep -xF $'D\tchangelog/unreleased/README.md' <<<"$changed" || true; })
           if [ -n "$stray" ]; then
             printf '::error::The fold changed more than CHANGELOG.md and changelog/unreleased/:\n%s\n' "$stray"
             exit 1
