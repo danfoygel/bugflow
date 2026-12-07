@@ -17,6 +17,21 @@ final class MenuTextTests: XCTestCase {
                    error: nil, stateDir: nil, issueGroups: nil, prGroups: nil, issues: nil, prs: nil, items: items)
     }
 
+    func testTooltipsNameWhereAStepStands() {
+        XCTAssertEqual(Step.help(step("review", .auto, "Claude reviews the latest push")),
+                       "Reviewing: Claude reviews the latest push")
+        XCTAssertEqual(Step.help(step("review", .done, "Claude's review: looks good to merge")),
+                       "Reviewed: Claude's review: looks good to merge")
+        XCTAssertEqual(Step.help(step("review", .you, "Review findings for you")),
+                       "Review, waiting on you: Review findings for you")
+        XCTAssertEqual(Step.help(step("merge", .todo, "Once it's reviewed and its checks pass")),
+                       "Merge, not yet: Once it's reviewed and its checks pass")
+        XCTAssertEqual(Step.help(step("screenshots", .skip, "Your own PR")),
+                       "Screenshots (your 👍), skipped: Your own PR")
+        XCTAssertEqual(Step.help(step("checks", .auto, "Checks running")), "Checks running")
+        XCTAssertEqual(Step.help(step("merge", .done)), "Merged")
+    }
+
     func testOwnerURLsGoWhereTheFirstRedStepIs() {
         let status = repo([
             item(1, [.you, .todo, .todo, .todo, .todo, .todo, .todo]),                 // answer: the issue
