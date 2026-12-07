@@ -11,6 +11,13 @@ the bugflow running on this Mac: the checkout launchd runs. A merged fix, or any
 listed after it merges, red ("not running here yet: bugflow update") until `bugflow update` brings that checkout to a main with its
 merge commit, then leaves the list. Its tooltip names the checkout and the commit it's at.
 
+**Nothing the fixer is on waits on you.** In the menubar, an item the fixer was running on could still show a red
+step and a red caption, and count toward "for you" and the menubar icon's number: GitHub's side, asked every few
+minutes, said it waited on the owner (conflicts with main, say) while the run was dealing with it. While a run is on
+an item, its red steps now show as in progress ("The fixer is on it", with what they said before in the tooltip),
+and it isn't counted as waiting on you. The menu asks GitHub again when the run ends, so whatever is still yours
+turns red again then.
+
 **Run times leave out the Mac's sleep.** With the lid closed, a run goes on only in Power Nap's short wakes (about 45
 seconds every 15 minutes), so a review that took two minutes of work showed as 31 minutes in the menubar, and a fix as
 over an hour and a half. Each start and end line in runs.log now says how long the Mac had slept since it booted

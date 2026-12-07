@@ -203,24 +203,26 @@ struct RepoSection: View {
     let repo: RepoStatus
 
     var body: some View {
-        let items = repo.visible(apps: store.apps)
+        let fixing = store.fixing(in: repo.checkout)
+        let items = repo.visible(apps: store.apps).map { $0.shown(fixing: fixing) }
+        let forOwner = repo.forOwner(fixing: fixing)
         let devices = Devices.targets(app)
         let columns = Devices.columns(app, running: repo.running)
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(repo.name).font(.subheadline.weight(.semibold))
-                if repo.error == nil && repo.waitingOnOwner > 0 {
-                    Text("\(repo.waitingOnOwner) for you")
+                if repo.error == nil && !forOwner.isEmpty {
+                    Text("\(forOwner.count) for you")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Color.light(.you))
                     Button("Open all") {
                         closeMenu()
-                        open(all: repo.ownerURLs)
+                        open(all: forOwner.map(\.link))
                     }
                         .buttonStyle(.link)
                         .font(.caption)
-                        .help(repo.waitingOnOwner == 1 ? "Open the item waiting for you in your browser"
-                              : "Open the \(repo.waitingOnOwner) items waiting for you, each in its own browser tab")
+                        .help(forOwner.count == 1 ? "Open the item waiting for you in your browser"
+                              : "Open the \(forOwner.count) items waiting for you, each in its own browser tab")
                 }
                 Spacer()
                 if let url = repo.bugsURL {
@@ -358,7 +360,7 @@ private struct ItemRow: View {
 
     private func captionText(run: FixerRun?) -> String {
         if item.fixed != nil { return Devices.caption(devices) }
-        if let run, let now = store.activity[run.session] { return "Fixer: \(now)" }
+        if let run { return store.activity[run.session].map { "Fixer: \($0)" } ?? "The fixer is on it" }
         return item.caption
     }
 }
