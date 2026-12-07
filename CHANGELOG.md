@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+<!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
+those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
+
 **Only the sessions that write code wait their turn.** A fixer run went through its jobs one at a time, and while it
 went (a fix can take an hour or two) later checks did nothing, so device data and local reviews sat queued behind
 fixes they had nothing to do with. Now only housekeeping, reviews of open PRs and fixes, which work in the fixer's

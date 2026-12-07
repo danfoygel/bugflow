@@ -76,3 +76,70 @@ jobs:
           fi
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/v1" -f sha="$SHA" -F force=true >/dev/null
           echo "v1: ${current:0:7} → ${SHA:0:7}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  changelog:
+    # Moves the entries in changelog/unreleased/ into CHANGELOG.md (.github/changelog.py), once v1 has had its turn so
+    # the commit this pushes never makes main look "moved on" to the move above. It pushes only on top of the commit
+    # tested here: if main has moved on, the push is refused and that commit's own run folds instead. A push with
+    # GITHUB_TOKEN starts no workflow, so the fold commit isn't tested or released by itself; the next merge carries it.
+    # It runs after `move` but not only when `move` succeeds: a v1 frozen past the compare's 250-commit listing fails
+    # every run's `move`, and the entries would never be folded. Its own `if:` repeats `move`'s conditions (a green
+    # Test of a push to main) rather than resting on them, so loosening `move`'s never lets this push.
+    # The script runs with no credential for main kept in git (persist-credentials: false); only the push gets the
+    # token, and only once the fold is checked to have touched nothing but CHANGELOG.md and changelog/unreleased/.
+    needs: move
+    if: >-
+      !cancelled() && needs.move.result != 'skipped' &&
+      github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0  # the history says when each entry reached main, for their order
+          persist-credentials: false
+      - name: Fold the changelog entries
+        id: fold
+        shell: bash
+        run: |
+          python3 .github/changelog.py fold
+          changed=$(git status --porcelain --untracked-files=all)
+          if [ -z "$changed" ]; then
+            echo "pushed=nothing" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Anything but CHANGELOG.md and the entries going (the folder's README stays) is the script misbehaving:
+          # push nothing.
+          stray=$(grep -vE '^( M CHANGELOG\.md| D changelog/unreleased/[^/]+\.md)$' <<<"$changed" || true)
+          stray+=$(grep -xF ' D changelog/unreleased/README.md' <<<"$changed" || true)
+          if [ -n "$stray" ]; then
+            printf '::error::The fold changed more than CHANGELOG.md and changelog/unreleased/:\n%s\n' "$stray"
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A CHANGELOG.md changelog/unreleased
+          git commit -q -m "Fold changelog entries into CHANGELOG.md"
+      - name: Push the fold to main
+        if: steps.fold.outputs.pushed != 'nothing'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git push -q "$remote" "HEAD:refs/heads/main"; then
+            echo "Folded into CHANGELOG.md on main." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            # Refused because main moved on is fine (that commit's run folds); refused for any other reason (a
+            # ruleset, the token) fails, so the entries don't pile up unfolded with every run green.
+            git fetch -q "$remote" main || { echo "::error::Couldn't push the fold to main, or read main after."; exit 1; }
+            if [ "$(git rev-parse FETCH_HEAD)" = "$SHA" ]; then
+              echo "::error::Couldn't push the fold to main, though main is still at ${SHA:0:7}."
+              exit 1
+            fi
+            echo "Not pushed: main has moved on past ${SHA:0:7}, and its own run folds the entries."
+          fi
