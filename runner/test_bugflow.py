@@ -1369,9 +1369,12 @@ class GhRetryTests(unittest.TestCase):
             self.assertEqual(bugflow.gql("q", missing_ok=True), answer["data"])
             with self.assertRaisesRegex(RuntimeError, "no 9"):
                 bugflow.gql("q")
+            # Any other caller of gh gets the failure, never the partial data.
+            with self.assertRaisesRegex(RuntimeError, "no 9"):
+                bugflow.gh("api", "graphql", "-f", "query={q}")
         finally:
             bugflow.subprocess.run, bugflow.time.sleep = real_run, real_sleep
-        self.assertEqual((len(calls), slept), (2, []))
+        self.assertEqual((len(calls), slept), (3, []))   # none asked again
 
     def test_a_graphql_timeout_is_asked_again(self):
         # gh exits 1 with the answer's errors on stderr: a timeout among them is asked again, like any other.
@@ -1637,7 +1640,7 @@ class GqlCurlTests(unittest.TestCase):
 
         def fake_run(cmd, **kwargs):
             runs.append((cmd, kwargs))
-            if cmd[0] == "curl":
+            if cmd[0] == bugflow.CURL:
                 for path in re.findall(r'^output = "(.*)"$', kwargs.get("input", ""), re.M):
                     i = int(os.path.basename(path).split(".")[0])
                     with open(path, "w") as f:
@@ -1655,7 +1658,8 @@ class GqlCurlTests(unittest.TestCase):
         answers, runs = self.run_curl(["a", "b"], answers={1: {"data": None, "errors": [{"message": "x"}]}})
         self.assertEqual(answers, [{"n": 0}, None])
         # -q first: ~/.curlrc isn't read.
-        self.assertEqual([cmd for cmd, _ in runs], [["curl", "-q", "--config", "-"]])
+        self.assertEqual(bugflow.CURL, "/usr/bin/curl")   # by its path: not whichever curl PATH finds first
+        self.assertEqual([cmd for cmd, _ in runs], [[bugflow.CURL, "-q", "--config", "-"]])
         config = runs[0][1]["input"]
         # Only an allowlisted environment: no proxy, TLS key log or curl home from the owner's.
         self.assertLessEqual(set(runs[0][1]["env"]), set(bugflow.CURL_ENV))

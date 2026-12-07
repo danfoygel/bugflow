@@ -408,6 +408,14 @@ FLAKY = re.compile(r"timed out|timeout|connection (reset|refused)|unexpected EOF
 GH_WAITS = (2, 5)   # seconds before each retry
 
 
+class GraphQLErrors(RuntimeError):
+    """gh's failure of a GraphQL answer that has errors, with the answer (`answer`): only gql looks at it."""
+
+    def __init__(self, message, answer):
+        super().__init__(message)
+        self.answer = answer
+
+
 def gh(*args):
     """A gh read, parsed as JSON. Every call here only reads, so a timeout or a blip in the network or GitHub is
     asked again (GH_WAITS) rather than failing the whole run."""
@@ -420,18 +428,18 @@ def gh(*args):
         else:
             if out.returncode == 0:
                 return json.loads(out.stdout or "null")
-            if args[:2] == ("api", "graphql"):
-                # gh fails a GraphQL answer that has errors, even one of a node that isn't there beside the data:
-                # gql weighs them.
-                try:
-                    answer = json.loads(out.stdout or "null")
-                except ValueError:
-                    answer = None
-                # Unless it's the network's or GitHub's (a timeout): that's asked again, as below.
-                if isinstance(answer, dict) and answer.get("errors") and (wait is None or not FLAKY.search(out.stderr)):
-                    return answer
             if wait is None or not FLAKY.search(out.stderr):
-                raise RuntimeError(f"gh {' '.join(args[:3])}: {out.stderr.strip()[:200]}")
+                said = f"gh {' '.join(args[:3])}: {out.stderr.strip()[:200]}"
+                if args[:2] == ("api", "graphql"):
+                    # gh fails a GraphQL answer that has errors, even one of a node that isn't there beside the data:
+                    # it fails here too, but with the answer, for gql to weigh.
+                    try:
+                        answer = json.loads(out.stdout or "null")
+                    except ValueError:
+                        answer = None
+                    if isinstance(answer, dict) and answer.get("errors"):
+                        raise GraphQLErrors(said, answer)
+                raise RuntimeError(said)
         time.sleep(wait)
 
 
@@ -1543,7 +1551,10 @@ def gql(fields, missing_ok=False):
     one that only says a node isn't there (NOT_FOUND: an issue or PR number there's no such one of), whose node is
     then null. Never another kind: GitHub can answer a big query with some nodes null for a timeout or an outage, and
     a caller would take those for missing (and cache it)."""
-    answer = gh("api", "graphql", "-f", "query={" + fields + "}")
+    try:
+        answer = gh("api", "graphql", "-f", "query={" + fields + "}")
+    except GraphQLErrors as failed:
+        answer = failed.answer
     errors = (answer.get("errors") if isinstance(answer, dict) else None) or []
     missing = missing_ok and all(isinstance(e, dict) and e.get("type") == "NOT_FOUND" for e in errors)
     if not isinstance(answer, dict) or not isinstance(answer.get("data"), dict) or (errors and not missing):
@@ -1585,6 +1596,7 @@ def gh_token():
     return token if re.fullmatch(r"[\w.-]+", token) else ""
 
 
+CURL = "/usr/bin/curl"   # macOS's own: never another found first on PATH
 CURL_ENV = ("PATH", "HOME", "TMPDIR")   # all of the environment gql_curl's curl gets
 
 
@@ -1615,7 +1627,7 @@ def gql_curl(queries):
                 f'data-binary = "@{os.path.join(directory, f"{i}.query")}"',
                 f'output = "{os.path.join(directory, f"{i}.answer")}"']
         try:
-            subprocess.run(["curl", "-q", "--config", "-"], input="\n".join(config) + "\n", capture_output=True, text=True,
+            subprocess.run([CURL, "-q", "--config", "-"], input="\n".join(config) + "\n", capture_output=True, text=True,
                            timeout=60, env={k: v for k, v in os.environ.items() if k in CURL_ENV})
         except (OSError, subprocess.TimeoutExpired):
             return [None] * len(queries)
