@@ -43,6 +43,8 @@ if [[ "\$2" == *"device data for"* ]]; then
 fi
 echo "source=\${BUGFLOW_SOURCE:-}" >>"$T/claude-sources"
 rmdir "$T/claude-log.lock"
+# A slow device data session, for checks racing for its claim.
+[[ "\$2" == *"device data for"* ]] && [ -e "$T/slow-device" ] && sleep 2
 # The owner pausing the fixer while this session goes; and whether its run is launchd's.
 [ -e "$T/pause-during" ] && touch "$T/home/fixer.paused"
 [ -e "$T/home/me--demo/run.lock/launchd" ] && echo launchd >>"$T/launchd-marks"
@@ -167,6 +169,14 @@ echo 999999 >"$state/claims/bugs-4/pid"
 "$ROOT/bin/bugflow" run "$T/repo"
 grep -q 'Your job this run: device data for #4' "$T/claude-args" || fail "a dead claim held its issue"
 [ -e "$state/claims/bugs-4" ] && fail "a dead claim left behind"
+# Checks racing for the same side job (launchd's and one by hand, say, beside a held lock): one gets #4's claim, and
+# only one device data session starts.
+: >"$T/claude-args"; touch "$T/slow-device"
+for _ in 1 2 3 4; do "$ROOT/bin/bugflow" run "$T/repo" & done; wait
+rm "$T/slow-device"
+[ "$(grep -c 'Your job this run: device data for #4' "$T/claude-args")" = 1 ] \
+    || fail "racing checks started $(grep -c 'Your job this run: device data for #4' "$T/claude-args") device sessions for #4"
+[ -n "$(ls -A "$state/claims" 2>/dev/null)" ] && fail "racing checks left a claim behind"
 # Paused: no side job starts either. (The next wake a minute on again after, as a run with work leaves it.)
 : >"$T/claude-args"; touch "$T/home/fixer.paused"; echo 0 >"$T/home/runner.next"
 "$ROOT/bin/bugflow" run --wake; sleep 1
@@ -178,9 +188,10 @@ rm -rf "$state/run.lock"
 sleep 1; [ -s "$T/claude-args" ] && fail "ran before the next wake was due"
 # Then each registered repo in the background, still running after `run` exits.
 echo 0 >"$T/home/runner.next"
+ends=$(grep -c ' end ' "$state/runs.log")
 "$ROOT/bin/bugflow" run --wake || fail "background run"
-for _ in $(seq 50); do [ "$(grep -c ' end ' "$state/runs.log")" -ge 6 ] && break; sleep 0.2; done
-[ "$(grep -c ' end ' "$state/runs.log")" -ge 6 ] || fail "background run didn't finish"
+for _ in $(seq 50); do [ "$(grep -c ' end ' "$state/runs.log")" -ge $((ends + 3)) ] && break; sleep 0.2; done
+[ "$(grep -c ' end ' "$state/runs.log")" -ge $((ends + 3)) ] || fail "background run didn't finish"
 # Its side job (#4's device data) may outlast its run: launchd's run doesn't wait for it.
 for _ in $(seq 25); do [ -d "$state/run.lock" ] || [ -n "$(ls -A "$state/claims")" ] || break; sleep 0.2; done
 [ -d "$state/run.lock" ] && fail "background lock left behind"
