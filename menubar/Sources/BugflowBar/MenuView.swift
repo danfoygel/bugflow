@@ -253,11 +253,6 @@ struct RepoSection: View {
                        + "\(Devices.everywhere(app, running: repo.running)).")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
-                HStack(spacing: 8) {
-                    Spacer(minLength: 0)
-                    StripHeader(devices: devices, running: repo.running)
-                }
-                .padding(.horizontal, 4)
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(items) { item in
                         ItemRow(item: item, devices: Devices.lights(item, app, running: repo.running), columns: columns,

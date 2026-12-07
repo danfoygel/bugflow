@@ -119,7 +119,7 @@ enum Devices {
         } + (running.map { [here(item, $0)] } ?? [])
     }
 
-    /// The symbol of the bugflow running here's column, over it and on its lights.
+    /// The symbol of the bugflow running here's column, on its lights.
     static let hereSymbol = "laptopcomputer"
 
     /// The bugflow running here's light for an item: green once its checkout's HEAD has the merge commit; red until
@@ -286,42 +286,6 @@ struct RunningBug: View {
             .onAppear {
                 withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) { dim = true }
             }
-    }
-}
-
-/// The column heads over a repo's strips: each step's symbol, the devices', and the bugflow running here's.
-struct StripHeader: View {
-    let devices: [AppDevice]
-    var running: RunningBugflow? = nil
-
-    var body: some View {
-        HStack(spacing: 3) {
-            ForEach(Step.keys, id: \.self) { key in
-                Image(systemName: Step.symbols[key] ?? "circle")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 14)
-                    .help(Step.names[key] ?? key)
-            }
-            if !devices.isEmpty || running != nil {
-                Divider().frame(height: 14).padding(.horizontal, 3)
-            }
-            if !devices.isEmpty {
-                Image(systemName: "iphone")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .frame(width: CGFloat(devices.count) * 22 + CGFloat(devices.count - 1) * 3, height: 14)
-                    .help("Has the fix: " + devices.map(\.name).joined(separator: ", "))
-            }
-            if let running {
-                Image(systemName: Devices.hereSymbol)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 22, height: 14)
-                    .help("Running here: bugflow on this Mac (\(running.checkout), at \(running.short)); "
-                          + "bugflow update brings it up to date")
-            }
-        }
     }
 }
 
