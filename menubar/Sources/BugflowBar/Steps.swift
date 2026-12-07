@@ -277,7 +277,7 @@ struct LightView: View {
             }
         }
         .frame(width: width, height: 20)
-        .help(help)
+        .tooltip(help)
         .onAppear {
             guard light == .auto else { return }
             withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) { dim = true }
@@ -295,7 +295,7 @@ struct RunningBug: View {
             .font(font)
             .foregroundStyle(Color.light(.auto))
             .opacity(dim ? 0.25 : 1)
-            .help("The fixer is running")
+            .tooltip("The fixer is running")
             .onAppear {
                 withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) { dim = true }
             }
