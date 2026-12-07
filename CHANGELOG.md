@@ -2,8 +2,14 @@
 
 ## Unreleased
 
-**No icon row over a repo's items.** The menu no longer puts a row of step symbols (and the phone for the devices)
-above each repo's strips: every light already carries its step's symbol and names it in its tooltip.
+**No icon row over a repo's items.** The menu no longer puts a row of step symbols (and the phone for the devices,
+the Mac for bugflow running here) above each repo's strips: every light already carries its symbol and names it in
+its tooltip.
+
+**bugflow shows what's running here.** In the menubar, bugflow's own repo has a column, as an app's devices do, for
+the bugflow running on this Mac: the checkout launchd runs. A merged fix, or any other merged PR (yours, a bot's), stays
+listed after it merges, red ("not running here yet: bugflow update") until `bugflow update` brings that checkout to a main with its
+merge commit, then leaves the list. Its tooltip names the checkout and the commit it's at.
 
 **Run times leave out the Mac's sleep.** With the lid closed, a run goes on only in Power Nap's short wakes (about 45
 seconds every 15 minutes), so a review that took two minutes of work showed as 31 minutes in the menubar, and a fix as
