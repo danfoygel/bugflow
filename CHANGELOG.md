@@ -5,6 +5,21 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**Your own merged PRs stay in an app's list until its devices have them.** The menubar kept a merged change listed
+only when it was a fix (as its bug report), or in bugflow's own repo: in an app whose updates are on, a PR of your own
+left the list the moment it merged, though the devices didn't have it yet, so the device line said some needed an
+update with nothing listed to say which change. Now every PR merged into such an app in the last 30 days (yours, a
+bot's) stays listed with its device lights, as a fix does, until every device that isn't held has its merge commit.
+The menu counts these as "merged", not "fixed". It's one more list in the menubar's one GitHub query per refresh, for
+apps with updates on only.
+
+**A step's tooltip says where it stands.** The menubar's step tooltips named each step as if it were done ("Reviewed:
+Claude reviews the latest push" while the review was still going). Now the name follows the light: "Reviewed" once
+it's done, "Reviewing" while it's under way, "Review, left to bugflow" when it's yellow but only waiting on bugflow
+(the fixer's turn, or its next check: "Merge, left to bugflow: The fixer merges main in"), "Review, waiting on you",
+"Review, not yet" or "Review, skipped", and the same for every step. The runner marks the steps under way (`going` in
+`bugflow status --json`).
+
 **A fold can't drop a changelog entry.** Before it pushes, the Release workflow's fold now checks that every entry it
 took out of `changelog/unreleased/` has its text in the new CHANGELOG.md, so a fold that deleted one without writing it
 in would push nothing.
