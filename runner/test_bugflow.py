@@ -1047,7 +1047,7 @@ class StatusTests(unittest.TestCase):
         # comment's PR, and GitHub's merge commit for it.
         ready = comment("me", f"{bugflow.MARK}\n### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/13",
                         "2026-01-05")
-        by_github = issue(11, [], [ready])
+        by_github = dict(issue(11, [], [ready]), stateReason="COMPLETED")
         self.assertEqual(bugflow.fixed_pr(cfg, by_github), 13)
         self.assertIsNone(bugflow.fixed_commit(cfg, by_github))  # its PR didn't merge in the window
         by_github["fixMerge"] = {"commit": "abc1234777", "mergedAt": "z"}
@@ -1058,6 +1058,8 @@ class StatusTests(unittest.TestCase):
         self.assertIsNone(bugflow.fixed_commit(cfg, by_github))
         by_github["stateReason"] = "COMPLETED"
         self.assertEqual(bugflow.fixed_pr(cfg, by_github), 13)
+        del by_github["stateReason"]  # no reason: not taken for completed
+        self.assertIsNone(bugflow.fixed_pr(cfg, by_github))
 
         # A 👍 on it (a reaction counts) leaves it to bugflow; a high rating doesn't.
         liked = dict(pr7, reactions=[{"user": {"login": "me"}, "content": "+1", "created_at": "2026-01-03T00:00:01Z"}])
@@ -1241,6 +1243,34 @@ class GhRetryTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Could not resolve"):
             self.run_gh(results)
         self.assertEqual(results, [])
+
+
+class ClosedAtMergeStatusTests(unittest.TestCase):
+    """fetch_status's fixMerge for a closed issue with no "✅ Fixed" comment: only one GitHub closed at the merge."""
+
+    def test_only_closed_at_the_merge(self):
+        cfg = bugflow.load(checkout(), source="bugs")
+        ready = comment("me", f"{bugflow.MARK}\n### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/7",
+                        "2026-01-01T00:00:00Z")
+        closed = [{"number": 3, "comments": [ready], "stateReason": "COMPLETED", "closedAt": "2026-01-02T00:00:03Z"},
+                  {"number": 4, "comments": [ready], "stateReason": "COMPLETED", "closedAt": "2026-01-02T05:00:00Z"}]
+
+        def fake_gh(*args):
+            if args[:2] == ("issue", "list"):
+                return closed if "closed" in args else []
+            if args[:2] == ("pr", "list"):
+                return [] if "open" in args else [{"number": 7, "mergeCommit": {"oid": "abc1234def"},
+                                                   "mergedAt": "2026-01-02T00:00:01Z"}]
+            raise AssertionError(f"unexpected gh {args}")
+
+        real, bugflow.gh = bugflow.gh, fake_gh
+        try:
+            fixed = bugflow.fetch_status(cfg)[2]
+        finally:
+            bugflow.gh = real
+        found = {i["number"]: bugflow.fixed_commit(cfg, i) for i in fixed}
+        # #3 closed two seconds after the merge (GitHub, from a closing keyword); #4 hours later, by hand.
+        self.assertEqual(found, {3: {"commit": "abc1234def", "merged_at": "2026-01-02T00:00:01Z"}, 4: None})
 
 
 class TwoSourcesStatusTests(unittest.TestCase):

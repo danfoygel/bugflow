@@ -955,8 +955,7 @@ def find_work(cfg):
         if fixed_comment(cfg, issue) or issue.get("stateReason") != "COMPLETED" or not number or not issue.get("closedAt"):
             continue
         pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "state,mergedAt")
-        if (pr["state"] == "MERGED" and pr.get("mergedAt")
-                and abs(when(issue["closedAt"]) - when(pr["mergedAt"])) <= CLOSED_AT_MERGE):
+        if pr["state"] == "MERGED" and closed_at_merge(issue, pr.get("mergedAt")):
             job("close", n, "housekeeping", f"{cfg.ref(n)}: PR #{number} is merged, and GitHub closed it at the merge")
     for issue in sorted(gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", NEEDS_DEVICE,
                            "--json", "number", "--limit", "50"), key=lambda i: i["number"]):
@@ -1298,6 +1297,13 @@ def fixed_comment(cfg, issue):
     return None
 
 
+def closed_at_merge(issue, merged_at):
+    """Whether GitHub closed `issue` (gh's number,stateReason,closedAt) at its PR's merge (`merged_at`), from a closing
+    keyword in the PR: closed as completed within CLOSED_AT_MERGE of it. One the owner closed by hand later isn't."""
+    return bool(issue.get("stateReason") == "COMPLETED" and issue.get("closedAt") and merged_at
+                and abs(when(issue["closedAt"]) - when(merged_at)) <= CLOSED_AT_MERGE)
+
+
 def fixed_pr(cfg, issue):
     """The number of the PR a closed issue's "✅ Fixed" comment says fixed it; without one (GitHub closed it at the
     merge, from a closing keyword in the PR, before any close-out), the PR its latest "Fix ready" comment names, unless
@@ -1305,7 +1311,7 @@ def fixed_pr(cfg, issue):
     None."""
     c = fixed_comment(cfg, issue)
     if not c:
-        if (issue.get("stateReason") or "COMPLETED") != "COMPLETED":
+        if issue.get("stateReason") != "COMPLETED":
             return None
         number = fix_pr(cfg, issue)
         return int(number) if number else None
@@ -1465,7 +1471,7 @@ def fetch_status(cfg, now=None):
                                                        "200", *only, "--json", "number,title,url,labels,comments,createdAt")]
         fixed += [dict(i, source=source) for i in gh("issue", "list", "--repo", repo, "--state", "closed", "--limit",
                                                       "100", *only, "--search", f"closed:>={since}",
-                                                      "--json", "number,title,url,comments,createdAt,stateReason")]
+                                                      "--json", "number,title,url,comments,createdAt,stateReason,closedAt")]
     numbers = sorted(p["number"] for p in gh("pr", "list", "--repo", cfg.code_repo, "--state", "open",
                                              "--limit", "200", "--json", "number"))
     prs = [gh("pr", "view", str(n), "--repo", cfg.code_repo, "--json",
@@ -1480,7 +1486,9 @@ def fetch_status(cfg, now=None):
                                              "--json", "number,mergeCommit,mergedAt")}
         for issue in fixed:
             pr = merged.get(fixed_pr(cfg, issue))
-            if pr and (pr.get("mergeCommit") or {}).get("oid"):
+            # Without a "✅ Fixed" comment, only a fix GitHub closed at the merge: not one the owner closed by hand.
+            if (pr and (pr.get("mergeCommit") or {}).get("oid")
+                    and (fixed_comment(cfg, issue) or closed_at_merge(issue, pr.get("mergedAt")))):
                 issue["fixMerge"] = {"commit": pr["mergeCommit"]["oid"], "mergedAt": pr.get("mergedAt")}
     return issues, prs, fixed
 

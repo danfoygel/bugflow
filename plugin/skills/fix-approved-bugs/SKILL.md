@@ -53,8 +53,9 @@ the triage Action from replying.
 ## 1. Close out merged fixes
 `gh issue list --repo {{bugs_repo}} --state open --label pr-open --json number,title --limit 20`
 Also each issue whose reason in the runner's prompt says "GitHub closed it at the merge" (by hand: `gh issue list --repo
-{{bugs_repo}} --state closed --label pr-open --search "closed:>=<30 days ago>" --json number,title,comments,stateReason
---limit 200`, the ones closed as completed with no "✅ Fixed (Claude, desktop)" comment by {{owner}} and a merged PR):
+{{bugs_repo}} --state closed --label pr-open --search "closed:>=<30 days ago>" --json number,title,comments,stateReason,closedAt
+--limit 200`, the ones closed as completed with no "✅ Fixed (Claude, desktop)" comment by {{owner}}, whose PR merged
+within two minutes of that close: one {{owner_name}} closed by hand later is theirs, never this step's):
 a closing keyword in its PR closed it before any close-out. Close it out as below, as if it were open, except: where
 it says `gh issue close N … --body-file <file>`, post that same comment with `gh issue comment N --repo {{bugs_repo}}
 --body-file <file>` (it's closed already); and where something doesn't hold, post the "Merged, but not closing"
