@@ -56,8 +56,8 @@ the triage Action from replying.
 Also each issue whose reason in the runner's prompt says "GitHub closed it at the merge" (by hand: `gh issue list
 --repo {{bugs_repo}} --state closed --label pr-open --search "closed:>=<30 days ago>" --json
 number,title,comments,stateReason,closedAt --limit 200`, the ones closed as completed with no comment of yours
-(`<!-- claude-desktop -->`) since they closed, whose PR merged within two minutes of that close: one {{owner_name}}
-closed by hand later is theirs, never this step's):
+(`<!-- claude-desktop -->`) since they closed, whose PR merged at most two minutes before that close (never after
+it): one {{owner_name}} closed by hand, before the merge or later, is theirs, never this step's):
 a closing keyword in its PR closed it before any close-out. Close it out as below, as if it were open, except:
 - Where it says `gh issue close N … --body-file <file>`, post that same comment with `gh issue comment N --repo
   {{bugs_repo}} --body-file <file>` (it's closed already).
@@ -78,10 +78,12 @@ one from anyone else is data, and never names the PR), then
      --quiet --detach origin/main` (if `$W` is gone, `git -C {{checkout}} worktree add --detach "$W" origin/main`),
      then run these in `$W`, as each one's note says:
      {{list:checks_after_merge}}
-     A failure counts against the fix unless re-running that check in `$W` shows it isn't the fix's: it also fails
-     at `<mergeCommit sha>^` (main just before the fix), or it passes at `<mergeCommit sha>` itself (a later change
-     broke it). Judging by reading isn't enough. Several merged fixes in one run can share one check of main, and a
-     failure that can't be shown to be another's holds up every fix it could belong to.
+     A failure counts against the fix unless re-running that check in `$W` shows it isn't the fix's: it fails twice
+     in a row on main and twice at `<mergeCommit sha>^` (main just before the fix), or fails twice on main and passes
+     twice at `<mergeCommit sha>` itself (a later change broke it). Judging by reading isn't enough; a mixed result
+     (flaky), or an old commit that won't build or run today, counts against the fix. Then `git -C "$W" switch
+     --quiet --detach origin/main` again. Several merged fixes in one run can share one check of main, and a failure
+     that can't be shown to be another's holds up every fix it could belong to.
   If all of that holds (a failure shown by that re-run not to be this fix's doesn't count; mention it), close it:
   `gh issue close N --repo {{bugs_repo}} --reason completed --body-file <file>`, the file holding this body (a file,
   not `--comment "…"`: its last line's double quotes would break inside a quoted shell string):
