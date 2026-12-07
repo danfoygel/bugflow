@@ -2097,6 +2097,141 @@ class PackagesTests(unittest.TestCase):
                          {"bugfiler": "1.0.0", "edge": "abcdef1", "Old": "2.0.0"})
 
 
+class MayThumbTests(unittest.TestCase):
+    """may_thumb: whether a runner session's stream shows a tool call that could post the owner's 👍."""
+
+    def setUp(self):
+        self.state = tempfile.mkdtemp()
+        os.makedirs(os.path.join(self.state, "runs"))
+        self.stream = os.path.join(self.state, "runs", "20260103-000500-s-1.jsonl")
+
+    def calls(self, *inputs, sub=False, tail=""):
+        with open(self.stream, "w") as f:
+            f.write(json.dumps({"type": "system", "subtype": "init"}) + "\n")
+            for name, given in inputs:
+                f.write(json.dumps({"type": "assistant", "parent_tool_use_id": "t" if sub else None,
+                                    "message": {"content": [{"type": "text", "text": "👍"},
+                                                            {"type": "tool_use", "name": name, "input": given}]}}) + "\n")
+            f.write(tail)
+        return bugflow.may_thumb(self.state, "s-1")
+
+    def test_posting_a_thumbs_up(self):
+        for command in ['gh pr comment 7 --body "👍"', "gh pr comment 7 --body 👍", "gh pr comment 7 -b '👍🏽'",
+                        'gh issue comment 7 --body="👍"', "gh pr comment 7 --body :+1:",
+                        "gh api repos/me/demo/issues/7/comments -f body=👍",
+                        "echo 👍 | gh pr comment 7 --body-file -", "printf '%s\\n' 👍 > /tmp/b",
+                        "gh pr comment 7 --body-file - <<< 👍", "gh pr comment 7 --body-file - <<EOF\n👍\nEOF",
+                        "gh pr comment 7 --body $'\\U0001F44D'", "gh pr comment 7 --body \"$(printf '\\xf0\\x9f\\x91\\x8d')\"",
+                        "gh api repos/me/demo/issues/7/reactions -f content=+1",
+                        "gh api repos/me/demo/issues/7/reactions --input - <<< '{\"content\": \"+1\"}'",
+                        "gh api graphql -f query='mutation{addReaction(input:{subjectId:\"x\",content:THUMBS_UP}){reaction{id}}}'",
+                        # A variable, an argument list, a code point.
+                        "T='👍'; gh pr comment 7 --body \"$T\"", "T=👍 && gh pr comment 7 --body \"$T\"",
+                        "subprocess.run([\"gh\", \"pr\", \"comment\", \"7\", \"--body\", \"👍\"])",
+                        "python3 -c 'print(chr(0x1F44D))' | gh pr comment 7 --body-file -",
+                        "python3 -c 'print(\"\\N{THUMBS UP SIGN}\")'", "python3 -c 'print(chr(128077))'",
+                        # A reaction whose field is built, or read from a file it didn't write here.
+                        "c=content; gh api repos/me/demo/issues/7/reactions -f \"$c=+1\"",
+                        "gh api repos/me/demo/issues/7/reactions --input body.json",
+                        "gh api repos/me/demo/issues/7/reactions -F content=@thumb.txt",
+                        "gh api repos/me/demo/issues/7/reactions -f content=\"+$((1))\"",
+                        "python3 -c 'print(bytes([240, 159, 145, 141]).decode())' | gh pr comment 7 --body-file -"]:
+            self.assertTrue(self.calls(("Bash", {"command": command})), command)
+        # A file it wrote to post from, a subagent's call, any tool's.
+        self.assertTrue(self.calls(("Write", {"file_path": "/tmp/body.md", "content": "👍\n"})))
+        self.assertTrue(self.calls(("Write", {"file_path": "/tmp/r.json", "content": '{"content":"+1"}'})))
+        self.assertTrue(self.calls(("Bash", {"command": "gh pr comment 7 --body 👍"}), sub=True))
+        self.assertTrue(self.calls(("Agent", {"prompt": "React with addReaction on PR 7"})))
+        self.assertTrue(self.calls(("mcp__github__comment", {"issue": 7, "fields": {"👍": True}})))  # a key
+        self.assertTrue(self.calls(("mcp__github__react", {"issue": 7, "content": "+1"})))  # a field of its own
+
+    def test_not_posting_one(self):
+        self.assertFalse(self.calls(
+            ("Bash", {"command": "gh pr create --body \"It changes the screen, so it merges on Sam's 👍.\""}),
+            ("Bash", {"command": "gh pr comment 7 --body-file - <<'EOF'\nReact 👍 to the PR, or comment just 👍.\nEOF"}),
+            ("Edit", {"file_path": "a.swift", "old_string": "i + 1", "new_string": "count += 1; n+1"}),
+            ("Bash", {"command": "gh api repos/me/demo/issues/7/reactions"}),  # reading them
+            ("Bash", {"command": "gh api repos/me/demo/issues/7/comments -F body=@reply.md"}),
+            ("Write", {"file_path": "notes.md", "content": "It waits for Sam's 👍 once its checks pass (a 👍 merges)."}),
+            ("Write", {"file_path": "summary.md", "content": "Sam has 👍'd the PR. Read as Sam's 👍 \"eval bar\" says."}),
+            ("Bash", {"command": "gh issue view 9 --comments | grep -iE \"agreed|plan|👍\" | head"}),
+            ("Read", {"file_path": "/tmp/x"})))
+        # A 👍 in what the session said (not a tool call) isn't one either: calls writes one in each message.
+        self.assertFalse(self.calls())
+
+    def test_unsure_counts_as_maybe(self):
+        self.assertTrue(bugflow.may_thumb(self.state, "s-2"))  # no stream
+        self.assertTrue(bugflow.may_thumb(self.state, None))  # a runs.log it couldn't read
+        # A line that isn't JSON (the last, half written, or damaged): any 👍 or reaction in it at all.
+        self.assertTrue(self.calls(tail='{"type":"assistant","message":{"content":[{"type":"tool_use","input":{"c":"x 👍'))
+        self.assertFalse(self.calls(tail='{"type":"assistant","message":{"content":[{"type":"tool_use","input":{"c":"ls'))
+
+    def test_a_session_going_clears_a_thumbs_up_once_written_past_it(self):
+        """A call is written before it runs, but only a later write shows it's there: a go without its end line in
+        runs.log holds back a 👍 until its stream is written SESSION_MARGIN after it; one with its end line doesn't. A
+        resume (after bugflow's update, or for a review's findings) appends to the first go's stream and is a go of its
+        own: going, though the stream holds the first go's result."""
+        result = json.dumps({"type": "result", "subtype": "success"}) + "\n"
+        self.calls(("Bash", {"command": "ls"}), tail=result)
+        now = datetime.now(timezone.utc)
+        self.assertFalse(bugflow.may_thumb(self.state, "s-1"))  # not asked about a time
+        self.assertFalse(bugflow.may_thumb(self.state, "s-1", now - timedelta(seconds=61)))
+        self.assertTrue(bugflow.may_thumb(self.state, "s-1", now - timedelta(seconds=30)))
+
+        def stamp(at):
+            return at.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+        first, resumed = now - timedelta(hours=2), now - timedelta(minutes=5)
+        with open(os.path.join(self.state, "runs.log"), "w") as f:
+            f.write(f"{stamp(first)} start s-1 (small: sonnet, medium): #9: approved\n"
+                    f"{stamp(first + timedelta(minutes=10))} end   s-1 (exit 0): $0.10 done\n"
+                    f"{stamp(resumed)} start s-1 (small: sonnet, medium): #9: review of PR #7 has findings (round 1)\n")
+        lock = os.path.join(self.state, "run.lock")
+        os.makedirs(lock)
+        with open(os.path.join(lock, "pid"), "w") as f:
+            f.write(f"{os.getpid()}\n")
+        windows = [(start, end, self.state, session, ended)
+                   for start, end, session, ended in bugflow.repo_windows(self.state)]
+        self.assertEqual(sorted(ended for *_, ended in windows), [False, True])
+        # In the first go, ended: its calls are all in the stream.
+        self.assertFalse(bugflow.in_session(first + timedelta(minutes=5), windows))
+        # In the resume, going: the stream wasn't written a minute past the 👍.
+        self.assertTrue(bugflow.in_session(now - timedelta(seconds=30), windows))
+        self.assertFalse(bugflow.in_session(now - timedelta(seconds=30), windows, given=False))
+
+    def test_a_go_stopped_for_an_update_keeps_its_window(self):
+        """A session stopped for bugflow's update writes a stopped line, not an end, then starts again: the go before
+        lasts until the resume's start, as one that didn't end."""
+        with open(os.path.join(self.state, "runs.log"), "w") as f:
+            f.write("2026-01-03 00:05:00 start s-1 (small: sonnet, medium): #9: approved\n"
+                    "2026-01-03 00:09:00 s-1: stopped for bugflow's update\n"
+                    "2026-01-03 00:20:00 start s-1 (small: sonnet, medium): #9: approved (resumed after bugflow's update)\n"
+                    "2026-01-03 00:30:00 end   s-1 (exit 0): $0.10 done\n")
+        open(self.stream, "w").close()
+        windows = sorted(bugflow.repo_windows(self.state))
+        self.assertEqual([(w[2], w[3], (w[1] - w[0]).total_seconds()) for w in windows],
+                         [("s-1", False, 900), ("s-1", True, 600)])
+
+    def test_a_stream_it_cant_read_through(self):
+        with open(self.stream, "w") as f:
+            f.write(json.dumps({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]}}) + "\n")
+            f.write("[" * 100000 + "]" * 100000 + "\n")   # nested past what json and texts() can follow
+        self.assertTrue(bugflow.may_thumb(self.state, "s-1"))
+
+    def test_read_again_once_it_grows(self):
+        self.assertFalse(self.calls(("Bash", {"command": "ls"})))
+        self.assertTrue(self.calls(("Bash", {"command": "ls"}), ("Bash", {"command": "gh pr comment 7 --body 👍"})))
+
+    def test_an_old_start_line_s_colon(self):
+        """Older runs.logs put a colon after the session on its start line: still the same session as its end."""
+        with open(os.path.join(self.state, "runs.log"), "w") as f:
+            f.write("2026-01-03 00:05:00 start s-1: #9: approved\n2026-01-03 00:09:00 end   s-1 (exit 0): $0.10 done\n")
+        open(self.stream, "w").close()
+        (start, end, session, ended), = bugflow.repo_windows(self.state)
+        self.assertEqual((session, ended, (end - start).total_seconds()), ("s-1", True, 240))
+
+
 class ResultTests(unittest.TestCase):
     def test_summary_and_title(self):
         path = os.path.join(tempfile.mkdtemp(), "run.jsonl")

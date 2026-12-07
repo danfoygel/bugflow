@@ -191,12 +191,15 @@ didn't label is caught too (it goes back to the fixer once).
   more in a comment ("👍 but bigger") goes to the fixer instead. After a push (a merge of main, say), comment 👍
   again once it's been reviewed.
 - A 👍 counts only after the first review of the PR's latest commit (GitHub's time, not the commit's date), never
-  one made while one of the runner's sessions was going, for any repo (from their `runs.log`, give or take a minute:
-  the fixer posts as you everywhere, so only it could have made that one; 👍 again; only the runner's sessions are
-  logged: a fixer you start by hand, `shipit` or any other Claude session of yours isn't, so only its instructions
-  keep it from a 👍), and never on a high-risk fix: a 👍 merges only what a low
-  rating would have let through anyway. When none of a PR's 👍s counted that way, the runner says so on it ("👍 That
-  didn't count") once no session is going, so you know to give another.
+  one made while one of the runner's sessions that may have made it was going, for any repo (from their `runs.log`,
+  give or take a minute: the fixer posts as you everywhere, so it could have made that one; 👍 again). A session may
+  have made it when its log (`runs/*-<session>.jsonl`, its subagents' included) shows a tool call that could post a
+  bare 👍 or a 👍 reaction, anywhere, or there's no log to tell (one still going holds it until its log is written a
+  minute past it); one that only fixed, reviewed or commented doesn't hold your 👍 back. That catches a session doing it plainly, not one bent on hiding it; and only the runner's
+  sessions are logged: a fixer you start by hand, `shipit` or any other Claude session of yours isn't, so only its
+  instructions keep it from a 👍. Never on a high-risk fix either: a 👍 merges only what a low rating would have let
+  through anyway. When none of a PR's 👍s counted that way, the runner says so on it ("👍 That didn't count") once no
+  such session is going, so you know to give another.
 - A review whose summary doesn't say **On screen:** (an older one, or one that left it out) fails closed: the PR
   waits for your 👍 as if it changed the screen. High-risk fixes and `hold` (a change to `.github/`, a skipped test, a fix of a
   broken main) stay yours to merge. Low-risk fixes with nothing on screen merge by themselves, as before.

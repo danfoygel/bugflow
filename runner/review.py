@@ -38,7 +38,8 @@ This is everything around the Claude sessions, with no Claude:
   review.py ask <checkout> <issue>
         the runner's ask job, with review.local on or off: labels the issue's fix PR `awaiting-approval` and says so
         on it when it's ready but for the owner's 👍 (bugflow.merge_state), or takes the label off one no longer so;
-        and says on it when the owner's 👍 didn't count, given while a session was going (bugflow.uncounted)
+        and says on it when the owner's 👍 didn't count, given while a session that may have made it was going
+        (bugflow.uncounted)
 
 The runner's sessions get only Read, Glob, Grep and Write, confined to head/, in/ and their own answer directory (the
 fixer's reviewer subagent, Read, Glob, Grep and Write, in the fixer's worktree), and Claude posts nothing itself: this posts, as the owner through `gh`, with bugflow.REVIEW_MARK on each comment so the checks
@@ -776,8 +777,9 @@ def ask(cfg, issue):
             input=f"{REVIEW_MARK}\n{WAITING} {cfg.owner_name}'s 👍\n{what} Claude's review looks good and "
                   "its checks have passed. React 👍 to the PR, or comment just 👍, and bugflow merges it within a few "
                   "minutes; anything else you comment goes back to the bug fixer. A push after your 👍 needs another, and so "
-                  "does a 👍 given while any bugflow session was going on this Mac, for this repo or another (a session "
-                  "posts as you, so bugflow can't tell them apart): bugflow says so here when that happens.\n")
+                  "does a 👍 given while a bugflow session on this Mac, for this repo or another, did something that "
+                  "could post one (a session posts as you, so bugflow can't tell them apart): bugflow says so here when "
+                  "that happens.\n")
     labeled = f"{cfg.ref(issue)}: PR #{number} labeled {bugflow.AWAITING}"
     told = tell_uncounted(cfg, issue, number, pr, liked, checked=True)
     return f"{labeled}; {told}" if told else labeled
@@ -795,9 +797,10 @@ def tell_uncounted(cfg, issue, number, pr, liked, checked=False):
         return f"{cfg.ref(issue)}: PR #{number} {hold}"
     gh_text("pr", "comment", number, "--repo", cfg.code_repo, "--body-file", "-",
             input=f"{REVIEW_MARK}\n{bugflow.UNCOUNTED}\nYour 👍 at {at.astimezone():%b %d, %H:%M %Z} came while a bugflow "
-                  "session was going on this Mac, for this repo or another (or within a minute of one), so it didn't "
-                  "count: a session posts as you, so bugflow can't tell your 👍 from one it made. None is going now: "
-                  "give another 👍 and bugflow merges it within a few minutes.\n")
+                  "session was going on this Mac, for this repo or another (or within a minute of one), that may have "
+                  "posted a 👍 itself (its log shows a command that could, or there's no log to tell), so it didn't "
+                  "count: a session posts as you, so bugflow can't tell your 👍 from one it made. None like it is going "
+                  "now: give another 👍 and bugflow merges it within a few minutes.\n")
     return f"{cfg.ref(issue)}: said on PR #{number} that {cfg.owner_name}'s 👍 didn't count"
 
 
