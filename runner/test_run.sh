@@ -36,6 +36,11 @@ cat >"$T/bin/claude" <<SH
 # never interleave.
 until mkdir "$T/claude-log.lock" 2>/dev/null; do sleep 0.05; done
 printf '%s\n' "\$@" >>"$T/claude-args"
+# A side job's session is in its claim before Claude starts (the 👍 check counts it going by that).
+if [[ "\$2" == *"device data for"* ]]; then
+  sid=\$(printf '%s\n' "\$@" | grep -A1 -x -- --session-id | tail -1)
+  cat "$T/home/me--demo/claims"/*/sessions 2>/dev/null | grep -qx "\$sid" || echo "\$sid" >>"$T/unclaimed-sessions"
+fi
 echo "source=\${BUGFLOW_SOURCE:-}" >>"$T/claude-sources"
 rmdir "$T/claude-log.lock"
 # The owner pausing the fixer while this session goes; and whether its run is launchd's.
@@ -132,6 +137,8 @@ next_in 50 60 || fail "the next wake isn't a minute after a run with work"
 [ "$(cat "$T/queues")" = $'large\t#6: approved\n---\n---' ] || fail "queue: $(cat "$T/queues")"
 grep -q '#4' "$T/queues" && fail "device data queued behind the fixes"
 [ -n "$(ls -A "$state/claims" 2>/dev/null)" ] && fail "claims left behind: $(ls "$state/claims")"
+[ -e "$T/unclaimed-sessions" ] && fail "a side job's session started before its claim named it"
+grep -q 'device data for #4' "$T/claude-args" || fail "no device data session to check the claim of"
 # Sessions open in the desktop app only when asked: bugflow open, from the checkout.
 [ -e "$T/desktop" ] && fail "opened a session in the desktop app on its own"
 session=$(grep -m1 -oE 'start [0-9a-f-]+' "$state/runs.log" | cut -d' ' -f2)

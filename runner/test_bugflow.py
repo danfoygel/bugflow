@@ -757,6 +757,31 @@ class WorkTests(unittest.TestCase):
             f.write("999999\n")
         windows = sorted(bugflow.repo_windows(state))
         self.assertLess(windows[1][1].timestamp(), quiet + 1)
+        # A side job's session going with no run at all, another session started and ended after it: going until now
+        # while its claim's process is alive, and only to its stream's last write once it's gone.
+        shutil.rmtree(lock)
+        with open(os.path.join(state, "runs.log"), "a") as f:
+            f.write(f"{stamp(taken + 500)} start d (large: opus, high): #7: needs device data\n"
+                    f"{stamp(taken + 600)} start r (review: opus, high): #8: review of PR #10 at abc1234\n"
+                    f"{stamp(taken + 700)} end   r (exit 0): $0.10 done\n")
+        path = os.path.join(state, "runs", "20260101-000000-d.jsonl")
+        open(path, "w").close()
+        os.utime(path, (quiet, quiet))
+        claim = os.path.join(state, "claims", "bugs-7")
+        os.makedirs(claim)
+        with open(os.path.join(claim, "pid"), "w") as f:
+            f.write(f"{os.getpid()}\n")
+        with open(os.path.join(claim, "sessions"), "w") as f:
+            f.write("d\n")
+
+        def window(session):
+            starts = [line.split()[3] for line in open(os.path.join(state, "runs.log")) if " start " in line]
+            return sorted(bugflow.repo_windows(state))[starts.index(session)]
+
+        self.assertGreater(window("d")[1].timestamp(), time.time() - 5)
+        with open(os.path.join(claim, "pid"), "w") as f:
+            f.write("999999\n")
+        self.assertLess(window("d")[1].timestamp(), quiet + 1)
 
     def local(self):
         """review.local on, with a state directory of its own."""
