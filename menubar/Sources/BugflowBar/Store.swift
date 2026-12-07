@@ -38,7 +38,7 @@ final class Store: ObservableObject {
     private var started = false
 
     var waitingOnOwner: Int { repos.reduce(0) { $0 + $1.forOwner(fixing: fixing(in: $1.checkout)).count } }
-    var running: [FixerRun] { repos.compactMap { runs[$0.checkout]?.current } }
+    var running: [FixerRun] { repos.flatMap { runs[$0.checkout]?.running ?? [] } }
     /// Whether any app has a device that needs an update: the menubar icon shows an orange dot.
     var devicesBehind: Bool { apps.contains(where: \.needsAttention) }
 
@@ -219,13 +219,13 @@ final class Store: ObservableObject {
             guard let dir = repo.stateDir else { continue }
             let read = Runs.read(app: repo.name, stateDir: dir)
             found[repo.checkout] = read
-            if let run = read.current, let log = run.logPath, let now = Runs.activity(logPath: log) {
-                doing[run.session] = now
+            for run in read.running {
+                if let log = run.logPath, let now = Runs.activity(logPath: log) { doing[run.session] = now }
             }
         }
         // A run that just ended changed the labels and PRs: ask GitHub again.
         let wasRunning = Set(running.map(\.session))
-        let stillRunning = Set(found.values.compactMap(\.current?.session))
+        let stillRunning = Set(found.values.flatMap(\.running).map(\.session))
         if !wasRunning.subtracting(stillRunning).isEmpty {
             Task { await refresh() }
         }
@@ -254,13 +254,13 @@ final class Store: ObservableObject {
         repos.first { $0.checkout == checkout }?.allIssues.first { $0.inBugsRepo && $0.number == issue }?.title
     }
 
-    /// The bug reports (by number) the fixer run going in a checkout is on, if one is.
-    func fixing(in checkout: String) -> [Int] { runs[checkout]?.current?.issues ?? [] }
+    /// The bug reports (by number) the sessions going in a checkout are on: the run's, and side jobs' beside it.
+    func fixing(in checkout: String) -> [Int] { runs[checkout]?.running.flatMap(\.issues) ?? [] }
 
-    /// The run going now in a repo, if it's working on this item (a bug report it named).
+    /// The latest session going now in a repo that's working on this item (a bug report it named).
     func run(for item: StatusItem, in checkout: String) -> FixerRun? {
-        guard item.inBugsRepo, let run = runs[checkout]?.current, run.issues.contains(item.number) else { return nil }
-        return run
+        guard item.inBugsRepo else { return nil }
+        return runs[checkout]?.running.last { $0.issues.contains(item.number) }
     }
 }
 

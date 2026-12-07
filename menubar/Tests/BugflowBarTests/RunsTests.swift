@@ -131,6 +131,39 @@ final class RunsTests: XCTestCase {
         XCTAssertEqual(runs.run(risk)?.state, .stopped)
     }
 
+    /// A side job (device data, a local review: bin/bugflow side_jobs) goes beside the run holding the lock, or with none,
+    /// under a claim on its issue (claims/<source>-<issue>: its pid, its sessions): going while its process is, though
+    /// it isn't the last start or the lock isn't held; cut short once its process is gone.
+    func testSideJobUnderItsClaim() throws {
+        let device = "11111111-0000-4000-8000-000000000000", fix = "22222222-0000-4000-8000-000000000000"
+        let claim = stateDir + "/claims/bugs-4"
+        try FileManager.default.createDirectory(atPath: claim, withIntermediateDirectories: true)
+        try "\(getpid())\n".write(toFile: claim + "/pid", atomically: true, encoding: .utf8)
+        try "\(device)\n".write(toFile: claim + "/sessions", atomically: true, encoding: .utf8)
+        let lines = [
+            "2026-12-04 10:15:00 start \(device) (large: opus, high): #4: needs device data",
+            "2026-12-04 10:15:01 start \(fix) (small: sonnet, medium): #5: approved",
+            "2026-12-04 10:31:12 end   \(fix) (exit 0): $1.20 Opened PR #200 for #5.",
+        ]
+        var runs = try read(lines)
+        XCTAssertEqual(runs.run(device)?.state, .running)
+        XCTAssertEqual(runs.run(fix)?.state, .finished)
+        XCTAssertEqual(runs.current?.session, device)
+
+        // Beside a fix going, in the run holding the lock: both are.
+        try FileManager.default.createDirectory(atPath: stateDir + "/run.lock", withIntermediateDirectories: true)
+        try "\(getpid())\n".write(toFile: stateDir + "/run.lock/pid", atomically: true, encoding: .utf8)
+        runs = try read(Array(lines.prefix(2)))
+        XCTAssertEqual(runs.running.map(\.session), [device, fix])
+        XCTAssertEqual(runs.current?.session, fix)
+        try FileManager.default.removeItem(atPath: stateDir + "/run.lock")
+
+        try "999999\n".write(toFile: claim + "/pid", atomically: true, encoding: .utf8)
+        runs = try read(lines)
+        XCTAssertEqual(runs.run(device)?.state, .stopped)
+        XCTAssertEqual(runs.running, [])
+    }
+
     /// The local review's sessions sit under the fixer run whose push they checked (the history table's rows); one
     /// with no such run just before it stands on its own.
     func testChecksUnderTheirRun() throws {

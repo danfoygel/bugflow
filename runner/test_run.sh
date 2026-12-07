@@ -32,13 +32,26 @@ SH
 cat >"$T/bin/claude" <<SH
 #!/bin/bash
 [ "\$1" = "--desktop" ] && { echo "\$PWD \$*" >>"$T/desktop"; exit 0; }
+# Side jobs (device data, local reviews) go beside the run's other sessions: one session's record at a time, so two
+# never interleave.
+until mkdir "$T/claude-log.lock" 2>/dev/null; do sleep 0.05; done
 printf '%s\n' "\$@" >>"$T/claude-args"
+# A side job's session is in its claim before Claude starts (the 👍 check counts it going by that).
+if [[ "\$2" == *"device data for"* ]]; then
+  sid=\$(printf '%s\n' "\$@" | grep -A1 -x -- --session-id | tail -1)
+  cat "$T/home/me--demo/claims"/*/sessions 2>/dev/null | grep -qx "\$sid" || echo "\$sid" >>"$T/unclaimed-sessions"
+fi
 echo "source=\${BUGFLOW_SOURCE:-}" >>"$T/claude-sources"
+rmdir "$T/claude-log.lock"
+# A slow device data session, for checks racing for its claim.
+[[ "\$2" == *"device data for"* ]] && [ -e "$T/slow-device" ] && sleep 2
 # The owner pausing the fixer while this session goes; and whether its run is launchd's.
 [ -e "$T/pause-during" ] && touch "$T/home/fixer.paused"
 [ -e "$T/home/me--demo/run.lock/launchd" ] && echo launchd >>"$T/launchd-marks"
-# What the run still had lined up as each session started (not the /rename after it).
-[ "\$2" != --resume ] && [ -f "$T/home/me--demo/run.lock/queue" ] && { cat "$T/home/me--demo/run.lock/queue"; echo ---; } >>"$T/queues"
+# What the run still had lined up as each session started (not the /rename after it, nor a side job's session, which
+# goes beside them whenever it starts).
+[ "\$2" != --resume ] && [[ "\$2" != *"device data for"* ]] && [ -f "$T/home/me--demo/run.lock/queue" ] \
+  && { cat "$T/home/me--demo/run.lock/queue"; echo ---; } >>"$T/queues"
 # bugflow update --interrupt while the session whose arguments have interrupt-at's text goes: its hook (--settings)
 # runs at the end of its tool call.
 if [ -e "$T/interrupt-at" ] && [[ "\$*" == *"\$(cat "$T/interrupt-at")"* ]]; then
@@ -121,9 +134,13 @@ grep -qx 'issue edit 4 --repo me/demo-bugs --remove-label needs-device' "$T/gh-c
 grep -q 'issue edit 4 .*--add-label fixing' "$T/gh-calls" && fail "claimed #4 as a fix"
 [ -d "$state/run.lock" ] && fail "lock left behind"
 next_in 50 60 || fail "the next wake isn't a minute after a run with work"
-# The run's queue: device data for #4 first, then the fixes, oldest first; each off it as its session starts.
-[ "$(cat "$T/queues")" = $'small\t#5: approved\nlarge\t#6: approved\n---\nlarge\t#6: approved\n---\n---' ] \
-    || fail "queue: $(cat "$T/queues")"
+# The run's queue: the fixes, oldest first, each off it as its session starts. Device data for #4 writes no code, so
+# it's never queued: it started at once, beside them, under a claim on #4 that's gone now it's done.
+[ "$(cat "$T/queues")" = $'large\t#6: approved\n---\n---' ] || fail "queue: $(cat "$T/queues")"
+grep -q '#4' "$T/queues" && fail "device data queued behind the fixes"
+[ -n "$(ls -A "$state/claims" 2>/dev/null)" ] && fail "claims left behind: $(ls "$state/claims")"
+[ -e "$T/unclaimed-sessions" ] && fail "a side job's session started before its claim named it"
+grep -q 'device data for #4' "$T/claude-args" || fail "no device data session to check the claim of"
 # Sessions open in the desktop app only when asked: bugflow open, from the checkout.
 [ -e "$T/desktop" ] && fail "opened a session in the desktop app on its own"
 session=$(grep -m1 -oE 'start [0-9a-f-]+' "$state/runs.log" | cut -d' ' -f2)
@@ -133,20 +150,71 @@ session=$(grep -m1 -oE 'start [0-9a-f-]+' "$state/runs.log" | cut -d' ' -f2)
 : >"$T/desktop"
 "$ROOT/bin/bugflow" open "$T/gone" "$session" 2>/dev/null && fail "opened from a missing checkout"
 [ -s "$T/desktop" ] && fail "started claude from a missing checkout"
-# A held lock: the run leaves without starting Claude.
+# A held lock (a fix going): the run starts only the side jobs, here #4's device data, beside it; no fix, and the
+# lock is left to its run.
 : >"$T/claude-args"; mkdir "$state/run.lock"; echo $$ >"$state/run.lock/pid"
-"$ROOT/bin/bugflow" run "$T/repo"; [ -s "$T/claude-args" ] && fail "ran despite the lock"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a held lock"
+grep -q 'Your job this run: device data for #4' "$T/claude-args" || fail "no device data beside the held lock"
+grep -q 'Your job this run: fix' "$T/claude-args" && fail "fixed despite the lock"
+[ "$(cat "$state/run.lock/pid")" = $$ ] || fail "took the held lock"
+[ -n "$(ls -A "$state/claims" 2>/dev/null)" ] && fail "side job's claim left behind"
+# #4's device data going already (a live claim on it): not started again; nor one for an issue a fix has claimed.
+: >"$T/claude-args"; mkdir -p "$state/claims/bugs-4"; echo $$ >"$state/claims/bugs-4/pid"; : >"$state/claims/bugs-4/side"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a held lock and a claim"
+[ -s "$T/claude-args" ] && fail "started a side job its claim holds"
+rm "$state/claims/bugs-4/side"
+"$ROOT/bin/bugflow" run "$T/repo"; [ -s "$T/claude-args" ] && fail "started a side job on an issue a fix has"
+# A claim whose process is gone is taken over.
+echo 999999 >"$state/claims/bugs-4/pid"
+"$ROOT/bin/bugflow" run "$T/repo"
+grep -q 'Your job this run: device data for #4' "$T/claude-args" || fail "a dead claim held its issue"
+[ -e "$state/claims/bugs-4" ] && fail "a dead claim left behind"
+# So is one whose pid another process got once its own was gone (one started after the pid was written).
+: >"$T/claude-args"; mkdir -p "$state/claims/bugs-4"; : >"$state/claims/bugs-4/side"
+sleep 30 & reused=$!
+echo $reused >"$state/claims/bugs-4/pid"; touch -t 202001010000 "$state/claims/bugs-4/pid"
+"$ROOT/bin/bugflow" run "$T/repo"
+kill $reused 2>/dev/null; wait $reused 2>/dev/null
+grep -q 'Your job this run: device data for #4' "$T/claude-args" || fail "a claim with a reused pid held its issue"
+# Checks racing for the same side job (launchd's and one by hand, say, beside a held lock), over a claim a killed job
+# left: one takes it over (the others find it held, or are kept off by its takeover), and only one device data
+# session starts.
+: >"$T/claude-args"; touch "$T/slow-device"
+mkdir -p "$state/claims/bugs-4"; echo 999999 >"$state/claims/bugs-4/pid"; : >"$state/claims/bugs-4/side"
+for _ in 1 2 3 4; do "$ROOT/bin/bugflow" run "$T/repo" & done; wait
+rm "$T/slow-device"
+[ "$(grep -c 'Your job this run: device data for #4' "$T/claude-args")" = 1 ] \
+    || fail "racing checks started $(grep -c 'Your job this run: device data for #4' "$T/claude-args") device sessions for #4"
+[ -n "$(ls -A "$state/claims" 2>/dev/null)" ] && fail "racing checks left a claim behind: $(ls "$state/claims")"
+# A side job stopped (TERM) while its session goes keeps its claim until that session ends, then lets it go.
+# (Once its Claude has started: stopped before that, it has no session to wait for.)
+touch "$T/slow-device"; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" & stopping=$!
+for _ in $(seq 100); do grep -q 'device data for #4' "$T/claude-args" && break; sleep 0.1; done
+grep -q 'device data for #4' "$T/claude-args" || fail "no side job to stop"
+kill -TERM "$(cat "$state/claims/bugs-4/pid")"; sleep 0.5
+[ -d "$state/claims/bugs-4" ] || fail "a stopped side job let its claim go with its session still going"
+wait "$stopping"; rm "$T/slow-device"
+[ -e "$state/claims/bugs-4" ] && fail "a stopped side job kept its claim once its session ended"
+# Paused: no side job starts either. (The next wake a minute on again after, as a run with work leaves it.)
+: >"$T/claude-args"; touch "$T/home/fixer.paused"; echo 0 >"$T/home/runner.next"
+"$ROOT/bin/bugflow" run --wake; sleep 1
+[ -s "$T/claude-args" ] && fail "started a side job while paused"
+rm -f "$T/home/fixer.paused"; echo $(($(date +%s) + 60)) >"$T/home/runner.next"
 rm -rf "$state/run.lock"
 # As launchd runs it (--wake, every minute): nothing until the next wake is due.
 "$ROOT/bin/bugflow" run --wake || fail "early wake"
 sleep 1; [ -s "$T/claude-args" ] && fail "ran before the next wake was due"
 # Then each registered repo in the background, still running after `run` exits.
 echo 0 >"$T/home/runner.next"
+ends=$(grep -c ' end ' "$state/runs.log")
 "$ROOT/bin/bugflow" run --wake || fail "background run"
-for _ in $(seq 50); do [ "$(grep -c ' end ' "$state/runs.log")" -ge 6 ] && break; sleep 0.2; done
-[ "$(grep -c ' end ' "$state/runs.log")" -ge 6 ] || fail "background run didn't finish"
-for _ in $(seq 25); do [ -d "$state/run.lock" ] || break; sleep 0.2; done
+for _ in $(seq 50); do [ "$(grep -c ' end ' "$state/runs.log")" -ge $((ends + 3)) ] && break; sleep 0.2; done
+[ "$(grep -c ' end ' "$state/runs.log")" -ge $((ends + 3)) ] || fail "background run didn't finish"
+# Its side job (#4's device data) may outlast its run: launchd's run doesn't wait for it.
+for _ in $(seq 25); do [ -d "$state/run.lock" ] || [ -n "$(ls -A "$state/claims")" ] || break; sleep 0.2; done
 [ -d "$state/run.lock" ] && fail "background lock left behind"
+[ -n "$(ls -A "$state/claims")" ] && fail "background claims left behind"
 # The very jobs the last run had (they didn't clear): five minutes, not one, so a job that keeps coming back doesn't
 # start a session every minute.
 next_in 290 300 || fail "the next wake isn't five minutes after a run with the same jobs again"
@@ -166,11 +234,13 @@ rm -f "$T/launchd-marks"
 [ -e "$T/launchd-marks" ] && fail "a run by hand marked as launchd's"
 "$ROOT/bin/bugflow" resume fixer >/dev/null || fail "resume fixer"
 [ -e "$T/home/fixer.paused" ] && fail "resume left fixer.paused"
-# Paused while launchd's run goes: the session going finishes and no other starts; the jobs left count as new work.
+# Paused while launchd's run goes: the sessions going finish (#5's fix, and #4's device data, which started beside it)
+# and no other starts; the jobs left count as new work.
 touch "$T/pause-during"; echo 0 >"$T/home/runner.next"
 starts=$(grep -c ' start ' "$state/runs.log")
 "$ROOT/bin/bugflow" run --wake "$T/repo" || fail "wake paused during its run"
-[ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 1)) ] || fail "started another session once paused"
+[ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 2)) ] || fail "started another session once paused"
+tail -2 "$state/runs.log" | grep -q '#6' && fail "started #6's fix once paused"
 [ -e "$state/jobs.last" ] && fail "jobs.last kept after a pause"
 [ -d "$state/run.lock" ] && fail "lock left behind after a pause"
 [ -s "$T/launchd-marks" ] || fail "launchd's run not marked in its lock"
@@ -183,8 +253,11 @@ starts=$(grep -c ' start ' "$state/runs.log")
 [ -e "$T/interrupt-at" ] && fail "the fix wasn't interrupted"
 grep -qx -- --settings "$T/claude-args" || fail "sessions run without the interrupt hook"
 grep -q '"continue": false' "$T/hook-out" || fail "the hook didn't stop the session"
+# A side job's session isn't stopped for the update (its run waits for it instead): no hook.
+[ "$(awk '/device data for #4/ { d = 1 } d && s { print; exit } d && $0 == "--settings" { s = 1 }' "$T/claude-args")" = '{}' ] \
+    || fail "a side job's session has the interrupt hook"
 # The hook itself (the one claude ran): nothing, quietly, unless a stop was asked for.
-hook=$(grep -A1 -x -- --settings "$T/claude-args" | sed -n 2p | python3 -c \
+hook=$(grep -A1 -x -- --settings "$T/claude-args" | grep -m1 hooks | python3 -c \
     'import json, sys; print(json.load(sys.stdin)["hooks"]["PostToolUse"][0]["hooks"][0]["command"])')
 H="$state/run.lock" && mkdir "$H"   # its run is over: a lock of the test's own, at the path the hook names
 out=$(sh -c "$hook"); code=$?
@@ -203,6 +276,15 @@ grep -q '^issue comment 5' "$T/gh-calls" && fail "said #5's stopped fix had stop
 [ -d "$state/run.lock" ] && fail "lock left behind after an interrupt"
 [ -e "$state/jobs.last" ] && fail "jobs.last kept after an interrupt"
 stopped="$(sed -n 's/^session=//p' "$state/resume") $(sed -n 's/^log=//p' "$state/resume")"
+# A side job going on #5 (the review of its last push): the resume waits for a later run, so the two never post, rate
+# or merge its PR at once; and the run's end leaves the app's simulator up for the side job, whose end shuts it down.
+: >"$T/claude-args"; : >"$T/xcrun-calls"
+mkdir -p "$state/claims/bugs-5"; echo $$ >"$state/claims/bugs-5/pid"; : >"$state/claims/bugs-5/side"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a side job on the stopped session's issue"
+grep -qx -- --resume "$T/claude-args" && fail "resumed beside a side job on its issue"
+[ -s "$state/resume" ] || fail "dropped the resume a side job held up"
+[ -s "$T/xcrun-calls" ] && fail "shut the simulator down under a side job: $(cat "$T/xcrun-calls")"
+rm -rf "$state/claims/bugs-5"
 : >"$T/gh-calls"; : >"$T/claude-args"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "resumed run"
 [ -e "$state/resume" ] && fail "resume kept after resuming"
@@ -586,6 +668,9 @@ SH
 cat >"$L/bin/claude" <<SH
 #!/bin/bash
 { printf '%s\n' "\$@"; echo "-- in \$PWD"; } >>"$L/claude-args"
+# Every session on #5 (a fix, its review rounds, the local review and risk check after its push, a side job's review)
+# goes under #5's claim, held from the fix's start until its local review is done (not a /rename).
+[ "\$2" = --resume ] && [[ "\$3" == /rename* ]] || [ -d "$L/home/me--demo/claims/bugs-5" ] || echo "\$*" >>"$L/unclaimed"
 case " \$* " in
   *" --restricted "*)
     dirs=() adding=0
@@ -757,17 +842,22 @@ touch "$L/pr-open"
 # it); then a fix session pushes after reviewing its
 # change itself (step 4b), and its reviewer's answer is the review: the runner posts it as it is, marked as the
 # fixer's own, and runs only the risk check.
+# The review of that push is a side job: it goes at once, and #5's fix, which would push to the same PR, waits for the
+# next run rather than go beside it.
+"$ROOT/bin/bugflow" run "$L/repo" || fail "run (the push no session reviewed)"
+logged | grep -q " start .* (review: claude-opus-5-5, high): #5: review of PR #9 at ${third:0:7}" \
+    || fail "the push no session reviewed didn't get the runner's review"
+[ "$(cat "$L/head")" = "$third" ] || fail "#5's fix went beside the review of its PR's last push"
 touch "$L/self-during"; : >"$L/posted"
 "$ROOT/bin/bugflow" run "$L/repo" || fail "run (the fixer's own review)"
 fourth=$(cat "$L/head")
-logged | grep -q " start .* (review: claude-opus-5-5, high): #5: review of PR #9 at ${third:0:7}" \
-    || fail "the push no session reviewed didn't get the runner's review"
 logged | grep -q " start .* (risk: claude-opus-5-5, high): #5: risk check of PR #9 at ${fourth:0:7}" \
     || fail "no risk check of the fixer-reviewed push"
 grep -q " start .* (review: .*) .*${fourth:0:7}" "$state/runs.log" && fail "the runner reviewed a push the fixer had"
 grep -qx '<!-- bugflow-self-review -->' "$L/posted" || fail "the fixer's own review isn't marked as such"
 grep -q "Reviewed in the bug fixer's session before it pushed" "$L/posted" || fail "the summary doesn't say whose"
 grep -q "#5: risk check of PR #9 at ${fourth:0:7}: merged" "$state/reviews.log" || fail "the fixer-reviewed fix didn't merge"
+[ -e "$L/unclaimed" ] && fail "a session on #5 went without #5's claim: $(head -c 300 "$L/unclaimed")"
 # An answer the session wrote itself, with no reviewer's Write of it in its stream, isn't taken: the runner reviews.
 touch "$L/self-forged"
 "$ROOT/bin/bugflow" run "$L/repo" || fail "run (a forged review)"
@@ -1032,6 +1122,23 @@ grep -q ' interrupted$' <<<"$out" || fail "update --interrupt didn't pull: $out"
 [ "$(cat "$U/home/runner.next")" -le "$(date +%s)" ] || fail "update --interrupt didn't bring the next run forward"
 grep -q "$U/elsewhere isn't registered: bugflow run" <<<"$out" || fail "unregistered checkout not said: $out"
 [ -e "$U/home/fixer.paused" ] && fail "update --interrupt left the fixer paused"
+wait
+rm -rf "$U/home/me--demo"
+# A side job going (device data, a local review: a live claim) is a run going too. --interrupt asks it (its claim's
+# interrupt: no further round starts) and waits for it to end; it leaves nothing to resume.
+: >"$U/calls"; push side
+sc="$U/home/me--demo/claims/bugs-4"
+mkdir -p "$sc"; : >"$sc/side"; echo $$ >"$sc/pid"
+out=$(up) && fail "update went ahead under a side job"
+grep -q 'a fixer run is going (me/demo).*Nothing changed' <<<"$out" || fail "update's refusal under a side job says: $out"
+(
+    while [ ! -e "$sc/interrupt" ]; do sleep 0.1; done
+    rm -rf "$sc"
+) &
+echo $! >"$sc/pid"
+out=$(up --interrupt) || fail "update --interrupt under a side job: $out"
+grep -q ' side$' <<<"$out" || fail "update --interrupt didn't pull once the side job ended: $out"
+grep -q 'resumes the stopped sessions' <<<"$out" && fail "update --interrupt had a side job resumed: $out"
 wait
 rm -rf "$U/home/me--demo"
 up --force --interrupt >/dev/null && fail "took both --force and --interrupt"

@@ -1,6 +1,7 @@
 """Tests for runner/bugflow.py: python3 -m unittest discover runner (no network: `gh` is replaced)."""
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -700,6 +701,106 @@ class WorkTests(unittest.TestCase):
         with open(os.path.join(other, "run.lock", "pid"), "w") as f:
             f.write(f"{os.getpid()}\n")
         self.assertEqual(first([during])[0], "fix")
+        # Nor while a side job goes (device data, a local review), beside the run holding the lock or with none: its
+        # claim names its sessions, though another session started after it.
+        with open(os.path.join(other, "runs.log"), "a") as f:
+            f.write(f"{local('2026-01-03T01:00:00')} end   o-3 (exit 0): $0.10 done\n"
+                    f"{local('2026-01-03T01:10:00')} start o-4 (large: sonnet, high): #8: needs device data\n"
+                    f"{local('2026-01-03T01:11:00')} start o-5 (small: sonnet, medium): #9: approved\n"
+                    f"{local('2026-01-03T01:12:00')} end   o-5 (exit 0): $0.10 done\n")
+        shutil.rmtree(os.path.join(other, "run.lock"))
+        late = comment("me", "👍", "2026-01-03T01:30:00Z")
+        claim = os.path.join(other, "claims", "bugs-8")
+        os.makedirs(claim)
+        with open(os.path.join(claim, "pid"), "w") as f:
+            f.write(f"{os.getpid()}\n")
+        with open(os.path.join(claim, "sessions"), "w") as f:
+            f.write("o-4\n")
+        self.assertEqual(first([during, note, late])[0], "fix")
+        # Its process gone: only until its stream was last written (none here: its start), so the 👍 counts.
+        with open(os.path.join(claim, "pid"), "w") as f:
+            f.write("999999\n")
+        self.assertEqual(first([during, note, late])[0], "merge")
+
+    def test_a_run_s_session_before_a_side_job_s_start_is_going(self):
+        """The run's housekeeping (or fix), no longer its log's last start once a side job's starts beside it, still
+        lasts until now while the run holds the lock: a quiet build in it leaves no gap a 👍 could fall in."""
+        import time
+        state = tempfile.mkdtemp()
+        os.makedirs(os.path.join(state, "runs"))
+        lock = os.path.join(state, "run.lock")
+        os.makedirs(lock)
+        with open(os.path.join(lock, "pid"), "w") as f:
+            f.write(f"{os.getpid()}\n")
+        taken = int(time.time()) - 1200
+        os.utime(os.path.join(lock, "pid"), (taken, taken))
+
+        def stamp(at):
+            return datetime.fromtimestamp(at).strftime("%Y-%m-%d %H:%M:%S")
+
+        with open(os.path.join(state, "runs.log"), "w") as f:
+            f.write(f"{stamp(taken - 3600)} start old (large: opus, high): #1: approved\n"
+                    f"{stamp(taken)} start h (housekeeping: sonnet, low): #2: PR #9 is merged\n"
+                    f"{stamp(taken + 300)} start s (large: opus, high): #4: needs device data\n"
+                    f"{stamp(taken + 400)} end   s (exit 0): $0.10 done\n")
+        quiet = time.time() - 600
+        for name in ("old", "h"):
+            path = os.path.join(state, "runs", f"20260101-000000-{name}.jsonl")
+            open(path, "w").close()
+            os.utime(path, (quiet, quiet))
+        windows = dict(zip(("old", "h", "s"), sorted(bugflow.repo_windows(state))))
+        self.assertGreater(windows["h"][1].timestamp(), time.time() - 5)
+        # One an earlier run left without an end, before this run took the lock: only until its stream's last write.
+        self.assertLess(windows["old"][1].timestamp(), quiet + 1)
+        # The run gone: the housekeeping's window too ends at its stream's last write.
+        with open(os.path.join(lock, "pid"), "w") as f:
+            f.write("999999\n")
+        windows = sorted(bugflow.repo_windows(state))
+        self.assertLess(windows[1][1].timestamp(), quiet + 1)
+        # A side job's session going with no run at all, another session started and ended after it: going until now
+        # while its claim's process is alive, and only to its stream's last write once it's gone.
+        shutil.rmtree(lock)
+        with open(os.path.join(state, "runs.log"), "a") as f:
+            f.write(f"{stamp(taken + 500)} start d (large: opus, high): #7: needs device data\n"
+                    f"{stamp(taken + 600)} start r (review: opus, high): #8: review of PR #10 at abc1234\n"
+                    f"{stamp(taken + 700)} end   r (exit 0): $0.10 done\n")
+        path = os.path.join(state, "runs", "20260101-000000-d.jsonl")
+        open(path, "w").close()
+        os.utime(path, (quiet, quiet))
+        claim = os.path.join(state, "claims", "bugs-7")
+        os.makedirs(claim)
+        with open(os.path.join(claim, "pid"), "w") as f:
+            f.write(f"{os.getpid()}\n")
+        with open(os.path.join(claim, "sessions"), "w") as f:
+            f.write("d\n")
+
+        def window(session):
+            starts = [line.split()[3] for line in open(os.path.join(state, "runs.log")) if " start " in line]
+            return sorted(bugflow.repo_windows(state))[starts.index(session)]
+
+        self.assertGreater(window("d")[1].timestamp(), time.time() - 5)
+        # Its pid another process's, started after it was written: the claim's process is gone.
+        os.utime(os.path.join(claim, "pid"), (0, 0))
+        self.assertLess(window("d")[1].timestamp(), quiet + 1)
+        with open(os.path.join(claim, "pid"), "w") as f:
+            f.write("999999\n")
+        self.assertLess(window("d")[1].timestamp(), quiet + 1)
+        # Its job killed outright (-9) or its claim taken over, but its Claude session still going: a process naming
+        # it keeps it going.
+        import subprocess
+        sid = "d-5b0e7c1a-live"
+        with open(os.path.join(state, "runs.log"), "a") as f:
+            f.write(f"{stamp(taken + 800)} start {sid} (large: opus, high): #11: needs device data\n")
+        path = os.path.join(state, "runs", f"20260101-000000-{sid}.jsonl")
+        open(path, "w").close()
+        written = time.time() - 100
+        os.utime(path, (written, written))
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "--session-id", sid])
+        self.addCleanup(proc.kill)
+        self.assertGreater(window(sid)[1].timestamp(), time.time() - 5)
+        proc.kill()
+        proc.wait()
+        self.assertLess(window(sid)[1].timestamp(), written + 1)
 
     def local(self):
         """review.local on, with a state directory of its own."""
