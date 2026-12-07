@@ -8,6 +8,11 @@ a yellow, blinking review light ("Claude reviews the latest push") even when it 
 coming. Now its review light is not reached yet: "Reviewed once its conflicts with main are resolved", or, on a fix PR
 the fixer is merging main into, "Reviewed once the fixer merges main in".
 
+**bugflow shows what's running here.** In the menubar, bugflow's own repo has a column, as an app's devices do, for
+the bugflow running on this Mac: the checkout launchd runs. A merged fix, or any other merged PR (yours, a bot's), stays
+listed after it merges, red ("not running here yet: bugflow update") until `bugflow update` brings that checkout to a main with its
+merge commit, then leaves the list. Its tooltip names the checkout and the commit it's at.
+
 **Run times leave out the Mac's sleep.** With the lid closed, a run goes on only in Power Nap's short wakes (about 45
 seconds every 15 minutes), so a review that took two minutes of work showed as 31 minutes in the menubar, and a fix as
 over an hour and a half. Each start and end line in runs.log now says how long the Mac had slept since it booted
