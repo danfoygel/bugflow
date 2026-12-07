@@ -257,7 +257,7 @@ struct RepoSection: View {
                 .padding(.horizontal, 4)
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(items) { item in
-                        ItemRow(item: item, devices: Devices.lights(item, app), columns: devices.count,
+                        ItemRow(item: item, devices: Devices.lights(item, app, installing: store.installingNow), columns: devices.count,
                                 checkout: repo.checkout)
                     }
                 }

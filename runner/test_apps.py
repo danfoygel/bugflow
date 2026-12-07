@@ -841,6 +841,23 @@ class UpdateTests(Base):
         said = quiet_out(apps.cmd_devices, apps.argparse.Namespace(name="kim", groups="grownups", **add))
         self.assertNotIn("Demo goes to", said)
 
+    def test_install_names_the_devices_it_is_installing_on(self):
+        # The menubar blinks a device's light only while it's being installed on: the install lock's `installing`
+        # file says which, and goes once the install's done.
+        self.log("sam", "main", self.a)
+        path = os.path.join(apps.HOME, "install.lock", "installing")
+        seen = []
+
+        def attempt(args, deadline):
+            with open(path) as f:
+                seen.append(json.load(f))
+            return True, ""
+
+        apps.attempt = attempt
+        self.run_update()
+        self.assertEqual(seen, [{"repo": "me/demo", "devices": ["sam"]}])
+        self.assertFalse(os.path.exists(path))
+
     def test_second_look_is_under_the_install_lock(self):
         # The device is asked which build it has, and the verdict decided again, only while the pass holds the
         # install lock: a worktree install can't land in between and be overwritten.

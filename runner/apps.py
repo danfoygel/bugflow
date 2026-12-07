@@ -730,7 +730,9 @@ def build(app, src, say=print, prepared=False):
 def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK, say=print, held=None, how="hand"):
     """Installs src's build on each target (name, udid) at once, retrying for `wait` minutes, and logs each install
     (`how`: "update" from the updates, "hand" from `apps install`). {name: result}, or None when another install held
-    the lock past lock_wait. `held`: the install lock, taken already by the caller (and released by it)."""
+    the lock past lock_wait. `held`: the install lock, taken already by the caller (and released by it). While it
+    installs, the lock's `installing` file names the app's repo and the devices still going (the menubar blinks their
+    lights); it goes with the lock."""
     found = built(app, src)
     if not found:
         raise Failure(f"no build of {app['name']} in {src}")
@@ -742,8 +744,25 @@ def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK
         deadline = now() + wait * 60
         results = {}
         log = threading.Lock()
+        going = [name for name, _ in targets]
+
+        def installing():
+            path = os.path.join(lock.path, "installing")
+            with open(path + ".tmp", "w") as f:
+                json.dump({"repo": app["repo"], "devices": going}, f)
+            os.replace(path + ".tmp", path)
+
+        installing()
 
         def one(name, udid):
+            try:
+                attempt_one(name, udid)
+            finally:
+                with log:
+                    going.remove(name)
+                    installing()
+
+        def attempt_one(name, udid):
             worked, out = attempt(["device", "install", "app", "--device", udid, product_path(app, src)], deadline)
             if not worked:
                 results[name] = f"NOT installed: {reason(out)}"
@@ -766,6 +785,10 @@ def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK
             say(f"  {name:<10} {results.get(name, 'NOT installed: no result')}")
         return results
     finally:
+        try:
+            os.remove(os.path.join(lock.path, "installing"))
+        except OSError:
+            pass
         if not held:
             lock.release()
 

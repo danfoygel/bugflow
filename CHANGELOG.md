@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+**A device's light blinks only while it's being installed on.** In the menubar, a device's yellow light blinked
+whenever the fix wasn't on it yet, though usually it was only waiting: for the next update, to be locked, to come
+back on the Wi-Fi. Now that light is steady yellow, and it blinks only while an install (the updates', or one by
+hand) is putting a build on that device; its tooltip says "installing now". The install lock names the devices it's
+installing on, and the menubar reads it every few seconds.
+
 **Fixer runs name their step.** The menubar's Fixer runs window has a Step column: the state machine's step each
 session took or will take, Close out, Address review, Fix, Device data, Review, Risk check or Optimize, with the
 arrow it is in its tooltip. Only the tier said it before, and a small or large tier is a fix, a device-data pull or

@@ -4,8 +4,8 @@ import SwiftUI
 // Each bug report and PR as a strip of steps, in the workflow's order (README's state machine), and, for a fix that's
 // merged, an icon per device that should get it. From `bugflow status --json`'s items (runner/bugflow.py items).
 
-/// Where a step stands: done (green); auto, in progress or left to bugflow (yellow, blinking); you, waiting on the
-/// owner (red); todo, not reached yet; skip, not needed for this one.
+/// Where a step stands: done (green); auto, in progress or left to bugflow (yellow, blinking; a device's blinks only
+/// while it's being installed on); you, waiting on the owner (red); todo, not reached yet; skip, not needed for this one.
 enum Light: String, Codable {
     case done, auto, you, todo, skip
 }
@@ -72,6 +72,8 @@ struct DeviceLight: Hashable, Identifiable {
     let name: String
     let light: Light
     let reason: String
+    /// Being installed on now: its yellow blinks. Yellow and waiting (to be locked, for the next update) is steady.
+    var blink = false
     var why: String { "\(name): \(reason)" }
     var id: String { name }
 }
@@ -87,8 +89,8 @@ enum Devices {
     /// Each target device's light for an item: green once its build has the fix's merge commit; red where only the
     /// owner can get it there (not answering); yellow where the updates will (behind, waiting to be locked); grayed
     /// out (skip) where it's held, since it's testing something else on purpose; not reached yet (todo) for anything
-    /// not merged.
-    static func lights(_ item: StatusItem, _ app: AppStatus?) -> [DeviceLight] {
+    /// not merged. `installing`: the devices being installed on now (Store.key), whose yellow blinks.
+    static func lights(_ item: StatusItem, _ app: AppStatus?, installing: Set<String> = []) -> [DeviceLight] {
         targets(app).map { device in
             guard let fixed = item.fixed else {
                 return DeviceLight(name: device.name, light: .todo, reason: "gets it once it's merged")
@@ -96,6 +98,9 @@ enum Devices {
             if (device.contains ?? []).contains(fixed.commit) {
                 return DeviceLight(name: device.name, light: .done,
                                    reason: "has it" + (device.version.map { " (build \($0))" } ?? ""))
+            }
+            if let app, installing.contains(Store.key(app, device)) {
+                return DeviceLight(name: device.name, light: .auto, reason: "installing now", blink: true)
             }
             switch device.state {
             case "held":
@@ -186,7 +191,7 @@ extension Color {
     }
 }
 
-/// One light: a step's symbol (or a device's) on its colour. Yellow blinks.
+/// One light: a step's symbol (or a device's) on its colour. Yellow blinks, unless `blink` is false.
 struct LightView: View {
     let light: Light
     let symbol: String
@@ -194,6 +199,7 @@ struct LightView: View {
     var width: CGFloat = 20
     /// Shown in place of the symbol: a device's short name.
     var text: String? = nil
+    var blink = true
     @State private var dim = false
 
     var body: some View {
@@ -222,7 +228,7 @@ struct LightView: View {
         .frame(width: width, height: 20)
         .help(help)
         .onAppear {
-            guard light == .auto else { return }
+            guard light == .auto, blink else { return }
             withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) { dim = true }
         }
     }
@@ -292,7 +298,9 @@ struct StripView: View {
                 Divider().frame(height: 16).padding(.horizontal, 3)
                 let short = Devices.short(devices.map(\.name))
                 ForEach(devices) { device in
-                    LightView(light: device.light, symbol: "iphone", help: device.why, width: 22, text: short[device.name])
+                    LightView(light: device.light, symbol: "iphone", help: device.why, width: 22, text: short[device.name],
+                              blink: device.blink)
+                        .id("\(device.name) \(device.light) \(device.blink)")   // a new light starts (or stops) blinking
                 }
             }
         }
