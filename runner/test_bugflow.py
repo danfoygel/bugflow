@@ -1481,6 +1481,9 @@ class AutofixTests(unittest.TestCase):
         self.assertEqual(seen(dict(pr, autofix=working)),
                          ("adst", "Its Claude session's Auto-fix addresses the review's findings", "autofix",
                           "review findings"))
+        review = bugflow.status_data(cfg, [], [dict(pr, autofix=working)])["items"][0]["steps"][0]
+        self.assertEqual((review["key"], review.get("by")), ("review", "session"))   # the session's, not bugflow's
+        self.assertNotIn("by", bugflow.status_data(cfg, [], [pr])["items"][0]["steps"][0])
         self.assertEqual(seen(dict(pr, autofix=dict(working, blocked=True)))[:3],
                          ("ydst", "Review findings to fix: its Claude session is waiting for you", "findings"))
         # Not active since the findings came, and they're long past the grace: stalled.

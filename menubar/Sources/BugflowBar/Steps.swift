@@ -4,7 +4,7 @@ import SwiftUI
 // Each bug report and PR as a strip of steps, in the workflow's order (README's state machine), and, for a fix that's
 // merged, an icon per device that should get it. From `bugflow status --json`'s items (runner/bugflow.py items).
 
-/// Where a step stands: done (green); auto, in progress or left to bugflow (yellow, blinking; a device's blinks only
+/// Where a step stands: done (green); auto, in progress or left to bugflow or a PR's Claude session (yellow, blinking; a device's blinks only
 /// while it's being installed on); you, waiting on the owner (red); todo, not reached yet; skip, not needed for this one.
 enum Light: String, Codable {
     case done, auto, you, todo, skip
@@ -16,6 +16,8 @@ struct StatusStep: Codable, Hashable {
     let why: String
     /// An `auto` step under way now ("Reviewing"), rather than only left to bugflow: the runner says which.
     var going: Bool? = nil
+    /// "session": an `auto` step left to the PR's Claude session (its Auto-fix), not to bugflow.
+    var by: String? = nil
 }
 
 struct FixedCommit: Codable, Hashable {
@@ -83,12 +85,14 @@ enum Step {
     ]
 
     /// A step's name as it stands now. A yellow (`auto`) step is "-ing" only while it's under way (`going`): one
-    /// that's the fixer's turn, or waits for bugflow's next check, is left to bugflow.
-    static func name(_ key: String, _ state: Light, going: Bool = false) -> String {
+    /// that's the fixer's turn, or waits for bugflow's next check, is left to bugflow; one the PR's Claude session's
+    /// Auto-fix addresses (`session`) is left to that session.
+    static func name(_ key: String, _ state: Light, going: Bool = false, session: Bool = false) -> String {
         guard let names = names[key] else { return key }
         switch state {
         case .done: return names.done
-        case .auto: return going ? names.going : "\(names.noun), left to bugflow"
+        case .auto: return going ? names.going
+                                 : "\(names.noun), left to \(session ? "its Claude session" : "bugflow")"
         case .you: return "\(names.noun), waiting on you"
         case .todo: return "\(names.noun), not yet"
         case .skip: return "\(names.noun), skipped"
@@ -97,7 +101,7 @@ enum Step {
 
     /// A step's tooltip: its name as it stands now, then why (unless that only says the same).
     static func help(_ step: StatusStep) -> String {
-        let name = name(step.key, step.state, going: step.going == true)
+        let name = name(step.key, step.state, going: step.going == true, session: step.by == "session")
         return step.why.isEmpty || step.why == name ? name : "\(name): \(step.why)"
     }
     static let symbols = ["triage": "doc.text.magnifyingglass", "approve": "hand.thumbsup", "fix": "hammer",

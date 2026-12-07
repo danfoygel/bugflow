@@ -1376,10 +1376,11 @@ BACK_TO_OWNER = (
 )
 
 
-def step(state, why="", going=False):
+def step(state, why="", going=False, by=None):
     """A step's light and why. `going`: an "auto" step that's under way now (the menubar names it "Reviewing", say),
-    not one only left to bugflow (the fixer's turn, or its next check)."""
-    return {"state": state, "why": why, **({"going": True} if going else {})}
+    not one only left to bugflow (the fixer's turn, or its next check). `by`: "session", an "auto" step left to the
+    PR's Claude session (its Auto-fix), not to bugflow."""
+    return {"state": state, "why": why, **({"going": True} if going else {}), **({"by": by} if by else {})}
 
 
 def caption(steps):
@@ -1425,7 +1426,7 @@ def pr_steps(cfg, pr, issue):
         rounds = sum(ADDRESSED in body(c) for c in comments)
         out["review"] = step("auto", f"The fixer addresses the review's findings (round {rounds + 1})")
     elif autofix(pr, summaries[-1]["createdAt"]):
-        out["review"] = step("auto", "Its Claude session's Auto-fix addresses the review's findings")
+        out["review"] = step("auto", "Its Claude session's Auto-fix addresses the review's findings", by="session")
     else:
         out["review"] = step("you", "Review findings to fix" + (left_by_autofix(pr)
                                                                  or (" (the fixer's rounds are done)" if fixer else "")))
@@ -1436,7 +1437,7 @@ def pr_steps(cfg, pr, issue):
         if fixer and checks_for_fixer(pr):
             out["checks"] = step("auto", "The fixer fixes the failing checks")
         elif autofix(pr, checks_since(pr)):
-            out["checks"] = step("auto", "Its Claude session's Auto-fix fixes the failing checks")
+            out["checks"] = step("auto", "Its Claude session's Auto-fix fixes the failing checks", by="session")
         else:
             out["checks"] = step("you", "Failing checks" + (left_by_autofix(pr)
                                                             or (": the fixer couldn't fix them" if fixer else "")))
@@ -1468,7 +1469,7 @@ def pr_steps(cfg, pr, issue):
         if not stuck:
             out["merge"] = step("auto", "The fixer merges main in")
         elif autofix(pr, conflicts_since()):
-            out["merge"] = step("auto", "Its Claude session's Auto-fix merges main in")
+            out["merge"] = step("auto", "Its Claude session's Auto-fix merges main in", by="session")
         else:
             out["merge"] = step("you", "Conflicts with main" + left_by_autofix(pr))
     elif not good or checks != "" or pr.get("isDraft"):

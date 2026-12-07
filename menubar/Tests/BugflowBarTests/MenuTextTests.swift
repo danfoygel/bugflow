@@ -28,8 +28,13 @@ final class MenuTextTests: XCTestCase {
                        "Checks, left to bugflow: The fixer fixes the failing checks")
         XCTAssertEqual(Step.help(step("review", .done, "Claude's review: looks good to merge")),
                        "Reviewed: Claude's review: looks good to merge")
-        XCTAssertEqual(Step.help(step("review", .you, "Review findings for you")),
-                       "Review, waiting on you: Review findings for you")
+        // Yellow, but the PR's Claude session's (its Auto-fix), not bugflow's.
+        XCTAssertEqual(Step.help(StatusStep(key: "checks", state: .auto,
+                                            why: "Its Claude session's Auto-fix fixes the failing checks",
+                                            by: "session")),
+                       "Checks, left to its Claude session: Its Claude session's Auto-fix fixes the failing checks")
+        XCTAssertEqual(Step.help(step("review", .you, "Review findings to fix")),
+                       "Review, waiting on you: Review findings to fix")
         XCTAssertEqual(Step.help(step("merge", .todo, "Once it's reviewed and its checks pass")),
                        "Merge, not yet: Once it's reviewed and its checks pass")
         XCTAssertEqual(Step.help(step("screenshots", .skip, "Your own PR")),
