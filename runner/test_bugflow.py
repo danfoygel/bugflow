@@ -1976,7 +1976,9 @@ class MayThumbTests(unittest.TestCase):
                         # A reaction whose field is built, or read from a file it didn't write here.
                         "c=content; gh api repos/me/demo/issues/7/reactions -f \"$c=+1\"",
                         "gh api repos/me/demo/issues/7/reactions --input body.json",
-                        "gh api repos/me/demo/issues/7/reactions -F content=@thumb.txt"]:
+                        "gh api repos/me/demo/issues/7/reactions -F content=@thumb.txt",
+                        "gh api repos/me/demo/issues/7/reactions -f content=\"+$((1))\"",
+                        "python3 -c 'print(bytes([240, 159, 145, 141]).decode())' | gh pr comment 7 --body-file -"]:
             self.assertTrue(self.calls(("Bash", {"command": command})), command)
         # A file it wrote to post from, a subagent's call, any tool's.
         self.assertTrue(self.calls(("Write", {"file_path": "/tmp/body.md", "content": "👍\n"})))
@@ -1984,6 +1986,7 @@ class MayThumbTests(unittest.TestCase):
         self.assertTrue(self.calls(("Bash", {"command": "gh pr comment 7 --body 👍"}), sub=True))
         self.assertTrue(self.calls(("Agent", {"prompt": "React with addReaction on PR 7"})))
         self.assertTrue(self.calls(("mcp__github__comment", {"issue": 7, "fields": {"👍": True}})))  # a key
+        self.assertTrue(self.calls(("mcp__github__react", {"issue": 7, "content": "+1"})))  # a field of its own
 
     def test_not_posting_one(self):
         self.assertFalse(self.calls(

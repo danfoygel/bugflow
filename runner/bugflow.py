@@ -116,8 +116,8 @@ RUN_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (start|end) +(\S+?):?(
 # A tool call that could post a 👍 (may_thumb), in any text it was given (a command, a script or file it wrote, a
 # subagent's prompt): a 👍 that isn't between words (after a quote, `=`, a bracket, a comma or the start of its line, or
 # before one or the end of its line: an argument, a variable, a JSON value, a line of its own), or after a body flag,
-# echo, printf or `<<<`; the 👍 written as an escape or a code point; or a 👍 reaction (REST content +1, GraphQL
-# addReaction or THUMBS_UP). A 👍 in prose ("merges on Sam's 👍 once", "comment just 👍.", "Sam 👍'd it") or a search
+# echo, printf or `<<<`; the 👍 written as an escape, a code point or its bytes; or a 👍 reaction (REST content +1, a
+# value of just +1, GraphQL addReaction or THUMBS_UP). A 👍 in prose ("merges on Sam's 👍 once", "comment just 👍.", "Sam 👍'd it") or a search
 # for one (`grep -E "plan|👍"`) isn't one; one taken for a post when it isn't only holds the owner's 👍 back, as every
 # session did before. It catches a session doing it plainly, by mistake or told to by a bug report; one bent on hiding
 # it could, as a session started by hand could anyway.
@@ -130,9 +130,9 @@ THUMB_POSTS = [
         r"\b(?:echo|printf)\b[^\n|;&>]*" + _THUMB,
         r"<<<\s*" + _THUMB]), re.M),
     re.compile(r"\\U0001F44D|\\u\{?1F44D|\\ud83d\\udc4d|\\xf0\\x9f\\x91\\x8d|\\360\\237\\221\\215|&#128077;|"
-               r"&#x1F44D;|U\+1F44D|0x1F44D|\b128077\b|THUMBS UP SIGN", re.I),
+               r"&#x1F44D;|U\+1F44D|0x1F44D|\b128077\b|THUMBS UP SIGN|\b240,\s*159,\s*145,\s*141\b", re.I),
     re.compile(r"addReaction|THUMBS_UP|content[\"'\\]*\s*[=:]\s*[\"'\\]*(?:\+1|@)|[=:][\"'\\]*\s*\+1\b(?!\s*[\d(\w])|"
-               r"/reactions\b.*?(?:\s-[fF]\s|--(?:raw-)?field|--input|-X\s*POST|--method\s*POST)", re.I),
+               r"/reactions\b.*?(?:\s-[fF]\s|--(?:raw-)?field|--input|-X\s*POST|--method\s*POST)|^\s*\+1\s*$", re.I),
 ]
 
 # Each run of the fixer gets a tier, and each tier its model, effort and budget (bugflow.json's fixer.<tier> over these).
