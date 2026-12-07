@@ -1,6 +1,7 @@
 """Tests for runner/bugflow.py: python3 -m unittest discover runner (no network: `gh` is replaced)."""
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -39,6 +40,7 @@ def comment(login, text, at):
 
 # No test reaches GitHub: the status's fast way (curl, with gh's real token) never answers, so every GraphQL query
 # goes through `gh`, which the tests replace.
+REAL_GQL_CURL = bugflow.gql_curl   # for GqlCurlTests, which runs it with a stand-in curl
 bugflow.gql_curl = lambda queries: [None] * len(queries)
 
 
@@ -1491,6 +1493,68 @@ class GraphQLTests(unittest.TestCase):
         self.assertEqual(answers[:2], [{"curl": "a"}, {"gh": "query={b}"}])
         self.assertIsInstance(answers[2], RuntimeError)
         self.assertIn("nope", str(answers[2]))
+
+
+class GqlCurlTests(unittest.TestCase):
+    """gql_curl hands gh's token to curl only on its stdin, only for GITHUB_GRAPHQL, and with nothing that would show
+    it or send it elsewhere."""
+
+    TOKEN = "gho_" + "t0ken" * 6
+
+    def run_curl(self, queries, token=TOKEN, answers=None):
+        runs = []
+
+        def fake_run(cmd, **kwargs):
+            runs.append((cmd, kwargs))
+            if cmd[0] == "curl":
+                for path in re.findall(r'^output = "(.*)"$', kwargs.get("input", ""), re.M):
+                    i = int(os.path.basename(path).split(".")[0])
+                    with open(path, "w") as f:
+                        json.dump((answers or {}).get(i, {"data": {"n": i}}), f)
+            return bugflow.subprocess.CompletedProcess(cmd, 0, "", "")
+
+        real_run, real_token = bugflow.subprocess.run, bugflow.gh_token
+        bugflow.subprocess.run, bugflow.gh_token = fake_run, lambda: token
+        try:
+            return REAL_GQL_CURL(queries), runs
+        finally:
+            bugflow.subprocess.run, bugflow.gh_token = real_run, real_token
+
+    def test_the_token_only_in_the_header_on_stdin(self):
+        answers, runs = self.run_curl(["a", "b"], answers={1: {"data": None, "errors": [{"message": "x"}]}})
+        self.assertEqual(answers, [{"n": 0}, None])
+        self.assertEqual([cmd for cmd, _ in runs], [["curl", "--config", "-"]])
+        config = runs[0][1]["input"]
+        self.assertTrue(all(self.TOKEN not in arg for cmd, _ in runs for arg in cmd))
+        self.assertTrue(bugflow.GITHUB_GRAPHQL.startswith("https://api.github.com/"))
+        lines = [line for line in config.split("\n") if line]
+        transfers = "\n".join(lines).split("\nnext\n")
+        self.assertEqual(len(transfers), 2)
+        for transfer in transfers:
+            urls = re.findall(r'^url = "(.*)"$', transfer, re.M)
+            self.assertEqual(urls, [bugflow.GITHUB_GRAPHQL])
+            self.assertEqual(transfer.count(self.TOKEN), 1)
+            self.assertIn(f'header = "Authorization: bearer {self.TOKEN}"', transfer)
+            self.assertIn('proto = "=https"', transfer)
+        keys = {re.split(r"[ =]", line, 1)[0] for line in lines}
+        self.assertEqual(keys, {"silent", "parallel", "parallel-max", "next", "http2", "proto", "max-time", "url",
+                                "header", "data-binary", "output"})
+        # Nothing it writes holds the token: only the queries go to files.
+        self.assertTrue(all("Authorization" not in line for line in lines if line.startswith(("data-binary", "output"))))
+
+    def test_a_token_that_could_break_the_config_isnt_used(self):
+        for token in ("", 'gho_x"\nurl = "https://elsewhere"', "gho x"):
+            answers, runs = self.run_curl(["a", "b"], token=token)
+            self.assertEqual((answers, runs), ([None, None], []))
+
+    def test_gh_token_checks_what_gh_gives(self):
+        real_run = bugflow.subprocess.run
+        self.addCleanup(setattr, bugflow.subprocess, "run", real_run)
+        for given, kept in ((self.TOKEN + "\n", self.TOKEN), ('bad"token', ""), ("", "")):
+            bugflow.gh_token.cache_clear()
+            bugflow.subprocess.run = lambda cmd, **kw: bugflow.subprocess.CompletedProcess(cmd, 0, given, "")
+            self.assertEqual(bugflow.gh_token(), kept)
+        bugflow.gh_token.cache_clear()
 
 
 class PackagesTests(unittest.TestCase):

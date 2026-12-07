@@ -1486,7 +1486,7 @@ def gql(fields, missing_ok=False):
     return answer["data"]
 
 
-GITHUB_GRAPHQL = "https://api.github.com/graphql"
+GITHUB_GRAPHQL = "https://api.github.com/graphql"   # gql_curl sends gh's token here, and only here
 
 
 def gql_many(queries):
@@ -1521,9 +1521,15 @@ def gh_token():
 def gql_curl(queries):
     """gql_many's fast way: `queries` with curl, all at once over one connection, with gh's token (on curl's stdin,
     so no other process sees it): each one's data, or None where it didn't answer with data and no errors (gh asks
-    again, and says why)."""
+    again, and says why).
+
+    The token can push to every repo gh can reach, so it goes nowhere but GITHUB_GRAPHQL's Authorization header, by
+    curl's config on stdin: never in an argument (any process can read those), a file, the output or a message
+    (curl's own stdout and stderr are dropped, never shown), and never with an option that would show it or send it
+    elsewhere (`verbose`, `trace`, `include`, `location`: no redirect is followed; `proto` holds it to https).
+    GqlCurlTests checks all of it."""
     token = gh_token()
-    if not token:
+    if not re.fullmatch(r"[\w.-]+", token or ""):   # here too, where it goes into the config: nothing that ends a line
         return [None] * len(queries)
     with tempfile.TemporaryDirectory() as directory:
         config = ["silent", "parallel", "parallel-max = 50"]
@@ -1531,7 +1537,7 @@ def gql_curl(queries):
             with open(os.path.join(directory, f"{i}.query"), "w") as f:
                 json.dump({"query": "{" + query + "}"}, f)
             config += ["next"] * (i > 0) + [
-                "http2", "max-time = 50", f'url = "{GITHUB_GRAPHQL}"',
+                "http2", 'proto = "=https"', "max-time = 50", f'url = "{GITHUB_GRAPHQL}"',
                 f'header = "Authorization: bearer {token}"', 'header = "Content-Type: application/json"',
                 f'data-binary = "@{os.path.join(directory, f"{i}.query")}"',
                 f'output = "{os.path.join(directory, f"{i}.answer")}"']
