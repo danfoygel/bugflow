@@ -1031,6 +1031,20 @@ class StatusTests(unittest.TestCase):
         # Not reviewed since its last push; then findings, the fixer's for two rounds.
         pushed = dict(pr7, commits=[{"committedDate": "2026-01-04T00:00:00Z"}])
         self.assertEqual(states_of(pushed), ("dddad--", "Claude reviews the latest push"))
+        # Conflicting too: GitHub starts no review on it, so the review isn't reached until main is merged in, by the
+        # fixer, or, once it gives up (or on the owner's own PR), by the owner.
+        conflicting = dict(pushed, mergeable="CONFLICTING")
+        self.assertEqual(states_of(conflicting), ("ddd-d-a", "The fixer merges main in"))
+        left = comment("me", f"{bugflow.MARK}\n### ⚠️ {bugflow.CONFLICTS_LEFT}", "2026-01-05T00:00:00Z")
+        self.assertEqual(states_of(dict(conflicting, comments=[summary, left])),
+                         ("ddd-d-y", "Conflicts with main"))
+        theirs = dict(conflicting, number=10, title="Mine", url="p10", labels=[])  # the owner's own
+
+        def own(pr):
+            return states(10, "pr", bugflow.status_data(cfg, issues, [pr], closed)["items"])
+
+        self.assertEqual(own(theirs), ("-dsy", "Conflicts with main"))
+        self.assertEqual(own(dict(theirs, mergeable="MERGEABLE")), ("ads-", "Claude reviews the latest push"))
         bad = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes", "2026-01-03T00:00:00Z")
         self.assertEqual(states_of(dict(pr7, comments=[bad]))[1],
                          "The fixer addresses the review's findings (round 1)")
