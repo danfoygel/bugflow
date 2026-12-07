@@ -1466,7 +1466,13 @@ class OptimizeTests(unittest.TestCase):
                     "2026-12-04 10:25:00 start abc (large: opus, high): #7: review of PR #9 has findings (round 1)\n"
                     "2026-12-04 10:35:00 end   abc (exit 0): $3.50 Addressed.\n"
                     "2026-12-04 11:00:00 start def (housekeeping: sonnet, low): #7: PR #9 is merged\n"
-                    "2026-12-04 11:01:00 end   def (exit 0): $0.20 Closed #7.\n")
+                    "2026-12-04 11:01:00 end   def (exit 0): $0.20 Closed #7.\n"
+                    # An hour on the clock, 40 minutes of it with the Mac asleep.
+                    "2026-12-04 12:00:00 start ghi (small: sonnet, medium; asleep 1000): #8: approved\n"
+                    "2026-12-04 13:00:00 end   ghi (exit 0; asleep 3400): $0.50 Opened PR #10.\n"
+                    # A reboot in between (the figure went down): the clock's time stands.
+                    "2026-12-04 14:00:00 start jkl (optimize: opus, high; asleep 5000): weekly\n"
+                    "2026-12-04 14:10:00 end   jkl (exit 1; asleep 20): $0.10 Stopped.\n")
         with open(os.path.join(self.state, "check.log"), "w") as f:
             f.write("2026-11-01 10:00:00 an old warning\n2026-12-04 10:40:00 #8: the fix run stopped\n")
 
@@ -1495,6 +1501,10 @@ class OptimizeTests(unittest.TestCase):
         self.assertNotIn("an old warning", text)
         self.assertIn("| large | 1 | $3.50 | 30 |", text)
         self.assertIn("| housekeeping | 1 | $0.20 | 1 |", text)
+        self.assertIn("| small | 1 | $0.50 | 20 |", text)
+        self.assertIn("## 2026-12-04 12:00 · small: sonnet, medium · $0.50 · 20 min · 1 go", text)
+        self.assertIn("- said at the end: Opened PR #10.", text)
+        self.assertIn("| optimize | 1 | $0.10 | 10 |", text)
         self.assertIn("## 2026-12-04 10:00 · large: opus, high · $3.50 · 30 min · 2 goes", text)
         self.assertIn("- job: #7: approved; #7: review of PR #9 has findings (round 1)", text)
         self.assertIn("- ended: success, error_max_budget_usd; turns 12; permission denials: {'Write': 1}", text)
