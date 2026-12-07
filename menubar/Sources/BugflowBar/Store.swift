@@ -34,7 +34,7 @@ final class Store: ObservableObject {
     static let githubEvery: UInt64 = 180
     private var started = false
 
-    var waitingOnOwner: Int { repos.reduce(0) { $0 + $1.waitingOnOwner } }
+    var waitingOnOwner: Int { repos.reduce(0) { $0 + $1.forOwner(fixing: fixing(in: $1.checkout)).count } }
     var running: [FixerRun] { repos.flatMap { runs[$0.checkout]?.running ?? [] } }
     /// Whether any app has a device that needs an update: the menubar icon shows an orange dot.
     var devicesBehind: Bool { apps.contains(where: \.needsAttention) }
@@ -226,6 +226,9 @@ final class Store: ObservableObject {
     func title(of issue: Int, in checkout: String) -> String? {
         repos.first { $0.checkout == checkout }?.allIssues.first { $0.inBugsRepo && $0.number == issue }?.title
     }
+
+    /// The bug reports (by number) the sessions going in a checkout are on: the run's, and side jobs' beside it.
+    func fixing(in checkout: String) -> [Int] { runs[checkout]?.running.flatMap(\.issues) ?? [] }
 
     /// The latest session going now in a repo that's working on this item (a bug report it named).
     func run(for item: StatusItem, in checkout: String) -> FixerRun? {

@@ -62,11 +62,9 @@ struct RepoStatus: Codable, Identifiable {
     var allIssues: [StatusIssue] { issues ?? [] }
     var allPRs: [StatusPR] { prs ?? [] }
 
-    /// The items waiting on the owner (a step of theirs is red), in the menu's order.
-    var forOwner: [StatusItem] { (items ?? []).filter(\.needsYou) }
-    var waitingOnOwner: Int { forOwner.count }
-    /// The pages of everything waiting on the owner, in the menu's order.
-    var ownerURLs: [String] { forOwner.map(\.link) }
+    /// The items waiting on the owner (a step of theirs is red), in the menu's order, with `fixing` the issues a
+    /// fixer run is on now (none of those waits on the owner: StatusItem.shown). Their links are the pages to open.
+    func forOwner(fixing: [Int]) -> [StatusItem] { (items ?? []).filter { $0.shown(fixing: fixing).needsYou } }
 
     func issueGroup(_ key: String) -> StatusGroup? { issueGroups?.first { $0.key == key } }
     func prGroup(_ key: String) -> StatusGroup? { prGroups?.first { $0.key == key } }
