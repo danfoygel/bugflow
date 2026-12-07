@@ -1157,10 +1157,17 @@ def pr_steps(cfg, pr, issue):
     last_commit = max(when(c["committedDate"]) for c in pr["commits"])
     reviewed_head = bool(summaries) and when(summaries[-1]["createdAt"]) >= last_commit
     good = reviewed_head and verdict_looks_good(summaries[-1])
+    # GitHub starts no workflow on a PR that conflicts with main, so no review comes until main is merged in: by the
+    # fixer, on a fix PR it hasn't given up on, else by the owner (stuck).
+    conflicting = pr.get("mergeable") == "CONFLICTING"
+    stuck = conflicting and not (fixer and conflicts_for_fixer(pr))
     out = {}
 
     if pr.get("isDraft"):
         out["review"] = step("todo", "A draft: reviewed once it's ready")
+    elif not reviewed_head and conflicting:
+        out["review"] = step("todo", "Reviewed once " + ("its conflicts with main are resolved" if stuck
+                                                         else "the fixer merges main in"))
     elif not reviewed_head:
         out["review"] = step("auto", "Claude reviews the latest push")
     elif fixer and any(feedback(cfg, c) and when(c["createdAt"]) > last_commit for c in comments):
@@ -1203,8 +1210,7 @@ def pr_steps(cfg, pr, issue):
         out["screenshots"] = step("todo", "On " + cfg.owner_name + "'s 👍, once it's reviewed and checked")
 
     if pr.get("mergeable") == "CONFLICTING":
-        out["merge"] = (step("auto", "The fixer merges main in") if fixer and conflicts_for_fixer(pr)
-                        else step("you", "Conflicts with main"))
+        out["merge"] = step("you", "Conflicts with main") if stuck else step("auto", "The fixer merges main in")
     elif not good or checks != "" or pr.get("isDraft"):
         out["merge"] = step("todo", "Once it's reviewed and its checks pass")
     elif not fixer:
@@ -1306,10 +1312,11 @@ def fixed_commit(cfg, issue):
     return None
 
 
-def items(cfg, issues, prs, fixed, group_of, fix_prs):
-    """The menubar's list: each open bug report, each fixed one still waiting for the devices, and each open PR that
-    isn't a fix, newest first, with its steps (in STEPS order, the bug reports' first two left out of a PR's) and a
-    caption."""
+def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=()):
+    """The menubar's list: each open bug report, each fixed one still waiting for the devices, each open PR that
+    isn't a fix, and each of `merged` (merged_prs: for bugflow's own repo, its other PRs still waiting for the
+    bugflow running here), newest first, with its steps (in STEPS order, the bug reports' first two left out of a
+    PR's) and a caption."""
     open_prs = {pr["number"]: pr for pr in prs}
     pr_of = {issue_ref(cfg, issue): pr for pr, issue in fix_prs.items()}
     pr_link = f"https://github.com/{cfg.code_repo}/pull/"
@@ -1339,6 +1346,13 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs):
         out.append({"kind": "pr", "number": pr["number"], "ref": f"#{pr['number']}", "title": pr.get("title", ""),
                     "url": pr.get("url", ""), "created": pr.get("createdAt"), "pr": pr["number"],
                     "pr_url": pr.get("url", ""), "steps": listed, "caption": caption(listed), "fixed": None})
+    for pr in merged:
+        listed = [dict(step("skip", "Your own PR") if key == "screenshots" else step("done"), key=key)
+                  for key in STEPS[3:]]
+        out.append({"kind": "pr", "number": pr["number"], "ref": f"#{pr['number']}", "title": pr.get("title", ""),
+                    "url": pr.get("url", ""), "created": pr.get("createdAt"), "pr": pr["number"],
+                    "pr_url": pr.get("url", ""), "steps": listed, "caption": "Merged",
+                    "fixed": {"commit": pr["mergeCommit"]["oid"], "merged_at": pr.get("mergedAt")}})
     return sorted(out, key=lambda item: item["created"] or "", reverse=True)
 
 
@@ -1347,11 +1361,11 @@ def primary(cfg):
     return cfg if cfg.source == "bugs" else Config(cfg.checkout, cfg.values, cfg.notes, "bugs")
 
 
-def status_data(cfg, issues, prs, fixed=()):
+def status_data(cfg, issues, prs, fixed=(), merged=()):
     """The status as data (`status --json`): `issues` from gh issue list (number,title,url,labels,comments,
     createdAt; a code repo issue tagged `source` "code", as fetch_status does), `prs` from gh pr view
     (number,title,url,isDraft,mergeable,commits,comments,labels,statusCheckRollup,headRefOid,createdAt), `fixed` the
-    issues closed lately (fetch_status), for `items`."""
+    issues closed lately (fetch_status) and `merged` the other PRs merged lately (merged_prs), for `items`."""
     cfg = primary(cfg)
     groups, fix_prs = issue_groups(cfg, issues)
     group_of = {ref: key for key, refs in groups.items() for ref in refs}
@@ -1380,7 +1394,7 @@ def status_data(cfg, issues, prs, fixed=()):
         "issue_groups": described(ISSUE_GROUPS), "pr_groups": described(PR_GROUPS),
         "issues": out_issues,
         "prs": out_prs,
-        "items": items(cfg, issues, prs, fixed, group_of, fix_prs),
+        "items": items(cfg, issues, prs, fixed, group_of, fix_prs, merged),
     }
 
 
@@ -1770,18 +1784,86 @@ def status(cfg):
     return status_lines(cfg, *fetch_status(cfg))
 
 
+# ----------------------------------------------------------------------------------------------- bugflow, running here
+#
+# bugflow's own repo gets a column of its own in the menubar, as an app's devices do: whether the bugflow running on
+# this Mac has each change. That's the checkout launchd's fixer job runs (its bin/bugflow, read afresh each run, and
+# the menubar app's build, both brought up to date by `bugflow update`), at its HEAD. Its merged changes stay listed
+# until it has them: the fixes, as any repo's, and every other merged PR too, the owner's or a bot's (merged_prs).
+
+RUNNER_PLIST = os.path.expanduser("~/Library/LaunchAgents/bugflow.runner.plist")
+
+
+def running_checkout():
+    """The bugflow checkout launchd's fixer job runs (its plist's bin/bugflow, read as bin/bugflow's
+    installed_bugflow reads it: the plist's comment has `--` in it, which plistlib's XML parser refuses), else this
+    one."""
+    try:
+        with open(RUNNER_PLIST) as f:
+            found = re.search(r"<string>(.*/bin/bugflow)</string>", f.read())
+    except (OSError, UnicodeDecodeError):
+        found = None
+    return os.path.dirname(os.path.dirname(found.group(1))) if found else os.path.dirname(HERE)
+
+
+def origin_repo(directory):
+    """`directory`'s origin as owner/name, lowercased, or None."""
+    url = subprocess.run(["git", "-C", directory, "remote", "get-url", "origin"], capture_output=True, text=True)
+    found = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$", url.stdout.strip()) if url.returncode == 0 else None
+    return found.group(1).lower() if found else None
+
+
+def running_state(checkout, commits):
+    """The bugflow running in `checkout`: {checkout, commit (its HEAD), contains (which of `commits` HEAD has: one
+    it hasn't fetched isn't in it)}, or None when its HEAD can't be read. HEAD's history read once (a git per commit
+    was most of the menubar's refresh), a short SHA (a fix's marker can give one) matched by its start."""
+    head = subprocess.run(["git", "-C", checkout, "rev-parse", "HEAD"], capture_output=True, text=True)
+    if head.returncode != 0:
+        return None
+    history = subprocess.run(["git", "-C", checkout, "rev-list", "HEAD"], capture_output=True, text=True)
+    known = set(history.stdout.split()) if history.returncode == 0 else set()
+    has = [c for c in sorted(set(commits))
+           if c in known or (len(c) < 40 and any(sha.startswith(c) for sha in known))]
+    return {"checkout": checkout, "commit": head.stdout.strip(), "contains": has}
+
+
+MERGED_FIELDS = f"... on PullRequest {{number title url createdAt mergedAt mergeCommit {{oid}} {LABELS}}}"
+
+
+def merged_read(cfg, now=None):
+    """The PRs merged into the code repo in the last FIXED_DAYS, the 100 newest, as a list for status_json's batch
+    (gql_list's arguments), for merged_prs."""
+    since = ((now or datetime.now(timezone.utc)) - timedelta(days=FIXED_DAYS)).strftime("%Y-%m-%d")
+    search = f"repo:{cfg.code_repo} is:pr is:merged merged:>={since} sort:created-desc"
+    return (None, f"search(type: ISSUE, first: {PAGE}, query: {json.dumps(search)}{{after}})", MERGED_FIELDS, 100)
+
+
+def merged_prs(nodes):
+    """Of merged_read's PRs, those that aren't the fixer's (a fix is listed as its issue), each with its
+    mergeCommit, as gh pr list's --json gives them (number,title,url,labels,createdAt,mergedAt,mergeCommit)."""
+    prs = [dict({key: node.get(key) for key in ("number", "title", "url", "createdAt", "mergedAt", "mergeCommit")},
+                labels=[{"name": label["name"]} for label in node["labels"]["nodes"]]) for node in nodes]
+    return [pr for pr in prs if (pr.get("mergeCommit") or {}).get("oid")
+            and "fixer" not in {label["name"] for label in pr["labels"]}]
+
+
 def status_json(checkouts, home):
     """Every checkout's status_data, plus its state directory under `home`; a repo that can't be read gets an
-    `error` instead, so one bad repo doesn't hide the others. Every repo's lists are asked for at once (one
-    gql_many), then each repo's is finished on its own thread (what more it asks for: a next page, a new fix's PR)."""
+    `error` instead, so one bad repo doesn't hide the others. bugflow's own repo (the one the bugflow running here
+    is a checkout of) also gets `running` (running_state), and its other merged PRs among its items. Every repo's
+    lists are asked for at once (one gql_many), then each repo's is finished on its own thread (what more it asks
+    for: a next page, a new fix's PR)."""
     def config(checkout):
         try:
             return load(checkout, source="bugs")   # every source's issues, whichever pass a caller is in
         except ConfigError as error:
             return error
 
+    here = running_checkout()
+    found = in_parallel([gh_token, lambda: origin_repo(here)]
+                        + [lambda checkout=checkout: config(checkout) for checkout in checkouts])
+    own, configs = found[1], found[2:]
     entries, plans = [], []
-    configs = in_parallel([gh_token] + [lambda checkout=checkout: config(checkout) for checkout in checkouts])[1:]
     for checkout, cfg in zip(checkouts, configs):
         entry = {"checkout": os.path.abspath(checkout)}
         entries.append(entry)
@@ -1790,13 +1872,19 @@ def status_json(checkouts, home):
             continue
         entry.update(app=cfg.app, code_repo=cfg.code_repo,
                      state_dir=os.path.join(home, cfg.code_repo.replace("/", "--")))
-        plans.append((entry, cfg, status_plan(cfg, cache=os.path.join(entry["state_dir"], "status.cache"))))
-    firsts = iter(gql_many([list_fields(*part[:3]) for _, _, plan in plans for part in plan["lists"]]))
-    jobs = [(entry, cfg, plan, [next(firsts) for _ in plan["lists"]]) for entry, cfg, plan in plans]
+        plan = status_plan(cfg, cache=os.path.join(entry["state_dir"], "status.cache"))
+        is_own = own is not None and cfg.code_repo.lower() == own
+        plans.append((entry, cfg, plan, plan["lists"] + ([merged_read(cfg, plan["now"])] if is_own else [])))
+    firsts = iter(gql_many([list_fields(*part[:3]) for _, _, _, lists in plans for part in lists]))
+    jobs = [(entry, cfg, plan, lists, [next(firsts) for _ in lists]) for entry, cfg, plan, lists in plans]
 
-    def finish(entry, cfg, plan, pages):
+    def finish(entry, cfg, plan, lists, pages):
         try:
-            entry.update(status_data(cfg, *status_finish(cfg, plan, pages)))
+            mine = len(plan["lists"])
+            merged = merged_prs(gql_list(*lists[mine], first=pages[mine])) if len(lists) > mine else ()
+            entry.update(status_data(cfg, *status_finish(cfg, plan, pages[:mine]), merged=merged))
+            if len(lists) > mine:
+                entry["running"] = running_state(here, [i["fixed"]["commit"] for i in entry["items"] if i["fixed"]])
         except ConfigError as error:
             entry["error"] = str(error)
         except GITHUB_ERRORS as error:

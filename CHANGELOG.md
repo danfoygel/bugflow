@@ -10,6 +10,40 @@ merged PRs their fixes name are kept in `status.cache` in each repo's state dire
 hour, only the issues updated since the last refresh are read. And the app updates' status is read alongside, not
 after. What the menu shows is unchanged.
 
+**A device's light blinks only while it's being installed on.** In the menubar, a device's yellow light blinked
+whenever the fix wasn't on it yet, though usually it was only waiting: for the next update, to be locked, to come
+back on the Wi-Fi. Now that light is steady yellow, and it blinks only while an install (the updates', or one by
+hand) is putting a build on that device; its tooltip says "installing now". The install lock names the devices it's
+installing on, and the menubar reads it every few seconds.
+
+**The menu's tooltips show, every time and quickly.** In the menubar window, hovering a step's light, a device's
+light, an item's number or title, an app's line or the last run showed nothing, or AppKit's tooltip only some of the
+time and a second or more late: the window is a panel of an app that isn't active, where SwiftUI's `.help` shows
+nothing (except on a button). Those tips now show in a small window of their own under the pointer, after 0.3 s, and
+at once when moving from one to the next.
+
+**A PR that conflicts with main doesn't blink "reviewing".** In the menubar, a PR pushed since its last review showed
+a yellow, blinking review light ("Claude reviews the latest push") even when it conflicted with main, beside the red
+"Conflicts with main" that made it yours. But GitHub starts no workflow on a PR with conflicts, so no review was
+coming. Now its review light is not reached yet: "Reviewed once its conflicts with main are resolved", or, on a fix PR
+the fixer is merging main into, "Reviewed once the fixer merges main in".
+
+**No icon row over a repo's items.** The menu no longer puts a row of step symbols (and the phone for the devices,
+the Mac for bugflow running here) above each repo's strips: every light already carries its symbol and names it in
+its tooltip.
+
+**bugflow shows what's running here.** In the menubar, bugflow's own repo has a column, as an app's devices do, for
+the bugflow running on this Mac: the checkout launchd runs. A merged fix, or any other merged PR (yours, a bot's), stays
+listed after it merges, red ("not running here yet: bugflow update") until `bugflow update` brings that checkout to a main with its
+merge commit, then leaves the list. Its tooltip names the checkout and the commit it's at.
+
+**Nothing the fixer is on waits on you.** In the menubar, an item the fixer was running on could still show a red
+step and a red caption, and count toward "for you" and the menubar icon's number: GitHub's side, asked every few
+minutes, said it waited on the owner (conflicts with main, say) while the run was dealing with it. While a run is on
+an item, its red steps now show as in progress ("The fixer is on it", with what they said before in the tooltip),
+and it isn't counted as waiting on you. The menu asks GitHub again when the run ends, so whatever is still yours
+turns red again then.
+
 **Run times leave out the Mac's sleep.** With the lid closed, a run goes on only in Power Nap's short wakes (about 45
 seconds every 15 minutes), so a review that took two minutes of work showed as 31 minutes in the menubar, and a fix as
 over an hour and a half. Each start and end line in runs.log now says how long the Mac had slept since it booted

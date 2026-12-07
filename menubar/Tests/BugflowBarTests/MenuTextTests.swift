@@ -24,8 +24,21 @@ final class MenuTextTests: XCTestCase {
             item(3, pr: 30, [.done, .done, .done, .auto, .auto, .todo, .todo]),        // nothing for the owner
             item(4, kind: "pr", [.done, .done, .done, .you]),                          // own PR: itself
         ])
-        XCTAssertEqual(status.waitingOnOwner, 3)
-        XCTAssertEqual(status.ownerURLs, ["u1", "p20", "u4"])
+        XCTAssertEqual(status.forOwner(fixing: []).map(\.link), ["u1", "p20", "u4"])
+    }
+
+    func testNothingTheFixerIsOnWaitsOnTheOwner() {
+        let conflicts = item(2, pr: 20, [.done, .done, .done, .done, .done, .skip, .you])
+        let status = repo([item(1, [.you, .todo, .todo, .todo, .todo, .todo, .todo]), conflicts])
+        XCTAssertEqual(status.forOwner(fixing: [2]).map(\.number), [1])
+        let shown = conflicts.shown(fixing: [2])
+        XCTAssertFalse(shown.needsYou)
+        XCTAssertEqual(shown.steps.map(\.state), [.done, .done, .done, .done, .done, .skip, .auto])
+        XCTAssertEqual(conflicts.shown(fixing: [1]), conflicts)
+        // A run names only the bug repository's issues by number: a code repo issue #2 isn't the one it's on.
+        var own = conflicts
+        own.ref = "demo#2"
+        XCTAssertTrue(own.shown(fixing: [2]).needsYou)
     }
 
     func testStripLeavesAPRsTriageAndApprovalEmpty() {
@@ -44,6 +57,11 @@ final class MenuTextTests: XCTestCase {
         XCTAssertEqual(lights.map(\.light), [.done, .skip, .auto, .auto])
         XCTAssertTrue(Devices.waiting(fixed, app(devices)))
         XCTAssertEqual(Devices.caption(lights), "Merged · once it's locked: lee · next update: kim · has it: dan")
+        XCTAssertEqual(lights.map(\.blink), [false, false, false, false])   // waiting is steady yellow
+        // Being installed on now: it blinks.
+        let installing = Devices.lights(fixed, app(devices), installing: ["me/app\nkim"])
+        XCTAssertEqual(installing.map(\.blink), [false, false, false, true])
+        XCTAssertEqual(installing.last?.reason, "installing now")
         let unanswered = Devices.lights(fixed, app([has, device("pat", "unanswered", installed: true)]))
         XCTAssertEqual(unanswered.map(\.light), [.done, .you])
         XCTAssertEqual(Devices.caption(unanswered), "Merged · not answering: pat · has it: dan")
@@ -68,6 +86,44 @@ final class MenuTextTests: XCTestCase {
         XCTAssertTrue(Devices.targets(app([has], updates: false)).isEmpty)
         XCTAssertFalse(Devices.waiting(fixed, app([has], updates: false)))
         XCTAssertNil(repo([fixed]).fixedAndInstalled(apps: [app([has], updates: false)]))
+    }
+
+    func testBugflowsOwnColumnLightsUpOnceItRunsHere() throws {
+        let running = RunningBugflow(checkout: "/Users/x/bugflow", commit: "c7280e5abc", contains: ["m1"])
+        var status = repo([])
+        status.running = running
+        let here = item(20, kind: "pr", [.done, .done, .done, .done], fixed: "m1")
+        let behind = item(21, kind: "pr", [.done, .done, .done, .done], fixed: "m2")
+        let open = item(22, kind: "pr", [.done, .auto, .skip, .todo])
+        // No app, so no devices: the one column is the bugflow running here.
+        XCTAssertEqual(Devices.columns(nil, running: running), 1)
+        XCTAssertEqual(Devices.lights(here, nil, running: running).map(\.light), [.done])
+        let red = Devices.lights(behind, nil, running: running)
+        XCTAssertEqual(red.map(\.light), [.you])
+        XCTAssertEqual(Devices.caption(red), "Merged · not running here yet: bugflow update")
+        XCTAssertEqual(red[0].why, "bugflow on this Mac (/Users/x/bugflow, at c7280e5) doesn't have it yet: "
+                       + "bugflow update brings it here")
+        XCTAssertEqual(Devices.lights(open, nil, running: running).map(\.light), [.todo])
+        // Merged and running here: off the list, and counted.
+        status.items = [here, behind, open]
+        XCTAssertEqual(status.visible(apps: []).map(\.number), [21, 22])
+        XCTAssertEqual(status.fixedAndInstalled(apps: []), 1)
+        XCTAssertEqual(Devices.everywhere(nil, running: running), "running here")
+        // With devices too (not bugflow's case, but it holds): both, the bugflow light last.
+        var has = device("dan", "current", installed: true)
+        has.contains = ["m2"]
+        let both = Devices.lights(behind, app([has]), running: running)
+        XCTAssertEqual(both.map(\.light), [.done, .you])
+        XCTAssertEqual(Devices.caption(both), "Merged · not running here yet: bugflow update · has it: dan")
+        XCTAssertEqual(Devices.everywhere(app([has]), running: running), "on every device and running here")
+        // Another repo: no running, no column.
+        XCTAssertNil(repo([here]).fixedAndInstalled(apps: []))
+
+        let json = #"[{"checkout":"/b","app":"bugflow","code_repo":"me/bugflow","error":null,"items":[],"running":{"checkout":"/b","commit":"c7280e5abc","contains":["m1"]}}]"#
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let decoded = try decoder.decode([RepoStatus].self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.first?.running, RunningBugflow(checkout: "/b", commit: "c7280e5abc", contains: ["m1"]))
     }
 
     func testItemsDecodeFromTheRunnersJSON() throws {

@@ -19,6 +19,9 @@ final class Store: ObservableObject {
     private var refreshAppsAgain = false
     /// Devices getting main now over their hold (`installMain`), as Store.key(app, device).
     @Published private(set) var installing: Set<String> = []
+    /// Devices an install (the updates', or by hand) is putting a build on right now, as Store.key: read with the runs,
+    /// from the install lock (runner/apps.py install). Their lights blink.
+    @Published private(set) var installingNow: Set<String> = []
     /// Why the last Install now failed. Its own value, since a refresh clears appsProblem and an install can take an
     /// hour: it stays until dismissed or the next install.
     @Published var installProblem: String?
@@ -34,7 +37,7 @@ final class Store: ObservableObject {
     static let githubEvery: UInt64 = 180
     private var started = false
 
-    var waitingOnOwner: Int { repos.reduce(0) { $0 + $1.waitingOnOwner } }
+    var waitingOnOwner: Int { repos.reduce(0) { $0 + $1.forOwner(fixing: fixing(in: $1.checkout)).count } }
     var running: [FixerRun] { repos.compactMap { runs[$0.checkout]?.current } }
     /// Whether any app has a device that needs an update: the menubar icon shows an orange dot.
     var devicesBehind: Bool { apps.contains(where: \.needsAttention) }
@@ -136,7 +139,25 @@ final class Store: ObservableObject {
         }
     }
 
-    static func key(_ app: AppStatus, _ device: AppDevice) -> String { "\(app.repo)\n\(device.name)" }
+    nonisolated static func key(_ app: AppStatus, _ device: AppDevice) -> String { key(repo: app.repo, device: device.name) }
+    nonisolated static func key(repo: String, device: String) -> String { "\(repo)\n\(device)" }
+
+    /// The install lock's `installing` file: the app's repo and the devices still being installed on, as Store.key;
+    /// empty with no install going (or its holder dead, its lock left behind).
+    nonisolated static func installingNow(home: String) -> Set<String> {
+        let lock = home + "/install.lock"
+        guard let pid = (try? String(contentsOfFile: lock + "/pid", encoding: .utf8))
+                .flatMap({ pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }),
+              kill(pid, 0) == 0 || errno == EPERM,
+              let data = FileManager.default.contents(atPath: lock + "/installing"),
+              let now = try? JSONDecoder().decode(InstallingNow.self, from: data) else { return [] }
+        return Set(now.devices.map { key(repo: now.repo, device: $0) })
+    }
+
+    private struct InstallingNow: Decodable {
+        let repo: String
+        let devices: [String]
+    }
 
     /// Overrides a device's hold: `bugflow apps release <device> --install`, which gives it back to the updates and
     /// puts main on it now (building it first if need be, and waiting for a pass of the updates to finish).
@@ -189,6 +210,12 @@ final class Store: ObservableObject {
         let fixer = Pausable.fixer.since(home: Setup.home), installs = Pausable.installs.since(home: Setup.home)
         if fixer != fixerPaused { fixerPaused = fixer }
         if installs != installsPaused { installsPaused = installs }
+        let now = Self.installingNow(home: Setup.home)
+        if now != installingNow {
+            // One finished: its device has the build now (or didn't take it), so ask the updates where it stands.
+            if !installingNow.subtracting(now).isEmpty { Task { await refreshApps() } }
+            installingNow = now
+        }
         var found: [String: RepoRuns] = [:]
         var doing: [String: String] = [:]
         for repo in repos {
@@ -229,6 +256,9 @@ final class Store: ObservableObject {
     func title(of issue: Int, in checkout: String) -> String? {
         repos.first { $0.checkout == checkout }?.allIssues.first { $0.inBugsRepo && $0.number == issue }?.title
     }
+
+    /// The bug reports (by number) the fixer run going in a checkout is on, if one is.
+    func fixing(in checkout: String) -> [Int] { runs[checkout]?.current?.issues ?? [] }
 
     /// The run going now in a repo, if it's working on this item (a bug report it named).
     func run(for item: StatusItem, in checkout: String) -> FixerRun? {
