@@ -980,6 +980,8 @@ class WorkTests(unittest.TestCase):
             {"number": 12, "comments": [], "stateReason": "COMPLETED", "closedAt": at},
             {"number": 13, "comments": [fix], "closedAt": at},  # no reason: not taken for completed
             {"number": 14, "comments": [fix], "stateReason": "COMPLETED", "closedAt": "2026-01-03T01:00:00Z"},  # by hand
+            # Closed before its PR merged (by hand, just ahead of the merge): GitHub never closes it before.
+            {"number": 16, "comments": [fix], "stateReason": "COMPLETED", "closedAt": "2026-01-03T00:00:00Z"},
             # The fixer left a note on it since it closed ("Merged, but not closing"): the owner's now.
             {"number": 15, "comments": [fix, comment("me", f"{bugflow.MARK}\n### ⚠️ Merged, but not closing",
                                                       "2026-01-03T02:00:00Z")], "stateReason": "COMPLETED", "closedAt": at},
