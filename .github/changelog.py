@@ -49,13 +49,14 @@ def check(repo, path):
     or an HTML comment in it."""
     full = os.path.join(repo, path)
     if os.path.islink(full):
-        raise SystemExit("%s is a symlink: an entry must be a file of its own. The fold refuses it (and every entry with it)." % path)
+        raise SystemExit("%s is a symlink: an entry must be a file of its own. The fold refuses it (and every entry "
+                         "with it)." % path)
     with open(full, encoding="utf-8") as f:
         text = f.read().strip()
     match = STRUCTURE.search(text)
     if match:
-        raise SystemExit("%s has %r in it: an entry can't hold a heading or an HTML comment. The fold refuses it (and every entry with it)."
-                         % (path, match.group(0).strip()))
+        raise SystemExit("%s has %r in it: an entry can't hold a heading or an HTML comment. The fold refuses it "
+                         "(and every entry with it)." % (path, match.group(0).strip()))
     return text
 
 
