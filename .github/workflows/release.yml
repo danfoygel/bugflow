@@ -82,7 +82,10 @@ jobs:
     # the commit this pushes never makes main look "moved on" to the move above. It pushes only on top of the commit
     # tested here: if main has moved on, the push is refused and that commit's own run folds instead. A push with
     # GITHUB_TOKEN starts no workflow, so the fold commit isn't tested or released by itself; the next merge carries it.
+    # It runs after `move` but not only when `move` succeeds: a v1 frozen past the compare's 250-commit listing fails
+    # every run's `move`, and the entries would never be folded. Skipped, like `move`, when main's tests failed.
     needs: move
+    if: ${{ !cancelled() && needs.move.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -106,5 +109,12 @@ jobs:
           if git push origin "HEAD:refs/heads/main"; then
             echo "Folded into CHANGELOG.md on main." | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "Not pushed: main has most likely moved on past ${SHA:0:7}, and its own run folds the entries."
+            # Refused because main moved on is fine (that commit's run folds); refused for any other reason (a
+            # ruleset, the token) fails, so the entries don't pile up unfolded with every run green.
+            git fetch -q origin main || { echo "::error::Couldn't push the fold to main, or read main after."; exit 1; }
+            if [ "$(git rev-parse FETCH_HEAD)" = "$SHA" ]; then
+              echo "::error::Couldn't push the fold to main, though main is still at ${SHA:0:7}."
+              exit 1
+            fi
+            echo "Not pushed: main has moved on past ${SHA:0:7}, and its own run folds the entries."
           fi
