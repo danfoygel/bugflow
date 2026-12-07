@@ -1183,10 +1183,17 @@ def pr_steps(cfg, pr, issue):
     last_commit = max(when(c["committedDate"]) for c in pr["commits"])
     reviewed_head = bool(summaries) and when(summaries[-1]["createdAt"]) >= last_commit
     good = reviewed_head and verdict_looks_good(summaries[-1])
+    # GitHub starts no workflow on a PR that conflicts with main, so no review comes until main is merged in: by the
+    # fixer, on a fix PR it hasn't given up on, else by the owner (stuck).
+    conflicting = pr.get("mergeable") == "CONFLICTING"
+    stuck = conflicting and not (fixer and conflicts_for_fixer(pr))
     out = {}
 
     if pr.get("isDraft"):
         out["review"] = step("todo", "A draft: reviewed once it's ready")
+    elif not reviewed_head and conflicting:
+        out["review"] = step("todo", "Reviewed once " + ("its conflicts with main are resolved" if stuck
+                                                         else "the fixer merges main in"))
     elif not reviewed_head:
         out["review"] = step("auto", "Claude reviews the latest push")
     elif fixer and any(feedback(cfg, c) and when(c["createdAt"]) > last_commit for c in comments):
@@ -1229,8 +1236,7 @@ def pr_steps(cfg, pr, issue):
         out["screenshots"] = step("todo", "On " + cfg.owner_name + "'s 👍, once it's reviewed and checked")
 
     if pr.get("mergeable") == "CONFLICTING":
-        out["merge"] = (step("auto", "The fixer merges main in") if fixer and conflicts_for_fixer(pr)
-                        else step("you", "Conflicts with main"))
+        out["merge"] = step("you", "Conflicts with main") if stuck else step("auto", "The fixer merges main in")
     elif not good or checks != "" or pr.get("isDraft"):
         out["merge"] = step("todo", "Once it's reviewed and its checks pass")
     elif not fixer:

@@ -11,6 +11,12 @@ repo's state): a check never starts one twice, a review or fix of the same issue
 go beside it, and at most four go at once per repo. The menubar shows every session going, and `bugflow update`
 waits for these too (`--interrupt` lets them finish rather than stop them).
 
+**A PR that conflicts with main doesn't blink "reviewing".** In the menubar, a PR pushed since its last review showed
+a yellow, blinking review light ("Claude reviews the latest push") even when it conflicted with main, beside the red
+"Conflicts with main" that made it yours. But GitHub starts no workflow on a PR with conflicts, so no review was
+coming. Now its review light is not reached yet: "Reviewed once its conflicts with main are resolved", or, on a fix PR
+the fixer is merging main into, "Reviewed once the fixer merges main in".
+
 **No icon row over a repo's items.** The menu no longer puts a row of step symbols (and the phone for the devices,
 the Mac for bugflow running here) above each repo's strips: every light already carries its symbol and names it in
 its tooltip.

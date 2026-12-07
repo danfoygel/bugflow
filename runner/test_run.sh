@@ -169,14 +169,16 @@ echo 999999 >"$state/claims/bugs-4/pid"
 "$ROOT/bin/bugflow" run "$T/repo"
 grep -q 'Your job this run: device data for #4' "$T/claude-args" || fail "a dead claim held its issue"
 [ -e "$state/claims/bugs-4" ] && fail "a dead claim left behind"
-# Checks racing for the same side job (launchd's and one by hand, say, beside a held lock): one gets #4's claim, and
-# only one device data session starts.
+# Checks racing for the same side job (launchd's and one by hand, say, beside a held lock), over a claim a killed job
+# left: one takes it over (the others find it held, or are kept off by its takeover), and only one device data
+# session starts.
 : >"$T/claude-args"; touch "$T/slow-device"
+mkdir -p "$state/claims/bugs-4"; echo 999999 >"$state/claims/bugs-4/pid"; : >"$state/claims/bugs-4/side"
 for _ in 1 2 3 4; do "$ROOT/bin/bugflow" run "$T/repo" & done; wait
 rm "$T/slow-device"
 [ "$(grep -c 'Your job this run: device data for #4' "$T/claude-args")" = 1 ] \
     || fail "racing checks started $(grep -c 'Your job this run: device data for #4' "$T/claude-args") device sessions for #4"
-[ -n "$(ls -A "$state/claims" 2>/dev/null)" ] && fail "racing checks left a claim behind"
+[ -n "$(ls -A "$state/claims" 2>/dev/null)" ] && fail "racing checks left a claim behind: $(ls "$state/claims")"
 # Paused: no side job starts either. (The next wake a minute on again after, as a run with work leaves it.)
 : >"$T/claude-args"; touch "$T/home/fixer.paused"; echo 0 >"$T/home/runner.next"
 "$ROOT/bin/bugflow" run --wake; sleep 1
@@ -649,6 +651,9 @@ SH
 cat >"$L/bin/claude" <<SH
 #!/bin/bash
 { printf '%s\n' "\$@"; echo "-- in \$PWD"; } >>"$L/claude-args"
+# Every session on #5 (a fix, its review rounds, the local review and risk check after its push, a side job's review)
+# goes under #5's claim, held from the fix's start until its local review is done (not a /rename).
+[ "\$2" = --resume ] && [[ "\$3" == /rename* ]] || [ -d "$L/home/me--demo/claims/bugs-5" ] || echo "\$*" >>"$L/unclaimed"
 case " \$* " in
   *" --restricted "*)
     dirs=() adding=0
@@ -835,6 +840,7 @@ grep -q " start .* (review: .*) .*${fourth:0:7}" "$state/runs.log" && fail "the 
 grep -qx '<!-- bugflow-self-review -->' "$L/posted" || fail "the fixer's own review isn't marked as such"
 grep -q "Reviewed in the bug fixer's session before it pushed" "$L/posted" || fail "the summary doesn't say whose"
 grep -q "#5: risk check of PR #9 at ${fourth:0:7}: merged" "$state/reviews.log" || fail "the fixer-reviewed fix didn't merge"
+[ -e "$L/unclaimed" ] && fail "a session on #5 went without #5's claim: $(head -c 300 "$L/unclaimed")"
 # An answer the session wrote itself, with no reviewer's Write of it in its stream, isn't taken: the runner reviews.
 touch "$L/self-forged"
 "$ROOT/bin/bugflow" run "$L/repo" || fail "run (a forged review)"

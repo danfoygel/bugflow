@@ -218,19 +218,31 @@ SIDE_MAX=4
 # pid of the process holding it, the sessions it starts, and `side` for a side job's), so a check that finds the same
 # job (or another for the same issue: a review job while the local review of its last push goes) doesn't start it
 # again. Sets `claimed`. 1 when a live process holds it already. One whose process is gone, or that never got its pid
-# (killed between the two), is taken over.
+# (killed between the two), is taken over, only under <claim>.takeover (mkdir) and with the claim looked at again
+# inside it: two checks finding the same dead claim can't both remove and remake it, the second deleting the first's.
+# One a killed takeover left goes after a minute.
 claim() {
     local dir="$state/claims/${BUGFLOW_SOURCE:-bugs}-$1"
     mkdir -p "$state/claims"
     if ! mkdir "$dir" 2>/dev/null; then
-        if [ -e "$dir/pid" ]; then run_going "$dir" && return 1
-        elif [ -z "$(find "$dir" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then return 1
-        fi
-        rm -rf "$dir"; mkdir "$dir" 2>/dev/null || return 1
+        claim_held "$dir" && return 1
+        [ -n "$(find "$dir.takeover" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rmdir "$dir.takeover" 2>/dev/null
+        mkdir "$dir.takeover" 2>/dev/null || return 1
+        if claim_held "$dir"; then rmdir "$dir.takeover"; return 1; fi
+        rm -rf "$dir"
+        if ! mkdir "$dir" 2>/dev/null; then rmdir "$dir.takeover"; return 1; fi
+        claim_pid "$dir"
+        rmdir "$dir.takeover"
     fi
     claim_pid "$dir"
     [ -z "${2:-}" ] || : >"$dir/side"
     claimed=$dir
+}
+# Whether claim $1 (there already) is held: its process alive, or just made and its pid not written yet.
+claim_held() {
+    if [ -e "$1/pid" ]; then run_going "$1"
+    else [ -d "$1" ] && [ -z "$(find "$1" -maxdepth 0 -mmin +1 2>/dev/null)" ]
+    fi
 }
 # This process's pid in claim $1, whole or not at all (a check reading it half-written would take the claim over).
 claim_pid() { sh -c 'echo $PPID' >"$1/pid.tmp" && mv "$1/pid.tmp" "$1/pid"; }
