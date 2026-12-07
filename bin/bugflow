@@ -444,8 +444,13 @@ stopped_for_update() {
 }
 # The app's own simulator, "bugflow-<app>" (the skill's), shut down once a run that started sessions ends: its fixes
 # leave it booted from one to the next, so each skips the boot. Nothing when there's none, or it's shut down already.
+# Not under a side job going (a repo's Devices notes may use it): the last of them shuts it down as it ends, if no run
+# is going then (side_job). sim_down [<state>]: the repo's state directory, for run_one's trap, which runs once its
+# locals are gone.
 sim_down() {
+    local state=${1:-${state:-}}
     [ -n "${sim_app:-}" ] && command -v xcrun >/dev/null 2>&1 || return 0
+    [ -z "$state" ] || [ "$(side_count)" -eq 0 ] || return 0
     xcrun simctl shutdown "bugflow-$sim_app" >/dev/null 2>&1 || true
 }
 
@@ -578,8 +583,9 @@ resume_session() {
     local saved=("$r_session" "$r_log" "$r_tier" "$r_model" "$r_effort" "$r_budget" "$r_kind" "$r_issue" "$r_reasons"
                  "$r_started")
     # Its issue claimed, as run_source's jobs are, so a side job doesn't review its push meanwhile (run_one's trap
-    # lets it go). A side job holding it already only delays the review of what it pushes.
-    claim "$r_issue" || true
+    # lets it go). One a side job holds (the review of its last push) is resumed by a later run, once that's done, so
+    # the two never post, rate or merge the same PR at once.
+    claim "$r_issue" || return 0
     claim_session "$r_session"
     # Never resumed for too long: given up.
     if [ $(($(date +%s) - r_stopped)) -gt $RESUME_MAX ]; then give_up_resume "over a day ago"; return; fi
@@ -856,7 +862,7 @@ run_one() {
     # a merge) and whatever came in meanwhile. `worked` isn't local: the trap reads it once run_one has returned.
     worked=""
     # shellcheck disable=SC2064 # expanded now: $lock is gone by the time the subshell exits
-    trap "sim_down; unclaim; rm -rf $(printf %q "$lock"); [ -z \"\${worked:-}\" ] || wake_in $WAKE_BUSY" EXIT
+    trap "sim_down $(printf %q "$state"); unclaim; rm -rf $(printf %q "$lock"); [ -z \"\${worked:-}\" ] || wake_in $WAKE_BUSY" EXIT
 
     # The config, the checks and the fixer's worktrees all work from origin/main.
     git -C "$checkout" fetch origin --quiet 2>/dev/null || true
@@ -1129,7 +1135,7 @@ side_job() {
     local kind=$1 issue=$2 tier=$3 reason=$4 code
     claim_pid "$claimed"
     # shellcheck disable=SC2064 # expanded now
-    trap "rm -rf $(printf %q "$claimed")" EXIT
+    trap "rm -rf $(printf %q "$claimed"); run_going $(printf %q "$state/run.lock") || sim_down" EXIT
     lock=$claimed hooks='{}'
     if [ "$kind" = localreview ]; then
         local_review "$issue"

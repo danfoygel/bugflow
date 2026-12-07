@@ -239,6 +239,15 @@ grep -q '^issue comment 5' "$T/gh-calls" && fail "said #5's stopped fix had stop
 [ -d "$state/run.lock" ] && fail "lock left behind after an interrupt"
 [ -e "$state/jobs.last" ] && fail "jobs.last kept after an interrupt"
 stopped="$(sed -n 's/^session=//p' "$state/resume") $(sed -n 's/^log=//p' "$state/resume")"
+# A side job going on #5 (the review of its last push): the resume waits for a later run, so the two never post, rate
+# or merge its PR at once; and the run's end leaves the app's simulator up for the side job, whose end shuts it down.
+: >"$T/claude-args"; : >"$T/xcrun-calls"
+mkdir -p "$state/claims/bugs-5"; echo $$ >"$state/claims/bugs-5/pid"; : >"$state/claims/bugs-5/side"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a side job on the stopped session's issue"
+grep -qx -- --resume "$T/claude-args" && fail "resumed beside a side job on its issue"
+[ -s "$state/resume" ] || fail "dropped the resume a side job held up"
+[ -s "$T/xcrun-calls" ] && fail "shut the simulator down under a side job: $(cat "$T/xcrun-calls")"
+rm -rf "$state/claims/bugs-5"
 : >"$T/gh-calls"; : >"$T/claude-args"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "resumed run"
 [ -e "$state/resume" ] && fail "resume kept after resuming"
