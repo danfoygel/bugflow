@@ -128,6 +128,15 @@ class FoldTest(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.repo, "changelog/unreleased/good.md")))
         self.assertTrue(os.path.lexists(path))
 
+    def test_check_changes_nothing(self):
+        self.write("changelog/unreleased/a.md", "A.\n")
+        self.assertEqual(changelog.check_all(self.repo), ["changelog/unreleased/a.md"])
+        self.assertEqual(self.read("CHANGELOG.md"), HEAD)
+        self.assertEqual(self.read("changelog/unreleased/a.md"), "A.\n")
+        self.write("changelog/unreleased/b.md", "B. <!-- no\n")
+        with self.assertRaises(SystemExit):
+            changelog.check_all(self.repo)
+
     def test_symlink_refused(self):
         self.write("secret.txt", "not for the changelog\n")
         self.refused("link.md", link_to=os.path.join(self.repo, "secret.txt"))

@@ -5,7 +5,8 @@ Each change adds its entry as a file of its own in changelog/unreleased/ instead
 branches never conflict on it (GitHub's merge ignores .gitattributes' merge=union, so that can't do it). The Release
 workflow runs `fold` on main once its tests pass and pushes the result.
 
-    python3 .github/changelog.py fold [<repo>]   # moves the entries in, newest first; prints what it moved
+    python3 .github/changelog.py fold [<repo>]    # moves the entries in, newest first; prints what it moved
+    python3 .github/changelog.py check [<repo>]   # fails on an entry fold would refuse (the Test workflow runs it)
 
 Entries go in newest first by when each reached main: the first-parent commit that added it (its merge), or now for
 one not committed yet; entries added together go in by file name. The folder's README.md stays. Python 3.9, no
@@ -111,11 +112,25 @@ def fold(repo):
     return paths
 
 
+def check_all(repo):
+    """Checks every entry as fold would, changing nothing: so a PR's tests catch an entry fold would refuse, rather
+    than the fold after its merge (which then folds nothing until it's fixed)."""
+    paths = fragments(repo)
+    for path in paths:
+        check(repo, path)
+    print("%d changelog entr%s fine." % (len(paths), "y" if len(paths) == 1 else "ies"))
+    return paths
+
+
 def main(argv):
-    if len(argv) < 2 or argv[1] != "fold" or len(argv) > 3:
-        sys.stderr.write("usage: changelog.py fold [<repo>]\n")
+    if len(argv) < 2 or argv[1] not in ("fold", "check") or len(argv) > 3:
+        sys.stderr.write("usage: changelog.py fold|check [<repo>]\n")
         return 2
-    fold(argv[2] if len(argv) == 3 else ".")
+    repo = argv[2] if len(argv) == 3 else "."
+    if argv[1] == "fold":
+        fold(repo)
+    else:
+        check_all(repo)
     return 0
 
 
