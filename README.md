@@ -467,7 +467,7 @@ merge your own PR or a high-risk or held fix, findings after two rounds, checks 
 and a dashed outline isn't reached yet. Each step's tooltip says why, and the line under the title says what it waits
 on; a click opens the issue, or its PR when what's red is there. For an app with [updates](#apps-on-the-familys-devices),
 the strip ends with a light for each device that has the app, marked with the device's short name: once a fix is
-merged it stays listed, green on each device whose build has the merge commit, yellow on one the updates will get to,
+merged it stays listed, green on each device whose build has the merge commit, yellow on one the updates will get to (blinking only while it's being installed on),
 red on one only you can (not answering), and grayed out on a held one, until every device that isn't held has it.
 bugflow's own repo gets one more column, marked with a laptop: the bugflow running on this Mac (the checkout launchd's
 jobs run, which the menubar app is built from too). Each change merged in the last 30 days, a fix or any other PR (yours, a bot's),

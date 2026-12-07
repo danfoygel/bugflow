@@ -57,6 +57,11 @@ final class MenuTextTests: XCTestCase {
         XCTAssertEqual(lights.map(\.light), [.done, .skip, .auto, .auto])
         XCTAssertTrue(Devices.waiting(fixed, app(devices)))
         XCTAssertEqual(Devices.caption(lights), "Merged · once it's locked: lee · next update: kim · has it: dan")
+        XCTAssertEqual(lights.map(\.blink), [false, false, false, false])   // waiting is steady yellow
+        // Being installed on now: it blinks.
+        let installing = Devices.lights(fixed, app(devices), installing: ["me/app\nkim"])
+        XCTAssertEqual(installing.map(\.blink), [false, false, false, true])
+        XCTAssertEqual(installing.last?.reason, "installing now")
         let unanswered = Devices.lights(fixed, app([has, device("pat", "unanswered", installed: true)]))
         XCTAssertEqual(unanswered.map(\.light), [.done, .you])
         XCTAssertEqual(Devices.caption(unanswered), "Merged · not answering: pat · has it: dan")
