@@ -5,6 +5,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 from datetime import datetime, timedelta, timezone
@@ -44,6 +45,8 @@ def comment(login, text, at):
 # goes through `gh`, which the tests replace.
 REAL_GQL_CURL = bugflow.gql_curl   # for GqlCurlTests, which runs it with a stand-in curl
 bugflow.gql_curl = lambda queries: [None] * len(queries)
+# Nor reads this Mac's Claude desktop sessions: AutofixTests makes its own.
+bugflow.DESKTOP_SESSIONS = tempfile.mkdtemp()
 
 
 def graphql_node(item):
@@ -1415,6 +1418,127 @@ class StatusTests(unittest.TestCase):
         self.assertIn("**Bug reports: 0 open** (me/demo, label bug)", text)
 
 
+class AutofixTests(unittest.TestCase):
+    """A Claude desktop session with Auto-fix on the owner's own PR addresses its findings, checks and conflicts."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.now = 1_800_000_000
+
+    def session(self, name, prs, archived=False, active=1_799_999_000_000, summary="completed", age=0, raw=None):
+        folder = os.path.join(self.root, "account", "org")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, f"local_{name}.json")
+        with open(path, "w") as f:
+            f.write(raw if raw is not None else json.dumps({
+                "sessionId": f"local_{name}", "title": f"Session {name}", "isArchived": archived,
+                "lastActivityAt": active, "postTurnSummary": {"status_category": summary}, "prs": prs}))
+        os.utime(path, (self.now - age, self.now - age))
+
+    def bound(self, number, repo="Me/Demo", state="OPEN", auto=True):
+        return {"prNumber": number, "repo": repo, "state": state, "autoFix": auto}
+
+    def test_sessions(self):
+        self.session("a", [self.bound(1), self.bound(2, state="MERGED"), self.bound(3, auto=False)])
+        self.session("b", [self.bound(4)], archived=True)
+        self.session("c", [self.bound(5)], age=8 * 86400)   # untouched for over a week
+        self.session("d", [self.bound(6)], summary="blocked")
+        self.session("e", [self.bound(1)], active=1_799_000_000_000)   # an older session on #1
+        self.session("f", [], raw="{not json")
+        self.session("g", [self.bound(7, repo="me/other")])
+        found = bugflow.autofix_sessions(self.root, self.now, running=True)
+        self.assertEqual(sorted(found), [("me/demo", 1), ("me/demo", 6), ("me/other", 7)])
+        self.assertEqual(found[("me/demo", 1)], {"session": "local_a", "title": "Session a",
+                                                 "active": "2027-01-15T07:43:20Z", "blocked": False})
+        self.assertTrue(found[("me/demo", 6)]["blocked"])
+        self.assertEqual(bugflow.autofix_sessions(self.root, self.now, running=False), {})   # the app isn't running
+        self.assertEqual(bugflow.autofix_sessions(os.path.join(self.root, "none"), self.now, running=True), {})
+
+    def test_desktop_running(self):
+        def ps(lines):
+            return mock.patch.object(bugflow.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=lines))
+
+        with ps("/sbin/launchd\n/Applications/Claude.app/Contents/MacOS/Claude\n"):
+            self.assertTrue(bugflow.desktop_running())
+        with ps("/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper\n"):
+            self.assertFalse(bugflow.desktop_running())
+
+    def test_steps_and_groups(self):
+        cfg = bugflow.load(checkout())
+        findings = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes", "2026-01-03T00:00:00Z")
+        pr = {"number": 10, "title": "Mine", "url": "p10", "isDraft": False, "mergeable": "MERGEABLE", "labels": [],
+              "createdAt": "2026-01-01T00:00:00Z", "commits": [{"committedDate": "2026-01-02T00:00:00Z"}],
+              "comments": [findings]}
+        working = {"session": "local_a", "title": "Mine", "active": "2026-01-04T00:00:00Z", "blocked": False}
+
+        def seen(pr):
+            data = bugflow.status_data(cfg, [], [pr])
+            item = data["items"][0]
+            return ("".join(s["state"][0] for s in item["steps"]), item["caption"],
+                    data["prs"][0]["group"], data["prs"][0]["note"])
+
+        self.assertEqual(seen(pr), ("ydst", "Review findings to fix", "findings", ""))
+        self.assertEqual(seen(dict(pr, autofix=working)),
+                         ("adst", "Its Claude session's Auto-fix addresses the review's findings", "autofix",
+                          "review findings"))
+        review = bugflow.status_data(cfg, [], [dict(pr, autofix=working)])["items"][0]["steps"][0]
+        self.assertEqual((review["key"], review.get("by")), ("review", "session"))   # the session's, not bugflow's
+        self.assertNotIn("by", bugflow.status_data(cfg, [], [pr])["items"][0]["steps"][0])
+        self.assertEqual(seen(dict(pr, autofix=dict(working, blocked=True)))[:3],
+                         ("ydst", "Review findings to fix: its Claude session is waiting for you", "findings"))
+        # Not active since the findings came, and they're long past the grace: stalled.
+        self.assertEqual(seen(dict(pr, autofix=dict(working, active="2026-01-02T00:00:00Z")))[:3],
+                         ("ydst", "Review findings to fix: its Claude session seems idle", "findings"))
+        # Within the grace, it may not have woken yet.
+        just = (datetime.now(timezone.utc) - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        fresh = dict(pr, comments=[dict(findings, createdAt=just)], autofix=dict(working, active="2026-01-02T00:00:00Z"))
+        self.assertEqual(seen(fresh)[2], "autofix")
+
+        failing = dict(pr, statusCheckRollup=[{"__typename": "CheckRun", "workflowName": "CI", "name": "test",
+                                               "status": "COMPLETED", "conclusion": "FAILURE",
+                                               "startedAt": "2026-01-02T01:00:00Z",
+                                               "completedAt": "2026-01-02T02:00:00Z"}])
+        self.assertEqual(seen(dict(failing, autofix=working))[1:],
+                         ("Its Claude session's Auto-fix addresses the review's findings", "autofix", "failing checks"))
+        self.assertEqual(seen(dict(failing, autofix=dict(working, blocked=True)))[2], "failing")
+        # Not active since the checks failed: they're the owner's, as findings are.
+        clean = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge", "2026-01-03T00:00:00Z")
+        idle = dict(failing, comments=[clean], autofix=dict(working, active="2026-01-02T01:30:00Z"))
+        self.assertEqual(seen(idle)[1:3], ("Failing checks: its Claude session seems idle", "failing"))
+        # Failing checks it's on, but findings it isn't: the owner's, in the status as in the menubar.
+        stalled = dict(failing, autofix=dict(working, active="2026-01-02T03:00:00Z"))
+        self.assertEqual(seen(stalled)[:3], ("yast", "Review findings to fix: its Claude session seems idle",
+                                             "failing"))
+        conflicting = dict(pr, mergeable="CONFLICTING", commits=[{"committedDate": "2026-01-04T00:00:00Z"}])
+        self.assertEqual(seen(conflicting), ("tdsy", "Conflicts with main", "conflicts", ""))
+        recent = (datetime.now(timezone.utc) - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.assertEqual(seen(dict(conflicting, autofix=dict(working, active=recent))),
+                         ("tdsa", "Its Claude session's Auto-fix merges main in", "autofix", "conflicts with main"))
+        # GitHub doesn't say when the conflicts came: a session idle for over a day isn't merging main in.
+        self.assertEqual(seen(dict(conflicting, autofix=working))[1:3],
+                         ("Conflicts with main: its Claude session seems idle", "conflicts"))
+        text = "\n".join(bugflow.status_lines(cfg, [], [dict(pr, autofix=working)]))
+        self.assertIn("- Waiting on a Claude session's Auto-fix: review findings, conflicts or failing checks: 1 "
+                      "(#10 review findings)", text)
+
+    def test_status_json_reads_them(self):
+        self.session("a", [self.bound(10)], active=int(time.time() * 1000))
+        findings = {"number": 10, "title": "Mine", "url": "p10", "isDraft": False, "mergeable": "MERGEABLE",
+                    "labels": [], "createdAt": "2026-01-01T00:00:00Z", "author": {"login": "me"},
+                    "commits": [{"committedDate": "2026-01-02T00:00:00Z"}],
+                    "comments": [comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes",
+                                         "2026-01-03T00:00:00Z")]}
+        real_gh = bugflow.gh
+        bugflow.gh = fake_graphql(prs=[findings])
+        try:
+            with mock.patch.object(bugflow, "DESKTOP_SESSIONS", self.root), \
+                    mock.patch.object(bugflow, "desktop_running", return_value=True):
+                data = bugflow.status_json([checkout()], "/home")
+        finally:
+            bugflow.gh = real_gh
+        self.assertEqual(data[0]["prs"][0]["group"], "autofix")
+
+
 class GhRetryTests(unittest.TestCase):
     """gh() asks again when the network or GitHub blips, and not when the request itself is wrong."""
 
@@ -1613,7 +1737,8 @@ class GraphQLStatusTests(unittest.TestCase):
               "headRefOid": "abc", "labels": [{"name": "fixer"}], "comments": [comment("me", "hi", "x")],
               "commits": [{"committedDate": "2026-01-01T00:00:00Z"}],
               "statusCheckRollup": [{"__typename": "CheckRun", "name": "test", "status": "COMPLETED",
-                                     "conclusion": "SUCCESS", "startedAt": "s", "workflowName": "CI"},
+                                     "conclusion": "SUCCESS", "startedAt": "s", "completedAt": "e",
+                                     "workflowName": "CI"},
                                     {"__typename": "StatusContext", "context": "Claude review", "state": "PENDING",
                                      "startedAt": "t"}],
               "reactions": [{"content": "+1", "user": {"login": "me"}, "created_at": "r"}]}
