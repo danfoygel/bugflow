@@ -732,7 +732,7 @@ def may_thumb(state, session, at=None):
             key = (stream, seen.st_size, seen.st_mtime_ns)
             if key not in STREAMS_READ:
                 STREAMS_READ[key] = stream_thumbs(stream)
-        except OSError:
+        except (OSError, RecursionError, MemoryError):   # can't be read through (JSON nested too deep): may have
             return True
         if STREAMS_READ[key]:
             return True
@@ -866,6 +866,10 @@ def repo_windows(state):
             continue
         earliest, latest = local_times(found.group(1))
         if found.group(2) == "start":
+            # A start for a session already open: its go before had no end line (stopped for bugflow's update, its
+            # stopped line not an end; or killed), so it lasted until this one started, and didn't end.
+            if found.group(3) in opened:
+                windows.append((opened.pop(found.group(3))[0], latest, found.group(3), False))
             opened[found.group(3)] = (earliest, latest)
             last = found.group(3)
         elif found.group(3) in opened:

@@ -2042,6 +2042,26 @@ class MayThumbTests(unittest.TestCase):
         self.assertTrue(bugflow.in_session(now - timedelta(seconds=30), windows))
         self.assertFalse(bugflow.in_session(now - timedelta(seconds=30), windows, given=False))
 
+    def test_a_go_stopped_for_an_update_keeps_its_window(self):
+        """A session stopped for bugflow's update writes a stopped line, not an end, then starts again: the go before
+        lasts until the resume's start, as one that didn't end."""
+        with open(os.path.join(self.state, "runs.log"), "w") as f:
+            f.write("2026-01-03 00:05:00 start s-1 (small: sonnet, medium): #9: approved\n"
+                    "2026-01-03 00:09:00 s-1: stopped for bugflow's update\n"
+                    "2026-01-03 00:20:00 start s-1 (small: sonnet, medium): #9: approved (resumed after bugflow's update)\n"
+                    "2026-01-03 00:30:00 end   s-1 (exit 0): $0.10 done\n")
+        open(self.stream, "w").close()
+        windows = sorted(bugflow.repo_windows(self.state))
+        self.assertEqual([(w[2], w[3], (w[1] - w[0]).total_seconds()) for w in windows],
+                         [("s-1", False, 900), ("s-1", True, 600)])
+
+    def test_a_stream_it_cant_read_through(self):
+        with open(self.stream, "w") as f:
+            f.write(json.dumps({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]}}) + "\n")
+            f.write("[" * 100000 + "]" * 100000 + "\n")   # nested past what json and texts() can follow
+        self.assertTrue(bugflow.may_thumb(self.state, "s-1"))
+
     def test_read_again_once_it_grows(self):
         self.assertFalse(self.calls(("Bash", {"command": "ls"})))
         self.assertTrue(self.calls(("Bash", {"command": "ls"}), ("Bash", {"command": "gh pr comment 7 --body 👍"})))
