@@ -1063,6 +1063,69 @@ class StatusTests(unittest.TestCase):
         self.assertNotIn("error", data[1])
         self.assertEqual(data[1]["state_dir"], "/home/me--demo")
         self.assertEqual((data[1]["issues"], data[1]["prs"]), ([], []))
+        self.assertNotIn("running", data[1])   # not bugflow's own repo
+
+    def test_bugflow_itself_says_which_changes_it_runs(self):
+        import subprocess
+        # The checkout launchd runs: a git repo whose origin is the registered repo's code repo, at its second commit.
+        here = tempfile.mkdtemp()
+
+        def git(*args):
+            return subprocess.run(["git", "-C", here, *args], check=True, capture_output=True, text=True).stdout.strip()
+
+        git("init", "-q")
+        git("remote", "add", "origin", "git@github.com:Me/Demo.git")
+        for n in (1, 2, 3):
+            git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", str(n))
+        old, running, ahead = git("rev-list", "--reverse", "HEAD").split()
+        git("reset", "-q", "--hard", running)
+        self.assertEqual(bugflow.origin_repo(here), "me/demo")
+
+        mine = {"number": 20, "title": "Mine", "url": "p20", "labels": [], "createdAt": "2026-01-03T00:00:00Z",
+                "mergedAt": "2026-01-04T00:00:00Z", "mergeCommit": {"oid": running}}
+        later = dict(mine, number=21, url="p21", createdAt="2026-01-05T00:00:00Z", mergeCommit={"oid": ahead})
+        unfetched = dict(mine, number=22, url="p22", createdAt="2026-01-01T00:00:00Z", mergeCommit={"oid": "f" * 40})
+        fix = dict(mine, number=23, labels=[{"name": "fixer"}], mergeCommit={"oid": old})
+        asked = []
+
+        def fake_gh(*args):
+            asked.append(args)
+            if args[:2] == ("pr", "list") and "merged" in args and "mergeCommit" in args[-1] and "title" in args[-1]:
+                return [mine, later, unfetched, fix]
+            return []
+
+        real_gh, real_running = bugflow.gh, bugflow.running_checkout
+        bugflow.gh, bugflow.running_checkout = fake_gh, lambda: here
+        try:
+            own, other = checkout(), checkout(dict(VALUES, code_repo="me/other"))
+            data = bugflow.status_json([own, other], "/home")
+        finally:
+            bugflow.gh, bugflow.running_checkout = real_gh, real_running
+        # Its owner's merged PRs are listed (the fixer's is its issue's), each by its merge commit, newest first.
+        self.assertEqual([(i["kind"], i["number"], i["caption"], i["fixed"]["commit"]) for i in data[0]["items"]],
+                         [("pr", 21, "Merged", ahead), ("pr", 20, "Merged", running), ("pr", 22, "Merged", "f" * 40)])
+        self.assertEqual([s["state"] for s in data[0]["items"][0]["steps"]], ["done", "done", "skip", "done"])
+        # The running checkout has its HEAD's and older; not one ahead of it, nor one it never fetched.
+        self.assertEqual(data[0]["running"], {"checkout": here, "commit": running, "contains": [running]})
+        # Another repo: no column, and no merged PRs asked for.
+        self.assertNotIn("running", data[1])
+        self.assertEqual(data[1]["items"], [])
+        self.assertEqual(sum(1 for a in asked if "title" in a[-1] and "mergeCommit" in a[-1]), 1)
+
+    def test_the_running_checkout_is_launchds(self):
+        folder = tempfile.mkdtemp()
+        plist = os.path.join(folder, "bugflow.runner.plist")
+        import plistlib
+        with open(plist, "wb") as f:
+            plistlib.dump({"ProgramArguments": ["/bin/bash", "/Users/x/bugflow/bin/bugflow", "run", "--wake"]}, f)
+        real = bugflow.RUNNER_PLIST
+        try:
+            bugflow.RUNNER_PLIST = plist
+            self.assertEqual(bugflow.running_checkout(), "/Users/x/bugflow")
+            bugflow.RUNNER_PLIST = os.path.join(folder, "none.plist")
+            self.assertEqual(bugflow.running_checkout(), ROOT)   # not installed: this one
+        finally:
+            bugflow.RUNNER_PLIST = real
 
 
     def test_bug_label_filters_the_issues(self):

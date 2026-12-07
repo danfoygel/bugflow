@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**bugflow shows what's running here.** In the menubar, bugflow's own repo has a column, as an app's devices do, for
+the bugflow running on this Mac: the checkout launchd runs. A merged fix, or a PR of your own, stays listed after it
+merges, red ("not running here yet: bugflow update") until `bugflow update` brings that checkout to a main with its
+merge commit, then leaves the list. Its tooltip names the checkout and the commit it's at.
+
 **Each light's tooltip shows again.** In the menubar, hovering a step's light, a device's light or an item's number
 showed the issue's link instead of its own tooltip (the step's name and why, where the device stands). Each now shows
 its own; only the title shows the link, and a click anywhere on the row still opens it.
