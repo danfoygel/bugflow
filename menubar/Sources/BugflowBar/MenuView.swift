@@ -324,10 +324,10 @@ private struct ItemRow: View {
                         .fixedSize()
                 }
                 .frame(width: 58, alignment: .leading)
-                .help(item.isPR ? "PR #\(item.number)" : item.inBugsRepo ? item.name
+                .tooltip(item.isPR ? "PR #\(item.number)" : item.inBugsRepo ? item.name
                       : "\(item.name): one of the code repo's own issues")
                 Text(item.title).font(.callout).lineLimit(1).truncationMode(.tail)
-                    .help(item.link)
+                    .tooltip(item.link)
                 Spacer(minLength: 4)
                 StripView(item: item, devices: devices, columns: columns)
             }
@@ -381,7 +381,7 @@ private struct AppLine: View {
                 .lineLimit(2)
             Spacer(minLength: 0)
         }
-        .help(app.details)
+        .tooltip(app.details)
     }
 }
 
@@ -397,6 +397,7 @@ private struct LastRun: View {
                     .font(.caption)
                     .foregroundStyle(run.state == .stopped || (run.exitCode ?? 0) != 0 ? .orange : .secondary)
                 Text(line(run)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    .tooltip(run.summaryText ?? "")
                 Spacer(minLength: 0)
                 HStack(spacing: 4) {
                     WatchButton(run: run, checkout: checkout, label: "View")
@@ -404,7 +405,6 @@ private struct LastRun: View {
                 }
                 .controlSize(.mini)
             }
-            .help(run.summaryText ?? "")
         }
     }
 

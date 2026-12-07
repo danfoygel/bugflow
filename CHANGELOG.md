@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+**The menu's tooltips show, every time and quickly.** In the menubar window, hovering a step's light, a device's
+light, an item's number or title, an app's line or the last run showed nothing, or AppKit's tooltip only some of the
+time and a second or more late: the window is a panel of an app that isn't active, where SwiftUI's `.help` shows
+nothing (except on a button). Those tips now show in a small window of their own under the pointer, after 0.3 s, and
+at once when moving from one to the next.
+
 **Fixer runs name their step.** The menubar's Fixer runs window has a Step column: the state machine's step each
 session took or will take, Close out, Address review, Fix, Device data, Review, Risk check or Optimize, with the
 arrow it is in its tooltip. Only the tier said it before, and a small or large tier is a fix, a device-data pull or

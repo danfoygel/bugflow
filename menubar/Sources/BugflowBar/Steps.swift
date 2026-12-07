@@ -220,7 +220,7 @@ struct LightView: View {
             }
         }
         .frame(width: width, height: 20)
-        .help(help)
+        .tooltip(help)
         .onAppear {
             guard light == .auto else { return }
             withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) { dim = true }
@@ -238,7 +238,7 @@ struct RunningBug: View {
             .font(font)
             .foregroundStyle(Color.light(.auto))
             .opacity(dim ? 0.25 : 1)
-            .help("The fixer is running")
+            .tooltip("The fixer is running")
             .onAppear {
                 withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) { dim = true }
             }
@@ -256,7 +256,7 @@ struct StripHeader: View {
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .frame(width: 20, height: 14)
-                    .help(Step.names[key] ?? key)
+                    .tooltip(Step.names[key] ?? key)
             }
             if !devices.isEmpty {
                 Divider().frame(height: 14).padding(.horizontal, 3)
@@ -264,7 +264,7 @@ struct StripHeader: View {
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .frame(width: CGFloat(devices.count) * 22 + CGFloat(devices.count - 1) * 3, height: 14)
-                    .help("Has the fix: " + devices.map(\.name).joined(separator: ", "))
+                    .tooltip("Has the fix: " + devices.map(\.name).joined(separator: ", "))
             }
         }
     }
