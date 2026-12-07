@@ -195,6 +195,11 @@ class FoldTest(unittest.TestCase):
         # fold took keep.md out too; writing it back makes it modified, not deleted.
         self.assertIn("M changelog/unreleased/keep.md", found)
 
+    def test_guard_finds_an_entry_taken_out_but_not_folded_in(self):
+        # A fold that deletes the entry but leaves CHANGELOG.md as it was: the text would be gone.
+        found = self.guarded(lambda: self.write("CHANGELOG.md", HEAD + "\nSomething else.\n"))
+        self.assertEqual(found, ["lost changelog/unreleased/a.md"])
+
     def test_guard_cli(self):
         self.write("changelog/unreleased/a.md", "A.\n")
         self.commit("entry", 2000)
