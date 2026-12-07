@@ -1967,7 +1967,12 @@ class MayThumbTests(unittest.TestCase):
                         "gh pr comment 7 --body $'\\U0001F44D'", "gh pr comment 7 --body \"$(printf '\\xf0\\x9f\\x91\\x8d')\"",
                         "gh api repos/me/demo/issues/7/reactions -f content=+1",
                         "gh api repos/me/demo/issues/7/reactions --input - <<< '{\"content\": \"+1\"}'",
-                        "gh api graphql -f query='mutation{addReaction(input:{subjectId:\"x\",content:THUMBS_UP}){reaction{id}}}'"]:
+                        "gh api graphql -f query='mutation{addReaction(input:{subjectId:\"x\",content:THUMBS_UP}){reaction{id}}}'",
+                        # A variable, an argument list, a code point.
+                        "T='👍'; gh pr comment 7 --body \"$T\"", "T=👍 && gh pr comment 7 --body \"$T\"",
+                        "subprocess.run([\"gh\", \"pr\", \"comment\", \"7\", \"--body\", \"👍\"])",
+                        "python3 -c 'print(chr(0x1F44D))' | gh pr comment 7 --body-file -",
+                        "python3 -c 'print(\"\\N{THUMBS UP SIGN}\")'"]:
             self.assertTrue(self.calls(("Bash", {"command": command})), command)
         # A file it wrote to post from, a subagent's call, any tool's.
         self.assertTrue(self.calls(("Write", {"file_path": "/tmp/body.md", "content": "👍\n"})))
@@ -1981,6 +1986,9 @@ class MayThumbTests(unittest.TestCase):
             ("Bash", {"command": "gh pr comment 7 --body-file - <<'EOF'\nReact 👍 to the PR, or comment just 👍.\nEOF"}),
             ("Edit", {"file_path": "a.swift", "old_string": "i + 1", "new_string": "count += 1; n+1"}),
             ("Bash", {"command": "gh api repos/me/demo/issues/7/reactions"}),  # reading them
+            ("Write", {"file_path": "notes.md", "content": "It waits for Sam's 👍 once its checks pass (a 👍 merges)."}),
+            ("Write", {"file_path": "summary.md", "content": "Sam has 👍'd the PR. Read as Sam's 👍 \"eval bar\" says."}),
+            ("Bash", {"command": "gh issue view 9 --comments | grep -iE \"agreed|plan|👍\" | head"}),
             ("Read", {"file_path": "/tmp/x"})))
         # A 👍 in what the session said (not a tool call) isn't one either: calls writes one in each message.
         self.assertFalse(self.calls())
@@ -1991,6 +1999,17 @@ class MayThumbTests(unittest.TestCase):
         # A line that isn't JSON (the last, half written, or damaged): any 👍 or reaction in it at all.
         self.assertTrue(self.calls(tail='{"type":"assistant","message":{"content":[{"type":"tool_use","input":{"c":"x 👍'))
         self.assertFalse(self.calls(tail='{"type":"assistant","message":{"content":[{"type":"tool_use","input":{"c":"ls'))
+
+    def test_a_session_going_clears_a_thumbs_up_once_written_past_it(self):
+        """A call is written before it runs, but only a later write shows it's there: a session not over holds back a
+        👍 until its stream is written SESSION_MARGIN after it; one over (its result line) doesn't."""
+        self.calls(("Bash", {"command": "ls"}))
+        now = datetime.now(timezone.utc)
+        self.assertFalse(bugflow.may_thumb(self.state, "s-1"))  # not asked about a time
+        self.assertFalse(bugflow.may_thumb(self.state, "s-1", now - timedelta(seconds=61)))
+        self.assertTrue(bugflow.may_thumb(self.state, "s-1", now - timedelta(seconds=30)))
+        self.calls(("Bash", {"command": "ls"}), tail=json.dumps({"type": "result", "subtype": "success"}) + "\n")
+        self.assertFalse(bugflow.may_thumb(self.state, "s-1", now))
 
     def test_read_again_once_it_grows(self):
         self.assertFalse(self.calls(("Bash", {"command": "ls"})))
