@@ -4,6 +4,7 @@ already addressing them. bugflow now reads the desktop app's session files on th
 with Auto-fix on (not archived, touched in the last week, its last turn not waiting for you, the app running), shows
 its findings, failing checks and conflicts as the session's: yellow, "Its Claude session's Auto-fix addresses the
 review's findings", left out of "N for you", and in `bugflow status` under "Waiting on a Claude session's Auto-fix".
-Findings the session hasn't been active since, 30 minutes after the review, are yours again. What's still yours now
-says what to do: "Review findings to fix", with why when a session is bound ("its Claude session is waiting for you",
-"hasn't taken them up").
+Findings or failing checks the session hasn't been active since, 30 minutes after they came, are yours again, and so
+are conflicts once it's been idle for a day (GitHub doesn't say when they came); a PR with any of these left to you
+is yours in `bugflow status` too, as the menubar counts it. What's still yours now says what to do: "Review findings to fix", with
+why when a session is bound ("its Claude session is waiting for you", "seems idle").

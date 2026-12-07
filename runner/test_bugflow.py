@@ -1453,7 +1453,7 @@ class AutofixTests(unittest.TestCase):
                          ("ydst", "Review findings to fix: its Claude session is waiting for you", "findings"))
         # Not active since the findings came, and they're long past the grace: stalled.
         self.assertEqual(seen(dict(pr, autofix=dict(working, active="2026-01-02T00:00:00Z")))[:3],
-                         ("ydst", "Review findings to fix: its Claude session hasn't taken them up", "findings"))
+                         ("ydst", "Review findings to fix: its Claude session seems idle", "findings"))
         # Within the grace, it may not have woken yet.
         just = (datetime.now(timezone.utc) - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
         fresh = dict(pr, comments=[dict(findings, createdAt=just)], autofix=dict(working, active="2026-01-02T00:00:00Z"))
@@ -1461,14 +1461,27 @@ class AutofixTests(unittest.TestCase):
 
         failing = dict(pr, statusCheckRollup=[{"__typename": "CheckRun", "workflowName": "CI", "name": "test",
                                                "status": "COMPLETED", "conclusion": "FAILURE",
-                                               "startedAt": "2026-01-02T01:00:00Z"}])
+                                               "startedAt": "2026-01-02T01:00:00Z",
+                                               "completedAt": "2026-01-02T02:00:00Z"}])
         self.assertEqual(seen(dict(failing, autofix=working))[1:],
                          ("Its Claude session's Auto-fix addresses the review's findings", "autofix", "failing checks"))
         self.assertEqual(seen(dict(failing, autofix=dict(working, blocked=True)))[2], "failing")
+        # Not active since the checks failed: they're the owner's, as findings are.
+        clean = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge", "2026-01-03T00:00:00Z")
+        idle = dict(failing, comments=[clean], autofix=dict(working, active="2026-01-02T01:30:00Z"))
+        self.assertEqual(seen(idle)[1:3], ("Failing checks: its Claude session seems idle", "failing"))
+        # Failing checks it's on, but findings it isn't: the owner's, in the status as in the menubar.
+        stalled = dict(failing, autofix=dict(working, active="2026-01-02T03:00:00Z"))
+        self.assertEqual(seen(stalled)[:3], ("yast", "Review findings to fix: its Claude session seems idle",
+                                             "failing"))
         conflicting = dict(pr, mergeable="CONFLICTING", commits=[{"committedDate": "2026-01-04T00:00:00Z"}])
         self.assertEqual(seen(conflicting), ("tdsy", "Conflicts with main", "conflicts", ""))
-        self.assertEqual(seen(dict(conflicting, autofix=working)),
+        recent = (datetime.now(timezone.utc) - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.assertEqual(seen(dict(conflicting, autofix=dict(working, active=recent))),
                          ("tdsa", "Its Claude session's Auto-fix merges main in", "autofix", "conflicts with main"))
+        # GitHub doesn't say when the conflicts came: a session idle for over a day isn't merging main in.
+        self.assertEqual(seen(dict(conflicting, autofix=working))[1:3],
+                         ("Conflicts with main: its Claude session seems idle", "conflicts"))
         text = "\n".join(bugflow.status_lines(cfg, [], [dict(pr, autofix=working)]))
         self.assertIn("- Waiting on a Claude session's Auto-fix: review findings, conflicts or failing checks: 1 "
                       "(#10 review findings)", text)
@@ -1689,7 +1702,8 @@ class GraphQLStatusTests(unittest.TestCase):
               "headRefOid": "abc", "labels": [{"name": "fixer"}], "comments": [comment("me", "hi", "x")],
               "commits": [{"committedDate": "2026-01-01T00:00:00Z"}],
               "statusCheckRollup": [{"__typename": "CheckRun", "name": "test", "status": "COMPLETED",
-                                     "conclusion": "SUCCESS", "startedAt": "s", "workflowName": "CI"},
+                                     "conclusion": "SUCCESS", "startedAt": "s", "completedAt": "e",
+                                     "workflowName": "CI"},
                                     {"__typename": "StatusContext", "context": "Claude review", "state": "PENDING",
                                      "startedAt": "t"}],
               "reactions": [{"content": "+1", "user": {"login": "me"}, "created_at": "r"}]}

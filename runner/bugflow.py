@@ -1130,7 +1130,9 @@ DESKTOP_SESSIONS = os.path.expanduser("~/Library/Application Support/Claude/clau
 DESKTOP_APP = re.compile(r"/Claude\.app/Contents/MacOS/Claude$")  # the app's main process: Auto-fix runs in it
 AUTOFIX_ON = re.compile(rb'"autoFix"\s*:\s*true')
 AUTOFIX_IDLE = timedelta(days=7)        # a session file untouched this long isn't working on anything
-AUTOFIX_GRACE = timedelta(minutes=30)   # findings its session hasn't been active since, this long after, are stalled
+AUTOFIX_GRACE = timedelta(minutes=30)   # what its session hasn't been active since, this long after, is stalled
+# GitHub says nothing of when a PR started conflicting with main: a session not active in this long isn't merging it in.
+AUTOFIX_CONFLICTS = timedelta(days=1)
 
 
 def desktop_running():
@@ -1193,8 +1195,9 @@ def with_autofix(cfg, prs, sessions):
 
 def autofix(pr, since=None):
     """The Auto-fix session that addresses what an open PR waits on (its `autofix`, with_autofix's), or None: none
-    is bound to it, its session is waiting for the owner, or what it waits on turned up at `since` (a GitHub time,
-    the review's findings) more than AUTOFIX_GRACE ago and the session hasn't been active since."""
+    is bound to it, its session is waiting for the owner, or what it waits on turned up at `since` (a GitHub time:
+    the review's findings, checks_since, conflicts_since) more than AUTOFIX_GRACE ago and the session hasn't been
+    active since."""
     found = pr.get("autofix")
     if not found or found.get("blocked"):
         return None
@@ -1203,12 +1206,40 @@ def autofix(pr, since=None):
     return found
 
 
+def checks_since(pr):
+    """When an open PR's checks on its head last finished (a GitHub time): what a failing one turned up at."""
+    times = [c.get("completedAt") or c.get("startedAt") or "" for c in pr.get("statusCheckRollup") or []]
+    return max(times, default="") or None
+
+
+def conflicts_since():
+    """What a PR's conflicts with main count as having turned up at, for autofix: AUTOFIX_CONFLICTS ago."""
+    return (datetime.now(timezone.utc) - AUTOFIX_CONFLICTS).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def stalled_findings(cfg, pr, fix):
+    """Whether an open PR bound to an Auto-fix session has review findings at its head that the session hasn't taken
+    up (pr_steps' review step, red), with `fix` whether it's a fix PR (whose findings are the fixer's for its rounds,
+    and whose owner's comments it answers): then its failing checks or conflicts aren't left to the session either."""
+    if not pr.get("autofix"):
+        return False
+    comments = pr["comments"]
+    summaries = [c for c in comments if is_summary(cfg.owner, c)]
+    last_commit = max(when(c["committedDate"]) for c in pr["commits"])
+    if not summaries or when(summaries[-1]["createdAt"]) < last_commit or verdict_looks_good(summaries[-1]):
+        return False
+    if fix and (any(feedback(cfg, c) and when(c["createdAt"]) > last_commit for c in comments)
+                or (sum(ADDRESSED in body(c) for c in comments) < 2 and SELF_MARK not in body(summaries[-1]))):
+        return False
+    return not autofix(pr, summaries[-1]["createdAt"])
+
+
 def left_by_autofix(pr):
     """Why a PR bound to an Auto-fix session still waits on the owner, after a colon, or ""."""
     found = pr.get("autofix")
     if not found:
         return ""
-    return ": its Claude session is waiting for you" if found.get("blocked") else ": its Claude session hasn't taken them up"
+    return ": its Claude session is waiting for you" if found.get("blocked") else ": its Claude session seems idle"
 
 
 # A check run's status (or a commit status's state) while it hasn't finished, and the conclusions (or states) that pass.
@@ -1256,11 +1287,15 @@ def pr_state(cfg, pr, fix_prs):
     if pr["mergeable"] == "CONFLICTING":
         if issue and conflicts_for_fixer(pr):
             return "fixer", f"conflicts with main, for bugs {issue}"
-        return ("autofix", "conflicts with main") if autofix(pr) else ("conflicts", "")
+        if autofix(pr, conflicts_since()) and not stalled_findings(cfg, pr, bool(issue)):
+            return "autofix", "conflicts with main"
+        return "conflicts", ""
     if checks == "failing":
         if issue and checks_for_fixer(pr):
             return "fixer", f"failing checks, for bugs {issue}"
-        return ("autofix", "failing checks") if autofix(pr) else ("failing", "")
+        if autofix(pr, checks_since(pr)) and not stalled_findings(cfg, pr, bool(issue)):
+            return "autofix", "failing checks"
+        return "failing", ""
     comments = pr["comments"]
     summaries = [c for c in comments if is_summary(cfg.owner, c)]
     last_commit = max(when(c["committedDate"]) for c in pr["commits"])
@@ -1374,7 +1409,8 @@ def pr_steps(cfg, pr, issue):
         out["review"] = step("todo", "A draft: reviewed once it's ready")
     elif not reviewed_head and conflicting:
         out["review"] = step("todo", "Reviewed once " + ("the fixer merges main in" if not stuck
-                                                         else "its Claude session merges main in" if autofix(pr)
+                                                         else "its Claude session merges main in"
+                                                         if autofix(pr, conflicts_since())
                                                          else "its conflicts with main are resolved"))
     elif not reviewed_head:
         out["review"] = step("auto", "Claude reviews the latest push")
@@ -1396,11 +1432,11 @@ def pr_steps(cfg, pr, issue):
     elif checks == "failing":
         if fixer and checks_for_fixer(pr):
             out["checks"] = step("auto", "The fixer fixes the failing checks")
-        elif autofix(pr):
+        elif autofix(pr, checks_since(pr)):
             out["checks"] = step("auto", "Its Claude session's Auto-fix fixes the failing checks")
         else:
-            out["checks"] = step("you", "Failing checks" + (": its Claude session is waiting for you" if pr.get("autofix")
-                                                            else ": the fixer couldn't fix them" if fixer else ""))
+            out["checks"] = step("you", "Failing checks" + (left_by_autofix(pr)
+                                                            or (": the fixer couldn't fix them" if fixer else "")))
     else:
         out["checks"] = step("done", "Checks passed")
 
@@ -1428,11 +1464,10 @@ def pr_steps(cfg, pr, issue):
     if pr.get("mergeable") == "CONFLICTING":
         if not stuck:
             out["merge"] = step("auto", "The fixer merges main in")
-        elif autofix(pr):
+        elif autofix(pr, conflicts_since()):
             out["merge"] = step("auto", "Its Claude session's Auto-fix merges main in")
         else:
-            out["merge"] = step("you", "Conflicts with main" + (": its Claude session is waiting for you"
-                                                                if pr.get("autofix") else ""))
+            out["merge"] = step("you", "Conflicts with main" + left_by_autofix(pr))
     elif not good or checks != "" or pr.get("isDraft"):
         out["merge"] = step("todo", "Once it's reviewed and its checks pass")
     elif not fixer:
@@ -1690,7 +1725,7 @@ PR_PARTS = (f"number title url isDraft createdAt headRefOid {LABELS} "
             f"reactions(last: {NESTED}, content: THUMBS_UP) {{nodes {{content createdAt user {{login}}}}}}",
             f"number {COMMENTS}",
             "number mergeable head: commits(last: 1) {nodes {commit {statusCheckRollup {contexts(first: 100) {nodes {"
-            "__typename ... on CheckRun {name status conclusion startedAt checkSuite {workflowRun {workflow {name}}}} "
+            "__typename ... on CheckRun {name status conclusion startedAt completedAt checkSuite {workflowRun {workflow {name}}}} "
             "... on StatusContext {context state createdAt}}}}}}}")
 # The closed issues, for the fixes the devices may not have yet (fetch_status): the CLOSED_MOST newest of a source,
 # kept in a cache with their "✅ Fixed" comments, and read whole every CLOSED_FULL_EVERY; in between, only the issues
@@ -1875,7 +1910,7 @@ def status_gh(node, repo, pr=False):
             run = ((check.get("checkSuite") or {}).get("workflowRun") or {}).get("workflow") or {}
             checks.append({"__typename": "CheckRun", "name": check.get("name"), "status": check.get("status"),
                            "conclusion": check.get("conclusion"), "startedAt": check.get("startedAt"),
-                           "workflowName": run.get("name", "")})
+                           "completedAt": check.get("completedAt"), "workflowName": run.get("name", "")})
     out["statusCheckRollup"] = checks
     if "fixer" in {label["name"] for label in out["labels"]}:
         out["reactions"] = [{"content": "+1", "user": r.get("user"), "created_at": r.get("createdAt")}
