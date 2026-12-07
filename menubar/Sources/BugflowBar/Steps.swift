@@ -119,7 +119,7 @@ enum Devices {
         } + (running.map { [here(item, $0)] } ?? [])
     }
 
-    /// The symbol of the bugflow running here's column, over it and on its lights.
+    /// The symbol of the bugflow running here's column, on its lights.
     static let hereSymbol = "laptopcomputer"
 
     /// The bugflow running here's light for an item: green once its checkout's HEAD has the merge commit; red until
