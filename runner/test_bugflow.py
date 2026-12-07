@@ -252,6 +252,20 @@ class RenderTests(unittest.TestCase):
         same = bugflow.load(checkout(dict(VALUES, bugs_repo="me/demo")))
         self.assertEqual(bugflow.render(same, template), "P-same.")
 
+    def test_the_fixer_skill_names_the_bugs_repo_only_where_private(self):
+        # Fix PRs never carry a closing keyword, and name the report by the bugs repo only when the code repo is
+        # private: a public one's PRs say nothing of the private bugs repo.
+        with open(os.path.join(ROOT, "plugin", "skills", "fix-approved-bugs", "SKILL.md")) as f:
+            template = bugflow.strip_front_matter(f.read())
+        public = bugflow.render(bugflow.load(checkout(dict(VALUES, public=True))), template)
+        private = bugflow.render(bugflow.load(checkout(dict(VALUES, public=False))), template)
+        same = bugflow.render(bugflow.load(checkout(dict(VALUES, bugs_repo="me/demo"))), template)
+        self.assertNotIn("Bug me/demo-bugs#N", public)
+        self.assertIn("Bug me/demo-bugs#N", private)
+        self.assertIn("say `Bug #N` in the PR body", same)
+        for text in (public, private, same):
+            self.assertIn('Never "Fixes", "Closes" or "Resolves"', text)
+
     def test_the_fixer_skill_for_code_issues(self):
         with open(os.path.join(ROOT, "plugin", "skills", "fix-approved-bugs", "SKILL.md")) as f:
             template = bugflow.strip_front_matter(f.read())

@@ -1024,8 +1024,10 @@ def find_work(cfg):
                if number and issue.get("stateReason") == "COMPLETED" and issue.get("closedAt")
                and not fixed_comment(cfg, issue) and not said_since_closed(cfg, issue)]
     if waiting:
+        # A day further back than the issues: an issue closed just after midnight, its PR merged just before.
+        before = (datetime.now(timezone.utc) - timedelta(days=FIXED_DAYS + 1)).strftime("%Y-%m-%d")
         merged = {str(p["number"]): p.get("mergedAt") for p in gh(
-            "pr", "list", "--repo", cfg.code_repo, "--state", "merged", "--search", f"merged:>={since}",
+            "pr", "list", "--repo", cfg.code_repo, "--state", "merged", "--search", f"merged:>={before}",
             "--json", "number,mergedAt", "--limit", "500")}
         for issue, number in waiting:
             if closed_at_merge(issue, merged.get(number)):
