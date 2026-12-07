@@ -216,7 +216,12 @@ enum Format {
 
     static func elapsed(since date: Date?, now: Date = Date()) -> String {
         guard let date else { return "" }
-        let minutes = max(0, Int(now.timeIntervalSince(date) / 60))
+        return elapsed(now.timeIntervalSince(date))
+    }
+
+    /// "18m", "1h 5m".
+    static func elapsed(_ seconds: TimeInterval) -> String {
+        let minutes = max(0, Int(seconds / 60))
         return minutes < 60 ? "\(minutes)m" : "\(minutes / 60)h \(minutes % 60)m"
     }
 
@@ -227,8 +232,10 @@ enum Format {
     }
 
     /// How long a run going now has been at it, to the second so it ticks: "45s", "6m 12s", "1h 5m 3s".
-    static func running(since start: Date, now: Date = Date()) -> String {
-        let s = max(0, Int(now.timeIntervalSince(start)))
+    static func running(since start: Date, now: Date = Date()) -> String { running(now.timeIntervalSince(start)) }
+
+    static func running(_ seconds: TimeInterval) -> String {
+        let s = max(0, Int(seconds))
         return s < 60 ? "\(s)s" : s < 3600 ? "\(s / 60)m \(s % 60)s" : "\(s / 3600)h \(s % 3600 / 60)m \(s % 60)s"
     }
 

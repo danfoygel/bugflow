@@ -154,7 +154,9 @@ struct WatchView: View {
     @ViewBuilder private var status: some View {
         if isRunning {
             TimelineView(.periodic(from: .now, by: 30)) { context in
-                Label("Running \(Format.elapsed(since: latest?.started ?? target.started, now: context.date))",
+                // Its time at it, the Mac's sleep left out.
+                let took = latest?.elapsed(now: context.date).map(Format.elapsed)
+                Label("Running \(took ?? Format.elapsed(since: target.started, now: context.date))",
                       systemImage: "ladybug.fill")
                     .foregroundStyle(.orange)
             }

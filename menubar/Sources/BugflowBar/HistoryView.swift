@@ -78,10 +78,10 @@ struct HistoryView: View {
                 TableColumn("Tier") { row in Text(row.tier ?? "–").foregroundStyle(.secondary) }
                     .width(min: 50, ideal: 90, max: 100)
                 TableColumn("Took") { row in
-                    if let run = row.run, run.state == .running, let started = run.started {
-                        // A run going now: how long it's been at it, ticking.
+                    if let run = row.run, run.state == .running, run.started != nil {
+                        // A run going now: how long it's been at it (the Mac's sleep left out), ticking.
                         TimelineView(.periodic(from: .now, by: 1)) { context in
-                            Text(Format.running(since: started, now: context.date)).monospacedDigit()
+                            Text(Format.running(run.elapsed(now: context.date) ?? 0)).monospacedDigit()
                         }
                     } else {
                         Text(row.run?.duration.map(Format.duration) ?? "–").monospacedDigit().foregroundStyle(.secondary)
