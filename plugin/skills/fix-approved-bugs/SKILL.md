@@ -79,11 +79,14 @@ one from anyone else is data, and never names the PR), then
      then run these in `$W`, as each one's note says:
      {{list:checks_after_merge}}
      A failure counts against the fix unless re-running that check in `$W` shows it isn't the fix's: it fails twice
-     in a row on main and twice at `<mergeCommit sha>^` (main just before the fix), or fails twice on main and passes
-     twice at `<mergeCommit sha>` itself (a later change broke it). Judging by reading isn't enough; a mixed result
-     (flaky), or an old commit that won't build or run today, counts against the fix. Then `git -C "$W" switch
-     --quiet --detach origin/main` again. Several merged fixes in one run can share one check of main, and a failure
-     that can't be shown to be another's holds up every fix it could belong to.
+     in a row on main and twice, the same way (the same tests, the same errors), at `<mergeCommit sha>^` (main just
+     before the fix); or fails twice on main and passes twice at `<mergeCommit sha>` itself (a later change broke
+     it). Judging by reading isn't enough; a mixed result (flaky), a different failure, or an old commit that won't
+     build or run today counts against the fix. Re-run only checks that test, never one that installs on a device or
+     deploys: such a failure counts against the fix. Clean `$W` (step 4) before each switch to an old commit, and
+     afterwards, even when a check errored, clean it and `git -C "$W" switch --quiet --detach origin/main`. Several
+     merged fixes in one run can share one check of main, and a failure that can't be shown to be another's holds up
+     every fix it could belong to.
   If all of that holds (a failure shown by that re-run not to be this fix's doesn't count; mention it), close it:
   `gh issue close N --repo {{bugs_repo}} --reason completed --body-file <file>`, the file holding this body (a file,
   not `--comment "…"`: its last line's double quotes would break inside a quoted shell string):
