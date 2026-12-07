@@ -8,6 +8,12 @@ time and a second or more late: the window is a panel of an app that isn't activ
 nothing (except on a button). Those tips now show in a small window of their own under the pointer, after 0.3 s, and
 at once when moving from one to the next.
 
+**Run times leave out the Mac's sleep.** With the lid closed, a run goes on only in Power Nap's short wakes (about 45
+seconds every 15 minutes), so a review that took two minutes of work showed as 31 minutes in the menubar, and a fix as
+over an hour and a half. Each start and end line in runs.log now says how long the Mac had slept since it booted
+(`; asleep <seconds>`), and the menubar's run times (Took, the ticking clock of a run going now, "Running …") and the
+optimizer's digest take the sleep out. Runs from before this still show the clock's time.
+
 **Fixer runs name their step.** The menubar's Fixer runs window has a Step column: the state machine's step each
 session took or will take, Close out, Address review, Fix, Device data, Review, Risk check or Optimize, with the
 arrow it is in its tooltip. Only the tier said it before, and a small or large tier is a fix, a device-data pull or
