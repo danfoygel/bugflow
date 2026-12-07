@@ -78,7 +78,7 @@ jobs:
           echo "v1: ${current:0:7} → ${SHA:0:7}" | tee -a "$GITHUB_STEP_SUMMARY"
 
   changelog:
-    # Moves the entries in changelog/unreleased/ into CHANGELOG.md (runner/changelog.py), once v1 has had its turn so
+    # Moves the entries in changelog/unreleased/ into CHANGELOG.md (.github/changelog.py), once v1 has had its turn so
     # the commit this pushes never makes main look "moved on" to the move above. It pushes only on top of the commit
     # tested here: if main has moved on, the push is refused and that commit's own run folds instead. A push with
     # GITHUB_TOKEN starts no workflow, so the fold commit isn't tested or released by itself; the next merge carries it.
@@ -98,7 +98,7 @@ jobs:
       - name: Fold the changelog entries
         shell: bash
         run: |
-          python3 runner/changelog.py fold
+          python3 .github/changelog.py fold
           if [ -z "$(git status --porcelain)" ]; then
             exit 0
           fi

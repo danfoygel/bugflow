@@ -1,9 +1,13 @@
+"""Tests for .github/changelog.py: python3 -m unittest discover runner."""
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 
-import changelog
+# The script lives in .github/ (its docstring says why), beside nothing else importable.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, ".github"))
+import changelog  # noqa: E402
 
 HEAD = (
     "# Changelog\n\n## Unreleased\n\n<!-- Add entries as files in changelog/unreleased/.\n-->\n\n"
@@ -37,6 +41,11 @@ class InsertTest(unittest.TestCase):
     def test_empty_section(self):
         out = changelog.insert("## Unreleased\n\n## 0.1.0\n", ["New."])
         self.assertEqual(out, "## Unreleased\n\nNew.\n\n## 0.1.0\n")
+
+    def test_unclosed_comment(self):
+        # Not at the end of the file: nothing goes in.
+        with self.assertRaises(SystemExit):
+            changelog.insert("## Unreleased\n\n<!-- never closed\n\nOld.\n", ["New."])
 
     def test_no_heading(self):
         with self.assertRaises(SystemExit):

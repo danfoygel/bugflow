@@ -5,11 +5,14 @@ Each change adds its entry as a file of its own in changelog/unreleased/ instead
 branches never conflict on it (GitHub's merge ignores .gitattributes' merge=union, so that can't do it). The Release
 workflow runs `fold` on main once its tests pass and pushes the result.
 
-    python3 runner/changelog.py fold [<repo>]   # moves the entries in, newest first; prints what it moved
+    python3 .github/changelog.py fold [<repo>]   # moves the entries in, newest first; prints what it moved
 
 Entries go in newest first by when each reached main: the first-parent commit that added it (its merge), or now for
 one not committed yet; entries added together go in by file name. The folder's README.md stays. Python 3.9, no
 packages.
+
+It lives in .github/, not runner/, because it runs with a token that can push to main: a fixer PR that changes
+anything under .github/ never merges by itself (GUARDED_DIR in runner/bugflow.py). Tests: runner/test_changelog.py.
 """
 
 import os
@@ -54,6 +57,8 @@ def insert(changelog, entries):
     if at < len(lines) and lines[at].lstrip().startswith("<!--"):
         while at < len(lines) and "-->" not in lines[at]:
             at += 1
+        if at == len(lines):
+            raise SystemExit("CHANGELOG.md's comment under %r never closes (no -->)" % HEADING)
         at += 1
         while at < len(lines) and lines[at].strip() == "":
             at += 1

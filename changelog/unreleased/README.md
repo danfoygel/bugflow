@@ -8,5 +8,5 @@ doesn't honor `merge=union`.
   entry exactly as it should read in CHANGELOG.md: a paragraph or a few, starting with a bold summary, wrapped at 120.
 - To change an entry before it merges, edit its file. Once it's in CHANGELOG.md, edit it there.
 - After a merge, once main's tests pass, the Release workflow moves every file here into CHANGELOG.md's `## Unreleased`,
-  newest first by when each merged, and deletes them (`python3 runner/changelog.py fold` does the same by hand). This
+  newest first by when each merged, and deletes them (`python3 .github/changelog.py fold` does the same by hand). This
   README stays.
