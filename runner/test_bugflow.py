@@ -4,7 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bugflow  # noqa: E402
@@ -35,6 +35,64 @@ def checkout(values=VALUES, notes=NOTES):
 
 def comment(login, text, at):
     return {"author": {"login": login}, "body": text, "createdAt": at}
+
+
+# No test reaches GitHub: the status's fast way (curl, with gh's real token) never answers, so every GraphQL query
+# goes through `gh`, which the tests replace.
+bugflow.gql_curl = lambda queries: [None] * len(queries)
+
+
+def graphql_node(item):
+    """A gh --json issue or PR as GraphQL gives it to the status (status_gh's input)."""
+    node = dict(item)
+    node["labels"] = {"nodes": item.get("labels") or []}
+    node["comments"] = {"totalCount": len(item.get("comments") or []), "nodes": item.get("comments") or []}
+    node["commits"] = {"nodes": [{"commit": c} for c in item.get("commits") or []]}
+    checks = [dict(c, createdAt=c.get("startedAt")) if c.get("__typename") == "StatusContext"
+              else dict(c, checkSuite={"workflowRun": {"workflow": {"name": c.get("workflowName")}}})
+              for c in item.get("statusCheckRollup") or []]
+    node["head"] = {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": checks}}}}]}
+    node["reactions"] = {"nodes": [{"content": "THUMBS_UP", "createdAt": r["created_at"], "user": r["user"]}
+                                   for r in item.get("reactions") or []]}
+    return node
+
+
+def fake_graphql(open_issues=None, prs=(), closed=None, updated=None, merged=None, asked=None):
+    """A stand-in for gh that answers the status's GraphQL queries: `open_issues` and `closed` (search) by repo,
+    `updated` (the closed issues' delta read) by repo, `prs` the code repo's, `merged` PR number → node; each a
+    gh --json item. Every query goes in `asked`."""
+    import re
+
+    def nodes(items):
+        return [graphql_node(item) for item in items]
+
+    def gh(*args):
+        assert args[:2] == ("api", "graphql"), args
+        query = args[-1]
+        if asked is not None:
+            asked.append(query)
+        repo = re.search(r'owner: "([^"]+)", name: "([^"]+)"', query)
+        repo = repo and f"{repo.group(1)}/{repo.group(2)}"
+        if "number: " in query:   # by_number
+            field = "pullRequest" if "pullRequest(" in query else "issue"
+            issues = {item["number"]: graphql_node(item) for item in (closed or {}).get(repo, [])}
+            found = {f"n{n}": (merged or {}).get(int(n)) if field == "pullRequest" else issues.get(int(n))
+                     for n in re.findall(r"number: (\d+)", query)}
+            return {"data": {"repository": found}}
+        if "pullRequests(" in query:
+            listed = nodes(prs)
+        elif "issues(states: OPEN" in query:
+            listed = nodes((open_issues or {}).get(repo, []))
+        elif "filterBy: {since" in query:
+            listed = nodes((updated or {}).get(repo, []))
+        else:
+            searched = re.search(r"repo:([\w.-]+/[\w.-]+)", query).group(1)
+            listed = [{key: item.get(key) for key in bugflow.CLOSED_FIELDS.split()}
+                      for item in (closed or {}).get(searched, [])]
+        page = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": listed}
+        return {"data": {"repository": {"list": page}, "list": page}}
+
+    return gh
 
 
 class ConfigTests(unittest.TestCase):
@@ -1054,7 +1112,7 @@ class StatusTests(unittest.TestCase):
     def test_status_json_keeps_going_past_a_bad_repo(self):
         good, bad = checkout(), tempfile.mkdtemp()
         real_gh = bugflow.gh
-        bugflow.gh = lambda *args: []
+        bugflow.gh = fake_graphql()
         try:
             data = bugflow.status_json([bad, good], "/home")
         finally:
@@ -1069,13 +1127,13 @@ class StatusTests(unittest.TestCase):
         cfg = bugflow.load(checkout(dict(VALUES, bugs_repo="me/demo", bug_label="bug")))
         asked = []
         real_gh = bugflow.gh
-        bugflow.gh = lambda *args: asked.append(args) or []
+        bugflow.gh = fake_graphql(asked=asked)
         try:
             text = "\n".join(bugflow.status(cfg))
         finally:
             bugflow.gh = real_gh
-        self.assertIn("--label", asked[0])
-        self.assertEqual(asked[0][asked[0].index("--label") + 1], "bug")
+        self.assertIn('issues(states: OPEN, first: 50, labels: ["bug"]', asked[0])
+        self.assertIn('label:\\"bug\\"', asked[1])   # the closed ones' search
         self.assertIn("**Bug reports: 0 open** (me/demo, label bug)", text)
 
 
@@ -1131,26 +1189,19 @@ class TwoSourcesStatusTests(unittest.TestCase):
         listed = {"me/demo-bugs": [{"number": 3, "labels": [{"name": "approved"}], "comments": []}],
                   "me/demo": [{"number": 3, "labels": [{"name": "pr-open"}], "comments": [fix]},
                               {"number": 9, "labels": [], "comments": []}]}
+        pr = {"number": 7, "isDraft": False, "mergeable": "CONFLICTING", "labels": [],
+              "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": [], "url": "pr7"}
         asked = []
-
-        def fake_gh(*args):
-            asked.append(args)
-            if args[:2] == ("issue", "list"):
-                return [] if "closed" in args else listed[args[args.index("--repo") + 1]]
-            if args[:2] == ("pr", "list"):
-                return [{"number": 7}]
-            return {"number": 7, "isDraft": False, "mergeable": "CONFLICTING", "labels": [],
-                    "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": [], "url": "pr7",
-                    "author": {"login": "me"}}
-
-        real, bugflow.gh = bugflow.gh, fake_gh
+        real, bugflow.gh = bugflow.gh, fake_graphql(open_issues=listed, prs=[pr], asked=asked)
         try:
             issues, prs, fixed = bugflow.fetch_status(bugflow.load(cfg.checkout, source="bugs"))
         finally:
             bugflow.gh = real
         self.assertEqual(fixed, [])
-        labels = {a[a.index("--repo") + 1]: a[a.index("--label") + 1] for a in asked if a[:2] == ("issue", "list")}
-        self.assertEqual(labels, {"me/demo-bugs": "from-app", "me/demo": "audit"})
+        self.assertTrue(any('name: "demo-bugs") {list: issues(states: OPEN, first: 50, labels: ["from-app"]' in q
+                            for q in asked))
+        self.assertTrue(any('name: "demo") {list: issues(states: OPEN, first: 50, labels: ["audit"]' in q
+                            for q in asked))
         text = "\n".join(bugflow.status_lines(cfg, issues, prs))
         self.assertIn("**Bug reports: 3 open** (me/demo-bugs, label from-app; and me/demo's own issues, label audit)",
                       text)
@@ -1165,6 +1216,168 @@ class TwoSourcesStatusTests(unittest.TestCase):
         # The menubar's items: each by its ref, demo#3 with its PR (a fix, so not an item of its own).
         self.assertEqual(sorted((i["kind"], i["ref"], i["pr"]) for i in data["items"]),
                          [("issue", "#3", None), ("issue", "demo#3", 7), ("issue", "demo#9", None)])
+
+
+class GraphQLStatusTests(unittest.TestCase):
+    """fetch_status's GraphQL: shaped as gh's --json, a PR's parts put together, the closed issues read whole only
+    now and then and kept in a cache, with the merged PRs they name."""
+
+    NOW = datetime(2026, 3, 1, 12, 0, tzinfo=timezone.utc)
+
+    def setUp(self):
+        self.real_gh = bugflow.gh
+        self.addCleanup(setattr, bugflow, "gh", self.real_gh)
+        self.cfg = bugflow.load(checkout())
+        self.cache = os.path.join(tempfile.mkdtemp(), "state", "status.cache")
+
+    def fixed(self, number, pr, closed="2026-02-27T00:00:00Z", updated="2026-02-27T00:00:00Z"):
+        text = f"{bugflow.MARK}\n### {bugflow.FIXED}\nhttps://github.com/me/demo/pull/{pr}"
+        return {"number": number, "title": f"bug {number}", "url": f"u{number}",
+                "createdAt": f"2026-02-{number:02d}T00:00:00Z", "updatedAt": updated, "closedAt": closed, "state": "CLOSED", "labels": [],
+                "comments": [comment("me", "thanks", "2026-02-26T00:00:00Z"),
+                             comment("me", text, "2026-02-27T00:00:00Z")]}
+
+    def fetch(self, asked=None, **answers):
+        bugflow.gh = fake_graphql(asked=asked, **answers)
+        return bugflow.fetch_status(self.cfg, now=self.NOW, cache=self.cache)
+
+    def test_shaped_as_gh_gives_it(self):
+        pr = {"number": 4, "title": "t", "url": "u", "isDraft": False, "mergeable": "MERGEABLE", "createdAt": "c",
+              "headRefOid": "abc", "labels": [{"name": "fixer"}], "comments": [comment("me", "hi", "x")],
+              "commits": [{"committedDate": "2026-01-01T00:00:00Z"}],
+              "statusCheckRollup": [{"__typename": "CheckRun", "name": "test", "status": "COMPLETED",
+                                     "conclusion": "SUCCESS", "startedAt": "s", "workflowName": "CI"},
+                                    {"__typename": "StatusContext", "context": "Claude review", "state": "PENDING",
+                                     "startedAt": "t"}],
+              "reactions": [{"content": "+1", "user": {"login": "me"}, "created_at": "r"}]}
+        _, prs, _ = self.fetch(prs=[pr])
+        self.assertEqual(prs, [pr])
+        _, prs, _ = self.fetch(prs=[dict(pr, labels=[])])
+        self.assertNotIn("reactions", prs[0])   # only a fixer PR's: as gh's status read them
+
+    def test_a_pr_missing_from_a_part_is_left_out(self):
+        pr = {"number": 4, "isDraft": False, "mergeable": "MERGEABLE", "labels": [], "comments": [],
+              "commits": [{"committedDate": "2026-01-01T00:00:00Z"}]}
+        calls = []
+        base = fake_graphql(prs=[pr, dict(pr, number=5)])
+
+        def gh(*args):
+            answer = base(*args)
+            calls.append(args[-1])
+            if "pullRequests(" in args[-1] and "mergeable" in args[-1]:   # opened after this part was read
+                answer["data"]["repository"]["list"]["nodes"] = answer["data"]["repository"]["list"]["nodes"][:1]
+            return answer
+
+        bugflow.gh = gh
+        _, prs, _ = bugflow.fetch_status(self.cfg, now=self.NOW)
+        self.assertEqual([p["number"] for p in prs], [4])
+        self.assertEqual(sum("pullRequests(" in q for q in calls), len(bugflow.PR_PARTS))
+
+    def test_closed_issues_then_only_what_changed(self):
+        searched = {"me/demo-bugs": [self.fixed(20, 9), self.fixed(21, 8)]}
+        merged = {9: {"state": "MERGED", "mergedAt": "2026-02-27T01:00:00Z", "mergeCommit": {"oid": "a" * 40}},
+                  8: {"state": "OPEN", "mergedAt": None, "mergeCommit": None}}
+        asked = []
+        _, _, fixed = self.fetch(asked=asked, closed=searched, merged=merged)
+        self.assertEqual([(i["number"], i.get("fixMerge")) for i in fixed],
+                         [(21, None), (20, {"commit": "a" * 40, "mergedAt": "2026-02-27T01:00:00Z"})])
+        self.assertEqual([c["body"].split("\n")[1] for c in fixed[1]["comments"]], [f"### {bugflow.FIXED}"])
+        self.assertTrue(any("search(" in q for q in asked))
+        self.assertTrue(any("issue(number: 20)" in q for q in asked))   # its comments: it's new
+
+        # A minute on: only the issues updated since (21 reopened), none of the search; 20's merge is kept.
+        asked.clear()
+        self.NOW += timedelta(minutes=1)
+        _, _, fixed = self.fetch(asked=asked, updated={"me/demo-bugs": [dict(self.fixed(21, 8), state="OPEN")]},
+                                 merged={})
+        self.assertEqual([(i["number"], i["fixMerge"]["commit"]) for i in fixed], [(20, "a" * 40)])
+        self.assertFalse(any("search(" in q or "number: " in q for q in asked))
+        delta = next(q for q in asked if "filterBy" in q)
+        self.assertIn('since: "2026-03-01T11:55:00Z"', delta)   # the last read, less CLOSED_OVERLAP
+
+        # A newly fixed one in the delta read: in, and its PR asked about.
+        asked.clear()
+        merged = {7: {"state": "MERGED", "mergedAt": "2026-03-01T11:00:00Z", "mergeCommit": {"oid": "b" * 40}},
+                  6: {"state": "CLOSED", "mergedAt": None, "mergeCommit": None}}
+        _, _, fixed = self.fetch(asked=asked, updated={"me/demo-bugs": [self.fixed(22, 7), self.fixed(23, 6),
+                                                                        self.fixed(24, 5)]}, merged=merged)
+        self.assertEqual([(i["number"], "fixMerge" in i) for i in fixed],
+                         [(24, False), (23, False), (22, True), (20, True)])
+        self.assertTrue(any("pullRequest(number: 5) {state" in q and "pullRequest(number: 7)" in q for q in asked))
+
+        # 6 closed without merging and 5 isn't a PR: settled, so not asked about again.
+        asked.clear()
+        _, _, fixed = self.fetch(asked=asked, merged={})
+        self.assertEqual(len(fixed), 4)
+        self.assertFalse(any("number: " in q for q in asked))
+
+        # An hour after the last whole read: the search again, and an issue it no longer finds is gone.
+        asked.clear()
+        self.NOW += bugflow.CLOSED_FULL_EVERY
+        _, _, fixed = self.fetch(asked=asked, closed={"me/demo-bugs": [self.fixed(22, 7)]}, merged={})
+        self.assertEqual([i["number"] for i in fixed], [22])
+        self.assertTrue(any("search(" in q for q in asked))
+        self.assertFalse(any("number: " in q for q in asked))   # 22 unchanged, its PR known
+
+    def test_no_cache_reads_whole_every_time(self):
+        for _ in range(2):
+            asked = []
+            bugflow.gh = fake_graphql(asked=asked, closed={"me/demo-bugs": [self.fixed(20, 9)]})
+            bugflow.fetch_status(self.cfg, now=self.NOW)
+            self.assertTrue(any("search(" in q for q in asked))
+        self.assertFalse(os.path.exists(self.cache))
+
+    def test_old_closed_issues_drop_out(self):
+        old = self.fixed(20, 9, closed="2026-01-01T00:00:00Z")
+        _, _, fixed = self.fetch(closed={"me/demo-bugs": [old]})
+        self.assertEqual(fixed, [])
+
+    def test_a_bad_cache_is_read_whole(self):
+        os.makedirs(os.path.dirname(self.cache))
+        for broken in ("not json", json.dumps({"closed": {"me/demo-bugs ": {"full": "x"}}}), json.dumps([1])):
+            with open(self.cache, "w") as f:
+                f.write(broken)
+            asked = []
+            self.fetch(asked=asked, closed={"me/demo-bugs": [self.fixed(20, 9)]})
+            self.assertTrue(any("search(" in q for q in asked))
+
+
+class GraphQLTests(unittest.TestCase):
+    """gql_list's pages, and gql_many's fallback to gh."""
+
+    def setUp(self):
+        self.addCleanup(setattr, bugflow, "gh", bugflow.gh)
+        self.addCleanup(setattr, bugflow, "gql_curl", bugflow.gql_curl)
+
+    def test_pages_up_to_most(self):
+        asked = []
+
+        def gh(*args):
+            asked.append(args[-1])
+            page = len(asked)
+            nodes = [{"number": page * 10 + i} for i in range(3)]
+            return {"data": {"repository": {"list": {"pageInfo": {"hasNextPage": True, "endCursor": f"c{page}"},
+                                                     "nodes": nodes}}}}
+
+        bugflow.gh = gh
+        found = bugflow.gql_list("me/demo", "issues(first: 3{after})", "number", 7)
+        self.assertEqual([n["number"] for n in found], [10, 11, 12, 20, 21, 22, 30])
+        self.assertNotIn("after", asked[0])
+        self.assertIn('issues(first: 3, after: "c1")', asked[1])
+
+    def test_no_repository(self):
+        bugflow.gh = lambda *args: {"data": {"repository": None}}
+        with self.assertRaisesRegex(RuntimeError, "no repository me/gone"):
+            bugflow.gql_list("me/gone", "issues(first: 3{after})", "number", 7)
+
+    def test_what_curl_doesnt_get_gh_does(self):
+        bugflow.gql_curl = lambda queries: [{"curl": q} if q == "a" else None for q in queries]
+        bugflow.gh = lambda *args: ({"data": {"gh": args[-1]}} if "b" in args[-1]
+                                    else {"errors": [{"message": "nope"}]})
+        answers = bugflow.gql_many(["a", "b", "c"])
+        self.assertEqual(answers[:2], [{"curl": "a"}, {"gh": "query={b}"}])
+        self.assertIsInstance(answers[2], RuntimeError)
+        self.assertIn("nope", str(answers[2]))
 
 
 class PackagesTests(unittest.TestCase):
