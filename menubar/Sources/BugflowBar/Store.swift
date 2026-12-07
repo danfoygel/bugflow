@@ -227,10 +227,10 @@ final class Store: ObservableObject {
         repos.first { $0.checkout == checkout }?.allIssues.first { $0.inBugsRepo && $0.number == issue }?.title
     }
 
-    /// The run going now in a repo, if it's working on this item (a bug report it named).
     /// The bug reports (by number) the fixer run going in a checkout is on, if one is.
     func fixing(in checkout: String) -> [Int] { runs[checkout]?.current?.issues ?? [] }
 
+    /// The run going now in a repo, if it's working on this item (a bug report it named).
     func run(for item: StatusItem, in checkout: String) -> FixerRun? {
         guard item.inBugsRepo, let run = runs[checkout]?.current, run.issues.contains(item.number) else { return nil }
         return run
