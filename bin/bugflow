@@ -1041,13 +1041,19 @@ run_source() {
         case $kind in
             # A low-risk fix that looks good, whose checks were still running at its review: merged now they've
             # passed, before any session (no Claude, nothing queued).
+            # Each under its issue's claim, as the sessions are: one a side job has (the review of a new push) is
+            # left for a later run.
             merge)
                 paused && continue   # the next run after the resume merges it
-                job_outcome "couldn't merge" "$reason" merge "$checkout" "$issue" ;;
+                claim "$issue" || continue
+                job_outcome "couldn't merge" "$reason" merge "$checkout" "$issue"
+                unclaim ;;
             # A low-risk fix on screen, ready but for the owner's 👍: labeled awaiting-approval and said so on
             # it; or the label off one no longer so. No Claude.
             ask)
-                job_outcome "couldn't label" "$reason" ask "$checkout" "$issue" ;;
+                claim "$issue" || continue
+                job_outcome "couldn't label" "$reason" ask "$checkout" "$issue"
+                unclaim ;;
             close|notify) housekeeping+="$reason"$'\n' ;;
             review|fix) others+="$kind"$'\t'"$issue"$'\t'"$tier"$'\t'"$reason"$'\n' ;;
         esac

@@ -782,6 +782,22 @@ class WorkTests(unittest.TestCase):
         with open(os.path.join(claim, "pid"), "w") as f:
             f.write("999999\n")
         self.assertLess(window("d")[1].timestamp(), quiet + 1)
+        # Its job killed outright (-9) or its claim taken over, but its Claude session still going: a process naming
+        # it keeps it going.
+        import subprocess
+        sid = "d-5b0e7c1a-live"
+        with open(os.path.join(state, "runs.log"), "a") as f:
+            f.write(f"{stamp(taken + 800)} start {sid} (large: opus, high): #11: needs device data\n")
+        path = os.path.join(state, "runs", f"20260101-000000-{sid}.jsonl")
+        open(path, "w").close()
+        written = time.time() - 100
+        os.utime(path, (written, written))
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "--session-id", sid])
+        self.addCleanup(proc.kill)
+        self.assertGreater(window(sid)[1].timestamp(), time.time() - 5)
+        proc.kill()
+        proc.wait()
+        self.assertLess(window(sid)[1].timestamp(), written + 1)
 
     def local(self):
         """review.local on, with a state directory of its own."""
