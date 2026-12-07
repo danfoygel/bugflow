@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+**A PR that conflicts with main doesn't blink "reviewing".** In the menubar, a PR pushed since its last review showed
+a yellow, blinking review light ("Claude reviews the latest push") even when it conflicted with main, beside the red
+"Conflicts with main" that made it yours. But GitHub starts no workflow on a PR with conflicts, so no review was
+coming. Now its review light is not reached yet: "Reviewed once its conflicts with main are resolved", or, on a fix PR
+the fixer is merging main into, "Reviewed once the fixer merges main in".
+
 **Fixer runs name their step.** The menubar's Fixer runs window has a Step column: the state machine's step each
 session took or will take, Close out, Address review, Fix, Device data, Review, Risk check or Optimize, with the
 arrow it is in its tooltip. Only the tier said it before, and a small or large tier is a fix, a device-data pull or
