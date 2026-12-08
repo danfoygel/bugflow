@@ -124,6 +124,35 @@ final class MenuTextTests: XCTestCase {
         XCTAssertFalse(repo([item(8, kind: "pr", [.done, .auto, .skip, .todo])]).listsMerges)   // open: not merged
     }
 
+    func testAFixTheDevicesWerentAskedAboutIsntListedAsMissing() {
+        // At startup the devices are read before the status names any fix: their answer says nothing of m1.
+        var current = device("dan", "current", installed: true)
+        current.contains = []
+        var early = app([current])
+        early.asked = []
+        early.read = Date(timeIntervalSince1970: 1_800_000_000)   // 2027-01-15T08:00:00Z
+        let fixed = item(5, pr: 50, Array(repeating: .done, count: 7), fixed: "m1")
+        let open = item(6, [.done, .you, .todo, .todo, .todo, .todo, .todo])
+        XCTAssertFalse(Devices.known(fixed, early))
+        XCTAssertEqual(repo([open, fixed]).visible(apps: [early]).map(\.number), [6])
+        XCTAssertEqual(repo([open, fixed]).checking(apps: [early]), 1)
+        XCTAssertEqual(repo([fixed]).fixedAndInstalled(apps: [early]), 0)   // not counted as everywhere either
+        // Asked about it: the answer stands, and dan doesn't have it.
+        var asked = early
+        asked.asked = ["m1"]
+        XCTAssertEqual(repo([open, fixed]).visible(apps: [asked]).map(\.number), [6, 5])
+        XCTAssertEqual(repo([fixed]).checking(apps: [asked]), 0)
+        // Merged after the devices answered: none had it then, so it's listed without asking again.
+        let merged = { (at: String) in
+            StatusItem(kind: "issue", number: 7, title: "", url: "u7", created: nil, pr: 70, prUrl: "p70",
+                       steps: [], caption: "", fixed: FixedCommit(commit: "m2", mergedAt: at))
+        }
+        XCTAssertTrue(Devices.known(merged("2027-01-15T08:00:01Z"), early))
+        XCTAssertFalse(Devices.known(merged("2027-01-15T07:59:59Z"), early))
+        // No answer about what was asked (the snapshot): the devices' contains is taken as it is.
+        XCTAssertTrue(Devices.known(fixed, app([current])))
+    }
+
     func testBugflowsOwnColumnLightsUpOnceItRunsHere() throws {
         let running = RunningBugflow(checkout: "/Users/x/bugflow", commit: "c7280e5abc", contains: ["m1"])
         var status = repo([])

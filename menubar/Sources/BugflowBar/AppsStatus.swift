@@ -73,6 +73,21 @@ struct AppStatus: Codable, Identifiable {
     /// make: one build from Xcode or Terminal fixes it, and the updates try again hourly).
     var failedWhy: String? = nil
     var buildLog: String? = nil
+    /// Not in the JSON: the fix commits this answer was asked about (`--contains`) and when it was asked, set by the
+    /// Store. A device's `contains` only says it lacks one of those; of any other fix it says nothing (at startup the
+    /// first answer is read before the status names any fix). Nil when nobody said (the snapshot, tests): trusted.
+    var asked: Set<String>? = nil
+    var read: Date? = nil
+
+    /// Whether this answer says which devices have the fix: it was asked about it, or the fix merged after it was
+    /// asked (so no device could have had it then).
+    func knows(_ fixed: FixedCommit) -> Bool {
+        guard let asked, !asked.contains(fixed.commit) else { return true }
+        guard let read, let merged = fixed.mergedAt.flatMap({ Self.iso.date(from: $0) }) else { return false }
+        return merged > read
+    }
+
+    private static let iso = ISO8601DateFormatter()
 
     private var signing: Bool { failedWhy == "signing" }
 
