@@ -193,9 +193,18 @@ enum Devices {
 
     /// Whether a fixed item is still listed: some device that should have it doesn't yet. A held device doesn't keep
     /// it listed. With no devices to go to, a fix leaves the list when it closes.
+    /// Not listed either, until it's known: a fix the devices' last answer wasn't asked about (at startup, until the
+    /// answer about every listed fix comes in), so it isn't shown as missing from devices that may have it.
     static func waiting(_ item: StatusItem, _ app: AppStatus?, running: RunningBugflow? = nil) -> Bool {
         guard item.fixed != nil else { return true }
+        guard known(item, app) else { return false }
         return lights(item, app, running: running).contains { $0.light != .done && $0.light != .skip }
+    }
+
+    /// Whether the devices' answer says where a fix is (always, for an item not merged or with no devices to go to).
+    static func known(_ item: StatusItem, _ app: AppStatus?) -> Bool {
+        guard let fixed = item.fixed, let app, !targets(app).isEmpty else { return true }
+        return app.knows(fixed)
     }
 
     /// Where every listed fix's done once it leaves the list: "every device", or, while one is held (and so doesn't

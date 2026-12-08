@@ -122,6 +122,7 @@ final class Store: ObservableObject {
 
     private func readApps(_ bin: String) async {
         let commits = fixCommits
+        let asked = Date()
         let (status, out, err) = await Shell.run("/bin/bash", [bin, "apps", "status", "--json"]
                                                  + (commits.isEmpty ? [] : ["--contains"] + commits),
                                                  env: ["BUGFLOW_HOME": Setup.home])
@@ -132,7 +133,12 @@ final class Store: ObservableObject {
         do {
             let decoder = JSONDecoder()
             decoder.keyDecodingStrategy = .convertFromSnakeCase
-            apps = try decoder.decode([AppStatus].self, from: out)
+            apps = try decoder.decode([AppStatus].self, from: out).map {
+                var app = $0
+                app.asked = Set(commits)
+                app.read = asked
+                return app
+            }
             appsProblem = nil
         } catch {
             appsProblem = "Couldn't read bugflow's app status: \(error.localizedDescription)"
