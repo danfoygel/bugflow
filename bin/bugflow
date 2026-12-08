@@ -309,7 +309,32 @@ checkouts() {
 # fixer_worktree $CLOSEOUT_WORKTREE does the same for the close-out's worktree, the same way kept from run to run (its
 # build of main only redoes what changed since the last close-out), and only its side job uses it, one at a time
 # (claims/closeout): closeout-worktree.stuck, and no close-out starts until it's clean.
-fixer_worktree() {
+# The two can be made ready at once (a close-out beside a run), and both work on the checkout's git (worktree prune
+# and add, refs/bugflow-left, the kept leftovers): one at a time, under git_lock. 1 also when that can't be had.
+fixer_worktree() { with_git_lock worktree_ready "$@"; }
+# with_git_lock <command…>: the command under the repo's git.lock (mkdir, with the holder's pid), waiting up to
+# GIT_LOCK_WAIT seconds for it. One whose process is gone is taken over, as is one a minute old with no pid yet (its
+# maker killed between the two). 1 when the wait runs out, without running the command.
+GIT_LOCK_WAIT=${BUGFLOW_GIT_LOCK_WAIT:-300}
+with_git_lock() {
+    local dir="$state/git.lock" waited=0 code
+    until mkdir "$dir" 2>/dev/null; do
+        if { [ -e "$dir/pid" ] && ! run_going "$dir"; } \
+            || { [ ! -e "$dir/pid" ] && [ -n "$(find "$dir" -maxdepth 0 -mmin +1 2>/dev/null)" ]; }; then
+            rm -rf "$dir"
+            continue
+        fi
+        [ $waited -lt $((GIT_LOCK_WAIT * 2)) ] || return 1
+        sleep 0.5
+        waited=$((waited + 1))
+    done
+    sh -c 'echo $PPID' >"$dir/pid"
+    "$@"
+    code=$?
+    rm -rf "$dir"
+    return $code
+}
+worktree_ready() {
     local name=${1:-bugflow-fixer} w stuck="$state/worktree.stuck" err="$state/worktree.err" what="the fixer's worktree"
     local why kind jobs="review or fix session"
     w="$checkout/.claude/worktrees/$name"
@@ -1125,8 +1150,12 @@ run_source() {
         esac
     done <<<"$jobs"
     # The close-out (unless this run has it, or will have it, as above), device data and local reviews: started now,
-    # beside the sessions below.
-    if [ -n "$retry" ]; then side_jobs "$(grep -v $'^close\t' <<<"$jobs")"; else side_jobs "$jobs"; fi
+    # beside the sessions below; or, while the run's own close-out goes, once it's done, so nothing goes beside it.
+    local held=""
+    if [ -n "$closeout_claim" ]; then held=1
+    elif [ -n "$retry" ]; then side_jobs "$(grep -v $'^close\t' <<<"$jobs")"
+    else side_jobs "$jobs"
+    fi
     # What this run has lined up, for the menubar's Fixer runs: a "<tier><tab><reasons>" line per session still to
     # start (reasons separated by ";", as runs.log has them), each taken off as it starts. In the lock, so it goes
     # when the run does.
@@ -1163,6 +1192,7 @@ nothing beside it; step 1b's item 3 note for each PR above still with findings; 
         fi
     fi
     release_closeout
+    [ -z "$held" ] || side_jobs "$(grep -v $'^close\t' <<<"$jobs")"
     while IFS=$'\t' read -r kind issue tier reason; do
         [ -n "$kind" ] || continue
         if paused; then
@@ -1229,6 +1259,7 @@ side_jobs() {
     while IFS=$'\t' read -r kind issue tier reason; do
         case $kind in device|localreview) ;; *) continue ;; esac
         paused && return 0
+        retrying && return 0
         [ "$(side_count)" -lt $SIDE_MAX ] || return 0
         claim "$issue" side || continue
         # A subshell of its own, not a bare `side_job &`: bash 3.2 never runs the EXIT trap of a function put in the
@@ -1291,6 +1322,9 @@ side_pass() {
     done
 }
 
+# Whether the run's own close-out (run_source's, the close-out's claim without `side`) is going: no side job starts
+# beside it, so nothing shares the Mac with its checks.
+retrying() { [ -d "$state/claims/closeout" ] && [ ! -e "$state/claims/closeout/side" ] && claim_held "$state/claims/closeout"; }
 # Lets go of the close-out's claim the run's own close-out holds (run_source), if it holds it.
 release_closeout() { [ -z "${closeout_claim:-}" ] || rm -rf "$closeout_claim"; closeout_claim=""; }
 

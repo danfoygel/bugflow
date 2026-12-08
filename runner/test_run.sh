@@ -191,6 +191,11 @@ rm "$state/closeout.tried"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a held lock and a close-out going"
 grep -q 'close out' "$T/claude-args" && fail "started a close-out beside one going"
 rm -rf "$state/claims/closeout"
+# The run's own close-out going (the claim without `side`): no side job starts beside it, device data included.
+: >"$T/claude-args"; mkdir -p "$state/claims/closeout"; echo $$ >"$state/claims/closeout/pid"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run beside the run's own close-out"
+[ -s "$T/claude-args" ] && fail "a side job went beside the run's own close-out: $(grep 'Your job' "$T/claude-args")"
+rm -rf "$state/claims/closeout"
 # Every side slot taken: the close-out goes all the same (device data waits).
 : >"$T/claude-args"
 for n in 90 91 92 93; do mkdir -p "$state/claims/bugs-$n"; echo $$ >"$state/claims/bugs-$n/pid"; : >"$state/claims/bugs-$n/side"; done
@@ -205,7 +210,7 @@ mv "$state/run.lock" "$T/run.lock.held"; echo bugs-3 >"$state/closeout.tried"; :
 grep -q 'Your job this run: close out and owner notes' "$T/claude-args" || fail "a tried close-out isn't the run's"
 grep -q 'close out beside' "$T/claude-args" && fail "a tried close-out went beside the run"
 [ -e "$state/claims/closeout" ] && fail "the run's close-out kept its claim"
-[ "$(grep -m1 -oE 'Your job this run: (close out and owner notes|fix)' "$T/claude-args")" \
+[ "$(grep -m1 -oE 'Your job this run: (close out and owner notes|fix|device data)' "$T/claude-args")" \
     = 'Your job this run: close out and owner notes' ] || fail "the tried close-out isn't the run's first session"
 [ "$(cat "$state/closeout.tried")" = bugs-3 ] || fail "a close job still dropped from closeout.tried"
 # Another fix merged meanwhile (#7): the run's close-out has it too, and no close-out goes beside it.
@@ -994,8 +999,17 @@ export BUGFLOW_HOME="$K/home" BUGFLOW_PATH="$K/bin" BUGFLOW_CLAUDE="$T/bin/claud
 kw="$K/repo/.claude/worktrees/bugflow-fixer" kstate="$K/home/me--demo"
 # The ref the last "kept as" line in check.log names (two kept in the same second sort by their commit, not by time).
 kept() { grep -o 'kept as refs/bugflow-left/[^ ]*' "$kstate/check.log" | tail -1 | cut -d' ' -f3; }
+# The checkout's git one worktree reset at a time (git.lock): a lock whose process is gone is taken over.
+mkdir -p "$kstate/git.lock"; echo 999999 >"$kstate/git.lock/pid"
 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (keep)"
+[ -e "$kstate/git.lock" ] && fail "git.lock left behind"
 [ -e "$kw/.git" ] || fail "no fixer worktree for the forced run"
+# One held (a close-out's reset going): no session in the fixer's worktree until it's had, here past the wait.
+mkdir "$kstate/git.lock"; echo $$ >"$kstate/git.lock/pid"; before=$(grep -c ' start ' "$kstate/runs.log")
+BUGFLOW_GIT_LOCK_WAIT=1 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null
+[ "$(grep -c ' start ' "$kstate/runs.log")" = "$before" ] || fail "a session went without the git lock"
+[ "$(cat "$kstate/git.lock/pid")" = $$ ] || fail "took a live git lock"
+rm -rf "$kstate/git.lock"
 # The runner's render names its own worktree; anything else's, the one for a session by hand.
 grep -qxF "W=$(cd "$K/repo" && pwd -P)/.claude/worktrees/bugflow-fixer" "$T/claude-args" \
     || fail "the runner's sessions aren't told its worktree"
