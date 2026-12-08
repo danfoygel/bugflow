@@ -143,13 +143,15 @@ and [local reviews](#local-review-of-the-fixers-prs) wait for the resume too. `b
 still goes. **Resume fixer** (`bugflow resume fixer`) lets the next check go ahead within a minute.
 
 Each run that finds work starts one Claude session per job. The ones that work in the fixer's worktree go one after
-another, so their changes don't collide: a housekeeping session that closes out every merged or closed fix (it builds
-and tests main there), then a session for each open PR with review feedback, merge conflicts or failing checks, then
-one for each approved issue, oldest first. The ones that write no code start at once, beside them: one for each issue
-that needs [device data](#device-data), and with `review.local` the review of a push no review has looked at. Those
-don't wait for a run going either: while a fix holds the repo for an hour or two, each check starts the new ones it
-finds. Each goes under a claim on its issue (`claims/` in the repo's state), so no check starts it twice, and no
-review or fix of the same issue starts beside it (that job waits for a later run); at most four go at once per repo.
+another, so their changes don't collide: a session for each open PR with review feedback, merge conflicts or failing
+checks, then one for each approved issue, oldest first. The rest start at once, beside them: a housekeeping session
+that closes out every merged or closed fix (it builds and tests main in a worktree of its own,
+`.claude/worktrees/bugflow-closeout`), one for each issue that needs [device data](#device-data), and with
+`review.local` the review of a push no review has looked at. Those don't wait for a run going either: while a fix
+holds the repo for an hour or two, each check (every five minutes) starts the new ones it finds, so a fix's issue
+closes within minutes of its PR's merge. Each goes under a claim (`claims/` in the repo's state: on its issue, or the
+close-out's on its worktree, one close-out at a time), so no check starts it twice, and no review or fix of the same
+issue starts beside it (that job waits for a later run); at most four go at once per repo.
 Each session gets its tier's `model`, `effort` and `budget_usd` from `bugflow.json`'s `fixer`:
 
 | Tier | For | Default |

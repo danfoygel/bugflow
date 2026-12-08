@@ -1,0 +1,10 @@
+**A merged fix's issue closes within minutes, even while the fixer is busy.** The close-out was the first session of
+a run, but only a run that found the merge when it started: a PR that merged while a run was working through its
+fixes waited until every fix that run had lined up was done (half an hour or more on a busy evening), then a minute
+for the next check. The close-out is now a side job, like device data and local reviews: every check (every five
+minutes, a minute after a run with work) starts it as soon as it finds a merged or closed fix, beside any run going.
+It builds and tests main in a worktree of its own, `.claude/worktrees/bugflow-closeout`, kept from one close-out to the
+next like the fixer's, so it never collides with a fix's; one goes at a time per repo, under `claims/closeout`. The
+menubar's merge step says "The fixer is closing out the issue: checking main" while one is going for the issue, and
+that it waits for the close-out going now when another one has it. The in-run housekeeping session is left with the
+owner notes only (a PR still with findings after two rounds).

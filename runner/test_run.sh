@@ -26,6 +26,9 @@ case "\$*" in
   "issue view 5 "*) printf 'approved\npr-open\n' ;;
   "issue view 6 "*) printf 'approved\nfixing\n' ;;
   "issue edit "*|"issue comment "*) ;;
+  # With merged: #3's fix PR, #12, merged.
+  *"--state open --label pr-open"*) [ -e "$T/merged" ] && echo '[{"number": 3, "labels": [], "comments": [{"author": {"login": "me"}, "body": "<!-- claude-desktop -->\\n### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/12"}]}]' || echo '[]' ;;
+  "pr view 12 --repo me/demo --json state") echo '{"state": "MERGED"}' ;;
   *) echo '[]' ;;
 esac
 SH
@@ -42,6 +45,8 @@ if [[ "\$2" == *"device data for"* ]]; then
   cat "$T/home/me--demo/claims"/*/sessions 2>/dev/null | grep -qx "\$sid" || echo "\$sid" >>"$T/unclaimed-sessions"
 fi
 echo "source=\${BUGFLOW_SOURCE:-}" >>"$T/claude-sources"
+# A close-out's claim as its session starts.
+[[ "\$2" == *"close out"* ]] && cat "$T/home/me--demo/claims/closeout/issues" >>"$T/closing"
 rmdir "$T/claude-log.lock"
 # A slow device data session, for checks racing for its claim.
 [[ "\$2" == *"device data for"* ]] && [ -e "$T/slow-device" ] && sleep 2
@@ -160,6 +165,23 @@ grep -q 'Your job this run: device data for #4' "$T/claude-args" || fail "no dev
 grep -q 'Your job this run: fix' "$T/claude-args" && fail "fixed despite the lock"
 [ "$(cat "$state/run.lock/pid")" = $$ ] || fail "took the held lock"
 [ -n "$(ls -A "$state/claims" 2>/dev/null)" ] && fail "side job's claim left behind"
+# A fix merged meanwhile: closed out beside the held lock too, as a side job in the close-out's own worktree, under
+# claims/closeout with its issues; not again while one is going.
+touch "$T/merged"; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a held lock (a merged fix)"
+grep -q 'Your job this run: close out (step 1 for each issue above alone' "$T/claude-args" \
+    || fail "no close-out beside the held lock"
+grep -q '^#3: PR #12 is merged$' "$T/claude-args" || fail "the close-out's prompt doesn't name #3"
+grep -q 'worktrees/bugflow-closeout' "$T/claude-args" || fail "the close-out's instructions don't name its worktree"
+grep -q 'Your job this run: device data for #4' "$T/claude-args" || fail "no device data beside the close-out"
+[ "$(cat "$T/closing")" = bugs-3 ] || fail "the close-out's claim doesn't name its issues: $(cat "$T/closing")"
+logged | grep -q 'start .* (housekeeping: sonnet, low): #3: PR #12 is merged' || fail "the close-out isn't housekeeping"
+[ -n "$(ls -A "$state/claims" 2>/dev/null)" ] && fail "the close-out's claim left behind"
+: >"$T/claude-args"; mkdir -p "$state/claims/closeout"; echo $$ >"$state/claims/closeout/pid"
+: >"$state/claims/closeout/side"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a held lock and a close-out going"
+grep -q 'close out' "$T/claude-args" && fail "started a close-out beside one going"
+rm -rf "$state/claims/closeout" "$T/merged" "$T/closing"
 # #4's device data going already (a live claim on it): not started again; nor one for an issue a fix has claimed.
 : >"$T/claude-args"; mkdir -p "$state/claims/bugs-4"; echo $$ >"$state/claims/bugs-4/pid"; : >"$state/claims/bugs-4/side"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a held lock and a claim"
@@ -443,7 +465,7 @@ next_in 290 300 || fail "the next wake isn't five minutes after a run with nothi
 # Forced: one housekeeping session.
 "$ROOT/bin/bugflow" run --force "$T/repo" || fail "forced run"
 logged | grep -q 'start .* (housekeeping: sonnet, low): forced test run' || fail "forced housekeeping"
-grep -q 'Your job this run: close out' "$T/claude-args" || fail "forced job"
+grep -q 'Your job this run: owner notes' "$T/claude-args" || fail "forced job"
 # A low-risk fix that looks good, its checks passed since its review: merged with no session.
 : >"$T/claude-args"; : >"$T/gh-calls"
 cat >"$T/bin/gh" <<SH
