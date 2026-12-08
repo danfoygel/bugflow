@@ -892,6 +892,8 @@ run_one() {
     local prefix refp source
     # The claim on the issue of the job going (claim): not local, so the trap finds it once run_one has returned.
     claimed=""
+    # The close-out claim the run's own close-out holds (run_source): not local either, for the trap.
+    closeout_claim=""
     state=$(state_dir "$checkout") || return 1
     lock="$state/run.lock"
     mkdir -p "$state/runs"
@@ -913,7 +915,7 @@ run_one() {
     # a merge) and whatever came in meanwhile. `worked` isn't local: the trap reads it once run_one has returned.
     worked=""
     # shellcheck disable=SC2064 # expanded now: $lock is gone by the time the subshell exits
-    trap "sim_down $(printf %q "$state"); unclaim; rm -rf $(printf %q "$lock"); [ -z \"\${worked:-}\" ] || wake_in $WAKE_BUSY" EXIT
+    trap "sim_down $(printf %q "$state"); unclaim; release_closeout; rm -rf $(printf %q "$lock"); [ -z \"\${worked:-}\" ] || wake_in $WAKE_BUSY" EXIT
 
     # The config, the checks and the fixer's worktrees all work from origin/main.
     git -C "$checkout" fetch origin --quiet 2>/dev/null || true
@@ -1076,15 +1078,33 @@ run_source() {
     # its PR. The side jobs (the close-out of every merged or closed fix, device data for each issue that needs it,
     # and with review.local the review of a push no review has looked at: localreview) start at once beside them
     # (side_jobs).
-    local kind issue tier reason housekeeping="" others="" tried key keep=""
+    local kind issue tier reason housekeeping="" others="" tried key closekeys="" retry=""
+    # This source's close jobs (their keys), and whether a close-out beside the run left any (a check failed there).
     tried=$(closeout_tried)
     while IFS=$'\t' read -r kind issue tier reason; do
+        [ "$kind" = close ] || continue
+        key="${BUGFLOW_SOURCE:-bugs}-$issue"
+        closekeys+="$key"$'\n'
+        grep -qxF "$key" <<<"$tried" && retry=1
+    done <<<"$jobs"
+    # closeout.tried, read afresh (a close-out ending meanwhile adds to it): this source's that are close jobs still
+    # (the others are done with), and every other source's as they are.
+    # (The keys through the environment: macOS's awk takes no newline in a -v value.)
+    closeout_tried | KEYS=$closekeys awk -v src="${BUGFLOW_SOURCE:-bugs}-" '
+        BEGIN { n = split(ENVIRON["KEYS"], k, "\n"); for (i = 1; i <= n; i++) if (k[i] != "") want[k[i]] = 1 }
+        index($0, src) != 1 || ($0 in want)' >"$state/closeout.tried.tmp" \
+        && mv "$state/closeout.tried.tmp" "$state/closeout.tried"
+    # With one to retry, every close-out of this source is the run's first session, under the lock and the
+    # close-out's claim, so no close-out (nor any session that builds) goes beside it, and a failure there counts
+    # against the fix. A close-out beside the run going has the claim: they all wait for a later run. With none to
+    # retry, they go beside the run (side_jobs).
+    if [ -n "$retry" ] && claim closeout; then
+        closeout_claim=$claimed claimed=""
+        printf '%s' "$closekeys" >"$closeout_claim/issues"
+    fi
+    while IFS=$'\t' read -r kind issue tier reason; do
         case $kind in
-            # A merged or closed fix whose close-out beside the run left it (a check failed): closed out first, under
-            # the lock. The rest go beside the run (side_jobs).
-            close)
-                key="${BUGFLOW_SOURCE:-bugs}-$issue"
-                grep -qxF "$key" <<<"$tried" && housekeeping+="$reason"$'\n' keep+="$key"$'\n' ;;
+            close) [ -n "$closeout_claim" ] && housekeeping+="$reason"$'\n' ;;
             # A low-risk fix that looks good, whose checks were still running at its review: merged now they've
             # passed, before any session (no Claude, nothing queued).
             # Each under its issue's claim, as the sessions are: one a side job has (the review of a new push) is
@@ -1104,11 +1124,9 @@ run_source() {
             review|fix) others+="$kind"$'\t'"$issue"$'\t'"$tier"$'\t'"$reason"$'\n' ;;
         esac
     done <<<"$jobs"
-    # This source's tried issues that are close jobs still (the others are done with); every other source's as they are.
-    { grep -v "^${BUGFLOW_SOURCE:-bugs}-" <<<"$tried"; printf '%s' "$keep"; } | sed '/^$/d' >"$state/closeout.tried.tmp" \
-        && mv "$state/closeout.tried.tmp" "$state/closeout.tried"
-    # The close-out, device data and local reviews: started now, beside the sessions below.
-    side_jobs "$jobs"
+    # The close-out (unless this run has it, or will have it, as above), device data and local reviews: started now,
+    # beside the sessions below.
+    if [ -n "$retry" ]; then side_jobs "$(grep -v $'^close\t' <<<"$jobs")"; else side_jobs "$jobs"; fi
     # What this run has lined up, for the menubar's Fixer runs: a "<tier><tab><reasons>" line per session still to
     # start (reasons separated by ";", as runs.log has them), each taken off as it starts. In the lock, so it goes
     # when the run does.
@@ -1121,6 +1139,7 @@ run_source() {
     # Paused meanwhile (before each job, so the session going finishes): the jobs left are the next run's, which
     # counts them as new work.
     if paused; then
+        release_closeout
         rm -f "$state"/jobs*.last
         return 3
     fi
@@ -1129,14 +1148,21 @@ run_source() {
     # run left, and the owner notes.
     if [ -n "$housekeeping" ]; then
         if fixer_worktree; then
+            # Its sessions in the close-out's claim too, for the menubar and the 👍 check.
+            claimed=$closeout_claim
             run_session housekeeping "close out and owner notes (step 1 for each merged or closed fix above, with \
 nothing beside it; step 1b's item 3 note for each PR above still with findings; nothing else)." \
                 "${housekeeping%$'\n'}" housekeeping </dev/null
-            case $? in 1) return 1 ;; 3) return 3 ;; esac
+            code=$?
+            claimed=""
+            release_closeout
+            case $code in 1) return 1 ;; 3) return 3 ;; esac
         else
+            release_closeout
             dequeue
         fi
     fi
+    release_closeout
     while IFS=$'\t' read -r kind issue tier reason; do
         [ -n "$kind" ] || continue
         if paused; then
@@ -1264,6 +1290,9 @@ side_pass() {
         side_jobs "$jobs"
     done
 }
+
+# Lets go of the close-out's claim the run's own close-out holds (run_source), if it holds it.
+release_closeout() { [ -z "${closeout_claim:-}" ] || rm -rf "$closeout_claim"; closeout_claim=""; }
 
 # Takes the next job off run_one's queue file, as its session starts (run_session's, or a localreview's). A run_session
 # from outside run_one's job loop (none today) would take another job's line.

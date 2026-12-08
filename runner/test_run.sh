@@ -27,8 +27,9 @@ case "\$*" in
   "issue view 6 "*) printf 'approved\nfixing\n' ;;
   "issue edit "*|"issue comment "*) ;;
   # With merged: #3's fix PR, #12, merged.
-  *"--state open --label pr-open"*) [ -e "$T/merged" ] && echo '[{"number": 3, "labels": [], "comments": [{"author": {"login": "me"}, "body": "<!-- claude-desktop -->\\n### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/12"}]}]' || echo '[]' ;;
-  "pr view 12 --repo me/demo --json state") echo '{"state": "MERGED"}' ;;
+  # With merged2 too: #7's, #13, merged as well.
+  *"--state open --label pr-open"*) if [ -e "$T/merged2" ]; then echo '[{"number": 3, "labels": [], "comments": [{"author": {"login": "me"}, "body": "<!-- claude-desktop -->\\n### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/12"}]}, {"number": 7, "labels": [], "comments": [{"author": {"login": "me"}, "body": "<!-- claude-desktop -->\\n### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/13"}]}]'; elif [ -e "$T/merged" ]; then echo '[{"number": 3, "labels": [], "comments": [{"author": {"login": "me"}, "body": "<!-- claude-desktop -->\\n### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/12"}]}]'; else echo '[]'; fi ;;
+  "pr view 12 --repo me/demo --json state"|"pr view 13 --repo me/demo --json state") echo '{"state": "MERGED"}' ;;
   *) echo '[]' ;;
 esac
 SH
@@ -203,12 +204,32 @@ mv "$state/run.lock" "$T/run.lock.held"; echo bugs-3 >"$state/closeout.tried"; :
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run (a tried close-out)"
 grep -q 'Your job this run: close out and owner notes' "$T/claude-args" || fail "a tried close-out isn't the run's"
 grep -q 'close out beside' "$T/claude-args" && fail "a tried close-out went beside the run"
+[ -e "$state/claims/closeout" ] && fail "the run's close-out kept its claim"
 [ "$(grep -m1 -oE 'Your job this run: (close out and owner notes|fix)' "$T/claude-args")" \
     = 'Your job this run: close out and owner notes' ] || fail "the tried close-out isn't the run's first session"
 [ "$(cat "$state/closeout.tried")" = bugs-3 ] || fail "a close job still dropped from closeout.tried"
-rm "$T/merged"
+# Another fix merged meanwhile (#7): the run's close-out has it too, and no close-out goes beside it.
+touch "$T/merged2"; : >"$T/claude-args"; : >"$T/closing"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run (a tried close-out and a new one)"
+grep -q 'close out beside' "$T/claude-args" && fail "a close-out went beside the run's tried one"
+[ "$(grep -cxE '#3: PR #12 is merged|#7: PR #13 is merged' "$T/claude-args")" = 2 ] \
+    || fail "the run's close-out doesn't have both"
+[ "$(cat "$T/closing")" = $'bugs-3\nbugs-7' ] || fail "the run's close-out claim doesn't name both: $(cat "$T/closing")"
+# closeout.tried keeps this source's that are close jobs still, and another source's as they are.
+echo code-9 >>"$state/closeout.tried"; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" 2>"$T/run.err" || fail "run (closeout.tried with another source's)"
+[ "$(sort "$state/closeout.tried")" = $'bugs-3\ncode-9' ] || fail "closeout.tried: $(cat "$state/closeout.tried")"
+[ -s "$T/run.err" ] && fail "the run said: $(cat "$T/run.err")"
+# A close-out beside the run going (its claim held): the run's waits for a later run, and none starts beside.
+mkdir -p "$state/claims/closeout"; echo $$ >"$state/claims/closeout/pid"; : >"$state/claims/closeout/side"
+: >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run (a tried close-out, another going)"
+grep -q 'close out' "$T/claude-args" && fail "a close-out went beside the one going"
+[ "$(cat "$state/claims/closeout/pid")" = $$ ] || fail "took the close-out going's claim"
+rm -rf "$state/claims/closeout" "$T/merged" "$T/merged2"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run (a tried close-out done)"
-[ -s "$state/closeout.tried" ] && fail "closeout.tried kept one that's done: $(cat "$state/closeout.tried")"
+[ "$(cat "$state/closeout.tried")" = code-9 ] || fail "closeout.tried after: $(cat "$state/closeout.tried")"
+rm "$state/closeout.tried"
 rm -rf "$state/run.lock"; mv "$T/run.lock.held" "$state/run.lock"
 rm -f "$T/closing"
 # #4's device data going already (a live claim on it): not started again; nor one for an issue a fix has claimed.

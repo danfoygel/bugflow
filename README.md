@@ -152,7 +152,7 @@ that closes out every merged or closed fix (it builds and tests main in a worktr
 holds the repo for an hour or two, each check (every five minutes) starts the new ones it finds, so a fix's issue
 closes within minutes of its PR's merge. A check that fails in a close-out beside a fix's build and tests decides
 nothing (they share the simulators and caches): that issue is left as it is, and the next run closes it out first,
-with nothing beside it. Each goes under a claim (`claims/` in the repo's state: on its issue, or the close-out's on
+with every other close-out waiting and nothing beside it. Each goes under a claim (`claims/` in the repo's state: on its issue, or the close-out's on
 its worktree, one close-out at a time), so no check starts it twice, and no review or fix of the same issue starts
 beside it (that job waits for a later run); at most four go at once per repo, besides the close-out.
 Each session gets its tier's `model`, `effort` and `budget_usd` from `bugflow.json`'s `fixer`:
