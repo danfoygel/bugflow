@@ -940,14 +940,16 @@ run_one() {
 # The optimizer (runner/prompts/optimize.md): once enough of the fixer's PRs have merged since its last go, and that go
 # was long enough ago (bugflow.json's optimize: 10 fixes and 24 hours by default; runner/bugflow.py optimize-due, which
 # asks GitHub at most hourly), a session that reads the repo's sessions since then (a digest of them and their streams)
-# and proposes issues for what would make the fixer faster, cheaper or better there. Part of the fixer's runs rather
+# and proposes issues for what would make the fixer faster, cheaper or better: in the code repo for what it can change,
+# in bugflow's for what only bugflow can (its runner, the fixer's instructions). Part of the fixer's runs rather
 # than a schedule of its own, so it goes whenever the Mac is awake, however it sleeps; at the end of one, in its lock,
 # so never beside one of the repo's fixer sessions, and only once the fixes are done.
 # The session reads text reporters wrote (in the streams), so it's read-only, as the local review's are: Read, Glob and
-# Grep confined to the fixer's worktree (main, reset first), its inputs and the streams, and Write only to its
-# proposals; no Bash, no GitHub (dontAsk: anything else is refused). The runner fetches what it needs from GitHub
-# first (optimize-inputs) and files its proposals after (optimize-post: issues labeled bugflow-optimize in the code
-# repo, never one holding a token or a path on this Mac), saying each in check.log. Its go is recorded
+# Grep confined to the fixer's worktree (main, reset first), its inputs, the streams and bugflow's own checkout, and
+# Write only to its proposals; no Bash, no GitHub (dontAsk: anything else is refused). The runner fetches what it
+# needs from GitHub first (optimize-inputs) and files its proposals after (optimize-post: issues labeled
+# bugflow-optimize, each in its repo, never one holding a token, an email address or a path on this Mac, nor one for
+# bugflow's repo that names this one), saying each in check.log. Its go is recorded
 # (optimize.last: when it started, so the sessions during it are the next go's) unless it couldn't log in or was
 # stopped for bugflow's update, which leave it to a later run. 0, or 1 when Claude couldn't log in.
 optimize() {
@@ -974,10 +976,6 @@ optimize() {
         echo "$(stamp) the optimizer couldn't start: $(tr '\n' ' ' <"$dir/inputs.err")" >>"$state/check.log"
         return 0
     fi
-    # Its label, made the first time (bugflow labels makes it too).
-    gh label create bugflow-optimize --repo "$(py config "$checkout" code_repo)" --color 5319e7 \
-        --description "bugflow's optimizer: a change that would make the fixer faster, cheaper or better" \
-        </dev/null >/dev/null 2>&1
     reason="$fixes fixes merged since $(python3 -c 'import sys, time
 print(time.strftime("%Y-%m-%d %H:%M", time.localtime(int(sys.argv[1]))))' "$since")"
     session=$(new_session)
@@ -985,8 +983,9 @@ print(time.strftime("%Y-%m-%d %H:%M", time.localtime(int(sys.argv[1]))))' "$sinc
     started="$app · $(date '+%b %-d · %H:%M')"
     echo "$(stamp) start $session (optimize: $model, $effort$(asleep)): $reason" >>"$state/runs.log"
     prompt="This is an automated run of bugflow's optimizer for $app, started by bugflow's launchd job: $reason.
-Your inputs are in $dir: digest.md (the fixer's sessions since then), filed.json and fixes.json. The sessions'
-streams are in $state/runs, and the repo as the fixer sees it (main) is $w.
+Your inputs are in $dir: digest.md (the fixer's sessions since then), filed.json, filed-bugflow.json and fixes.json.
+The sessions' streams are in $state/runs, the repo as the fixer sees it (main) is $w, and bugflow's own code is in
+$ROOT: bin and runner (the runner and its prompts) and plugin (the fixer's instructions).
 Proposals go in: $dir/out
 $owner_name is not present to answer questions. Read the digest, look into what it points at, write the proposals your
 instructions call for (or none), and end with the summary and the Title line they ask for."
@@ -995,8 +994,8 @@ instructions call for (or none), and end with the summary and the Title line the
     "$CLAUDE" -p "$prompt" --model "$model" --effort "$effort" --session-id "$session" \
         --name "$started · optimize" --settings "$hooks" --max-budget-usd "$budget" --append-system-prompt "$rules" \
         --tools Read,Glob,Grep,Write --permission-mode dontAsk \
-        --allowedTools "Read(/$w/**)" "Read(/$dir/**)" "Read(/$state/runs/**)" "Edit(/$dir/out/**)" \
-        --add-dir "$w" "$dir" "$state/runs" "${SESSION_FLAGS[@]}" --output-format stream-json --verbose \
+        --allowedTools "Read(/$w/**)" "Read(/$dir/**)" "Read(/$state/runs/**)" "Read(/$ROOT/bin/**)" "Read(/$ROOT/runner/**)" "Read(/$ROOT/plugin/**)" "Edit(/$dir/out/**)" \
+        --add-dir "$w" "$dir" "$state/runs" "$ROOT/bin" "$ROOT/runner" "$ROOT/plugin" "${SESSION_FLAGS[@]}" --output-format stream-json --verbose \
         </dev/null >"$log" 2>&1
     code=$?
     summary=$(py result summary "$log")
@@ -1613,8 +1612,9 @@ cmd_install() {
                 echo "bugflow: couldn't ask launchd about $label (launchctl print: $status): bugflow install" >&2
                 return 1
             fi
-            # Going: its own pid a tab in (nested ones are deeper), or `launchctl list` says so; either keeps it.
-            if grep -q $'^\tpid = ' <<<"$state" || launchctl list "$label" 2>/dev/null | grep -q $'^\t"PID" = '; then
+            # Going: its own pid a tab in (nested ones are deeper), or `launchctl list` says so; either keeps it. (Its
+            # output whole before grep, which under pipefail would otherwise fail the pipe when grep -q quits early.)
+            if grep -q $'^\tpid = ' <<<"$state" || grep -q $'^\t"PID" = ' <<<"$(launchctl list "$label" 2>/dev/null)"; then
                 echo "bugflow: $label is going, so it's left as it is: bugflow install once it's done (or the next" \
                     "update) brings it up to date" >&2
                 continue
