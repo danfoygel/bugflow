@@ -72,13 +72,14 @@ fi
 # The optimizer: a proposal in the folder its first message names.
 out=\$(sed -n 's/^Proposals go in: //p' <<<"\$2")
 [ -n "\$out" ] && printf '# Cache the build\\n\\nWhat happens: slow.\\n' >"\$out/issue-1.md"
+[ -n "\$out" ] && printf '# Retry a flaky build once\\n\\nWhat happens: a rerun passes.\\n' >"\$out/bugflow-issue-1.md"
 echo '{"type": "result", "total_cost_usd": 0.25, "result": "Opened a PR.\nTitle: PR #9 for #5"}'
 SH
 # The app's simulator, shut down once a run's sessions are done (sim_down).
 printf '#!/bin/sh\necho "$*" >>"%s/xcrun-calls"\n' "$T" >"$T/bin/xcrun"
 chmod +x "$T/bin/gh" "$T/bin/claude" "$T/bin/xcrun"
 export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_KEYCHAIN_ITEM=bugflow-test-none
-export BUGFLOW_OPTIMIZE_DIR="$T/optimize"
+export BUGFLOW_OPTIMIZE_DIR="$T/optimize" BUGFLOW_REPO=me/bugflow
 fail() { echo "FAIL: $*"; exit 1; }
 # runs.log without its lines' asleep figures (bin/bugflow's asleep), which vary: for matching a line's parentheses.
 logged() { sed -E 's/; asleep [0-9]+\)/)/' "$state/runs.log"; }
@@ -169,7 +170,7 @@ grep -q 'Your job this run: fix' "$T/claude-args" && fail "fixed despite the loc
 # claims/closeout with its issues; not again while one is going.
 touch "$T/merged"; : >"$T/claude-args"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a held lock (a merged fix)"
-grep -q 'Your job this run: close out (step 1 for each issue above alone' "$T/claude-args" \
+grep -q 'Your job this run: close out beside other sessions (step 1 for each issue above alone' "$T/claude-args" \
     || fail "no close-out beside the held lock"
 grep -q '^#3: PR #12 is merged$' "$T/claude-args" || fail "the close-out's prompt doesn't name #3"
 grep -q 'worktrees/bugflow-closeout' "$T/claude-args" || fail "the close-out's instructions don't name its worktree"
@@ -177,11 +178,39 @@ grep -q 'Your job this run: device data for #4' "$T/claude-args" || fail "no dev
 [ "$(cat "$T/closing")" = bugs-3 ] || fail "the close-out's claim doesn't name its issues: $(cat "$T/closing")"
 logged | grep -q 'start .* (housekeeping: sonnet, low): #3: PR #12 is merged' || fail "the close-out isn't housekeeping"
 [ -n "$(ls -A "$state/claims" 2>/dev/null)" ] && fail "the close-out's claim left behind"
+# What it had is tried: still a close job (its check failed beside the fix, say), it's the next run's, not another
+# close-out's beside this one.
+[ "$(cat "$state/closeout.tried")" = bugs-3 ] || fail "closeout.tried: $(cat "$state/closeout.tried")"
+: >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a held lock (a tried close-out)"
+grep -q 'close out' "$T/claude-args" && fail "a tried close-out went beside the held lock again"
+rm "$state/closeout.tried"
 : >"$T/claude-args"; mkdir -p "$state/claims/closeout"; echo $$ >"$state/claims/closeout/pid"
 : >"$state/claims/closeout/side"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a held lock and a close-out going"
 grep -q 'close out' "$T/claude-args" && fail "started a close-out beside one going"
-rm -rf "$state/claims/closeout" "$T/merged" "$T/closing"
+rm -rf "$state/claims/closeout"
+# Every side slot taken: the close-out goes all the same (device data waits).
+: >"$T/claude-args"
+for n in 90 91 92 93; do mkdir -p "$state/claims/bugs-$n"; echo $$ >"$state/claims/bugs-$n/pid"; : >"$state/claims/bugs-$n/side"; done
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a held lock and full side slots"
+grep -q 'Your job this run: close out beside' "$T/claude-args" || fail "the close-out waited for a side slot"
+grep -q 'device data for #4' "$T/claude-args" && fail "device data went past SIDE_MAX"
+rm -rf "$state"/claims/bugs-9? "$state/closeout.tried"
+# With no run going, a tried one is the run's first session, under its lock, nothing beside it; and once it's no
+# close job, it's off the list.
+mv "$state/run.lock" "$T/run.lock.held"; echo bugs-3 >"$state/closeout.tried"; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run (a tried close-out)"
+grep -q 'Your job this run: close out and owner notes' "$T/claude-args" || fail "a tried close-out isn't the run's"
+grep -q 'close out beside' "$T/claude-args" && fail "a tried close-out went beside the run"
+[ "$(grep -m1 -oE 'Your job this run: (close out and owner notes|fix)' "$T/claude-args")" \
+    = 'Your job this run: close out and owner notes' ] || fail "the tried close-out isn't the run's first session"
+[ "$(cat "$state/closeout.tried")" = bugs-3 ] || fail "a close job still dropped from closeout.tried"
+rm "$T/merged"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run (a tried close-out done)"
+[ -s "$state/closeout.tried" ] && fail "closeout.tried kept one that's done: $(cat "$state/closeout.tried")"
+rm -rf "$state/run.lock"; mv "$T/run.lock.held" "$state/run.lock"
+rm -f "$T/closing"
 # #4's device data going already (a live claim on it): not started again; nor one for an issue a fix has claimed.
 : >"$T/claude-args"; mkdir -p "$state/claims/bugs-4"; echo $$ >"$state/claims/bugs-4/pid"; : >"$state/claims/bugs-4/side"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a held lock and a claim"
@@ -449,13 +478,15 @@ cp "$T/bin/gh-up" "$T/bin/gh"
 grep -q "s-1: not resumed, stopped for bugflow's update over a day ago" "$state/runs.log" || fail "runs.log day-old line"
 grep -qx 'issue edit 5 --repo me/demo-bugs --remove-label fixing --remove-label approved' "$T/gh-calls" \
     || fail "day-old fix not given back: $(cat "$T/gh-calls")"
-# Neither named: both; a name it doesn't know: nothing.
-"$ROOT/bin/bugflow" pause >/dev/null || fail "pause both"
+# None named: all three; a name it doesn't know: nothing.
+"$ROOT/bin/bugflow" pause >/dev/null || fail "pause all"
 [ -e "$T/home/apps.paused" ] || fail "apps.paused"
+[ -e "$T/home/optimizer.paused" ] || fail "pause with none named left the optimizer"
 "$ROOT/bin/bugflow" resume fixer bogus 2>/dev/null && fail "resumed something unknown"
 [ -e "$T/home/fixer.paused" ] || fail "a bad resume resumed the fixer"
-"$ROOT/bin/bugflow" resume >/dev/null || fail "resume both"
-[ -e "$T/home/fixer.paused" ] || [ -e "$T/home/apps.paused" ] && fail "resume left a pause"
+"$ROOT/bin/bugflow" resume >/dev/null || fail "resume all"
+[ -e "$T/home/fixer.paused" ] || [ -e "$T/home/apps.paused" ] || [ -e "$T/home/optimizer.paused" ] \
+    && fail "resume left a pause"
 : >"$T/claude-args"
 # Nothing to do: no run, and the next wake five minutes on.
 printf '#!/bin/bash\necho "[]"\n' >"$T/bin/gh"
@@ -465,7 +496,7 @@ next_in 290 300 || fail "the next wake isn't five minutes after a run with nothi
 # Forced: one housekeeping session.
 "$ROOT/bin/bugflow" run --force "$T/repo" || fail "forced run"
 logged | grep -q 'start .* (housekeeping: sonnet, low): forced test run' || fail "forced housekeeping"
-grep -q 'Your job this run: owner notes' "$T/claude-args" || fail "forced job"
+grep -q 'Your job this run: close out and owner notes' "$T/claude-args" || fail "forced job"
 # A low-risk fix that looks good, its checks passed since its review: merged with no session.
 : >"$T/claude-args"; : >"$T/gh-calls"
 cat >"$T/bin/gh" <<SH
@@ -580,6 +611,7 @@ echo "\$*" >>"$T/gh-calls"
 case "\$*" in
   # The fixer's merged PRs, for the optimizer's count and inputs (none unless the test says).
   "pr list --repo me/demo --state merged --label fixer "*) cat "$T/merged" 2>/dev/null || echo '[]' ;;
+  "issue create --repo me/bugflow "*) echo https://github.com/me/bugflow/issues/7 ;;
   "issue create "*) echo https://github.com/me/demo/issues/50 ;;
   *) echo '[]' ;;
 esac
@@ -596,13 +628,27 @@ python3 -c 'import json, sys; print(json.dumps([{"number": n, "mergedAt": sys.ar
     >"$T/merged"
 echo $(($(date +%s) - 3700)) >"$state/optimize.checked"
 mkdir -p "$T/repo/.claude/worktrees/bugflow-fixer"   # main, as the fixer's worktree has it (no origin here)
+# Paused (bugflow pause optimizer, the menubar's Pause optimizer): due, but no run starts it, by hand either, nor asks
+# GitHub; the fixer's pause stays off. Resumed, the next run starts it.
+"$ROOT/bin/bugflow" pause optimizer >/dev/null || fail "pause optimizer"
+[ -e "$T/home/optimizer.paused" ] || fail "optimizer.paused"
+[ -e "$T/home/fixer.paused" ] && fail "pausing the optimizer paused the fixer"
+shown=$("$ROOT/bin/bugflow" status "$T/repo" 2>&1)
+grep -q '^The optimizer is paused (since ' <<<"$shown" || fail "status about the optimizer's pause: $shown"
+: >"$T/gh-calls"; starts=$(grep -c ' start ' "$state/runs.log")
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with the optimizer paused"
+[ "$(grep -c ' start ' "$state/runs.log")" = "$starts" ] || fail "the optimizer ran while paused"
+grep -q '^pr list .*--label fixer' "$T/gh-calls" && fail "the optimizer counted while paused"
+"$ROOT/bin/bugflow" resume optimizer >/dev/null || fail "resume optimizer"
+[ -e "$T/home/optimizer.paused" ] && fail "resume left optimizer.paused"
 : >"$T/gh-calls"; : >"$T/claude-args"; starts=$(grep -c ' start ' "$state/runs.log")
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run with the optimizer due"
 [ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 1)) ] || fail "the optimizer's session"
 logged | tail -2 | grep -q 'start .* (optimize: opus, high): 10 fixes merged since ' \
     || fail "runs.log optimize start: $(tail -2 "$state/runs.log")"
 grep -q 'merged:>=' "$T/gh-calls" || fail "the optimizer's count"
-grep -q '^label create bugflow-optimize --repo me/demo' "$T/gh-calls" || fail "the optimizer's label"
+grep -q '^label create bugflow-optimize --repo me/demo ' "$T/gh-calls" || fail "the optimizer's label"
+grep -q '^label create bugflow-optimize --repo me/bugflow ' "$T/gh-calls" || fail "the optimizer's label in bugflow's repo"
 digest=("$T"/optimize/me--demo/*/digest.md)
 grep -q "^# Demo: the fixer's sessions since" "${digest[0]}" || fail "the optimizer's digest"
 grep -qF " · small: haiku, medium · \$0.25 · " "${digest[0]}" || fail "the digest's sessions"
@@ -615,13 +661,20 @@ grep -qx "Edit(/$T/optimize/me--demo/.*/out/\*\*)" "$T/claude-args" || fail "the
 grep -qx "Read(/$T/home/me--demo/runs/\*\*)" "$T/claude-args" || fail "the optimizer reads the streams"
 grep -qx "Read(/$(cd "$T/repo" && pwd -P)/.claude/worktrees/bugflow-fixer/\*\*)" "$T/claude-args" \
     || fail "the optimizer reads main in the fixer's worktree"
+grep -qx "Read(/$ROOT/runner/\*\*)" "$T/claude-args" || fail "the optimizer reads bugflow's own code"
+grep -qx "Read(/$ROOT/\*\*)" "$T/claude-args" && fail "the optimizer reads all of bugflow's checkout"
 grep -q "^Your inputs are in $T/optimize/me--demo/" "$T/claude-args" || fail "the optimizer's first message names its inputs"
-for input in digest.md filed.json fixes.json; do [ -s "${digest[0]%/*}/$input" ] || fail "the optimizer's $input"; done
+for input in digest.md filed.json filed-bugflow.json fixes.json; do [ -s "${digest[0]%/*}/$input" ] || fail "the optimizer's $input"; done
 # The runner files its proposal, labeled, and says so.
 grep -qx 'issue create --repo me/demo --label bugflow-optimize --title Cache the build --body-file -' "$T/gh-calls" \
     || fail "the optimizer's proposal filed: $(grep 'issue create' "$T/gh-calls")"
 grep -q 'the optimizer: opened https://github.com/me/demo/issues/50: Cache the build' "$state/check.log" \
     || fail "check.log about the optimizer's issue"
+# What only bugflow could fix goes to bugflow's own repo.
+grep -qx 'issue create --repo me/bugflow --label bugflow-optimize --title Retry a flaky build once --body-file -' \
+    "$T/gh-calls" || fail "the optimizer's proposal for bugflow filed: $(grep 'issue create' "$T/gh-calls")"
+grep -q 'opened https://github.com/me/bugflow/issues/7: Retry a flaky build once' "$state/check.log" \
+    || fail "check.log about the optimizer's issue for bugflow"
 grep -A2 -x -- --append-system-prompt "$T/claude-args" | grep -q "^You are bugflow's optimizer for Demo" \
     || fail "the optimizer's instructions in its system prompt"
 grep -qF 'bugflow-optimize` and nothing else' "$T/claude-args" || fail "the optimizer's rendered rules"

@@ -51,10 +51,11 @@
 #                                          is stopped at the end of its current step first, and resumed after).
 #                                          launchd's jobs that the new version writes differently are rewritten and
 #                                          reloaded (install --refresh)
-#   bugflow pause | resume [fixer|installs]
-#                                          stop or restart launchd's fixer runs or app updates (both if neither is
-#                                          named; the menubar app's Pause buttons): a session or install going
-#                                          finishes, and nothing new starts. `run` and `apps install` by hand still go
+#   bugflow pause | resume [fixer|installs|optimizer]
+#                                          stop or restart launchd's fixer runs, app updates or the optimizer (all
+#                                          three if none is named; the menubar app's Pause buttons): a session or
+#                                          install going finishes, and nothing new starts. `run` and `apps install`
+#                                          by hand still go; the optimizer paused starts in no run, by hand or not
 #
 # Development builds of the owner's iOS apps on the family's devices (runner/apps.py; see the README):
 #   bugflow devices [add <name> <udid> [groups] | remove <name>]
@@ -76,8 +77,8 @@
 #   bugflow apps run [--dry-run] [--wake]  one pass of the updates (--wake, launchd's: only when it's due)
 #
 # State: $BUGFLOW_HOME (default ~/.claude/bugflow): `repos` (one checkout per line), runner.next (when the next
-# `run --wake` goes ahead, in epoch seconds; apps.next is the updates'), fixer.paused and apps.paused (`bugflow
-# pause`: when it was paused), and per repo <owner>--<name>/
+# `run --wake` goes ahead, in epoch seconds; apps.next is the updates'), fixer.paused, apps.paused and
+# optimizer.paused (`bugflow pause`: when it was paused), and per repo <owner>--<name>/
 # with optimize.last, optimize.since and optimize.checked (when the optimizer last started, where its count starts
 # before its first go, and when it last counted the merged fixes; its digests are in OPTIMIZE_DIR), runs.log (a start and an end line per session, each with how long the Mac had slept: asleep), runs/<time>-<session>.jsonl (each run's stream) and
 # .prompt.txt (what it was asked; a fixer session's instructions also on their own in .instructions.txt), check.log (warnings and stopped fixes, for the owner), jobs.last (the last run's
@@ -138,6 +139,9 @@ WAKE_IDLE=300
 # launchd's going starts no more sessions. It holds when it was paused. apps.paused is the updates' (runner/apps.py).
 FIXER_PAUSED="$HOME_DIR/fixer.paused"
 APPS_PAUSED="$HOME_DIR/apps.paused"
+# `bugflow pause optimizer` (the menubar app's Pause optimizer): no run starts the optimizer while it's there, by hand
+# or launchd's; the fixes go on. Its go stays due, so the first run after the resume starts it.
+OPTIMIZER_PAUSED="$HOME_DIR/optimizer.paused"
 # `bugflow update`'s: one at a time, whatever it has paused. A symlink to its update_id, so it's made with it in one
 # step; UPDATE_ID is this update's once it holds the lock.
 UPDATE_LOCK="$HOME_DIR/update.lock"
@@ -214,8 +218,12 @@ run_going() { local holder; holder=$(cat "$1/pid" 2>/dev/null); [ -n "$holder" ]
 # fix it lined up. Each starts as soon as a check finds it, beside the run's other sessions and whatever run holds the
 # repo's lock (a fix can take an hour or two): run_source and side_pass start them (side_jobs), each in a process of
 # its own under a claim (on its issue; the close-out's on its worktree). The rest (reviews, fixes and the owner notes)
-# go one at a time, under run.lock, each claiming its issue as it starts. At most SIDE_MAX side jobs per repo at once;
-# the rest wait for a later check.
+# go one at a time, under run.lock, each claiming its issue as it starts. At most SIDE_MAX side jobs per repo at once
+# (the close-out aside: it never waits for a slot); the rest wait for a later check.
+# A close-out beside them shares the Mac with a fix's build and tests (one simulator, the caches), so a check that
+# fails there decides nothing: the session leaves the issue as it is (the skill's step 1 says so), and the runner
+# writes each issue it had to CLOSEOUT_TRIED as it ends. A close job for one of those is the next run's first session,
+# under run.lock, with nothing that builds beside it, where a failure counts against the fix as it always did.
 SIDE_MAX=4
 CLOSEOUT_WORKTREE=bugflow-closeout
 # claim <issue> [side]: this source's issue $1 for the job about to start, in $state/claims/<source>-<issue> (with the
@@ -279,6 +287,8 @@ side_count() {
     echo $n
 }
 state_dir() { echo "$HOME_DIR/$(py config "$1" code_repo | sed 's|/|--|')"; }
+# The issues a close-out beside the run's sessions had and didn't close (<source>-<issue> lines; see SIDE_MAX).
+closeout_tried() { cat "$state/closeout.tried" 2>/dev/null; }
 # The checkouts named, or every registered one.
 checkouts() {
     if [ $# -gt 0 ]; then for c in "$@"; do abs "$c"; done
@@ -950,20 +960,23 @@ run_one() {
 # The optimizer (runner/prompts/optimize.md): once enough of the fixer's PRs have merged since its last go, and that go
 # was long enough ago (bugflow.json's optimize: 10 fixes and 24 hours by default; runner/bugflow.py optimize-due, which
 # asks GitHub at most hourly), a session that reads the repo's sessions since then (a digest of them and their streams)
-# and proposes issues for what would make the fixer faster, cheaper or better there. Part of the fixer's runs rather
+# and proposes issues for what would make the fixer faster, cheaper or better: in the code repo for what it can change,
+# in bugflow's for what only bugflow can (its runner, the fixer's instructions). Part of the fixer's runs rather
 # than a schedule of its own, so it goes whenever the Mac is awake, however it sleeps; at the end of one, in its lock,
 # so never beside one of the repo's fixer sessions, and only once the fixes are done.
 # The session reads text reporters wrote (in the streams), so it's read-only, as the local review's are: Read, Glob and
-# Grep confined to the fixer's worktree (main, reset first), its inputs and the streams, and Write only to its
-# proposals; no Bash, no GitHub (dontAsk: anything else is refused). The runner fetches what it needs from GitHub
-# first (optimize-inputs) and files its proposals after (optimize-post: issues labeled bugflow-optimize in the code
-# repo, never one holding a token or a path on this Mac), saying each in check.log. Its go is recorded
+# Grep confined to the fixer's worktree (main, reset first), its inputs, the streams and bugflow's own checkout, and
+# Write only to its proposals; no Bash, no GitHub (dontAsk: anything else is refused). The runner fetches what it
+# needs from GitHub first (optimize-inputs) and files its proposals after (optimize-post: issues labeled
+# bugflow-optimize, each in its repo, never one holding a token, an email address or a path on this Mac, nor one for
+# bugflow's repo that names this one), saying each in check.log. Its go is recorded
 # (optimize.last: when it started, so the sessions during it are the next go's) unless it couldn't log in or was
 # stopped for bugflow's update, which leave it to a later run. 0, or 1 when Claude couldn't log in.
 optimize() {
     local due since fixes settings model effort budget at dir rules reason session log prompt code summary title
     local started w="$checkout/.claude/worktrees/bugflow-fixer" posted
     paused && return 0
+    [ -e "$OPTIMIZER_PAUSED" ] && return 0
     # Every source's fixes together, but render and session_env need one named.
     export BUGFLOW_SOURCE=bugs
     due=$(py optimize-due "$checkout" 2>/dev/null) || return 0
@@ -983,10 +996,6 @@ optimize() {
         echo "$(stamp) the optimizer couldn't start: $(tr '\n' ' ' <"$dir/inputs.err")" >>"$state/check.log"
         return 0
     fi
-    # Its label, made the first time (bugflow labels makes it too).
-    gh label create bugflow-optimize --repo "$(py config "$checkout" code_repo)" --color 5319e7 \
-        --description "bugflow's optimizer: a change that would make the fixer faster, cheaper or better" \
-        </dev/null >/dev/null 2>&1
     reason="$fixes fixes merged since $(python3 -c 'import sys, time
 print(time.strftime("%Y-%m-%d %H:%M", time.localtime(int(sys.argv[1]))))' "$since")"
     session=$(new_session)
@@ -994,8 +1003,9 @@ print(time.strftime("%Y-%m-%d %H:%M", time.localtime(int(sys.argv[1]))))' "$sinc
     started="$app · $(date '+%b %-d · %H:%M')"
     echo "$(stamp) start $session (optimize: $model, $effort$(asleep)): $reason" >>"$state/runs.log"
     prompt="This is an automated run of bugflow's optimizer for $app, started by bugflow's launchd job: $reason.
-Your inputs are in $dir: digest.md (the fixer's sessions since then), filed.json and fixes.json. The sessions'
-streams are in $state/runs, and the repo as the fixer sees it (main) is $w.
+Your inputs are in $dir: digest.md (the fixer's sessions since then), filed.json, filed-bugflow.json and fixes.json.
+The sessions' streams are in $state/runs, the repo as the fixer sees it (main) is $w, and bugflow's own code is in
+$ROOT: bin and runner (the runner and its prompts) and plugin (the fixer's instructions).
 Proposals go in: $dir/out
 $owner_name is not present to answer questions. Read the digest, look into what it points at, write the proposals your
 instructions call for (or none), and end with the summary and the Title line they ask for."
@@ -1004,8 +1014,8 @@ instructions call for (or none), and end with the summary and the Title line the
     "$CLAUDE" -p "$prompt" --model "$model" --effort "$effort" --session-id "$session" \
         --name "$started · optimize" --settings "$hooks" --max-budget-usd "$budget" --append-system-prompt "$rules" \
         --tools Read,Glob,Grep,Write --permission-mode dontAsk \
-        --allowedTools "Read(/$w/**)" "Read(/$dir/**)" "Read(/$state/runs/**)" "Edit(/$dir/out/**)" \
-        --add-dir "$w" "$dir" "$state/runs" "${SESSION_FLAGS[@]}" --output-format stream-json --verbose \
+        --allowedTools "Read(/$w/**)" "Read(/$dir/**)" "Read(/$state/runs/**)" "Read(/$ROOT/bin/**)" "Read(/$ROOT/runner/**)" "Read(/$ROOT/plugin/**)" "Edit(/$dir/out/**)" \
+        --add-dir "$w" "$dir" "$state/runs" "$ROOT/bin" "$ROOT/runner" "$ROOT/plugin" "${SESSION_FLAGS[@]}" --output-format stream-json --verbose \
         </dev/null >"$log" 2>&1
     code=$?
     summary=$(py result summary "$log")
@@ -1066,9 +1076,15 @@ run_source() {
     # its PR. The side jobs (the close-out of every merged or closed fix, device data for each issue that needs it,
     # and with review.local the review of a push no review has looked at: localreview) start at once beside them
     # (side_jobs).
-    local kind issue tier reason housekeeping="" others=""
+    local kind issue tier reason housekeeping="" others="" tried key keep=""
+    tried=$(closeout_tried)
     while IFS=$'\t' read -r kind issue tier reason; do
         case $kind in
+            # A merged or closed fix whose close-out beside the run left it (a check failed): closed out first, under
+            # the lock. The rest go beside the run (side_jobs).
+            close)
+                key="${BUGFLOW_SOURCE:-bugs}-$issue"
+                grep -qxF "$key" <<<"$tried" && housekeeping+="$reason"$'\n' keep+="$key"$'\n' ;;
             # A low-risk fix that looks good, whose checks were still running at its review: merged now they've
             # passed, before any session (no Claude, nothing queued).
             # Each under its issue's claim, as the sessions are: one a side job has (the review of a new push) is
@@ -1088,6 +1104,9 @@ run_source() {
             review|fix) others+="$kind"$'\t'"$issue"$'\t'"$tier"$'\t'"$reason"$'\n' ;;
         esac
     done <<<"$jobs"
+    # This source's tried issues that are close jobs still (the others are done with); every other source's as they are.
+    { grep -v "^${BUGFLOW_SOURCE:-bugs}-" <<<"$tried"; printf '%s' "$keep"; } | sed '/^$/d' >"$state/closeout.tried.tmp" \
+        && mv "$state/closeout.tried.tmp" "$state/closeout.tried"
     # The close-out, device data and local reviews: started now, beside the sessions below.
     side_jobs "$jobs"
     # What this run has lined up, for the menubar's Fixer runs: a "<tier><tab><reasons>" line per session still to
@@ -1106,11 +1125,12 @@ run_source() {
         return 3
     fi
     # Each session in the fixer's worktree only once it's ready (fixer_worktree): otherwise its job is left for a
-    # later run, off the queue. The owner notes too, the run's first session (they post comments only, but a forced
-    # test run of one is how to try the worktree's reset).
+    # later run, off the queue. The housekeeping too, the run's first session: the close-outs a close-out beside the
+    # run left, and the owner notes.
     if [ -n "$housekeeping" ]; then
         if fixer_worktree; then
-            run_session housekeeping "owner notes (step 1b's item 3 note for each PR above alone; nothing else)." \
+            run_session housekeeping "close out and owner notes (step 1 for each merged or closed fix above, with \
+nothing beside it; step 1b's item 3 note for each PR above still with findings; nothing else)." \
                 "${housekeeping%$'\n'}" housekeeping </dev/null
             case $? in 1) return 1 ;; 3) return 3 ;; esac
         else
@@ -1167,11 +1187,15 @@ run_source() {
 # session_env's done. When the next check comes is left to the jobs, as run_source has it (one that keeps coming
 # back, a review that can't post, say, starts again in five minutes, not one).
 side_jobs() {
-    local kind issue tier reason closes="" closing=""
+    local kind issue tier reason closes="" closing="" key tried
+    tried=$(closeout_tried)
     while IFS=$'\t' read -r kind issue tier reason; do
-        [ "$kind" = close ] && closes+="$reason"$'\n' closing+="${BUGFLOW_SOURCE:-bugs}-$issue"$'\n'
+        [ "$kind" = close ] || continue
+        key="${BUGFLOW_SOURCE:-bugs}-$issue"
+        grep -qxF "$key" <<<"$tried" && continue   # the next run's, under its lock
+        closes+="$reason"$'\n' closing+="$key"$'\n'
     done <<<"$1"
-    if [ -n "$closes" ] && ! paused && [ "$(side_count)" -lt $SIDE_MAX ] && claim closeout side; then
+    if [ -n "$closes" ] && ! paused && claim closeout side; then
         printf '%s' "$closing" >"$claimed/issues"
         (side_job close 0 housekeeping "${closes%$'\n'}") </dev/null >/dev/null 2>&1 &
         claimed=""
@@ -1210,7 +1234,11 @@ side_job() {
         fixer_worktree "$CLOSEOUT_WORKTREE" || return 0
         instructions=$(BUGFLOW_RUNNER=closeout py render "$checkout" "$SKILL") \
             || { echo "$(stamp) couldn't fill in $SKILL" >>"$state/check.log"; return 0; }
-        run_session "$tier" "close out (step 1 for each issue above alone; nothing else)." "$reason" housekeeping
+        run_session "$tier" "close out beside other sessions (step 1 for each issue above alone, as its note on a \
+close-out beside other sessions says; nothing else)." "$reason" housekeeping
+        code=$?
+        # Each one it had: still a close job at the next check only if it left it, and then the next run's.
+        [ $code -eq 1 ] || cat "$claimed/issues" >>"$state/closeout.tried"
         return
     fi
     run_session "$tier" "device data for $refp#$issue (step 7 for it alone; a $tier run)." "$reason" device "$issue"
@@ -1223,9 +1251,9 @@ side_job() {
 side_pass() {
     local source sources jobs token app owner_name bugs instructions prefix refp local_reviews reviewer reviewer_budget hooks
     local last_status last_session last_log last_tier last_model last_effort last_budget
-    # Not even a check of GitHub when none could start.
+    # Not even a check of GitHub when none could start (the close-out takes no slot, so not when it's going too).
     paused && return 0
-    [ "$(side_count)" -lt $SIDE_MAX ] || return 0
+    [ "$(side_count)" -lt $SIDE_MAX ] || ! claim_held "$state/claims/closeout" || return 0
     sources=$(py sources "$checkout" 2>/dev/null) || sources=bugs
     for source in $sources; do
         export BUGFLOW_SOURCE=$source
@@ -1333,6 +1361,10 @@ cmd_status() {
         echo "The fixer is paused (since $(cat "$FIXER_PAUSED")): bugflow resume fixer"
         first=0
     fi
+    if [ -e "$OPTIMIZER_PAUSED" ]; then
+        echo "The optimizer is paused (since $(cat "$OPTIMIZER_PAUSED")): bugflow resume optimizer"
+        first=0
+    fi
     while IFS= read -r checkout; do
         [ $first = 1 ] || echo
         first=0
@@ -1340,8 +1372,8 @@ cmd_status() {
     done < <(checkouts "$@")
 }
 
-# pause|resume [fixer|installs]…: launchd's fixer runs, or app updates (both when neither is named). Paused, a run or
-# pass going finishes the session or app it's on and starts nothing more.
+# pause|resume [fixer|installs|optimizer]…: launchd's fixer runs, app updates, or the optimizer (all three when none is
+# named). Paused, a run or pass going finishes the session or app it's on and starts nothing more.
 # unpause_update: lifts the pauses this `bugflow update` made, each marked by a <pause>.update beside it holding its
 # pid (one the owner paused as well has lost its mark, and stays; another update's is that one's to lift). update's
 # EXIT trap, so they go however it ends. A mark there when an update starts whose pid is gone is a killed update's:
@@ -1372,12 +1404,13 @@ end_update() {
 cmd_pause() {
     local action=$1 what files=() names=() i
     shift
-    [ $# -gt 0 ] || set -- fixer installs
+    [ $# -gt 0 ] || set -- fixer installs optimizer
     for what in "$@"; do
         case $what in
             fixer) files+=("$FIXER_PAUSED"); names+=("The fixer") ;;
             installs) files+=("$APPS_PAUSED"); names+=("The app updates") ;;
-            *) die "usage: bugflow $action [fixer|installs]" ;;
+            optimizer) files+=("$OPTIMIZER_PAUSED"); names+=("The optimizer") ;;
+            *) die "usage: bugflow $action [fixer|installs|optimizer]" ;;
         esac
     done
     for i in "${!files[@]}"; do
@@ -1638,8 +1671,9 @@ cmd_install() {
                 echo "bugflow: couldn't ask launchd about $label (launchctl print: $status): bugflow install" >&2
                 return 1
             fi
-            # Going: its own pid a tab in (nested ones are deeper), or `launchctl list` says so; either keeps it.
-            if grep -q $'^\tpid = ' <<<"$state" || launchctl list "$label" 2>/dev/null | grep -q $'^\t"PID" = '; then
+            # Going: its own pid a tab in (nested ones are deeper), or `launchctl list` says so; either keeps it. (Its
+            # output whole before grep, which under pipefail would otherwise fail the pipe when grep -q quits early.)
+            if grep -q $'^\tpid = ' <<<"$state" || grep -q $'^\t"PID" = ' <<<"$(launchctl list "$label" 2>/dev/null)"; then
                 echo "bugflow: $label is going, so it's left as it is: bugflow install once it's done (or the next" \
                     "update) brings it up to date" >&2
                 continue

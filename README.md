@@ -131,6 +131,7 @@ bin/bugflow verify [<dir>]        # run the repo's verify commands in a worktree
 bin/bugflow install | uninstall   # the launchd job, bugflow.runner
 bin/bugflow open <checkout> <session>  # a run's session in the Claude desktop app, to read or continue
 bin/bugflow pause | resume [fixer]     # stop or restart launchd's runs (the menubar's Pause fixer)
+bin/bugflow pause | resume optimizer   # stop or restart the optimizer (the menubar's Pause optimizer)
 ```
 
 launchd starts `bugflow run --wake` every minute, and it checks GitHub a minute after a check that had new work
@@ -149,9 +150,11 @@ that closes out every merged or closed fix (it builds and tests main in a worktr
 `.claude/worktrees/bugflow-closeout`), one for each issue that needs [device data](#device-data), and with
 `review.local` the review of a push no review has looked at. Those don't wait for a run going either: while a fix
 holds the repo for an hour or two, each check (every five minutes) starts the new ones it finds, so a fix's issue
-closes within minutes of its PR's merge. Each goes under a claim (`claims/` in the repo's state: on its issue, or the
-close-out's on its worktree, one close-out at a time), so no check starts it twice, and no review or fix of the same
-issue starts beside it (that job waits for a later run); at most four go at once per repo.
+closes within minutes of its PR's merge. A check that fails in a close-out beside a fix's build and tests decides
+nothing (they share the simulators and caches): that issue is left as it is, and the next run closes it out first,
+with nothing beside it. Each goes under a claim (`claims/` in the repo's state: on its issue, or the close-out's on
+its worktree, one close-out at a time), so no check starts it twice, and no review or fix of the same issue starts
+beside it (that job waits for a later run); at most four go at once per repo, besides the close-out.
 Each session gets its tier's `model`, `effort` and `budget_usd` from `bugflow.json`'s `fixer`:
 
 | Tier | For | Default |
@@ -310,27 +313,38 @@ of the fixer for each round. Now a round is a few minutes inside the session tha
 Every so often the fixer looks back at itself. Once at least `min_fixes` of its PRs (label `fixer`, either source's)
 have merged since the optimizer last ran, and at least `min_hours` have passed (10 and 24 by default: `optimize` in
 `bugflow.json`), the run that finds it due ends with one more session: on `optimize`'s model and budget (`opus`,
-`high`, $15), it reads the repo's sessions since its last go and proposes issues in the code repo, labeled
-`bugflow-optimize`, for what would make the fixer faster, cheaper or better there: a `CLAUDE.md` or `bugflow.md` note
-that would save every fix the same exploration, a `verify` command to skip with an `if` or run `parallel`, a flaky test,
-a tier that doesn't fit the fixes it gets, review findings a note or a test would catch before the push. Each issue
-says what it found, in which sessions and at what cost, the change, and what it would save; at most three a go, none
-that's open or was closed in the last 60 days, and nothing from the bug reports themselves (numbers only: in a public
-repo the issues are public). The issues get no report label, so nothing reaches triage or the fixer until you add one
-(or, when every issue in the code repo is a report, approve it).
+`high`, $15), it reads the repo's sessions since its last go and proposes issues, labeled `bugflow-optimize`, for what
+would make the fixer faster, cheaper or better, each in the repo whose change it is. In the code repo: a `CLAUDE.md` or
+`bugflow.md` note that would save every fix the same exploration, a `verify` command to skip with an `if` or run
+`parallel`, a flaky test, a tier that doesn't fit the fixes it gets, review findings a note or a test would catch before
+the push. In bugflow's own repo (`danfoygel/bugflow`): what only the runner, its prompts or the fixer's skill could
+change, and every repo would gain from, such as a prompt that sends every session down the same dead end, or a step
+the runner could do once instead of each session doing it. Each issue says what it found, in which sessions and at
+what cost, the change, and what it would save; at most three a go in each repo, none that's open or was closed in the
+last 60 days, and nothing from the bug reports themselves (numbers only: in a public repo the issues are public).
+bugflow's repo is public, so its issues don't name the app, its repos or its files either, nor cite an issue or PR by
+number (there a `#12` would link to bugflow's own). The issues get no report
+label, so nothing reaches triage or the fixer until you add one (or, when every issue in the code repo is a report,
+approve it).
 
 The session reads text reporters wrote (it's in the streams), so it's read-only, like the local review's sessions:
-Read, Glob and Grep, confined to its inputs, the streams and main in the fixer's worktree (reset first), and Write only
+Read, Glob and Grep, confined to its inputs, the streams, main in the fixer's worktree (reset first) and this
+bugflow checkout's `bin`, `runner` and `plugin`, and Write only
 to its proposals; no Bash and no GitHub (`--permission-mode dontAsk`: anything else is refused, never asked). The runner
-fetches what it needs from GitHub first (the issues filed so far, and the fixes merged since, with their review
-summaries) and files its proposals once it ends, as you, through `gh`: an `issue-<n>.md` a new issue (its first line
-the title), a `comment-<N>.md` a comment on open `bugflow-optimize` issue N. It refuses a proposal that holds a token
-or key, an email address or a path on this Mac, or repeats the title of an issue that's open or was closed in the last 60 days, and
-files no more than three issues; `check.log` says what it filed and what it refused.
+fetches what it needs from GitHub first (the issues filed so far in both repos, and the fixes merged since, with their
+review summaries) and files its proposals once it ends, as you, through `gh`: an `issue-<n>.md` a new issue in the code
+repo (its first line the title), a `comment-<N>.md` a comment on its open `bugflow-optimize` issue N, and
+`bugflow-issue-<n>.md` and `bugflow-comment-<N>.md` the same in bugflow's repo (creating the label in a repo that hasn't
+it). It refuses a proposal that holds a token or key, an email address or a path on this Mac, or repeats the title of an
+issue that's open or was closed in the last 60 days, one for bugflow's repo that names the app or its repos (by a name
+alone too, unless it's an ordinary word like `bugs` or `support`) or has a `#N`, and files no more than three issues in
+each repo (one count when the code repo is bugflow's); `check.log` says what it filed and what it refused.
 
 It's part of the fixer's runs rather than a schedule of its own, so it goes whenever the Mac is awake, however long
 it slept: launchd's every-minute wake checks it at the end of each run, in the run's lock (never beside one of the
-repo's fixer sessions, and only once a run's fixes are done; paused with the fixer). The check costs nothing until
+repo's fixer sessions, and only once a run's fixes are done; paused with the fixer). **Pause optimizer** in the
+menubar (or `bugflow pause optimizer`) stops it alone, in every run, by hand too, while the fixes go on: one going
+finishes, and the first run after **Resume optimizer** (`bugflow resume optimizer`) starts it if it's due. The check costs nothing until
 the hours are up, then a GitHub query at most hourly until enough fixes have merged. Before its first go it counts
 from a week before its first check (`optimize.since`), so the fixes add up from there however slowly they come.
 It starts from a digest of the sessions (`runner/bugflow.py digest`: each session's job, cost, minutes, tokens, tools,
@@ -500,9 +514,10 @@ open there on their own). For a repo whose app is registered for [app
 updates](#apps-on-the-familys-devices), a line says how many of its devices have the app and how many need an update
 (its tooltip says where each device stands; while any device needs one, the ladybug icon has an orange dot), and **Installs** opens every install of it from this Mac, newest first:
 when, which device, by the updates or by hand, the build number, commit and branch, with each device's state above.
-**Pause fixer** and **Pause installs**, under the menu's title, stop launchd's fixer runs and app updates (`bugflow
-pause`): a session or install going finishes, and nothing new starts until you click **Resume** (each says, in orange,
-that it's paused; so does each app's line). Running the fixer or installing by hand still works.
+**Pause fixer**, **Pause installs** and **Pause optimizer**, under the menu's title, stop launchd's fixer runs, app
+updates and [the optimizer](#the-optimizer) (`bugflow pause`): a session or install going finishes, and nothing new
+starts until you click **Resume** (each says, in orange, that it's paused; so does each app's line). Running the fixer
+or installing by hand still works; a run by hand doesn't start a paused optimizer.
 
 ```bash
 menubar/build.sh --install   # builds Bugflow.app into ~/Applications and opens it ("Open at login" is in its menu)

@@ -18,9 +18,10 @@
                                          optimizer (runner/prompts/optimize.md)
   bugflow.py optimize-inputs <checkout> <dir> <since>
                                          the optimizer session's inputs in <dir>: the digest, the issues it has filed
-                                         and the fixes merged since (optimize_inputs)
+                                         (in the code repo and bugflow's) and the fixes merged since (optimize_inputs)
   bugflow.py optimize-post <checkout> <dir>
-                                         file what it proposed in <dir>/out, as issues and comments, through `gh`;
+                                         file what it proposed in <dir>/out, as issues and comments in the code repo
+                                         or bugflow's, through `gh`;
                                          a line per proposal (optimize_post)
   bugflow.py sources <checkout>          where its bug reports are: "bugs" (bugs_repo, or the code repo's issues when
                                          it has none), and "code" too with code_issues; a line each. Every command
@@ -155,7 +156,10 @@ OPTIMIZE_FIRST_DAYS = 7      # its first go looks back this far from the first c
 OPTIMIZE_ASK_EVERY = 3600    # seconds between its GitHub counts while it isn't due, though the runner wakes every 5 min
 OPTIMIZE_LABEL = "bugflow-optimize"
 OPTIMIZE_MARK = "<!-- bugflow-optimize -->"
-OPTIMIZE_MAX_ISSUES = 3      # new issues a go: the runner files no more, whatever the session proposes
+OPTIMIZE_MAX_ISSUES = 3      # new issues a go in each repo: the runner files no more, whatever the session proposes
+# bugflow's own repo (BUGFLOW_REPO for tests): where the optimizer files what only bugflow itself could change (its
+# runner, the fixer's instructions, the review's prompts), from every repo that runs it.
+BUGFLOW_REPO = os.environ.get("BUGFLOW_REPO") or "danfoygel/bugflow"
 OPTIMIZE_RECENT_DAYS = 60    # a proposal titled as an issue open or closed within this long is a repeat
 # What a token or key looks like: nothing holding one is posted (runner/review.py's answers, the optimizer's issues).
 SECRET = re.compile(r"gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{30,}|sk-ant-[\w-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY")
@@ -1591,9 +1595,10 @@ def pr_steps(cfg, pr, issue):
     return out
 
 
-def issue_steps(cfg, issue, group, pr, closing=None):
-    """Every step of an open bug report in `group` (issue_groups'), with `pr` its open fix PR, if it has one, and
-    `closing` the issues of the close-out going (closing_out), if one is."""
+def issue_steps(cfg, issue, group, pr, closing=None, tried=()):
+    """Every step of an open bug report in `group` (issue_groups'), with `pr` its open fix PR, if it has one,
+    `closing` the issues of the close-out going (closing_out), if one is, and `tried` those a close-out beside the
+    run's sessions left (closeout_tried)."""
     labels = labels_of(issue)
     broken = BROKEN in labels
     has_pr = "pr-open" in labels
@@ -1636,10 +1641,13 @@ def issue_steps(cfg, issue, group, pr, closing=None):
     elif has_pr:
         # Its PR isn't open: merged or closed since, and the fixer's close-out sees to the issue, beside any run.
         out.update({key: step("done") for key in ("review", "checks", "screenshots")})
-        if closing is None:
-            out["merge"] = step("auto", "Its PR is merged or closed: the fixer closes out the issue at its next check")
-        elif closing_key(issue) in closing:
+        if closing is not None and closing_key(issue) in closing:
             out["merge"] = step("auto", "The fixer is closing out the issue: checking main", going=True)
+        elif closing_key(issue) in tried:
+            out["merge"] = step("auto", "Its PR is merged or closed: a check failed beside another session, so the "
+                                        "fixer's next run closes out the issue first, with nothing beside it")
+        elif closing is None:
+            out["merge"] = step("auto", "Its PR is merged or closed: the fixer closes out the issue at its next check")
         else:
             out["merge"] = step("auto", "Its PR is merged or closed: the fixer closes out the issue once the close-out "
                                         "going now ends")
@@ -1661,6 +1669,16 @@ def closing_out(cfg):
         return None
     try:
         with open(os.path.join(claim, "issues"), errors="replace") as f:
+            return {line.strip() for line in f if line.strip()}
+    except OSError:
+        return set()
+
+
+def closeout_tried(cfg):
+    """The issues a close-out beside the run's sessions had and left (bin/bugflow's closeout.tried: closing_key's
+    each), which the next run closes out under its lock."""
+    try:
+        with open(os.path.join(state_dir(cfg), "closeout.tried"), errors="replace") as f:
             return {line.strip() for line in f if line.strip()}
     except OSError:
         return set()
@@ -1735,11 +1753,11 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=()):
     pr_of = {issue_ref(cfg, issue): pr for pr, issue in fix_prs.items()}
     pr_link = f"https://github.com/{cfg.code_repo}/pull/"
     out = []
-    closing = closing_out(cfg)
+    closing, tried = closing_out(cfg), closeout_tried(cfg)
     for issue in issues:
         ref = issue_ref(cfg, issue)
         number = pr_of.get(ref)
-        steps = issue_steps(cfg, issue, group_of[ref], open_prs.get(number), closing)
+        steps = issue_steps(cfg, issue, group_of[ref], open_prs.get(number), closing, tried)
         listed = [dict(steps[key], key=key) for key in STEPS]
         out.append({"kind": "issue", "number": issue["number"], "ref": ref, "title": issue.get("title", ""),
                     "url": issue.get("url", ""), "created": issue.get("createdAt"), "pr": number,
@@ -2371,9 +2389,10 @@ def status_json(checkouts, home):
 def render(cfg, template):
     """Fills in a template:
       {{key}} / {{a.b}}         a value from bugflow.json, `checkout` (the checkout's absolute path), `bugflow`
-                                (this runner's bin/bugflow) or `worktree` (the fixer's worktree: WORKTREE when the
-                                runner renders, with BUGFLOW_RUNNER=1, CLOSEOUT_WORKTREE for its close-out, with
-                                BUGFLOW_RUNNER=closeout, else WORKTREE-hand, for a session by hand)
+                                (this runner's bin/bugflow), `bugflow_repo` (bugflow's own repo, BUGFLOW_REPO) or
+                                `worktree` (the fixer's worktree: WORKTREE when the runner renders, with
+                                BUGFLOW_RUNNER=1, CLOSEOUT_WORKTREE for its close-out, with BUGFLOW_RUNNER=closeout,
+                                else WORKTREE-hand, for a session by hand)
       {{list:key}}              a list of commands, one "- `command`" line each, indented as the placeholder is
                                 (alone on its line)
       {{section:Name}}          bugflow.md's `## Name` section (empty if it has none)
@@ -2391,6 +2410,8 @@ def render(cfg, template):
             return os.path.join(cfg.checkout, path)
         if key == "bugflow":
             return os.environ.get("BUGFLOW_BIN") or os.path.join(os.path.dirname(HERE), "bin", "bugflow")
+        if key == "bugflow_repo":
+            return BUGFLOW_REPO
         found = cfg.get(key)
         if found is None:
             raise ConfigError(f"the template names {{{{{key}}}}}, which {CONFIG} doesn't have")
@@ -2825,16 +2846,28 @@ def leaks(text):
     return any(len(v) >= 20 and v in text for v in (os.environ.get(k, "") for k in ("CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN")))
 
 
+def optimize_targets(cfg):
+    """Where the optimizer files its findings, by the prefix of a proposal's file name: the repo's own code repo
+    (issue-<n>.md, comment-<N>.md) for what that repo can change, and bugflow's (bugflow-issue-<n>.md,
+    bugflow-comment-<N>.md) for what only bugflow can. With the inputs' list of what's been filed in each."""
+    return [("", cfg.code_repo, "filed.json"), ("bugflow-", BUGFLOW_REPO, "filed-bugflow.json")]
+
+
 def optimize_inputs(cfg, folder, since):
     """What the optimizer's session reads besides the repo and the streams, written into `folder` by the runner (the
-    session has no Bash or GitHub): digest.md (digest), filed.json (the bugflow-optimize issues so far, open and
-    closed) and fixes.json (the fixer's PRs merged since `since`, with the review summaries on each), and out/, for
-    its proposals (optimize_post)."""
+    session has no Bash or GitHub): digest.md (digest), filed.json and filed-bugflow.json (the bugflow-optimize
+    issues so far, open and closed, in the code repo and in bugflow's: optimize_targets) and fixes.json (the fixer's
+    PRs merged since `since`, with the review summaries on each), and out/, for its proposals (optimize_post)."""
     os.makedirs(os.path.join(folder, "out"), exist_ok=True)
     with open(os.path.join(folder, "digest.md"), "w") as f:
         f.write(digest(cfg, since) + "\n")
-    filed = gh("issue", "list", "--repo", cfg.code_repo, "--label", OPTIMIZE_LABEL, "--state", "all", "--limit", "100",
-               "--json", "number,title,state,stateReason,closedAt,body") or []
+    lists = {}
+    for _, repo, name in optimize_targets(cfg):
+        if repo not in lists:
+            lists[repo] = gh("issue", "list", "--repo", repo, "--label", OPTIMIZE_LABEL, "--state", "all", "--limit",
+                             "100", "--json", "number,title,state,stateReason,closedAt,body") or []
+        with open(os.path.join(folder, name), "w") as f:
+            json.dump(lists[repo], f, indent=1)
     stamp = datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     prs = gh("pr", "list", "--repo", cfg.code_repo, "--state", "merged", "--label", "fixer", "--search",
              f"merged:>={stamp}", "--json", "number,title,mergedAt,labels,comments", "--limit", "200") or []
@@ -2842,9 +2875,8 @@ def optimize_inputs(cfg, folder, since):
               "labels": [label.get("name") for label in pr.get("labels") or []],
               "reviews": [body(c)[:3000] for c in pr.get("comments") or [] if is_summary(cfg.owner, c)]}
              for pr in prs]
-    for name, value in (("filed.json", filed), ("fixes.json", fixes)):
-        with open(os.path.join(folder, name), "w") as f:
-            json.dump(value, f, indent=1)
+    with open(os.path.join(folder, "fixes.json"), "w") as f:
+        json.dump(fixes, f, indent=1)
 
 
 def proposal(path):
@@ -2855,8 +2887,9 @@ def proposal(path):
     return title, "\n".join(lines[1:]).strip()
 
 
-def proposal_problem(title, text):
-    """Why a proposal can't be posted, or None."""
+def proposal_problem(title, text, names=()):
+    """Why a proposal can't be posted, or None. `names`: what it mustn't name (the repo's, for one bound for bugflow's
+    public repo from another repo: it mustn't have a #N either, which there would link to bugflow's own N)."""
     if not title or not text:
         return "it has no title or no body"
     if len(title) > 120:
@@ -2867,62 +2900,101 @@ def proposal_problem(title, text):
         return "it names a path on this Mac"
     if EMAIL.search(title + "\n" + text):
         return "it holds an email address"
+    for name in names:
+        if re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", title + "\n" + text, re.I):
+            return f"it names {name}, and it's for {BUGFLOW_REPO}"
+    if names and re.search(r"(?<![\w/&])#\d+\b", title + "\n" + text):
+        return f"it has a #N, which in {BUGFLOW_REPO} would link to its own issue N"
     return None
+
+
+# Names too ordinary to refuse a proposal for (a repo or app called these would refuse nearly every one): its repos
+# in full are refused still.
+GENERIC_NAMES = {"app", "apps", "api", "backend", "bug", "bugs", "client", "code", "core", "docs", "feedback",
+                 "frontend", "ios", "issues", "main", "mobile", "reports", "server", "site", "support", "web",
+                 "website"}
+
+
+def private_names(cfg):
+    """What a proposal for bugflow's repo from another repo mustn't name: the app and its repos, each in full and by
+    its name alone, so the issue reads the same whichever repo found it, and a private one stays unnamed."""
+    names = {cfg.app.lower()} - GENERIC_NAMES
+    for repo in {cfg.code_repo, cfg.bugs_repo}:
+        names |= {repo.lower()} | ({repo.split("/")[-1].lower()} - GENERIC_NAMES)
+    # The longest first, so a refusal names the most of what it found; never bugflow's own owner or name.
+    return sorted((n for n in names if n and n not in BUGFLOW_REPO.lower().split("/")), key=lambda n: (-len(n), n))
 
 
 def optimize_post(cfg, folder, now=None):
     """Files what the optimizer's session proposed in `folder`/out (it writes files; this posts them, as the owner,
-    through `gh`): issue-<n>.md, a new issue each (its first line the title, the rest the body), at most
-    OPTIMIZE_MAX_ISSUES, labeled bugflow-optimize and nothing else; and comment-<N>.md, a comment on issue N, only one
-    of the open bugflow-optimize issues (filed.json, asked again now). Each body starts with OPTIMIZE_MARK. One that
-    holds a token or key, an email address or a path on this Mac, or repeats an issue's title (open, or closed in the last
-    OPTIMIZE_RECENT_DAYS) isn't posted. A line per proposal, saying what became of it."""
+    through `gh`), each in its repo (optimize_targets: the code repo's, or with a bugflow- prefix bugflow's):
+    issue-<n>.md, a new issue each (its first line the title, the rest the body), at most OPTIMIZE_MAX_ISSUES a repo,
+    labeled bugflow-optimize (made if it isn't there) and nothing else; and comment-<N>.md, a comment on issue N,
+    only one of that repo's open bugflow-optimize issues (asked again now). Each body starts with OPTIMIZE_MARK. One
+    that holds a token or key, an email address or a path on this Mac, or repeats an issue's title (open, or closed in
+    the last OPTIMIZE_RECENT_DAYS) isn't posted, and nor is one for bugflow's repo from another that names the app or
+    its repos (private_names) or has a #N. A line per proposal, saying what became of it."""
     out = os.path.join(folder, "out")
     now = datetime.now(timezone.utc) if now is None else now
-    filed = gh("issue", "list", "--repo", cfg.code_repo, "--label", OPTIMIZE_LABEL, "--state", "all", "--limit", "200",
-               "--json", "number,title,state,closedAt") or []
-    recent = {(i.get("title") or "").strip().lower() for i in filed
-              if i.get("state") == "OPEN" or (i.get("closedAt") and now - when(i["closedAt"])
-                                               < timedelta(days=OPTIMIZE_RECENT_DAYS))}
-    open_ones = {i.get("number") for i in filed if i.get("state") == "OPEN"}
-    said, opened = [], 0
+    # A repo's state, its prefixes' both when they're the same repo (bugflow's own optimizer): one count, one set of
+    # titles.
+    repos, targets = {}, {}
+    for prefix, repo, _ in optimize_targets(cfg):
+        targets[prefix] = repos.setdefault(repo, {"repo": repo, "opened": 0, "filed": None,
+                                                  "names": private_names(cfg) if repo != cfg.code_repo else ()})
+    said = []
     names = sorted(os.listdir(out)) if os.path.isdir(out) else []
     for name in names:
         path = os.path.join(out, name)
-        issue = re.fullmatch(r"issue-\d+\.md", name)
-        comment = re.fullmatch(r"comment-(\d+)\.md", name)
-        if not (issue or comment) or not os.path.isfile(path):
-            said.append(f"{name}: not a proposal (issue-<n>.md or comment-<N>.md), left")
+        found = re.fullmatch(r"(bugflow-)?(?:(issue)-\d+|comment-(\d+))\.md", name)
+        if not found or not os.path.isfile(path):
+            said.append(f"{name}: not a proposal ([bugflow-]issue-<n>.md or [bugflow-]comment-<N>.md), left")
             continue
+        target = targets[found.group(1) or ""]
+        repo, issue, number = target["repo"], bool(found.group(2)), found.group(3)
+        if target["filed"] is None:
+            filed = gh("issue", "list", "--repo", repo, "--label", OPTIMIZE_LABEL, "--state", "all", "--limit", "200",
+                       "--json", "number,title,state,closedAt") or []
+            target["recent"] = {(i.get("title") or "").strip().lower() for i in filed
+                                if i.get("state") == "OPEN" or (i.get("closedAt") and now - when(i["closedAt"])
+                                                                < timedelta(days=OPTIMIZE_RECENT_DAYS))}
+            target["open"] = {i.get("number") for i in filed if i.get("state") == "OPEN"}
+            target["filed"] = filed
         title, text = proposal(path)
-        if comment:
+        if not issue:
             text = "\n".join(filter(None, [title, text])).strip()
             title = "comment"
-        problem = proposal_problem(title, text)
-        if problem is None and issue and title.lower() in recent:
+        problem = proposal_problem(title, text, target["names"])
+        if problem is None and issue and title.lower() in target["recent"]:
             problem = "an issue with that title is open, or was closed recently"
-        if problem is None and issue and opened >= OPTIMIZE_MAX_ISSUES:
-            problem = f"over the {OPTIMIZE_MAX_ISSUES} new issues a go"
-        if problem is None and comment and int(comment.group(1)) not in open_ones:
-            problem = f"#{comment.group(1)} isn't an open {OPTIMIZE_LABEL} issue"
+        if problem is None and issue and target["opened"] >= OPTIMIZE_MAX_ISSUES:
+            problem = f"over the {OPTIMIZE_MAX_ISSUES} new issues a go in {repo}"
+        if problem is None and not issue and int(number) not in target["open"]:
+            problem = f"{repo}#{number} isn't an open {OPTIMIZE_LABEL} issue"
         if problem:
             said.append(f"{name}: not posted, {problem}")
             continue
         if not text.startswith(OPTIMIZE_MARK):
             text = f"{OPTIMIZE_MARK}\n{text}"
-        command = (["issue", "create", "--repo", cfg.code_repo, "--label", OPTIMIZE_LABEL, "--title", title]
-                   if issue else ["issue", "comment", comment.group(1), "--repo", cfg.code_repo])
+        if issue and not target.get("labeled"):
+            # Made the first time it's needed in a repo; already there, this fails quietly.
+            subprocess.run(["gh", "label", "create", OPTIMIZE_LABEL, "--repo", repo, "--color", "5319e7",
+                            "--description", "bugflow's optimizer: a change that would make the fixer faster, cheaper "
+                            "or better"], capture_output=True, text=True, timeout=60)
+            target["labeled"] = True
+        command = (["issue", "create", "--repo", repo, "--label", OPTIMIZE_LABEL, "--title", title]
+                   if issue else ["issue", "comment", number, "--repo", repo])
         posted = subprocess.run(["gh", *command, "--body-file", "-"], input=text, capture_output=True, text=True,
                                 timeout=60)
         if posted.returncode != 0:
             said.append(f"{name}: couldn't post: {posted.stderr.strip()[:200]}")
             continue
         if issue:
-            opened += 1
-            recent.add(title.lower())
+            target["opened"] += 1
+            target["recent"].add(title.lower())
             said.append(f"opened {posted.stdout.strip()}: {title}")
         else:
-            said.append(f"commented on #{comment.group(1)}: {posted.stdout.strip()}")
+            said.append(f"commented on {repo}#{number}: {posted.stdout.strip()}")
     return said
 
 
