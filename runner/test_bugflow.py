@@ -1316,6 +1316,7 @@ class StatusTests(unittest.TestCase):
         self.assertIn("error", data[0])
         self.assertNotIn("error", data[1])
         self.assertEqual(data[1]["state_dir"], "/home/me--demo")
+        self.assertIs(data[1]["optimizes"], True)   # on unless bugflow.json says "optimize": false
         self.assertEqual((data[1]["issues"], data[1]["prs"]), ([], []))
         self.assertNotIn("running", data[1])   # not bugflow's own repo
 

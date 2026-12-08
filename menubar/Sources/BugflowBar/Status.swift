@@ -56,6 +56,9 @@ struct RepoStatus: Codable, Identifiable {
     /// For bugflow's own repo: the bugflow running on this Mac, and which listed changes it has (nil for any other
     /// repo, or from a bugflow from before it said).
     var running: RunningBugflow? = nil
+    /// Whether the optimizer is on for this repo (bugflow.json's optimize isn't false). Nil from a bugflow from before
+    /// it said, or for a repo that couldn't be read.
+    var optimizes: Bool? = nil
 
     var id: String { checkout }
     var name: String { app ?? (checkout as NSString).lastPathComponent }

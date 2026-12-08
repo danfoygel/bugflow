@@ -513,7 +513,8 @@ when, which device, by the updates or by hand, the build number, commit and bran
 **Pause fixer**, **Pause installs** and **Pause optimizer**, under the menu's title, stop launchd's fixer runs, app
 updates and [the optimizer](#the-optimizer) (`bugflow pause`): a session or install going finishes, and nothing new
 starts until you click **Resume** (each says, in orange, that it's paused; so does each app's line). Running the fixer
-or installing by hand still works; a run by hand doesn't start a paused optimizer.
+or installing by hand still works; a run by hand doesn't start a paused optimizer. Pause installs shows only with an
+app that gets the updates, and Pause optimizer only with a repo the optimizer is on for (or while either is paused).
 
 ```bash
 menubar/build.sh --install   # builds Bugflow.app into ~/Applications and opens it ("Open at login" is in its menu)
