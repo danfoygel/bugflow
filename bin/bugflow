@@ -1327,9 +1327,9 @@ side_job() {
             || { echo "$(stamp) couldn't fill in $SKILL" >>"$state/check.log"; return 0; }
         run_session "$tier" "close out beside other sessions (step 1 for each issue above alone, as its note on a \
 close-out beside other sessions says; nothing else)." "$reason" housekeeping
-        code=$?
-        # Each one it had: still a close job at the next check only if it left it, and then the next run's.
-        [ $code -eq 1 ] || with_lock tried tried_add "$claimed/issues"
+        # Each one it had, however it ended (Claude couldn't log in, say): still a close job at the next check only
+        # if it left it, and then the next run's.
+        with_lock tried tried_add "$claimed/issues"
         return
     fi
     run_session "$tier" "device data for $refp#$issue (step 7 for it alone; a $tier run)." "$reason" device "$issue"

@@ -1026,6 +1026,14 @@ mkdir "$kstate/git.lock"; : >"$kstate/git.lock/pid"; before=$(grep -c ' start ' 
 BUGFLOW_LOCK_WAIT=1 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null
 [ "$(grep -c ' start ' "$kstate/runs.log")" = "$before" ] || fail "took over a git lock with its pid not written yet"
 rm -rf "$kstate/git.lock"
+# Nor one with no pid file yet, under a minute old (made a moment ago); one older than that is a killed maker's.
+mkdir "$kstate/git.lock"; before=$(grep -c ' start ' "$kstate/runs.log")
+BUGFLOW_LOCK_WAIT=1 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null
+[ "$(grep -c ' start ' "$kstate/runs.log")" = "$before" ] || fail "took over a git lock just made, with no pid file"
+touch -t 202001010000 "$kstate/git.lock"
+"$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (an old git lock with no pid)"
+[ "$(grep -c ' start ' "$kstate/runs.log")" = $((before + 1)) ] || fail "an old git lock with no pid held the worktree"
+[ -e "$kstate/git.lock" ] && fail "git.lock left behind"
 # The runner's render names its own worktree; anything else's, the one for a session by hand.
 grep -qxF "W=$(cd "$K/repo" && pwd -P)/.claude/worktrees/bugflow-fixer" "$T/claude-args" \
     || fail "the runner's sessions aren't told its worktree"
