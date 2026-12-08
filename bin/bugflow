@@ -312,15 +312,16 @@ checkouts() {
 # The two can be made ready at once (a close-out beside a run), and both work on the checkout's git (worktree prune
 # and add, refs/bugflow-left, the kept leftovers): one at a time, under git_lock. 1 also when that can't be had.
 fixer_worktree() { with_git_lock worktree_ready "$@"; }
-# with_git_lock <command…>: the command under the repo's git.lock (mkdir, with the holder's pid), waiting up to
-# GIT_LOCK_WAIT seconds for it. One whose process is gone is taken over, as is one a minute old with no pid yet (its
-# maker killed between the two). 1 when the wait runs out, without running the command.
+# with_git_lock <command…>: the command under the repo's git.lock (mkdir, with the holder's pid, written whole:
+# claim_pid), waiting up to GIT_LOCK_WAIT seconds for it. One whose process is gone is taken over, as is one a minute
+# old with no pid yet (its maker killed between the two). 1 when the wait runs out, without running the command. Let
+# go only while it's still this process's (one taken over meanwhile is the taker's).
 GIT_LOCK_WAIT=${BUGFLOW_GIT_LOCK_WAIT:-300}
 with_git_lock() {
-    local dir="$state/git.lock" waited=0 code
+    local dir="$state/git.lock" waited=0 code me
     until mkdir "$dir" 2>/dev/null; do
-        if { [ -e "$dir/pid" ] && ! run_going "$dir"; } \
-            || { [ ! -e "$dir/pid" ] && [ -n "$(find "$dir" -maxdepth 0 -mmin +1 2>/dev/null)" ]; }; then
+        if { [ -s "$dir/pid" ] && ! run_going "$dir"; } \
+            || { [ ! -s "$dir/pid" ] && [ -n "$(find "$dir" -maxdepth 0 -mmin +1 2>/dev/null)" ]; }; then
             rm -rf "$dir"
             continue
         fi
@@ -328,10 +329,11 @@ with_git_lock() {
         sleep 0.5
         waited=$((waited + 1))
     done
-    sh -c 'echo $PPID' >"$dir/pid"
+    claim_pid "$dir"
+    me=$(cat "$dir/pid")
     "$@"
     code=$?
-    rm -rf "$dir"
+    [ "$(cat "$dir/pid" 2>/dev/null)" != "$me" ] || rm -rf "$dir"
     return $code
 }
 worktree_ready() {
