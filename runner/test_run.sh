@@ -596,7 +596,8 @@ grep -qx "Edit(/$T/optimize/me--demo/.*/out/\*\*)" "$T/claude-args" || fail "the
 grep -qx "Read(/$T/home/me--demo/runs/\*\*)" "$T/claude-args" || fail "the optimizer reads the streams"
 grep -qx "Read(/$(cd "$T/repo" && pwd -P)/.claude/worktrees/bugflow-fixer/\*\*)" "$T/claude-args" \
     || fail "the optimizer reads main in the fixer's worktree"
-grep -qx "Read(/$ROOT/\*\*)" "$T/claude-args" || fail "the optimizer reads bugflow's own code"
+grep -qx "Read(/$ROOT/runner/\*\*)" "$T/claude-args" || fail "the optimizer reads bugflow's own code"
+grep -qx "Read(/$ROOT/\*\*)" "$T/claude-args" && fail "the optimizer reads all of bugflow's checkout"
 grep -q "^Your inputs are in $T/optimize/me--demo/" "$T/claude-args" || fail "the optimizer's first message names its inputs"
 for input in digest.md filed.json filed-bugflow.json fixes.json; do [ -s "${digest[0]%/*}/$input" ] || fail "the optimizer's $input"; done
 # The runner files its proposal, labeled, and says so.

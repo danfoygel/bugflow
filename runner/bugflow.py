@@ -2844,7 +2844,7 @@ def proposal(path):
 
 def proposal_problem(title, text, names=()):
     """Why a proposal can't be posted, or None. `names`: what it mustn't name (the repo's, for one bound for bugflow's
-    public repo from another repo)."""
+    public repo from another repo: it mustn't have a #N either, which there would link to bugflow's own N)."""
     if not title or not text:
         return "it has no title or no body"
     if len(title) > 120:
@@ -2858,15 +2858,24 @@ def proposal_problem(title, text, names=()):
     for name in names:
         if re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", title + "\n" + text, re.I):
             return f"it names {name}, and it's for {BUGFLOW_REPO}"
+    if names and re.search(r"(?<![\w/&])#\d+\b", title + "\n" + text):
+        return f"it has a #N, which in {BUGFLOW_REPO} would link to its own issue N"
     return None
+
+
+# Names too ordinary to refuse a proposal for (a repo or app called these would refuse nearly every one): its repos
+# in full are refused still.
+GENERIC_NAMES = {"app", "apps", "api", "backend", "bug", "bugs", "client", "code", "core", "docs", "feedback",
+                 "frontend", "ios", "issues", "main", "mobile", "reports", "server", "site", "support", "web",
+                 "website"}
 
 
 def private_names(cfg):
     """What a proposal for bugflow's repo from another repo mustn't name: the app and its repos, each in full and by
     its name alone, so the issue reads the same whichever repo found it, and a private one stays unnamed."""
-    names = {cfg.app.lower()}
+    names = {cfg.app.lower()} - GENERIC_NAMES
     for repo in {cfg.code_repo, cfg.bugs_repo}:
-        names |= {repo.lower(), repo.split("/")[-1].lower()}
+        names |= {repo.lower()} | ({repo.split("/")[-1].lower()} - GENERIC_NAMES)
     # The longest first, so a refusal names the most of what it found; never bugflow's own owner or name.
     return sorted((n for n in names if n and n not in BUGFLOW_REPO.lower().split("/")), key=lambda n: (-len(n), n))
 
@@ -2879,13 +2888,15 @@ def optimize_post(cfg, folder, now=None):
     only one of that repo's open bugflow-optimize issues (asked again now). Each body starts with OPTIMIZE_MARK. One
     that holds a token or key, an email address or a path on this Mac, or repeats an issue's title (open, or closed in
     the last OPTIMIZE_RECENT_DAYS) isn't posted, and nor is one for bugflow's repo from another that names the app or
-    its repos (private_names). A line per proposal, saying what became of it."""
+    its repos (private_names) or has a #N. A line per proposal, saying what became of it."""
     out = os.path.join(folder, "out")
     now = datetime.now(timezone.utc) if now is None else now
-    targets = {}
+    # A repo's state, its prefixes' both when they're the same repo (bugflow's own optimizer): one count, one set of
+    # titles.
+    repos, targets = {}, {}
     for prefix, repo, _ in optimize_targets(cfg):
-        targets[prefix] = {"repo": repo, "names": private_names(cfg) if repo != cfg.code_repo else (), "opened": 0,
-                           "filed": None}
+        targets[prefix] = repos.setdefault(repo, {"repo": repo, "opened": 0, "filed": None,
+                                                  "names": private_names(cfg) if repo != cfg.code_repo else ()})
     said = []
     names = sorted(os.listdir(out)) if os.path.isdir(out) else []
     for name in names:

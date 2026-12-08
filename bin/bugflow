@@ -979,8 +979,8 @@ print(time.strftime("%Y-%m-%d %H:%M", time.localtime(int(sys.argv[1]))))' "$sinc
     echo "$(stamp) start $session (optimize: $model, $effort$(asleep)): $reason" >>"$state/runs.log"
     prompt="This is an automated run of bugflow's optimizer for $app, started by bugflow's launchd job: $reason.
 Your inputs are in $dir: digest.md (the fixer's sessions since then), filed.json, filed-bugflow.json and fixes.json.
-The sessions' streams are in $state/runs, the repo as the fixer sees it (main) is $w, and bugflow's own code (its
-runner, the fixer's instructions, the review's prompts) is $ROOT.
+The sessions' streams are in $state/runs, the repo as the fixer sees it (main) is $w, and bugflow's own code is in
+$ROOT: bin and runner (the runner and its prompts) and plugin (the fixer's instructions).
 Proposals go in: $dir/out
 $owner_name is not present to answer questions. Read the digest, look into what it points at, write the proposals your
 instructions call for (or none), and end with the summary and the Title line they ask for."
@@ -989,8 +989,8 @@ instructions call for (or none), and end with the summary and the Title line the
     "$CLAUDE" -p "$prompt" --model "$model" --effort "$effort" --session-id "$session" \
         --name "$started · optimize" --settings "$hooks" --max-budget-usd "$budget" --append-system-prompt "$rules" \
         --tools Read,Glob,Grep,Write --permission-mode dontAsk \
-        --allowedTools "Read(/$w/**)" "Read(/$dir/**)" "Read(/$state/runs/**)" "Read(/$ROOT/**)" "Edit(/$dir/out/**)" \
-        --add-dir "$w" "$dir" "$state/runs" "$ROOT" "${SESSION_FLAGS[@]}" --output-format stream-json --verbose \
+        --allowedTools "Read(/$w/**)" "Read(/$dir/**)" "Read(/$state/runs/**)" "Read(/$ROOT/bin/**)" "Read(/$ROOT/runner/**)" "Read(/$ROOT/plugin/**)" "Edit(/$dir/out/**)" \
+        --add-dir "$w" "$dir" "$state/runs" "$ROOT/bin" "$ROOT/runner" "$ROOT/plugin" "${SESSION_FLAGS[@]}" --output-format stream-json --verbose \
         </dev/null >"$log" 2>&1
     code=$?
     summary=$(py result summary "$log")
