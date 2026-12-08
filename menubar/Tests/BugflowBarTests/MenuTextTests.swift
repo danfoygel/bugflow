@@ -313,6 +313,9 @@ final class MenuTextTests: XCTestCase {
         XCTAssertNil(Pausable.installs.since(home: home))
         FileManager.default.createFile(atPath: home + "/apps.paused", contents: Data())
         XCTAssertNotNil(Pausable.installs.since(home: home))
-        XCTAssertEqual(Pausable.allCases.map(\.rawValue), ["fixer", "installs"])   // bugflow pause's arguments
+        XCTAssertNil(Pausable.optimizer.since(home: home))
+        FileManager.default.createFile(atPath: home + "/optimizer.paused", contents: Data())
+        XCTAssertNotNil(Pausable.optimizer.since(home: home))
+        XCTAssertEqual(Pausable.allCases.map(\.rawValue), ["fixer", "installs", "optimizer"])   // bugflow pause's arguments
     }
 }

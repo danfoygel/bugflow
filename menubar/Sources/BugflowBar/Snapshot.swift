@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// `BugflowBar --snapshot <dir>`: draws the menu (and as it shows the fixer and app updates paused), the latest
+/// `BugflowBar --snapshot <dir>`: draws the menu (and as it shows the fixer, app updates and optimizer paused), the latest
 /// run's watch window, the run history, the app installs and the status item, with real data, to <dir>/menu.png,
 /// <dir>/menu-paused.png, <dir>/menubar.png, <dir>/watch.png, <dir>/history.png and <dir>/installs.png, then quits. For checking the layout without clicking the menubar.
 @MainActor
@@ -22,11 +22,12 @@ enum Snapshot {
                        to: dir + (dark ? "/menu-dark.png" : "/menu.png"), dark: dark)
         }
         // Paused, without pausing anything: the menu as it shows a pause.
-        let (fixer, installs) = (store.fixerPaused, store.installsPaused)
+        let (fixer, installs, optimizer) = (store.fixerPaused, store.installsPaused, store.optimizerPaused)
         store.fixerPaused = fixer ?? Date()
         store.installsPaused = installs ?? Date()
+        store.optimizerPaused = optimizer ?? Date()
         await save(MenuView().environmentObject(store), size: nil, to: dir + "/menu-paused.png")
-        (store.fixerPaused, store.installsPaused) = (fixer, installs)
+        (store.fixerPaused, store.installsPaused, store.optimizerPaused) = (fixer, installs, optimizer)
         let run = store.running.first ?? store.repos.compactMap { store.runs[$0.checkout]?.latest }.first
         if let run,
            let checkout = store.repos.first(where: { store.runs[$0.checkout]?.latest?.id == run.id })?.checkout,

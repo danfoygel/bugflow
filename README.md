@@ -131,6 +131,7 @@ bin/bugflow verify [<dir>]        # run the repo's verify commands in a worktree
 bin/bugflow install | uninstall   # the launchd job, bugflow.runner
 bin/bugflow open <checkout> <session>  # a run's session in the Claude desktop app, to read or continue
 bin/bugflow pause | resume [fixer]     # stop or restart launchd's runs (the menubar's Pause fixer)
+bin/bugflow pause | resume optimizer   # stop or restart the optimizer (the menubar's Pause optimizer)
 ```
 
 launchd starts `bugflow run --wake` every minute, and it checks GitHub a minute after a check that had new work
@@ -328,7 +329,9 @@ files no more than three issues; `check.log` says what it filed and what it refu
 
 It's part of the fixer's runs rather than a schedule of its own, so it goes whenever the Mac is awake, however long
 it slept: launchd's every-minute wake checks it at the end of each run, in the run's lock (never beside one of the
-repo's fixer sessions, and only once a run's fixes are done; paused with the fixer). The check costs nothing until
+repo's fixer sessions, and only once a run's fixes are done; paused with the fixer). **Pause optimizer** in the
+menubar (or `bugflow pause optimizer`) stops it alone, in every run, by hand too, while the fixes go on: one going
+finishes, and the first run after **Resume optimizer** (`bugflow resume optimizer`) starts it if it's due. The check costs nothing until
 the hours are up, then a GitHub query at most hourly until enough fixes have merged. Before its first go it counts
 from a week before its first check (`optimize.since`), so the fixes add up from there however slowly they come.
 It starts from a digest of the sessions (`runner/bugflow.py digest`: each session's job, cost, minutes, tokens, tools,
@@ -498,9 +501,10 @@ open there on their own). For a repo whose app is registered for [app
 updates](#apps-on-the-familys-devices), a line says how many of its devices have the app and how many need an update
 (its tooltip says where each device stands; while any device needs one, the ladybug icon has an orange dot), and **Installs** opens every install of it from this Mac, newest first:
 when, which device, by the updates or by hand, the build number, commit and branch, with each device's state above.
-**Pause fixer** and **Pause installs**, under the menu's title, stop launchd's fixer runs and app updates (`bugflow
-pause`): a session or install going finishes, and nothing new starts until you click **Resume** (each says, in orange,
-that it's paused; so does each app's line). Running the fixer or installing by hand still works.
+**Pause fixer**, **Pause installs** and **Pause optimizer**, under the menu's title, stop launchd's fixer runs, app
+updates and [the optimizer](#the-optimizer) (`bugflow pause`): a session or install going finishes, and nothing new
+starts until you click **Resume** (each says, in orange, that it's paused; so does each app's line). Running the fixer
+or installing by hand still works; a run by hand doesn't start a paused optimizer.
 
 ```bash
 menubar/build.sh --install   # builds Bugflow.app into ~/Applications and opens it ("Open at login" is in its menu)

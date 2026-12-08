@@ -78,7 +78,7 @@ struct MenuView: View {
         .padding(.horizontal, 14).padding(.vertical, 10)
     }
 
-    /// Pause or resume the fixer and the app updates: a row of their own, so a pause shows at the top.
+    /// Pause or resume the fixer, the app updates and the optimizer: a row of their own, so a pause shows at the top.
     private var pauses: some View {
         HStack(spacing: 8) {
             PauseButton(what: .fixer)
@@ -86,6 +86,7 @@ struct MenuView: View {
             if store.apps.contains(where: \.updates) || store.installsPaused != nil {
                 PauseButton(what: .installs)
             }
+            PauseButton(what: .optimizer)
             Spacer()
         }
         .padding(.horizontal, 14).padding(.bottom, 10)
@@ -103,8 +104,9 @@ struct MenuView: View {
     }
 }
 
-/// Pauses or resumes launchd's fixer runs or the app updates (`bugflow pause|resume`); paused, it offers Resume, in
-/// orange. A session or install going finishes either way, and running or installing by hand still works.
+/// Pauses or resumes launchd's fixer runs, the app updates or the optimizer (`bugflow pause|resume`); paused, it offers
+/// Resume, in orange. A session or install going finishes either way, and running or installing by hand still works
+/// (but for the optimizer, which a paused run by hand doesn't start either).
 struct PauseButton: View {
     @EnvironmentObject var store: Store
     let what: Pausable
@@ -133,6 +135,10 @@ struct PauseButton: View {
             return "Stop the app updates: an install going finishes, and main goes to no device until you resume (Install now still works)"
         case (.installs, let since?):
             return "The app updates are paused (since \(Format.when(since))): main goes to no device by itself. Resume, and the next pass goes ahead"
+        case (.optimizer, nil):
+            return "Stop the optimizer: one going finishes, and no run starts another until you resume (the fixes go on)"
+        case (.optimizer, let since?):
+            return "The optimizer is paused (since \(Format.when(since))): no run starts it. Resume, and the next run starts it if it's due"
         }
     }
 }

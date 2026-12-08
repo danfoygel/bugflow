@@ -427,13 +427,15 @@ cp "$T/bin/gh-up" "$T/bin/gh"
 grep -q "s-1: not resumed, stopped for bugflow's update over a day ago" "$state/runs.log" || fail "runs.log day-old line"
 grep -qx 'issue edit 5 --repo me/demo-bugs --remove-label fixing --remove-label approved' "$T/gh-calls" \
     || fail "day-old fix not given back: $(cat "$T/gh-calls")"
-# Neither named: both; a name it doesn't know: nothing.
-"$ROOT/bin/bugflow" pause >/dev/null || fail "pause both"
+# None named: all three; a name it doesn't know: nothing.
+"$ROOT/bin/bugflow" pause >/dev/null || fail "pause all"
 [ -e "$T/home/apps.paused" ] || fail "apps.paused"
+[ -e "$T/home/optimizer.paused" ] || fail "pause with none named left the optimizer"
 "$ROOT/bin/bugflow" resume fixer bogus 2>/dev/null && fail "resumed something unknown"
 [ -e "$T/home/fixer.paused" ] || fail "a bad resume resumed the fixer"
-"$ROOT/bin/bugflow" resume >/dev/null || fail "resume both"
-[ -e "$T/home/fixer.paused" ] || [ -e "$T/home/apps.paused" ] && fail "resume left a pause"
+"$ROOT/bin/bugflow" resume >/dev/null || fail "resume all"
+[ -e "$T/home/fixer.paused" ] || [ -e "$T/home/apps.paused" ] || [ -e "$T/home/optimizer.paused" ] \
+    && fail "resume left a pause"
 : >"$T/claude-args"
 # Nothing to do: no run, and the next wake five minutes on.
 printf '#!/bin/bash\necho "[]"\n' >"$T/bin/gh"
@@ -574,6 +576,19 @@ python3 -c 'import json, sys; print(json.dumps([{"number": n, "mergedAt": sys.ar
     >"$T/merged"
 echo $(($(date +%s) - 3700)) >"$state/optimize.checked"
 mkdir -p "$T/repo/.claude/worktrees/bugflow-fixer"   # main, as the fixer's worktree has it (no origin here)
+# Paused (bugflow pause optimizer, the menubar's Pause optimizer): due, but no run starts it, by hand either, nor asks
+# GitHub; the fixer's pause stays off. Resumed, the next run starts it.
+"$ROOT/bin/bugflow" pause optimizer >/dev/null || fail "pause optimizer"
+[ -e "$T/home/optimizer.paused" ] || fail "optimizer.paused"
+[ -e "$T/home/fixer.paused" ] && fail "pausing the optimizer paused the fixer"
+shown=$("$ROOT/bin/bugflow" status "$T/repo" 2>&1)
+grep -q '^The optimizer is paused (since ' <<<"$shown" || fail "status about the optimizer's pause: $shown"
+: >"$T/gh-calls"; starts=$(grep -c ' start ' "$state/runs.log")
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with the optimizer paused"
+[ "$(grep -c ' start ' "$state/runs.log")" = "$starts" ] || fail "the optimizer ran while paused"
+grep -q '^pr list .*--label fixer' "$T/gh-calls" && fail "the optimizer counted while paused"
+"$ROOT/bin/bugflow" resume optimizer >/dev/null || fail "resume optimizer"
+[ -e "$T/home/optimizer.paused" ] && fail "resume left optimizer.paused"
 : >"$T/gh-calls"; : >"$T/claude-args"; starts=$(grep -c ' start ' "$state/runs.log")
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run with the optimizer due"
 [ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 1)) ] || fail "the optimizer's session"

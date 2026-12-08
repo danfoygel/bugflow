@@ -27,10 +27,12 @@ final class Store: ObservableObject {
     @Published var installProblem: String?
     /// Sessions `bugflow open` is opening in the desktop app now.
     @Published private(set) var opening: Set<String> = []
-    /// When the owner paused launchd's fixer runs, or the app updates (`bugflow pause`: fixer.paused, apps.paused in
-    /// the state directory), read with the runs. Set by pollRuns; Snapshot sets them to draw the paused menu.
+    /// When the owner paused launchd's fixer runs, the app updates, or the optimizer (`bugflow pause`: fixer.paused,
+    /// apps.paused, optimizer.paused in the state directory), read with the runs. Set by pollRuns; Snapshot sets them to
+    /// draw the paused menu.
     @Published var fixerPaused: Date?
     @Published var installsPaused: Date?
+    @Published var optimizerPaused: Date?
     /// What `bugflow pause|resume` is changing now.
     @Published private(set) var pausing: Set<Pausable> = []
 
@@ -192,10 +194,16 @@ final class Store: ObservableObject {
         }
     }
 
-    func paused(_ what: Pausable) -> Date? { what == .fixer ? fixerPaused : installsPaused }
+    func paused(_ what: Pausable) -> Date? {
+        switch what {
+        case .fixer: return fixerPaused
+        case .installs: return installsPaused
+        case .optimizer: return optimizerPaused
+        }
+    }
 
-    /// Pauses or resumes launchd's fixer runs or app updates: `bugflow pause|resume <fixer|installs>`. A session or
-    /// install going finishes either way.
+    /// Pauses or resumes launchd's fixer runs, app updates or the optimizer: `bugflow pause|resume
+    /// <fixer|installs|optimizer>`. A session or install going finishes either way.
     func setPaused(_ what: Pausable, _ on: Bool) async {
         guard let bin = Setup.bugflowBin else {
             problem = "Can't find bin/bugflow: run `bin/bugflow install`, or rebuild the app with menubar/build.sh."
@@ -214,8 +222,10 @@ final class Store: ObservableObject {
 
     func pollRuns() {
         let fixer = Pausable.fixer.since(home: Setup.home), installs = Pausable.installs.since(home: Setup.home)
+        let optimizer = Pausable.optimizer.since(home: Setup.home)
         if fixer != fixerPaused { fixerPaused = fixer }
         if installs != installsPaused { installsPaused = installs }
+        if optimizer != optimizerPaused { optimizerPaused = optimizer }
         let now = Self.installingNow(home: Setup.home)
         if now != installingNow {
             // One finished: its device has the build now (or didn't take it), so ask the updates where it stands.
@@ -273,12 +283,19 @@ final class Store: ObservableObject {
     }
 }
 
-/// What `bugflow pause` stops: launchd's fixer runs, or the app updates. The raw value is the argument it takes.
+/// What `bugflow pause` stops: launchd's fixer runs, the app updates, or the optimizer. The raw value is the argument
+/// it takes.
 enum Pausable: String, CaseIterable {
-    case fixer, installs
+    case fixer, installs, optimizer
 
-    /// Its file in the state directory (bin/bugflow FIXER_PAUSED, APPS_PAUSED).
-    var file: String { self == .fixer ? "fixer.paused" : "apps.paused" }
+    /// Its file in the state directory (bin/bugflow FIXER_PAUSED, APPS_PAUSED, OPTIMIZER_PAUSED).
+    var file: String {
+        switch self {
+        case .fixer: return "fixer.paused"
+        case .installs: return "apps.paused"
+        case .optimizer: return "optimizer.paused"
+        }
+    }
 
     /// When it was paused (the file's time), or nil while it isn't.
     func since(home: String) -> Date? {
