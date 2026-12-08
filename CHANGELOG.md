@@ -5,6 +5,14 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**The menubar no longer lists every merged fix as missing from every device at startup.** Its first read of the
+devices runs before `bugflow status` has named any fix, so it answers which builds have none of them; until the next
+read (after a status that can take minutes, then the devices' check of every listed fix), each merged fix of the last
+30 days showed "next update" on every device, even ones that had it. The menubar now keeps which fixes each devices
+answer was asked about: a fix it wasn't asked about, and that merged before it, is neither listed nor counted as
+everywhere, and a "Checking which devices have N fixes…" line stands in for it until the answer comes. A fix merged
+after the devices answered is still listed at once, since none of them could have had it.
+
 **A 👍 counts unless a session may have made it.** A 👍 given while any of the runner's sessions was going, in any
 repo on the Mac, didn't count, since a session posts as you: so while the fixer was busy on another bug, your 👍
 failed, and "👍 That didn't count" came only once every session was over, half an hour later on a busy morning. Now a
