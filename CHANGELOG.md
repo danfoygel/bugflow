@@ -5,6 +5,26 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**Pause optimizer shows only where the optimizer is on.** Like Pause installs, the menubar's Pause optimizer button
+now shows only when some repo has the optimizer on (or while it's paused), as `bugflow status --json` now says per
+repo (`optimizes`: bugflow.json's `optimize` isn't false).
+
+**The optimizer files what only bugflow could fix in bugflow's own repo.** Its findings about the runner, its prompts
+or the fixer's skill, which every repo would gain from, went only into its summary; now it proposes them as
+`bugflow-optimize` issues in `danfoygel/bugflow` (`bugflow-issue-<n>.md`, `bugflow-comment-<N>.md`), as it does the code
+repo's in the code repo: up to three a go in each, none repeating an open or recent one. It reads this bugflow
+checkout's `bin`, `runner` and `plugin` to ground them, and since bugflow's repo is public, the runner refuses one that
+names the app or its repos, or cites a `#N` (which there would link to bugflow's own).
+
+**`bugflow update` no longer misses a runner job that `launchctl list` alone says is going, now and then.** Under
+`pipefail`, `grep -q` quitting at the job's `PID` line could fail the pipe, so the job was reloaded partway.
+
+**Pause optimizer.** The menubar's pause row has a third button, **Pause optimizer** (`bugflow pause optimizer`),
+beside Pause fixer and Pause installs: it stops the optimizer alone, while the fixes go on. An optimizer session
+going finishes, and no run starts another, by hand or launchd's, nor asks GitHub whether it's due, until **Resume
+optimizer** (`bugflow resume optimizer`); the first run after that starts it if it's due. `bugflow status` says it's
+paused, and so does the menubar icon's tooltip. `bugflow pause` and `resume` with nothing named now cover all three.
+
 **The menubar no longer lists every merged fix as missing from every device at startup.** Its first read of the
 devices runs before `bugflow status` has named any fix, so it answers which builds have none of them; until the next
 read (after a status that can take minutes, then the devices' check of every listed fix), each merged fix of the last
