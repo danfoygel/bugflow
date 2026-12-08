@@ -182,6 +182,7 @@ logged | grep -q 'start .* (housekeeping: sonnet, low): #3: PR #12 is merged' ||
 # What it had is tried: still a close job (its check failed beside the fix, say), it's the next run's, not another
 # close-out's beside this one.
 [ "$(cat "$state/closeout.tried")" = bugs-3 ] || fail "closeout.tried: $(cat "$state/closeout.tried")"
+[ -e "$state/tried.lock" ] && fail "tried.lock left behind"
 : >"$T/claude-args"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a held lock (a tried close-out)"
 grep -q 'close out' "$T/claude-args" && fail "a tried close-out went beside the held lock again"
@@ -191,6 +192,16 @@ rm "$state/closeout.tried"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a held lock and a close-out going"
 grep -q 'close out' "$T/claude-args" && fail "started a close-out beside one going"
 rm -rf "$state/claims/closeout"
+# `bugflow closeout-wait` (a fix session's, before it runs verify again): at once with none going; with one going,
+# until it ends, or past the wait.
+[ "$("$ROOT/bin/bugflow" closeout-wait "$T/repo")" = "No close-out is going." ] || fail "closeout-wait with none going"
+mkdir -p "$state/claims/closeout"; : >"$state/claims/closeout/side"
+sleep 30 & going=$!; disown $going; echo $going >"$state/claims/closeout/pid"
+[ "$(BUGFLOW_CLOSEOUT_WAIT=0 "$ROOT/bin/bugflow" closeout-wait "$T/repo")" \
+    = "A close-out is still going after 0 minutes: go on without it." ] || fail "closeout-wait past the wait"
+( sleep 1; kill $going ) &
+"$ROOT/bin/bugflow" closeout-wait "$T/repo" | grep -q '^The close-out going has ended' || fail "closeout-wait until it ends"
+wait; rm -rf "$state/claims/closeout"
 # The run's own close-out going (the claim without `side`): no side job starts beside it, device data included.
 : >"$T/claude-args"; mkdir -p "$state/claims/closeout"; echo $$ >"$state/claims/closeout/pid"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run beside the run's own close-out"
@@ -1006,13 +1017,13 @@ mkdir -p "$kstate/git.lock"; echo 999999 >"$kstate/git.lock/pid"
 [ -e "$kw/.git" ] || fail "no fixer worktree for the forced run"
 # One held (a close-out's reset going): no session in the fixer's worktree until it's had, here past the wait.
 mkdir "$kstate/git.lock"; echo $$ >"$kstate/git.lock/pid"; before=$(grep -c ' start ' "$kstate/runs.log")
-BUGFLOW_GIT_LOCK_WAIT=1 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null
+BUGFLOW_LOCK_WAIT=1 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null
 [ "$(grep -c ' start ' "$kstate/runs.log")" = "$before" ] || fail "a session went without the git lock"
 [ "$(cat "$kstate/git.lock/pid")" = $$ ] || fail "took a live git lock"
 rm -rf "$kstate/git.lock"
 # Nor one just made, its pid not written yet (an empty pid file): it's the maker's, not a dead holder's.
 mkdir "$kstate/git.lock"; : >"$kstate/git.lock/pid"; before=$(grep -c ' start ' "$kstate/runs.log")
-BUGFLOW_GIT_LOCK_WAIT=1 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null
+BUGFLOW_LOCK_WAIT=1 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null
 [ "$(grep -c ' start ' "$kstate/runs.log")" = "$before" ] || fail "took over a git lock with its pid not written yet"
 rm -rf "$kstate/git.lock"
 # The runner's render names its own worktree; anything else's, the one for a session by hand.

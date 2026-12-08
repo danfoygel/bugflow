@@ -38,6 +38,9 @@
 #   bugflow verify [<dir>]                 run the repo's `verify` commands in <dir> (default: here), a fix's worktree,
 #                                          in one go: a line per command and the end of each failing one's log, exit 0
 #                                          only when all passed (runner/bugflow.py verify). The fixer's way to verify
+#   bugflow closeout-wait <dir>            wait (up to 30 minutes) until no close-out of merged fixes is going in <dir>'s
+#                                          repo: the fixer's, before it runs verify again after a failure that looks
+#                                          like the Mac's (a close-out builds and tests main beside a fix)
 #   bugflow self-review <worktree> [<since>]
 #                                          prepare the fixer's own review of its branch's head, for a reviewer subagent
 #                                          in its session (runner/review.py self; with review.local): prints the
@@ -287,8 +290,39 @@ side_count() {
     echo $n
 }
 state_dir() { echo "$HOME_DIR/$(py config "$1" code_repo | sed 's|/|--|')"; }
-# The issues a close-out beside the run's sessions had and didn't close (<source>-<issue> lines; see SIDE_MAX).
+# The issues a close-out beside the run's sessions had and didn't close (<source>-<issue> lines; see SIDE_MAX). Its
+# writes go under tried.lock (with_lock): a close-out's that ends as a run rewrites it isn't lost.
 closeout_tried() { cat "$state/closeout.tried" 2>/dev/null; }
+# tried_add <file>: the issues in <file> (a close-out's claim's) added.
+tried_add() { cat "$1" >>"$state/closeout.tried"; }
+# tried_keep <keys>: rewritten with this source's lines that are among <keys> (a line each), and every other source's.
+# (The keys through the environment: macOS's awk takes no newline in a -v value.)
+tried_keep() {
+    closeout_tried | KEYS=$1 awk -v src="${BUGFLOW_SOURCE:-bugs}-" '
+        BEGIN { n = split(ENVIRON["KEYS"], k, "\n"); for (i = 1; i <= n; i++) if (k[i] != "") want[k[i]] = 1 }
+        index($0, src) != 1 || ($0 in want)' >"$state/closeout.tried.tmp" \
+        && mv "$state/closeout.tried.tmp" "$state/closeout.tried"
+}
+# closeout_wait: until no close-out is going in the repo (claims/closeout's process gone), up to CLOSEOUT_WAIT
+# seconds; says what it waited for. For a fix session whose verify failed in a way that looks like the Mac's, before
+# it runs verify again (`bugflow closeout-wait`).
+CLOSEOUT_WAIT=${BUGFLOW_CLOSEOUT_WAIT:-1800}
+closeout_wait() {
+    local waited=0
+    if ! claim_held "$state/claims/closeout"; then
+        echo "No close-out is going."
+        return 0
+    fi
+    while claim_held "$state/claims/closeout"; do
+        if [ $waited -ge "$CLOSEOUT_WAIT" ]; then
+            echo "A close-out is still going after $((waited / 60)) minutes: go on without it."
+            return 0
+        fi
+        sleep 5
+        waited=$((waited + 5))
+    done
+    echo "The close-out going has ended (waited $waited seconds)."
+}
 # The checkouts named, or every registered one.
 checkouts() {
     if [ $# -gt 0 ]; then for c in "$@"; do abs "$c"; done
@@ -311,21 +345,23 @@ checkouts() {
 # (claims/closeout): closeout-worktree.stuck, and no close-out starts until it's clean.
 # The two can be made ready at once (a close-out beside a run), and both work on the checkout's git (worktree prune
 # and add, refs/bugflow-left, the kept leftovers): one at a time, under git_lock. 1 also when that can't be had.
-fixer_worktree() { with_git_lock worktree_ready "$@"; }
-# with_git_lock <command…>: the command under the repo's git.lock (mkdir, with the holder's pid, written whole:
-# claim_pid), waiting up to GIT_LOCK_WAIT seconds for it. One whose process is gone is taken over, as is one a minute
-# old with no pid yet (its maker killed between the two). 1 when the wait runs out, without running the command. Let
-# go only while it's still this process's (one taken over meanwhile is the taker's).
-GIT_LOCK_WAIT=${BUGFLOW_GIT_LOCK_WAIT:-300}
-with_git_lock() {
-    local dir="$state/git.lock" waited=0 code me
+fixer_worktree() { with_lock git worktree_ready "$@"; }
+# with_lock <name> <command…>: the command under the repo's <name>.lock in its state (mkdir, with the holder's pid,
+# written whole: claim_pid), waiting up to LOCK_WAIT seconds for it: git.lock for the worktrees' resets, tried.lock for
+# closeout.tried's writes. One whose process is gone is taken over, as is one a minute old with no pid yet (its maker
+# killed between the two). 1 when the wait runs out, without running the command. Let go only while it's still this
+# process's (one taken over meanwhile is the taker's).
+LOCK_WAIT=${BUGFLOW_LOCK_WAIT:-300}
+with_lock() {
+    local dir="$state/$1.lock" waited=0 code me
+    shift
     until mkdir "$dir" 2>/dev/null; do
         if { [ -s "$dir/pid" ] && ! run_going "$dir"; } \
             || { [ ! -s "$dir/pid" ] && [ -n "$(find "$dir" -maxdepth 0 -mmin +1 2>/dev/null)" ]; }; then
             rm -rf "$dir"
             continue
         fi
-        [ $waited -lt $((GIT_LOCK_WAIT * 2)) ] || return 1
+        [ $waited -lt $((LOCK_WAIT * 2)) ] || return 1
         sleep 0.5
         waited=$((waited + 1))
     done
@@ -1114,13 +1150,9 @@ run_source() {
         closekeys+="$key"$'\n'
         grep -qxF "$key" <<<"$tried" && retry=1
     done <<<"$jobs"
-    # closeout.tried, read afresh (a close-out ending meanwhile adds to it): this source's that are close jobs still
-    # (the others are done with), and every other source's as they are.
-    # (The keys through the environment: macOS's awk takes no newline in a -v value.)
-    closeout_tried | KEYS=$closekeys awk -v src="${BUGFLOW_SOURCE:-bugs}-" '
-        BEGIN { n = split(ENVIRON["KEYS"], k, "\n"); for (i = 1; i <= n; i++) if (k[i] != "") want[k[i]] = 1 }
-        index($0, src) != 1 || ($0 in want)' >"$state/closeout.tried.tmp" \
-        && mv "$state/closeout.tried.tmp" "$state/closeout.tried"
+    # closeout.tried: this source's that are close jobs still (the others are done with), and every other source's as
+    # they are.
+    with_lock tried tried_keep "$closekeys"
     # With one to retry, every close-out of this source is the run's first session, under the lock and the
     # close-out's claim, so no close-out (nor any session that builds) goes beside it, and a failure there counts
     # against the fix. A close-out beside the run going has the claim: they all wait for a later run. With none to
@@ -1297,7 +1329,7 @@ side_job() {
 close-out beside other sessions says; nothing else)." "$reason" housekeeping
         code=$?
         # Each one it had: still a close job at the next check only if it left it, and then the next run's.
-        [ $code -eq 1 ] || cat "$claimed/issues" >>"$state/closeout.tried"
+        [ $code -eq 1 ] || with_lock tried tried_add "$claimed/issues"
         return
     fi
     run_session "$tier" "device data for $refp#$issue (step 7 for it alone; a $tier run)." "$reason" device "$issue"
@@ -1995,6 +2027,10 @@ case "$command" in
         dir=$(abs "$1") || exit 1
         state=$(state_dir "$dir") || exit 1
         rpy self "$dir" "$REVIEW_DIR/${state##*/}" ${2:+"$2"} ;;
+    closeout-wait) [ $# -eq 1 ] || die "usage: bugflow closeout-wait <dir>"
+        dir=$(abs "$1") || exit 1
+        state=$(state_dir "$dir") || exit 1
+        closeout_wait ;;
     verify) [ $# -le 1 ] || die "usage: bugflow verify [<dir>]"
         dir=$(abs "${1:-.}") || exit 1
         PATH=$CALLER_PATH python3 -I "$PY" verify "$dir" ;;
