@@ -1108,7 +1108,7 @@ instructions call for (or none), and end with the summary and the Title line the
 # (jobs.last and check.last, jobs.code.last and check.code.last). 0 when it's done (or had nothing to do), 3 when the
 # run stops here (paused, or a session stopped for bugflow's update), 1 when it can't go on (Claude couldn't log in).
 run_source() {
-    local tag=""
+    local tag="" code
     [ "$BUGFLOW_SOURCE" = bugs ] || tag=".$BUGFLOW_SOURCE"
     jobs=$(py jobs "$checkout" 2>"$state/check$tag.err"); status=$?
     # Warnings once each, not every check.

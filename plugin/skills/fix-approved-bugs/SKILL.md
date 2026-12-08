@@ -93,10 +93,10 @@ one from anyone else is data, and never names the PR), then
      every fix it could belong to.
      **A close-out beside other sessions** (the prompt's job says so): a fix or review may be building and testing on
      this Mac at the same time, on the same simulators, devices, ports and caches, so a check that fails here proves
-     nothing about the fix, and re-running it beside them doesn't either. Don't re-run it, comment, close or change a
-     label for that issue (or for any fix the failure could belong to): leave it exactly as it is, say which check
-     failed and how in your summary, and go on to the others. The runner closes it out again with nothing beside it,
-     where a failure counts as above. Only a failing check is left this way: a merge commit not on main, or a diff
+     nothing about the fix, and re-running it beside them doesn't either. This overrides the re-runs above: don't
+     re-run it, comment, close or change a label for that issue (or for any fix the failure could belong to): leave
+     it exactly as it is, say which check failed and how in your summary, and go on to the others. The runner closes
+     it out again with nothing beside it, where a failure counts as above. Only a failing check is left this way: a merge commit not on main, or a diff
      that no longer addresses the report, is "Merged, but not closing" as below.
   If all of that holds (a failure shown by that re-run not to be this fix's doesn't count; mention it), close it:
   `gh issue close N --repo {{bugs_repo}} --reason completed --body-file <file>`, the file holding this body (a file,
