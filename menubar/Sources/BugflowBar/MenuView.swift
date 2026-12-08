@@ -86,7 +86,10 @@ struct MenuView: View {
             if store.apps.contains(where: \.updates) || store.installsPaused != nil {
                 PauseButton(what: .installs)
             }
-            PauseButton(what: .optimizer)
+            // Only with a repo the optimizer is on for (or still paused from when there was one).
+            if store.optimizerShown {
+                PauseButton(what: .optimizer)
+            }
             Spacer()
         }
         .padding(.horizontal, 14).padding(.bottom, 10)

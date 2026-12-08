@@ -2309,7 +2309,7 @@ def status_json(checkouts, home):
         if isinstance(cfg, ConfigError):
             entry["error"] = str(cfg)
             continue
-        entry.update(app=cfg.app, code_repo=cfg.code_repo,
+        entry.update(app=cfg.app, code_repo=cfg.code_repo, optimizes=cfg.optimize() is not None,
                      state_dir=os.path.join(home, cfg.code_repo.replace("/", "--")))
         plan = status_plan(cfg, cache=os.path.join(entry["state_dir"], "status.cache"))
         is_own = own is not None and cfg.code_repo.lower() == own

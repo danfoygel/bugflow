@@ -194,6 +194,14 @@ final class Store: ObservableObject {
         }
     }
 
+    /// Whether the menu offers Pause optimizer: a repo has the optimizer on (one from a bugflow from before it said
+    /// counts as on), or it's paused.
+    var optimizerShown: Bool { Self.optimizerShown(repos: repos, paused: optimizerPaused != nil) }
+
+    nonisolated static func optimizerShown(repos: [RepoStatus], paused: Bool) -> Bool {
+        paused || repos.contains { $0.optimizes ?? ($0.error == nil) }
+    }
+
     func paused(_ what: Pausable) -> Date? {
         switch what {
         case .fixer: return fixerPaused

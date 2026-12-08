@@ -302,6 +302,20 @@ final class MenuTextTests: XCTestCase {
         XCTAssertNil(repo.app(in: []))
     }
 
+    /// Pause optimizer shows with a repo the optimizer is on for (status --json's optimizes; one from a bugflow from
+    /// before it said counts as on, one that couldn't be read doesn't), or while it's paused.
+    func testPauseOptimizerShowsOnlyWhereTheOptimizerIsOn() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        func repos(_ json: String) throws -> [RepoStatus] { try decoder.decode([RepoStatus].self, from: Data(json.utf8)) }
+        let off = try repos(#"[{"checkout": "/a", "optimizes": false}, {"checkout": "/b", "error": "no bugflow.json"}]"#)
+        XCTAssertFalse(Store.optimizerShown(repos: off, paused: false))
+        XCTAssertTrue(Store.optimizerShown(repos: off, paused: true))
+        XCTAssertTrue(Store.optimizerShown(repos: try repos(#"[{"checkout": "/a", "optimizes": true}]"#), paused: false))
+        XCTAssertTrue(Store.optimizerShown(repos: try repos(#"[{"checkout": "/a"}]"#), paused: false))
+        XCTAssertFalse(Store.optimizerShown(repos: [], paused: false))
+    }
+
     /// The pause files bin/bugflow writes: there while paused, the time it was paused their own.
     func testPausedReadsTheStateDirectorysPauseFiles() throws {
         let home = NSTemporaryDirectory() + "bugflow-pause-\(UUID().uuidString)"
