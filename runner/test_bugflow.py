@@ -389,6 +389,13 @@ class RenderTests(unittest.TestCase):
                 self.assertNotIn("bugflow-fixer-hand", text)  # the template note's, for a session by hand
                 # Rendered by anything but the runner: the worktree the runner never resets.
                 self.assertIn(f"W={cfg.checkout}/.claude/worktrees/bugflow-fixer-hand\n", bugflow.render(cfg, template))
+                # For the runner's close-out, which goes beside its other sessions: its own.
+                os.environ["BUGFLOW_RUNNER"] = "closeout"
+                try:
+                    self.assertIn(f"W={cfg.checkout}/.claude/worktrees/bugflow-closeout\n",
+                                  bugflow.render(cfg, template))
+                finally:
+                    del os.environ["BUGFLOW_RUNNER"]
                 self.assertEqual("No names." in text, public)
                 self.assertEqual("PUBLIC code repo" in text, public)
                 self.assertEqual("PRIVATE repo" in text, not same)
@@ -1221,6 +1228,42 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(states(6), ("dddddy-", "👍 to merge: check its screenshots"))
         self.assertEqual(states(8), ("ssa----", "The fixer starts it at its next check (a large fix)"))
         self.assertEqual(states(9)[0], "dddddda")  # its PR isn't open: the fixer closes it out
+
+        def merge_step(n, items=None):
+            item = next(i for i in items or found if i["number"] == n and i["kind"] == "issue")
+            return next(s for s in item["steps"] if s["key"] == "merge")
+
+        self.assertEqual(merge_step(9)["why"],
+                         "Its PR is merged or closed: the fixer closes out the issue at its next check")
+        self.assertNotIn("going", merge_step(9))
+        # A close-out going (bin/bugflow's claims/closeout, its process alive): under way for its issues; the others
+        # wait for it to end.
+        home = tempfile.mkdtemp()
+        old = os.environ.get("BUGFLOW_HOME")
+        os.environ["BUGFLOW_HOME"] = home
+        self.addCleanup(lambda: os.environ.pop("BUGFLOW_HOME") if old is None else os.environ.update(BUGFLOW_HOME=old))
+        claim = os.path.join(home, "me--demo", "claims", "closeout")
+        os.makedirs(claim)
+        with open(os.path.join(claim, "pid"), "w") as f:
+            f.write(f"{os.getpid()}\n")
+        for closing, why, going in (("bugs-9\n", "The fixer is closing out the issue: checking main", True),
+                                    ("bugs-6\ncode-9\n", "Its PR is merged or closed: the fixer closes out the issue "
+                                                         "once the close-out going now ends", None)):
+            with open(os.path.join(claim, "issues"), "w") as f:
+                f.write(closing)
+            step = merge_step(9, bugflow.status_data(cfg, issues, [pr7, mine], closed)["items"])
+            self.assertEqual((step["why"], step.get("going")), (why, going))
+        # Its process gone: none going.
+        with open(os.path.join(claim, "pid"), "w") as f:
+            f.write("999999\n")
+        step = merge_step(9, bugflow.status_data(cfg, issues, [pr7, mine], closed)["items"])
+        self.assertEqual(step["why"], "Its PR is merged or closed: the fixer closes out the issue at its next check")
+        # One a close-out beside the run left: the next run's first.
+        with open(os.path.join(home, "me--demo", "closeout.tried"), "w") as f:
+            f.write("bugs-9\n")
+        step = merge_step(9, bugflow.status_data(cfg, issues, [pr7, mine], closed)["items"])
+        self.assertEqual(step["why"], "Its PR is merged or closed: a check failed beside another session, so the "
+                                      "fixer's next run closes out the issue first, with nothing beside it")
         self.assertEqual(states(10, "pr"), ("ddsy", "Ready: merge it"))
         item = next(i for i in found if i["number"] == 11)
         self.assertEqual((states(11)[0], item["fixed"]), ("ddddddd", {"commit": "abc1234def",

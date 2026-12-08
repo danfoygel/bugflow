@@ -26,6 +26,13 @@ case "\$*" in
   "issue view 5 "*) printf 'approved\npr-open\n' ;;
   "issue view 6 "*) printf 'approved\nfixing\n' ;;
   "issue edit "*|"issue comment "*) ;;
+  # With merged: #3's fix PR, #12, merged.
+  # With merged2 too: #7's, #13, merged as well.
+  *"--state open --label pr-open"*) if [ -e "$T/merged2" ]; then echo '[{"number": 3, "labels": [], "comments": [{"author": {"login": "me"}, "body": "<!-- claude-desktop -->\\n### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/12"}]}, {"number": 7, "labels": [], "comments": [{"author": {"login": "me"}, "body": "<!-- claude-desktop -->\\n### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/13"}]}]'; elif [ -e "$T/merged" ]; then echo '[{"number": 3, "labels": [], "comments": [{"author": {"login": "me"}, "body": "<!-- claude-desktop -->\\n### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/12"}]}]'; else echo '[]'; fi ;;
+  # With pause-on-check: the owner pausing the fixer as the check reads the PR.
+  "pr view 12 --repo me/demo --json state"|"pr view 13 --repo me/demo --json state")
+    [ -e "$T/pause-on-check" ] && touch "$T/home/fixer.paused"
+    echo '{"state": "MERGED"}' ;;
   *) echo '[]' ;;
 esac
 SH
@@ -42,6 +49,8 @@ if [[ "\$2" == *"device data for"* ]]; then
   cat "$T/home/me--demo/claims"/*/sessions 2>/dev/null | grep -qx "\$sid" || echo "\$sid" >>"$T/unclaimed-sessions"
 fi
 echo "source=\${BUGFLOW_SOURCE:-}" >>"$T/claude-sources"
+# A close-out's claim as its session starts.
+[[ "\$2" == *"close out"* ]] && cat "$T/home/me--demo/claims/closeout/issues" >>"$T/closing"
 rmdir "$T/claude-log.lock"
 # A slow device data session, for checks racing for its claim.
 [[ "\$2" == *"device data for"* ]] && [ -e "$T/slow-device" ] && sleep 2
@@ -161,6 +170,93 @@ grep -q 'Your job this run: device data for #4' "$T/claude-args" || fail "no dev
 grep -q 'Your job this run: fix' "$T/claude-args" && fail "fixed despite the lock"
 [ "$(cat "$state/run.lock/pid")" = $$ ] || fail "took the held lock"
 [ -n "$(ls -A "$state/claims" 2>/dev/null)" ] && fail "side job's claim left behind"
+# A fix merged meanwhile: closed out beside the held lock too, as a side job in the close-out's own worktree, under
+# claims/closeout with its issues; not again while one is going.
+touch "$T/merged"; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a held lock (a merged fix)"
+grep -q 'Your job this run: close out beside other sessions (step 1 for each issue above alone' "$T/claude-args" \
+    || fail "no close-out beside the held lock"
+grep -q '^#3: PR #12 is merged$' "$T/claude-args" || fail "the close-out's prompt doesn't name #3"
+grep -q 'worktrees/bugflow-closeout' "$T/claude-args" || fail "the close-out's instructions don't name its worktree"
+grep -q 'Your job this run: device data for #4' "$T/claude-args" || fail "no device data beside the close-out"
+[ "$(cat "$T/closing")" = bugs-3 ] || fail "the close-out's claim doesn't name its issues: $(cat "$T/closing")"
+logged | grep -q 'start .* (housekeeping: sonnet, low): #3: PR #12 is merged' || fail "the close-out isn't housekeeping"
+[ -n "$(ls -A "$state/claims" 2>/dev/null)" ] && fail "the close-out's claim left behind"
+# What it had is tried: still a close job (its check failed beside the fix, say), it's the next run's, not another
+# close-out's beside this one.
+[ "$(cat "$state/closeout.tried")" = bugs-3 ] || fail "closeout.tried: $(cat "$state/closeout.tried")"
+[ -e "$state/tried.lock" ] && fail "tried.lock left behind"
+: >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a held lock (a tried close-out)"
+grep -q 'close out' "$T/claude-args" && fail "a tried close-out went beside the held lock again"
+rm "$state/closeout.tried"
+: >"$T/claude-args"; mkdir -p "$state/claims/closeout"; echo $$ >"$state/claims/closeout/pid"
+: >"$state/claims/closeout/side"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a held lock and a close-out going"
+grep -q 'close out' "$T/claude-args" && fail "started a close-out beside one going"
+rm -rf "$state/claims/closeout"
+# `bugflow closeout-wait` (a fix session's, before it runs verify again): at once with none going; with one going,
+# until it ends, or past the wait.
+[ "$("$ROOT/bin/bugflow" closeout-wait "$T/repo")" = "No close-out is going." ] || fail "closeout-wait with none going"
+mkdir -p "$state/claims/closeout"; : >"$state/claims/closeout/side"
+sleep 30 & going=$!; disown $going; echo $going >"$state/claims/closeout/pid"
+[ "$(BUGFLOW_CLOSEOUT_WAIT=0 "$ROOT/bin/bugflow" closeout-wait "$T/repo")" \
+    = "A close-out is still going after 0 minutes: go on without it." ] || fail "closeout-wait past the wait"
+( sleep 1; kill $going ) &
+"$ROOT/bin/bugflow" closeout-wait "$T/repo" | grep -q '^The close-out going has ended' || fail "closeout-wait until it ends"
+wait; rm -rf "$state/claims/closeout"
+# The run's own close-out going (the claim without `side`): no side job starts beside it, device data included.
+: >"$T/claude-args"; mkdir -p "$state/claims/closeout"; echo $$ >"$state/claims/closeout/pid"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run beside the run's own close-out"
+[ -s "$T/claude-args" ] && fail "a side job went beside the run's own close-out: $(grep 'Your job' "$T/claude-args")"
+rm -rf "$state/claims/closeout"
+# Every side slot taken: the close-out goes all the same (device data waits).
+: >"$T/claude-args"
+for n in 90 91 92 93; do mkdir -p "$state/claims/bugs-$n"; echo $$ >"$state/claims/bugs-$n/pid"; : >"$state/claims/bugs-$n/side"; done
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a held lock and full side slots"
+grep -q 'Your job this run: close out beside' "$T/claude-args" || fail "the close-out waited for a side slot"
+grep -q 'device data for #4' "$T/claude-args" && fail "device data went past SIDE_MAX"
+rm -rf "$state"/claims/bugs-9? "$state/closeout.tried"
+# With no run going, a tried one is the run's first session, under its lock, nothing beside it; and once it's no
+# close job, it's off the list.
+mv "$state/run.lock" "$T/run.lock.held"; echo bugs-3 >"$state/closeout.tried"; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run (a tried close-out)"
+grep -q 'Your job this run: close out and owner notes' "$T/claude-args" || fail "a tried close-out isn't the run's"
+grep -q 'close out beside' "$T/claude-args" && fail "a tried close-out went beside the run"
+[ -e "$state/claims/closeout" ] && fail "the run's close-out kept its claim"
+[ "$(grep -m1 -oE 'Your job this run: (close out and owner notes|fix|device data)' "$T/claude-args")" \
+    = 'Your job this run: close out and owner notes' ] || fail "the tried close-out isn't the run's first session"
+[ "$(cat "$state/closeout.tried")" = bugs-3 ] || fail "a close job still dropped from closeout.tried"
+# Another fix merged meanwhile (#7): the run's close-out has it too, and no close-out goes beside it.
+touch "$T/merged2"; : >"$T/claude-args"; : >"$T/closing"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run (a tried close-out and a new one)"
+grep -q 'close out beside' "$T/claude-args" && fail "a close-out went beside the run's tried one"
+[ "$(grep -cxE '#3: PR #12 is merged|#7: PR #13 is merged' "$T/claude-args")" = 2 ] \
+    || fail "the run's close-out doesn't have both"
+[ "$(cat "$T/closing")" = $'bugs-3\nbugs-7' ] || fail "the run's close-out claim doesn't name both: $(cat "$T/closing")"
+# closeout.tried keeps this source's that are close jobs still, and another source's as they are.
+echo code-9 >>"$state/closeout.tried"; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" 2>"$T/run.err" || fail "run (closeout.tried with another source's)"
+[ "$(sort "$state/closeout.tried")" = $'bugs-3\ncode-9' ] || fail "closeout.tried: $(cat "$state/closeout.tried")"
+[ -s "$T/run.err" ] && fail "the run said: $(cat "$T/run.err")"
+# Paused once the run has the close-out's claim (before its first session): no close-out, and the claim let go.
+touch "$T/pause-on-check"; echo 0 >"$T/home/runner.next"; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run --wake "$T/repo"
+rm -f "$T/pause-on-check" "$T/home/fixer.paused"
+grep -q 'close out' "$T/claude-args" && fail "a close-out went while paused"
+[ -e "$state/claims/closeout" ] && fail "a paused run kept the close-out's claim"
+# A close-out beside the run going (its claim held): the run's waits for a later run, and none starts beside.
+mkdir -p "$state/claims/closeout"; echo $$ >"$state/claims/closeout/pid"; : >"$state/claims/closeout/side"
+: >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run (a tried close-out, another going)"
+grep -q 'close out' "$T/claude-args" && fail "a close-out went beside the one going"
+[ "$(cat "$state/claims/closeout/pid")" = $$ ] || fail "took the close-out going's claim"
+rm -rf "$state/claims/closeout" "$T/merged" "$T/merged2"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run (a tried close-out done)"
+[ "$(cat "$state/closeout.tried")" = code-9 ] || fail "closeout.tried after: $(cat "$state/closeout.tried")"
+rm "$state/closeout.tried"
+rm -rf "$state/run.lock"; mv "$T/run.lock.held" "$state/run.lock"
+rm -f "$T/closing"
 # #4's device data going already (a live claim on it): not started again; nor one for an issue a fix has claimed.
 : >"$T/claude-args"; mkdir -p "$state/claims/bugs-4"; echo $$ >"$state/claims/bugs-4/pid"; : >"$state/claims/bugs-4/side"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a held lock and a claim"
@@ -446,7 +542,7 @@ next_in 290 300 || fail "the next wake isn't five minutes after a run with nothi
 # Forced: one housekeeping session.
 "$ROOT/bin/bugflow" run --force "$T/repo" || fail "forced run"
 logged | grep -q 'start .* (housekeeping: sonnet, low): forced test run' || fail "forced housekeeping"
-grep -q 'Your job this run: close out' "$T/claude-args" || fail "forced job"
+grep -q 'Your job this run: close out and owner notes' "$T/claude-args" || fail "forced job"
 # A low-risk fix that looks good, its checks passed since its review: merged with no session.
 : >"$T/claude-args"; : >"$T/gh-calls"
 cat >"$T/bin/gh" <<SH
@@ -923,8 +1019,30 @@ export BUGFLOW_HOME="$K/home" BUGFLOW_PATH="$K/bin" BUGFLOW_CLAUDE="$T/bin/claud
 kw="$K/repo/.claude/worktrees/bugflow-fixer" kstate="$K/home/me--demo"
 # The ref the last "kept as" line in check.log names (two kept in the same second sort by their commit, not by time).
 kept() { grep -o 'kept as refs/bugflow-left/[^ ]*' "$kstate/check.log" | tail -1 | cut -d' ' -f3; }
+# The checkout's git one worktree reset at a time (git.lock): a lock whose process is gone is taken over.
+mkdir -p "$kstate/git.lock"; echo 999999 >"$kstate/git.lock/pid"
 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (keep)"
+[ -e "$kstate/git.lock" ] && fail "git.lock left behind"
 [ -e "$kw/.git" ] || fail "no fixer worktree for the forced run"
+# One held (a close-out's reset going): no session in the fixer's worktree until it's had, here past the wait.
+mkdir "$kstate/git.lock"; echo $$ >"$kstate/git.lock/pid"; before=$(grep -c ' start ' "$kstate/runs.log")
+BUGFLOW_LOCK_WAIT=1 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null
+[ "$(grep -c ' start ' "$kstate/runs.log")" = "$before" ] || fail "a session went without the git lock"
+[ "$(cat "$kstate/git.lock/pid")" = $$ ] || fail "took a live git lock"
+rm -rf "$kstate/git.lock"
+# Nor one just made, its pid not written yet (an empty pid file): it's the maker's, not a dead holder's.
+mkdir "$kstate/git.lock"; : >"$kstate/git.lock/pid"; before=$(grep -c ' start ' "$kstate/runs.log")
+BUGFLOW_LOCK_WAIT=1 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null
+[ "$(grep -c ' start ' "$kstate/runs.log")" = "$before" ] || fail "took over a git lock with its pid not written yet"
+rm -rf "$kstate/git.lock"
+# Nor one with no pid file yet, under a minute old (made a moment ago); one older than that is a killed maker's.
+mkdir "$kstate/git.lock"; before=$(grep -c ' start ' "$kstate/runs.log")
+BUGFLOW_LOCK_WAIT=1 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null
+[ "$(grep -c ' start ' "$kstate/runs.log")" = "$before" ] || fail "took over a git lock just made, with no pid file"
+touch -t 202001010000 "$kstate/git.lock"
+"$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (an old git lock with no pid)"
+[ "$(grep -c ' start ' "$kstate/runs.log")" = $((before + 1)) ] || fail "an old git lock with no pid held the worktree"
+[ -e "$kstate/git.lock" ] && fail "git.lock left behind"
 # The runner's render names its own worktree; anything else's, the one for a session by hand.
 grep -qxF "W=$(cd "$K/repo" && pwd -P)/.claude/worktrees/bugflow-fixer" "$T/claude-args" \
     || fail "the runner's sessions aren't told its worktree"

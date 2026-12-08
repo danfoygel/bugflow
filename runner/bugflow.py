@@ -284,8 +284,10 @@ def sections(text):
 COMMAND_KEYS = {"run", "if", "parallel", "note"}
 # The runner's fixer worktree, under the checkout (bin/bugflow's fixer_worktree resets it before each session it runs).
 # A fixer session started by hand uses bugflow-fixer-hand beside it (the skill's template note), never this one: so
-# `render` names the runner's only when the runner renders (BUGFLOW_RUNNER=1), and the other otherwise.
+# `render` names the runner's only when the runner renders (BUGFLOW_RUNNER=1), and the other otherwise. The close-out
+# goes beside the runner's other sessions, as a side job, in a worktree of its own (BUGFLOW_RUNNER=closeout).
 WORKTREE = ".claude/worktrees/bugflow-fixer"
+CLOSEOUT_WORKTREE = ".claude/worktrees/bugflow-closeout"
 # A string whose note says when it applies ("# if the change touched relay/", "# when menubar/ changes"): `bugflow
 # verify` can't tell whether it does, so it leaves that command to the session.
 CONDITIONAL_NOTE = re.compile(r"(^|\s)#\s*(only\s+)?(if|when|whenever)\b", re.I)
@@ -1107,8 +1109,8 @@ def open_pr_work(cfg, issue, number):
 
 def find_work(cfg):
     """(jobs, warnings): each job a dict of kind, issue, tier and reason, in the order the runner takes them (each
-    kind together: close and notify in one housekeeping run, then each review, then each issue that needs device
-    data, then each fix, oldest first). Raises RuntimeError when GitHub can't be read. The menubar's Fixer runs names
+    kind together: close in one close-out beside the run, notify in one housekeeping run, then each review, then each
+    issue that needs device data, then each fix, oldest first). Raises RuntimeError when GitHub can't be read. The menubar's Fixer runs names
     each session's step from its tier and these reasons' wording (RunStep, in menubar's Runs.swift)."""
     jobs, warnings = [], []
 
@@ -1593,8 +1595,10 @@ def pr_steps(cfg, pr, issue):
     return out
 
 
-def issue_steps(cfg, issue, group, pr):
-    """Every step of an open bug report in `group` (issue_groups'), with `pr` its open fix PR, if it has one."""
+def issue_steps(cfg, issue, group, pr, closing=None, tried=()):
+    """Every step of an open bug report in `group` (issue_groups'), with `pr` its open fix PR, if it has one,
+    `closing` the issues of the close-out going (closing_out), if one is, and `tried` those a close-out beside the
+    run's sessions left (closeout_tried)."""
     labels = labels_of(issue)
     broken = BROKEN in labels
     has_pr = "pr-open" in labels
@@ -1635,12 +1639,49 @@ def issue_steps(cfg, issue, group, pr):
     if pr:
         out.update(pr_steps(cfg, pr, issue["number"]))
     elif has_pr:
-        # Its PR isn't open: merged or closed since, and the fixer's next close-out sees to the issue.
+        # Its PR isn't open: merged or closed since, and the fixer's close-out sees to the issue, beside any run.
         out.update({key: step("done") for key in ("review", "checks", "screenshots")})
-        out["merge"] = step("auto", "Its PR is merged or closed: the fixer closes out the issue at its next check")
+        if closing is not None and closing_key(issue) in closing:
+            out["merge"] = step("auto", "The fixer is closing out the issue: checking main", going=True)
+        elif closing_key(issue) in tried:
+            out["merge"] = step("auto", "Its PR is merged or closed: a check failed beside another session, so the "
+                                        "fixer's next run closes out the issue first, with nothing beside it")
+        elif closing is None:
+            out["merge"] = step("auto", "Its PR is merged or closed: the fixer closes out the issue at its next check")
+        else:
+            out["merge"] = step("auto", "Its PR is merged or closed: the fixer closes out the issue once the close-out "
+                                        "going now ends")
     else:
         out.update({key: step("todo") for key in ("review", "checks", "screenshots", "merge")})
     return out
+
+
+def closing_key(issue):
+    """How the close-out's claim names an issue (bin/bugflow's side_jobs): <source>-<number>."""
+    return f"{'code' if issue.get('source') == 'code' else 'bugs'}-{issue['number']}"
+
+
+def closing_out(cfg):
+    """The issues of the close-out going in the repo (bin/bugflow's claims/closeout, while its process is: its
+    `issues`, closing_key's each), or None when none is going."""
+    claim = os.path.join(state_dir(cfg), "claims", "closeout")
+    if not claim_live(claim):
+        return None
+    try:
+        with open(os.path.join(claim, "issues"), errors="replace") as f:
+            return {line.strip() for line in f if line.strip()}
+    except OSError:
+        return set()
+
+
+def closeout_tried(cfg):
+    """The issues a close-out beside the run's sessions had and left (bin/bugflow's closeout.tried: closing_key's
+    each), which the next run closes out under its lock."""
+    try:
+        with open(os.path.join(state_dir(cfg), "closeout.tried"), errors="replace") as f:
+            return {line.strip() for line in f if line.strip()}
+    except OSError:
+        return set()
 
 
 def fixed_comment(cfg, issue):
@@ -1712,10 +1753,11 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=()):
     pr_of = {issue_ref(cfg, issue): pr for pr, issue in fix_prs.items()}
     pr_link = f"https://github.com/{cfg.code_repo}/pull/"
     out = []
+    closing, tried = closing_out(cfg), closeout_tried(cfg)
     for issue in issues:
         ref = issue_ref(cfg, issue)
         number = pr_of.get(ref)
-        steps = issue_steps(cfg, issue, group_of[ref], open_prs.get(number))
+        steps = issue_steps(cfg, issue, group_of[ref], open_prs.get(number), closing, tried)
         listed = [dict(steps[key], key=key) for key in STEPS]
         out.append({"kind": "issue", "number": issue["number"], "ref": ref, "title": issue.get("title", ""),
                     "url": issue.get("url", ""), "created": issue.get("createdAt"), "pr": number,
@@ -2347,8 +2389,10 @@ def status_json(checkouts, home):
 def render(cfg, template):
     """Fills in a template:
       {{key}} / {{a.b}}         a value from bugflow.json, `checkout` (the checkout's absolute path), `bugflow`
-                                (this runner's bin/bugflow), `bugflow_repo` (bugflow's own repo, BUGFLOW_REPO) or `worktree` (the fixer's worktree: WORKTREE when the
-                                runner renders, with BUGFLOW_RUNNER=1, else WORKTREE-hand, for a session by hand)
+                                (this runner's bin/bugflow), `bugflow_repo` (bugflow's own repo, BUGFLOW_REPO) or
+                                `worktree` (the fixer's worktree: WORKTREE when the runner renders, with
+                                BUGFLOW_RUNNER=1, CLOSEOUT_WORKTREE for its close-out, with BUGFLOW_RUNNER=closeout,
+                                else WORKTREE-hand, for a session by hand)
       {{list:key}}              a list of commands, one "- `command`" line each, indented as the placeholder is
                                 (alone on its line)
       {{section:Name}}          bugflow.md's `## Name` section (empty if it has none)
@@ -2361,8 +2405,9 @@ def render(cfg, template):
         if key == "checkout":
             return cfg.checkout
         if key == "worktree":
-            runner = os.environ.get("BUGFLOW_RUNNER") == "1"
-            return os.path.join(cfg.checkout, WORKTREE if runner else WORKTREE + "-hand")
+            runner = os.environ.get("BUGFLOW_RUNNER")
+            path = {"1": WORKTREE, "closeout": CLOSEOUT_WORKTREE}.get(runner, WORKTREE + "-hand")
+            return os.path.join(cfg.checkout, path)
         if key == "bugflow":
             return os.environ.get("BUGFLOW_BIN") or os.path.join(os.path.dirname(HERE), "bin", "bugflow")
         if key == "bugflow_repo":

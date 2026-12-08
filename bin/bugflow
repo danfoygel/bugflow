@@ -38,6 +38,9 @@
 #   bugflow verify [<dir>]                 run the repo's `verify` commands in <dir> (default: here), a fix's worktree,
 #                                          in one go: a line per command and the end of each failing one's log, exit 0
 #                                          only when all passed (runner/bugflow.py verify). The fixer's way to verify
+#   bugflow closeout-wait <dir>            wait (up to 30 minutes) until no close-out of merged fixes is going in <dir>'s
+#                                          repo: the fixer's, before it runs verify again after a failure that looks
+#                                          like the Mac's (a close-out builds and tests main beside a fix)
 #   bugflow self-review <worktree> [<since>]
 #                                          prepare the fixer's own review of its branch's head, for a reviewer subagent
 #                                          in its session (runner/review.py self; with review.local): prints the
@@ -212,22 +215,31 @@ paused() { { [ "$BY_LAUNCHD" = 1 ] && [ -e "$FIXER_PAUSED" ]; } || [ -e "${lock:
 # Whether the run with lock $1 is going (its process alive).
 run_going() { local holder; holder=$(cat "$1/pid" 2>/dev/null); [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; }
 
-# The side jobs: sessions that write no code (device data, and the local review of a push), so they needn't wait their
-# turn in the fixer's worktree. Each starts as soon as a check finds it, beside the run's other sessions and whatever
-# run holds the repo's lock (a fix can take an hour or two): run_source and side_pass start them (side_jobs), each in
-# a process of its own under a claim on its issue. The rest (housekeeping, which builds and tests main there too,
-# reviews and fixes) go one at a time in the fixer's worktree, under run.lock, each claiming its issue as it starts.
-# At most SIDE_MAX side jobs per repo at once; the rest wait for a later check.
+# The side jobs: sessions that needn't wait their turn in the fixer's worktree. Device data and the local review of a
+# push write no code; the close-out of merged or closed fixes builds and tests main, but in a worktree of its own
+# (CLOSEOUT_WORKTREE), so a fix PR's issue closes within a check of its merge, not once the run going has done every
+# fix it lined up. Each starts as soon as a check finds it, beside the run's other sessions and whatever run holds the
+# repo's lock (a fix can take an hour or two): run_source and side_pass start them (side_jobs), each in a process of
+# its own under a claim (on its issue; the close-out's on its worktree). The rest (reviews, fixes and the owner notes)
+# go one at a time, under run.lock, each claiming its issue as it starts. At most SIDE_MAX side jobs per repo at once
+# (the close-out aside: it never waits for a slot); the rest wait for a later check.
+# A close-out beside them shares the Mac with a fix's build and tests (one simulator, the caches), so a check that
+# fails there decides nothing: the session leaves the issue as it is (the skill's step 1 says so), and the runner
+# writes each issue it had to CLOSEOUT_TRIED as it ends. A close job for one of those is the next run's first session,
+# under run.lock, with nothing that builds beside it, where a failure counts against the fix as it always did.
 SIDE_MAX=4
+CLOSEOUT_WORKTREE=bugflow-closeout
 # claim <issue> [side]: this source's issue $1 for the job about to start, in $state/claims/<source>-<issue> (with the
 # pid of the process holding it, the sessions it starts, and `side` for a side job's), so a check that finds the same
 # job (or another for the same issue: a review job while the local review of its last push goes) doesn't start it
-# again. Sets `claimed`. 1 when a live process holds it already. One whose process is gone, or that never got its pid
+# again. `closeout` for $1 is the close-out's, claims/closeout, whichever source: one at a time in its worktree.
+# Sets `claimed`. 1 when a live process holds it already. One whose process is gone, or that never got its pid
 # (killed between the two), is taken over, only under <claim>.takeover (mkdir) and with the claim looked at again
 # inside it: two checks finding the same dead claim can't both remove and remake it, the second deleting the first's.
 # One a killed takeover left goes after a minute.
 claim() {
     local dir="$state/claims/${BUGFLOW_SOURCE:-bugs}-$1"
+    [ "$1" = closeout ] && dir="$state/claims/closeout"
     mkdir -p "$state/claims"
     if ! mkdir "$dir" 2>/dev/null; then
         claim_held "$dir" && return 1
@@ -278,6 +290,39 @@ side_count() {
     echo $n
 }
 state_dir() { echo "$HOME_DIR/$(py config "$1" code_repo | sed 's|/|--|')"; }
+# The issues a close-out beside the run's sessions had and didn't close (<source>-<issue> lines; see SIDE_MAX). Its
+# writes go under tried.lock (with_lock): a close-out's that ends as a run rewrites it isn't lost.
+closeout_tried() { cat "$state/closeout.tried" 2>/dev/null; }
+# tried_add <file>: the issues in <file> (a close-out's claim's) added.
+tried_add() { cat "$1" >>"$state/closeout.tried"; }
+# tried_keep <keys>: rewritten with this source's lines that are among <keys> (a line each), and every other source's.
+# (The keys through the environment: macOS's awk takes no newline in a -v value.)
+tried_keep() {
+    closeout_tried | KEYS=$1 awk -v src="${BUGFLOW_SOURCE:-bugs}-" '
+        BEGIN { n = split(ENVIRON["KEYS"], k, "\n"); for (i = 1; i <= n; i++) if (k[i] != "") want[k[i]] = 1 }
+        index($0, src) != 1 || ($0 in want)' >"$state/closeout.tried.tmp" \
+        && mv "$state/closeout.tried.tmp" "$state/closeout.tried"
+}
+# closeout_wait: until no close-out is going in the repo (claims/closeout's process gone), up to CLOSEOUT_WAIT
+# seconds; says what it waited for. For a fix session whose verify failed in a way that looks like the Mac's, before
+# it runs verify again (`bugflow closeout-wait`).
+CLOSEOUT_WAIT=${BUGFLOW_CLOSEOUT_WAIT:-1800}
+closeout_wait() {
+    local waited=0
+    if ! claim_held "$state/claims/closeout"; then
+        echo "No close-out is going."
+        return 0
+    fi
+    while claim_held "$state/claims/closeout"; do
+        if [ $waited -ge "$CLOSEOUT_WAIT" ]; then
+            echo "A close-out is still going after $((waited / 60)) minutes: go on without it."
+            return 0
+        fi
+        sleep 5
+        waited=$((waited + 5))
+    done
+    echo "The close-out going has ended (waited $waited seconds)."
+}
 # The checkouts named, or every registered one.
 checkouts() {
     if [ $# -gt 0 ]; then for c in "$@"; do abs "$c"; done
@@ -294,9 +339,47 @@ checkouts() {
 # Nothing is lost: commits on a branch stay there (the reset moves none), and the rest is kept first (keep_leftovers);
 # if that fails, there's no reset. 0 when it's ready (or there's none yet, or no origin/main: the session makes it as
 # its instructions say); 1 when it isn't clean and detached at origin/main: then no session that works there starts
-# (housekeeping, reviews and fixes; device data does) until it is, and check.log says why, once (worktree.stuck).
-fixer_worktree() {
-    local w="$checkout/.claude/worktrees/bugflow-fixer" stuck="$state/worktree.stuck" why kind
+# (reviews and fixes; device data does) until it is, and check.log says why, once (worktree.stuck).
+# fixer_worktree $CLOSEOUT_WORKTREE does the same for the close-out's worktree, the same way kept from run to run (its
+# build of main only redoes what changed since the last close-out), and only its side job uses it, one at a time
+# (claims/closeout): closeout-worktree.stuck, and no close-out starts until it's clean.
+# The two can be made ready at once (a close-out beside a run), and both work on the checkout's git (worktree prune
+# and add, refs/bugflow-left, the kept leftovers): one at a time, under git_lock. 1 also when that can't be had.
+fixer_worktree() { with_lock git worktree_ready "$@"; }
+# with_lock <name> <command…>: the command under the repo's <name>.lock in its state (mkdir, with the holder's pid,
+# written whole: claim_pid), waiting up to LOCK_WAIT seconds for it: git.lock for the worktrees' resets, tried.lock for
+# closeout.tried's writes. One whose process is gone is taken over, as is one a minute old with no pid yet (its maker
+# killed between the two). 1 when the wait runs out, without running the command. Let go only while it's still this
+# process's (one taken over meanwhile is the taker's).
+LOCK_WAIT=${BUGFLOW_LOCK_WAIT:-300}
+with_lock() {
+    local dir="$state/$1.lock" waited=0 code me
+    shift
+    until mkdir "$dir" 2>/dev/null; do
+        if { [ -s "$dir/pid" ] && ! run_going "$dir"; } \
+            || { [ ! -s "$dir/pid" ] && [ -n "$(find "$dir" -maxdepth 0 -mmin +1 2>/dev/null)" ]; }; then
+            rm -rf "$dir"
+            continue
+        fi
+        [ $waited -lt $((LOCK_WAIT * 2)) ] || return 1
+        sleep 0.5
+        waited=$((waited + 1))
+    done
+    claim_pid "$dir"
+    me=$(cat "$dir/pid")
+    "$@"
+    code=$?
+    [ "$(cat "$dir/pid" 2>/dev/null)" != "$me" ] || rm -rf "$dir"
+    return $code
+}
+worktree_ready() {
+    local name=${1:-bugflow-fixer} w stuck="$state/worktree.stuck" err="$state/worktree.err" what="the fixer's worktree"
+    local why kind jobs="review or fix session"
+    w="$checkout/.claude/worktrees/$name"
+    if [ "$name" != bugflow-fixer ]; then
+        stuck="$state/closeout-worktree.stuck" err="$state/closeout-worktree.err" what="the close-out's worktree"
+        jobs="close-out"
+    fi
     git -C "$checkout" rev-parse -q --verify origin/main >/dev/null 2>&1 || return 0
     # Stuck on the reset, what's there was kept already: only the reset is tried again (keeping it again would add a
     # ref and a check.log line every call).
@@ -309,7 +392,7 @@ fixer_worktree() {
         else
             git -C "$checkout" worktree prune && git -C "$checkout" worktree add -q --detach "$w" origin/main
         fi
-    } >/dev/null 2>"$state/worktree.err"; then
+    } >/dev/null 2>"$err"; then
         rm -f "$stuck"
         # The owner's own Swift packages: the newest versions their requirements allow, not the ones its first build
         # resolved (a new BugFiler, say); every other package stays pinned (runner/bugflow.py's unpin_packages).
@@ -317,11 +400,11 @@ fixer_worktree() {
         prune_leftovers
         return 0
     else
-        why="couldn't reset $w: $(tr '\n' ' ' <"$state/worktree.err")" kind=reset
+        why="couldn't reset $w: $(tr '\n' ' ' <"$err")" kind=reset
     fi
     # Said once for each way it's stuck (worktree.stuck holds which).
     if [ "$(cat "$stuck" 2>/dev/null)" != "$kind" ]; then
-        echo "$(stamp) the fixer's worktree: $why. No housekeeping, review or fix session starts until it's clean:" \
+        echo "$(stamp) $what: $why. No $jobs starts until it's clean:" \
             "look at it, then git -C $w reset --hard; git -C $w clean -fd" >>"$state/check.log"
         echo "$kind" >"$stuck"
     fi
@@ -872,6 +955,8 @@ run_one() {
     local prefix refp source
     # The claim on the issue of the job going (claim): not local, so the trap finds it once run_one has returned.
     claimed=""
+    # The close-out claim the run's own close-out holds (run_source): not local either, for the trap.
+    closeout_claim=""
     state=$(state_dir "$checkout") || return 1
     lock="$state/run.lock"
     mkdir -p "$state/runs"
@@ -893,7 +978,7 @@ run_one() {
     # a merge) and whatever came in meanwhile. `worked` isn't local: the trap reads it once run_one has returned.
     worked=""
     # shellcheck disable=SC2064 # expanded now: $lock is gone by the time the subshell exits
-    trap "sim_down $(printf %q "$state"); unclaim; rm -rf $(printf %q "$lock"); [ -z \"\${worked:-}\" ] || wake_in $WAKE_BUSY" EXIT
+    trap "sim_down $(printf %q "$state"); unclaim; release_closeout; rm -rf $(printf %q "$lock"); [ -z \"\${worked:-}\" ] || wake_in $WAKE_BUSY" EXIT
 
     # The config, the checks and the fixer's worktrees all work from origin/main.
     git -C "$checkout" fetch origin --quiet 2>/dev/null || true
@@ -1023,7 +1108,7 @@ instructions call for (or none), and end with the summary and the Title line the
 # (jobs.last and check.last, jobs.code.last and check.code.last). 0 when it's done (or had nothing to do), 3 when the
 # run stops here (paused, or a session stopped for bugflow's update), 1 when it can't go on (Claude couldn't log in).
 run_source() {
-    local tag=""
+    local tag="" code
     [ "$BUGFLOW_SOURCE" = bugs ] || tag=".$BUGFLOW_SOURCE"
     jobs=$(py jobs "$checkout" 2>"$state/check$tag.err"); status=$?
     # Warnings once each, not every check.
@@ -1032,7 +1117,7 @@ run_source() {
         cp "$state/check$tag.err" "$state/check$tag.last"
     fi
     if [ "$force" = 1 ] && [ -z "$tag" ] && [ -z "$jobs" ]; then
-        jobs=$(printf 'close\t0\thousekeeping\tforced test run')
+        jobs=$(printf 'notify\t0\thousekeeping\tforced test run')
     elif [ $status -ne 0 ]; then
         [ $status -eq 1 ] && rm -f "$state/jobs$tag.last"   # nothing to do: whatever comes next is new
         return 0
@@ -1050,14 +1135,35 @@ run_source() {
         || { echo "$(stamp) couldn't fill in $SKILL" >>"$state/check.log"; return 1; }
     session_env || return 1
 
-    # A session per job, each on its tier's model: first one housekeeping run for every merged or closed fix (and
-    # the owner notes), then each open PR's review feedback, conflicts or failing checks, then each approved issue,
-    # oldest first, one at a time in the fixer's worktree. With review.local, each review or fix session that pushed
-    # is followed by the local review of its PR. The side jobs (device data for each issue that needs it, and with
-    # review.local the review of a push no review has looked at: localreview) start at once beside them (side_jobs).
-    local kind issue tier reason housekeeping="" others=""
+    # A session per job, each on its tier's model: first one housekeeping run for the owner notes, then each open
+    # PR's review feedback, conflicts or failing checks, then each approved issue, oldest first, one at a time in the
+    # fixer's worktree. With review.local, each review or fix session that pushed is followed by the local review of
+    # its PR. The side jobs (the close-out of every merged or closed fix, device data for each issue that needs it,
+    # and with review.local the review of a push no review has looked at: localreview) start at once beside them
+    # (side_jobs).
+    local kind issue tier reason housekeeping="" others="" tried key closekeys="" retry=""
+    # This source's close jobs (their keys), and whether a close-out beside the run left any (a check failed there).
+    tried=$(closeout_tried)
+    while IFS=$'\t' read -r kind issue tier reason; do
+        [ "$kind" = close ] || continue
+        key="${BUGFLOW_SOURCE:-bugs}-$issue"
+        closekeys+="$key"$'\n'
+        grep -qxF "$key" <<<"$tried" && retry=1
+    done <<<"$jobs"
+    # closeout.tried: this source's that are close jobs still (the others are done with), and every other source's as
+    # they are.
+    with_lock tried tried_keep "$closekeys"
+    # With one to retry, every close-out of this source is the run's first session, under the lock and the
+    # close-out's claim, so no close-out (nor any session that builds) goes beside it, and a failure there counts
+    # against the fix. A close-out beside the run going has the claim: they all wait for a later run. With none to
+    # retry, they go beside the run (side_jobs).
+    if [ -n "$retry" ] && claim closeout; then
+        closeout_claim=$claimed claimed=""
+        printf '%s' "$closekeys" >"$closeout_claim/issues"
+    fi
     while IFS=$'\t' read -r kind issue tier reason; do
         case $kind in
+            close) [ -n "$closeout_claim" ] && housekeeping+="$reason"$'\n' ;;
             # A low-risk fix that looks good, whose checks were still running at its review: merged now they've
             # passed, before any session (no Claude, nothing queued).
             # Each under its issue's claim, as the sessions are: one a side job has (the review of a new push) is
@@ -1073,12 +1179,17 @@ run_source() {
                 claim "$issue" || continue
                 job_outcome "couldn't label" "$reason" ask "$checkout" "$issue"
                 unclaim ;;
-            close|notify) housekeeping+="$reason"$'\n' ;;
+            notify) housekeeping+="$reason"$'\n' ;;
             review|fix) others+="$kind"$'\t'"$issue"$'\t'"$tier"$'\t'"$reason"$'\n' ;;
         esac
     done <<<"$jobs"
-    # Device data and local reviews write no code: started now, beside the sessions below.
-    side_jobs "$jobs"
+    # The close-out (unless this run has it, or will have it, as above), device data and local reviews: started now,
+    # beside the sessions below; or, while the run's own close-out goes, once it's done, so nothing goes beside it.
+    local held=""
+    if [ -n "$closeout_claim" ]; then held=1
+    elif [ -n "$retry" ]; then side_jobs "$(grep -v $'^close\t' <<<"$jobs")"
+    else side_jobs "$jobs"
+    fi
     # What this run has lined up, for the menubar's Fixer runs: a "<tier><tab><reasons>" line per session still to
     # start (reasons separated by ";", as runs.log has them), each taken off as it starts. In the lock, so it goes
     # when the run does.
@@ -1091,20 +1202,31 @@ run_source() {
     # Paused meanwhile (before each job, so the session going finishes): the jobs left are the next run's, which
     # counts them as new work.
     if paused; then
+        release_closeout
         rm -f "$state"/jobs*.last
         return 3
     fi
-    # Each session that works in the fixer's worktree only once it's ready (fixer_worktree): otherwise its job is left
-    # for a later run, off the queue.
+    # Each session in the fixer's worktree only once it's ready (fixer_worktree): otherwise its job is left for a
+    # later run, off the queue. The housekeeping too, the run's first session: the close-outs a close-out beside the
+    # run left, and the owner notes.
     if [ -n "$housekeeping" ]; then
         if fixer_worktree; then
-            run_session housekeeping "close out (step 1 for every pr-open issue, and step 1b item 3's note where it
-applies; nothing else)." "${housekeeping%$'\n'}" housekeeping </dev/null
-            case $? in 1) return 1 ;; 3) return 3 ;; esac
+            # Its sessions in the close-out's claim too, for the menubar and the 👍 check.
+            claimed=$closeout_claim
+            run_session housekeeping "close out and owner notes (step 1 for each merged or closed fix above, with \
+nothing beside it; step 1b's item 3 note for each PR above still with findings; nothing else)." \
+                "${housekeeping%$'\n'}" housekeeping </dev/null
+            code=$?
+            claimed=""
+            release_closeout
+            case $code in 1) return 1 ;; 3) return 3 ;; esac
         else
+            release_closeout
             dequeue
         fi
     fi
+    release_closeout
+    [ -z "$held" ] || side_jobs "$(grep -v $'^close\t' <<<"$jobs")"
     while IFS=$'\t' read -r kind issue tier reason; do
         [ -n "$kind" ] || continue
         if paused; then
@@ -1146,16 +1268,32 @@ applies; nothing else)." "${housekeeping%$'\n'}" housekeeping </dev/null
     return 0
 }
 
-# The side jobs among a check's jobs ($1, runner/bugflow.py jobs' lines): device data and localreview, each started in
-# a process of its own (side_job) under a claim on its issue, unless one is going for it already (or a review or fix
-# of the issue is) or SIDE_MAX are going. Not while paused: the next run after the resume starts them. Uses run_one's
-# locals, with this source's instructions and session_env's done. When the next check comes is left to the jobs, as
-# run_source has it (one that keeps coming back, a review that can't post, say, starts again in five minutes, not one).
+# The side jobs among a check's jobs ($1, runner/bugflow.py jobs' lines): first one close-out for every close job,
+# under claims/closeout (it holds the close-out's worktree), with its issues in the claim's `issues` (<source>-<issue>
+# lines, for the status); then device data and localreview, each under a claim on its issue. Each is started in a
+# process of its own (side_job), unless one is going for it already (a close-out going, whichever issues it has:
+# those it hasn't wait for the next check after it ends; or a review or fix of the issue) or SIDE_MAX are going. Not
+# while paused: the next run after the resume starts them. Uses run_one's locals, with this source's instructions and
+# session_env's done. When the next check comes is left to the jobs, as run_source has it (one that keeps coming
+# back, a review that can't post, say, starts again in five minutes, not one).
 side_jobs() {
-    local kind issue tier reason
+    local kind issue tier reason closes="" closing="" key tried
+    tried=$(closeout_tried)
+    while IFS=$'\t' read -r kind issue tier reason; do
+        [ "$kind" = close ] || continue
+        key="${BUGFLOW_SOURCE:-bugs}-$issue"
+        grep -qxF "$key" <<<"$tried" && continue   # the next run's, under its lock
+        closes+="$reason"$'\n' closing+="$key"$'\n'
+    done <<<"$1"
+    if [ -n "$closes" ] && ! paused && claim closeout side; then
+        printf '%s' "$closing" >"$claimed/issues"
+        (side_job close 0 housekeeping "${closes%$'\n'}") </dev/null >/dev/null 2>&1 &
+        claimed=""
+    fi
     while IFS=$'\t' read -r kind issue tier reason; do
         case $kind in device|localreview) ;; *) continue ;; esac
         paused && return 0
+        retrying && return 0
         [ "$(side_count)" -lt $SIDE_MAX ] || return 0
         claim "$issue" side || continue
         # A subshell of its own, not a bare `side_job &`: bash 3.2 never runs the EXIT trap of a function put in the
@@ -1182,6 +1320,18 @@ side_job() {
         local_review "$issue"
         return
     fi
+    # The close-out checks main in its own worktree, which the instructions name in place of the fixer's.
+    if [ "$kind" = close ]; then
+        fixer_worktree "$CLOSEOUT_WORKTREE" || return 0
+        instructions=$(BUGFLOW_RUNNER=closeout py render "$checkout" "$SKILL") \
+            || { echo "$(stamp) couldn't fill in $SKILL" >>"$state/check.log"; return 0; }
+        run_session "$tier" "close out beside other sessions (step 1 for each issue above alone, as its note on a \
+close-out beside other sessions says; nothing else)." "$reason" housekeeping
+        # Each one it had, however it ended (Claude couldn't log in, say): still a close job at the next check only
+        # if it left it, and then the next run's.
+        with_lock tried tried_add "$claimed/issues"
+        return
+    fi
     run_session "$tier" "device data for $refp#$issue (step 7 for it alone; a $tier run)." "$reason" device "$issue"
     code=$?
     [ $code -eq 1 ] || unstick_device "$issue"
@@ -1192,19 +1342,25 @@ side_job() {
 side_pass() {
     local source sources jobs token app owner_name bugs instructions prefix refp local_reviews reviewer reviewer_budget hooks
     local last_status last_session last_log last_tier last_model last_effort last_budget
-    # Not even a check of GitHub when none could start.
+    # Not even a check of GitHub when none could start (the close-out takes no slot, so not when it's going too).
     paused && return 0
-    [ "$(side_count)" -lt $SIDE_MAX ] || return 0
+    [ "$(side_count)" -lt $SIDE_MAX ] || ! claim_held "$state/claims/closeout" || return 0
     sources=$(py sources "$checkout" 2>/dev/null) || sources=bugs
     for source in $sources; do
         export BUGFLOW_SOURCE=$source
         jobs=$(py jobs "$checkout" 2>/dev/null) || continue
-        grep -qE '^(device|localreview)'$'\t' <<<"$jobs" || continue
+        grep -qE '^(close|device|localreview)'$'\t' <<<"$jobs" || continue
         instructions=$(BUGFLOW_RUNNER=1 py render "$checkout" "$SKILL" 2>/dev/null) || continue
         session_env || return 1
         side_jobs "$jobs"
     done
 }
+
+# Whether the run's own close-out (run_source's, the close-out's claim without `side`) is going: no side job starts
+# beside it, so nothing shares the Mac with its checks.
+retrying() { [ -d "$state/claims/closeout" ] && [ ! -e "$state/claims/closeout/side" ] && claim_held "$state/claims/closeout"; }
+# Lets go of the close-out's claim the run's own close-out holds (run_source), if it holds it.
+release_closeout() { [ -z "${closeout_claim:-}" ] || rm -rf "$closeout_claim"; closeout_claim=""; }
 
 # Takes the next job off run_one's queue file, as its session starts (run_session's, or a localreview's). A run_session
 # from outside run_one's job loop (none today) would take another job's line.
@@ -1871,6 +2027,10 @@ case "$command" in
         dir=$(abs "$1") || exit 1
         state=$(state_dir "$dir") || exit 1
         rpy self "$dir" "$REVIEW_DIR/${state##*/}" ${2:+"$2"} ;;
+    closeout-wait) [ $# -eq 1 ] || die "usage: bugflow closeout-wait <dir>"
+        dir=$(abs "$1") || exit 1
+        state=$(state_dir "$dir") || exit 1
+        closeout_wait ;;
     verify) [ $# -le 1 ] || die "usage: bugflow verify [<dir>]"
         dir=$(abs "${1:-.}") || exit 1
         PATH=$CALLER_PATH python3 -I "$PY" verify "$dir" ;;
