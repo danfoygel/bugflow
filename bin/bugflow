@@ -51,10 +51,11 @@
 #                                          is stopped at the end of its current step first, and resumed after).
 #                                          launchd's jobs that the new version writes differently are rewritten and
 #                                          reloaded (install --refresh)
-#   bugflow pause | resume [fixer|installs]
-#                                          stop or restart launchd's fixer runs or app updates (both if neither is
-#                                          named; the menubar app's Pause buttons): a session or install going
-#                                          finishes, and nothing new starts. `run` and `apps install` by hand still go
+#   bugflow pause | resume [fixer|installs|optimizer]
+#                                          stop or restart launchd's fixer runs, app updates or the optimizer (all
+#                                          three if none is named; the menubar app's Pause buttons): a session or
+#                                          install going finishes, and nothing new starts. `run` and `apps install`
+#                                          by hand still go; the optimizer paused starts in no run, by hand or not
 #
 # Development builds of the owner's iOS apps on the family's devices (runner/apps.py; see the README):
 #   bugflow devices [add <name> <udid> [groups] | remove <name>]
@@ -76,8 +77,8 @@
 #   bugflow apps run [--dry-run] [--wake]  one pass of the updates (--wake, launchd's: only when it's due)
 #
 # State: $BUGFLOW_HOME (default ~/.claude/bugflow): `repos` (one checkout per line), runner.next (when the next
-# `run --wake` goes ahead, in epoch seconds; apps.next is the updates'), fixer.paused and apps.paused (`bugflow
-# pause`: when it was paused), and per repo <owner>--<name>/
+# `run --wake` goes ahead, in epoch seconds; apps.next is the updates'), fixer.paused, apps.paused and
+# optimizer.paused (`bugflow pause`: when it was paused), and per repo <owner>--<name>/
 # with optimize.last, optimize.since and optimize.checked (when the optimizer last started, where its count starts
 # before its first go, and when it last counted the merged fixes; its digests are in OPTIMIZE_DIR), runs.log (a start and an end line per session, each with how long the Mac had slept: asleep), runs/<time>-<session>.jsonl (each run's stream) and
 # .prompt.txt (what it was asked; a fixer session's instructions also on their own in .instructions.txt), check.log (warnings and stopped fixes, for the owner), jobs.last (the last run's
@@ -138,6 +139,9 @@ WAKE_IDLE=300
 # launchd's going starts no more sessions. It holds when it was paused. apps.paused is the updates' (runner/apps.py).
 FIXER_PAUSED="$HOME_DIR/fixer.paused"
 APPS_PAUSED="$HOME_DIR/apps.paused"
+# `bugflow pause optimizer` (the menubar app's Pause optimizer): no run starts the optimizer while it's there, by hand
+# or launchd's; the fixes go on. Its go stays due, so the first run after the resume starts it.
+OPTIMIZER_PAUSED="$HOME_DIR/optimizer.paused"
 # `bugflow update`'s: one at a time, whatever it has paused. A symlink to its update_id, so it's made with it in one
 # step; UPDATE_ID is this update's once it holds the lock.
 UPDATE_LOCK="$HOME_DIR/update.lock"
@@ -950,6 +954,7 @@ optimize() {
     local due since fixes settings model effort budget at dir rules reason session log prompt code summary title
     local started w="$checkout/.claude/worktrees/bugflow-fixer" posted
     paused && return 0
+    [ -e "$OPTIMIZER_PAUSED" ] && return 0
     # Every source's fixes together, but render and session_env need one named.
     export BUGFLOW_SOURCE=bugs
     due=$(py optimize-due "$checkout" 2>/dev/null) || return 0
@@ -1298,6 +1303,10 @@ cmd_status() {
         echo "The fixer is paused (since $(cat "$FIXER_PAUSED")): bugflow resume fixer"
         first=0
     fi
+    if [ -e "$OPTIMIZER_PAUSED" ]; then
+        echo "The optimizer is paused (since $(cat "$OPTIMIZER_PAUSED")): bugflow resume optimizer"
+        first=0
+    fi
     while IFS= read -r checkout; do
         [ $first = 1 ] || echo
         first=0
@@ -1305,8 +1314,8 @@ cmd_status() {
     done < <(checkouts "$@")
 }
 
-# pause|resume [fixer|installs]…: launchd's fixer runs, or app updates (both when neither is named). Paused, a run or
-# pass going finishes the session or app it's on and starts nothing more.
+# pause|resume [fixer|installs|optimizer]…: launchd's fixer runs, app updates, or the optimizer (all three when none is
+# named). Paused, a run or pass going finishes the session or app it's on and starts nothing more.
 # unpause_update: lifts the pauses this `bugflow update` made, each marked by a <pause>.update beside it holding its
 # pid (one the owner paused as well has lost its mark, and stays; another update's is that one's to lift). update's
 # EXIT trap, so they go however it ends. A mark there when an update starts whose pid is gone is a killed update's:
@@ -1337,12 +1346,13 @@ end_update() {
 cmd_pause() {
     local action=$1 what files=() names=() i
     shift
-    [ $# -gt 0 ] || set -- fixer installs
+    [ $# -gt 0 ] || set -- fixer installs optimizer
     for what in "$@"; do
         case $what in
             fixer) files+=("$FIXER_PAUSED"); names+=("The fixer") ;;
             installs) files+=("$APPS_PAUSED"); names+=("The app updates") ;;
-            *) die "usage: bugflow $action [fixer|installs]" ;;
+            optimizer) files+=("$OPTIMIZER_PAUSED"); names+=("The optimizer") ;;
+            *) die "usage: bugflow $action [fixer|installs|optimizer]" ;;
         esac
     done
     for i in "${!files[@]}"; do

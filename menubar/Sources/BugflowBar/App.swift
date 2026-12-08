@@ -135,6 +135,7 @@ struct MenuLabel: View {
         var parts = [store.running.isEmpty ? "bugflow" : "bugflow: the fixer is running"]
         if store.fixerPaused != nil { parts.append("the fixer is paused") }
         if store.installsPaused != nil { parts.append("the app updates are paused") }
+        if store.optimizerPaused != nil { parts.append("the optimizer is paused") }
         if store.devicesBehind { parts.append("a device needs an update") }
         return parts.joined(separator: " · ")
     }
