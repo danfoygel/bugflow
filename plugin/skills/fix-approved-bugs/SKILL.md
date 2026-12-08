@@ -367,6 +367,11 @@ run them:
 One with a path pattern runs only when the change touches a matching path, and one marked "alongside" runs beside the
 rest. One whose `# note` says when it applies is left to you (it says so): run it yourself where the note applies,
 before verify when the others need it (a project generator, say). After a failure, fix it and run verify again.
+A close-out may be building and testing main on this Mac at the same time, in its own worktree
+(`{{checkout}}/.claude/worktrees/bugflow-closeout`), on the same simulators and caches. A failure that looks like the
+Mac's rather than your change's (a simulator that won't boot or is busy, a build service or a port taken, a test
+timing out) may be that: run verify again before changing any code for it, and change code only for a failure your
+change explains.
 **Waiting.** Run verify, builds and tests in the foreground, with the Bash tool's longest timeout (600000 ms). If one
 runs longer and the tool moves it to the background, you're notified when it ends: wait for that (doing other work
 meanwhile, if there is any). Never poll for a build: an `until` or `while` loop on its output or its app, `pgrep` or a
