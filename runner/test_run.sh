@@ -67,13 +67,14 @@ fi
 # The optimizer: a proposal in the folder its first message names.
 out=\$(sed -n 's/^Proposals go in: //p' <<<"\$2")
 [ -n "\$out" ] && printf '# Cache the build\\n\\nWhat happens: slow.\\n' >"\$out/issue-1.md"
+[ -n "\$out" ] && printf '# Retry a flaky build once\\n\\nWhat happens: a rerun passes.\\n' >"\$out/bugflow-issue-1.md"
 echo '{"type": "result", "total_cost_usd": 0.25, "result": "Opened a PR.\nTitle: PR #9 for #5"}'
 SH
 # The app's simulator, shut down once a run's sessions are done (sim_down).
 printf '#!/bin/sh\necho "$*" >>"%s/xcrun-calls"\n' "$T" >"$T/bin/xcrun"
 chmod +x "$T/bin/gh" "$T/bin/claude" "$T/bin/xcrun"
 export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_KEYCHAIN_ITEM=bugflow-test-none
-export BUGFLOW_OPTIMIZE_DIR="$T/optimize"
+export BUGFLOW_OPTIMIZE_DIR="$T/optimize" BUGFLOW_REPO=me/bugflow
 fail() { echo "FAIL: $*"; exit 1; }
 # runs.log without its lines' asleep figures (bin/bugflow's asleep), which vary: for matching a line's parentheses.
 logged() { sed -E 's/; asleep [0-9]+\)/)/' "$state/runs.log"; }
@@ -558,6 +559,7 @@ echo "\$*" >>"$T/gh-calls"
 case "\$*" in
   # The fixer's merged PRs, for the optimizer's count and inputs (none unless the test says).
   "pr list --repo me/demo --state merged --label fixer "*) cat "$T/merged" 2>/dev/null || echo '[]' ;;
+  "issue create --repo me/bugflow "*) echo https://github.com/me/bugflow/issues/7 ;;
   "issue create "*) echo https://github.com/me/demo/issues/50 ;;
   *) echo '[]' ;;
 esac
@@ -580,7 +582,8 @@ mkdir -p "$T/repo/.claude/worktrees/bugflow-fixer"   # main, as the fixer's work
 logged | tail -2 | grep -q 'start .* (optimize: opus, high): 10 fixes merged since ' \
     || fail "runs.log optimize start: $(tail -2 "$state/runs.log")"
 grep -q 'merged:>=' "$T/gh-calls" || fail "the optimizer's count"
-grep -q '^label create bugflow-optimize --repo me/demo' "$T/gh-calls" || fail "the optimizer's label"
+grep -q '^label create bugflow-optimize --repo me/demo ' "$T/gh-calls" || fail "the optimizer's label"
+grep -q '^label create bugflow-optimize --repo me/bugflow ' "$T/gh-calls" || fail "the optimizer's label in bugflow's repo"
 digest=("$T"/optimize/me--demo/*/digest.md)
 grep -q "^# Demo: the fixer's sessions since" "${digest[0]}" || fail "the optimizer's digest"
 grep -qF " · small: haiku, medium · \$0.25 · " "${digest[0]}" || fail "the digest's sessions"
@@ -593,13 +596,19 @@ grep -qx "Edit(/$T/optimize/me--demo/.*/out/\*\*)" "$T/claude-args" || fail "the
 grep -qx "Read(/$T/home/me--demo/runs/\*\*)" "$T/claude-args" || fail "the optimizer reads the streams"
 grep -qx "Read(/$(cd "$T/repo" && pwd -P)/.claude/worktrees/bugflow-fixer/\*\*)" "$T/claude-args" \
     || fail "the optimizer reads main in the fixer's worktree"
+grep -qx "Read(/$ROOT/\*\*)" "$T/claude-args" || fail "the optimizer reads bugflow's own code"
 grep -q "^Your inputs are in $T/optimize/me--demo/" "$T/claude-args" || fail "the optimizer's first message names its inputs"
-for input in digest.md filed.json fixes.json; do [ -s "${digest[0]%/*}/$input" ] || fail "the optimizer's $input"; done
+for input in digest.md filed.json filed-bugflow.json fixes.json; do [ -s "${digest[0]%/*}/$input" ] || fail "the optimizer's $input"; done
 # The runner files its proposal, labeled, and says so.
 grep -qx 'issue create --repo me/demo --label bugflow-optimize --title Cache the build --body-file -' "$T/gh-calls" \
     || fail "the optimizer's proposal filed: $(grep 'issue create' "$T/gh-calls")"
 grep -q 'the optimizer: opened https://github.com/me/demo/issues/50: Cache the build' "$state/check.log" \
     || fail "check.log about the optimizer's issue"
+# What only bugflow could fix goes to bugflow's own repo.
+grep -qx 'issue create --repo me/bugflow --label bugflow-optimize --title Retry a flaky build once --body-file -' \
+    "$T/gh-calls" || fail "the optimizer's proposal for bugflow filed: $(grep 'issue create' "$T/gh-calls")"
+grep -q 'opened https://github.com/me/bugflow/issues/7: Retry a flaky build once' "$state/check.log" \
+    || fail "check.log about the optimizer's issue for bugflow"
 grep -A2 -x -- --append-system-prompt "$T/claude-args" | grep -q "^You are bugflow's optimizer for Demo" \
     || fail "the optimizer's instructions in its system prompt"
 grep -qF 'bugflow-optimize` and nothing else' "$T/claude-args" || fail "the optimizer's rendered rules"

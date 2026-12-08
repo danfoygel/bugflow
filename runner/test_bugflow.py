@@ -2344,8 +2344,11 @@ class OptimizeTests(unittest.TestCase):
         self.assertTrue(os.path.isdir(os.path.join(folder, "out")))
         with open(os.path.join(folder, "digest.md")) as f:
             self.assertIn("# Demo: the fixer's sessions since", f.read())
-        with open(os.path.join(folder, "filed.json")) as f:
-            self.assertEqual(json.load(f)[0]["title"], "Old idea")
+        for name in ("filed.json", "filed-bugflow.json"):
+            with open(os.path.join(folder, name)) as f:
+                self.assertEqual(json.load(f)[0]["title"], "Old idea")
+        self.assertEqual([args[args.index("--repo") + 1] for args in self.asked if args[0] == "issue"],
+                         ["me/demo", bugflow.BUGFLOW_REPO])
         with open(os.path.join(folder, "fixes.json")) as f:
             fix = json.load(f)[0]
         self.assertEqual((fix["number"], fix["labels"]), (7, ["fixer"]))
@@ -2403,9 +2406,60 @@ class OptimizeTests(unittest.TestCase):
         self.assertIn("issue-4.md: not posted, it names a path on this Mac", text)
         self.assertIn("issue-45.md: not posted, it holds an email address", text)
         self.assertIn("issue-7.md: not posted, over the 3 new issues a go", text)
-        self.assertIn("comment-9.md: not posted, #9 isn't an open bugflow-optimize issue", text)
+        self.assertIn("comment-9.md: not posted, me/demo#9 isn't an open bugflow-optimize issue", text)
         self.assertIn("notes.txt: not a proposal", text)
         self.assertIn("opened https://github.com/me/demo/issues/", text)
+
+    def test_post_to_bugflow(self):
+        # What only bugflow can change goes to bugflow's repo, with its own list and count, and never names this one.
+        self.addCleanup(setattr, bugflow, "BUGFLOW_REPO", bugflow.BUGFLOW_REPO)
+        bugflow.BUGFLOW_REPO = "me/bugflow"
+        folder = tempfile.mkdtemp()
+        out = os.path.join(folder, "out")
+        os.makedirs(out)
+        proposals = {
+            "issue-1.md": "# Note the test target in CLAUDE.md\n\nBody.",
+            "bugflow-issue-1.md": "# Cache the fixer's build between sessions\n\nEvery fix rebuilds.",
+            "bugflow-issue-2.md": "# Demo's builds are slow\n\nBody.",
+            "bugflow-issue-3.md": "# Faster checks\n\nSeen in me/demo-bugs#4.",
+            "bugflow-issue-4.md": "# Skip the risk check for docs\n\nThe demo-bugs triage too.",
+            "bugflow-issue-5.md": "# Old bugflow idea\n\nAgain.",
+            "bugflow-comment-8.md": "Seen again: 4 more sessions.",
+            "bugflow-comment-3.md": "Not an open one there.",
+        }
+        for name, text in proposals.items():
+            with open(os.path.join(out, name), "w") as f:
+                f.write(text)
+        lists = {"me/demo": [{"number": 3, "title": "Ours", "state": "OPEN"}],
+                 "me/bugflow": [{"number": 8, "title": "Old bugflow idea", "state": "OPEN"}]}
+        bugflow.gh = lambda *args: lists[args[args.index("--repo") + 1]]
+        posted = []
+        real = bugflow.subprocess.run
+
+        def run(command, **kw):
+            posted.append(command)
+            return real(["echo", "https://github.com/x/y/issues/1"], capture_output=True, text=True)
+        bugflow.subprocess.run = run
+        self.addCleanup(setattr, bugflow.subprocess, "run", real)
+        said = "\n".join(bugflow.optimize_post(self.cfg, folder))
+        creates = {c[c.index("--title") + 1]: c[c.index("--repo") + 1] for c in posted if c[1:3] == ["issue", "create"]}
+        self.assertEqual(creates, {"Note the test target in CLAUDE.md": "me/demo",
+                                   "Cache the fixer's build between sessions": "me/bugflow"})
+        labels = [c[c.index("--repo") + 1] for c in posted if c[1:3] == ["label", "create"]]
+        self.assertEqual(sorted(labels), ["me/bugflow", "me/demo"])
+        comments = [(c[3], c[c.index("--repo") + 1]) for c in posted if c[1:3] == ["issue", "comment"]]
+        self.assertEqual(comments, [("8", "me/bugflow")])
+        self.assertIn("bugflow-issue-2.md: not posted, it names demo, and it's for me/bugflow", said)
+        self.assertIn("bugflow-issue-3.md: not posted, it names me/demo-bugs", said)
+        self.assertIn("bugflow-issue-4.md: not posted, it names demo-bugs", said)
+        self.assertIn("bugflow-issue-5.md: not posted, an issue with that title is open", said)
+        self.assertIn("bugflow-comment-3.md: not posted, me/bugflow#3 isn't an open bugflow-optimize issue", said)
+
+    def test_post_from_bugflow_itself(self):
+        # bugflow's own optimizer: both kinds go to the one repo, which it may name.
+        cfg = bugflow.load(checkout(dict(VALUES, app="bugflow", code_repo=bugflow.BUGFLOW_REPO, bugs_repo=None)))
+        self.assertEqual({repo for _, repo, _ in bugflow.optimize_targets(cfg)}, {bugflow.BUGFLOW_REPO})
+        self.assertIsNone(bugflow.proposal_problem("bugflow's verify", "In bugflow's runner.", ()))
 
     def test_digest(self):
         worktree = os.path.join(self.cfg.checkout, bugflow.WORKTREE)
