@@ -8,7 +8,8 @@ next like the fixer's, so it never collides with a fix's; one goes at a time per
 it never waits for one of the four side job slots. A fix's build and tests can still share the Mac with it (one
 simulator, the caches), so a check that fails beside them decides nothing: the close-out leaves that issue as it is,
 and the next run closes it out first, under its lock with nothing beside it, where a failure counts against the fix
-as before (so a good fix is never handed back over a busy simulator). The
-menubar's merge step says "The fixer is closing out the issue: checking main" while one is going for the issue, and
-that it waits for the close-out going now when another one has it. The in-run housekeeping session is left with the
-owner notes only (a PR still with findings after two rounds).
+as before (so a good fix is never handed back over a busy simulator). The menubar's merge step says "The fixer is
+closing out the issue: checking main" while one is going for the issue, that it waits for the close-out going now
+when another one has it, and that the next run closes it out first when a check failed beside another session. The
+in-run housekeeping session is left with those close-outs and the owner notes (a PR still with findings after two
+rounds).
