@@ -29,7 +29,10 @@ case "\$*" in
   # With merged: #3's fix PR, #12, merged.
   # With merged2 too: #7's, #13, merged as well.
   *"--state open --label pr-open"*) if [ -e "$T/merged2" ]; then echo '[{"number": 3, "labels": [], "comments": [{"author": {"login": "me"}, "body": "<!-- claude-desktop -->\\n### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/12"}]}, {"number": 7, "labels": [], "comments": [{"author": {"login": "me"}, "body": "<!-- claude-desktop -->\\n### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/13"}]}]'; elif [ -e "$T/merged" ]; then echo '[{"number": 3, "labels": [], "comments": [{"author": {"login": "me"}, "body": "<!-- claude-desktop -->\\n### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/12"}]}]'; else echo '[]'; fi ;;
-  "pr view 12 --repo me/demo --json state"|"pr view 13 --repo me/demo --json state") echo '{"state": "MERGED"}' ;;
+  # With pause-on-check: the owner pausing the fixer as the check reads the PR.
+  "pr view 12 --repo me/demo --json state"|"pr view 13 --repo me/demo --json state")
+    [ -e "$T/pause-on-check" ] && touch "$T/home/fixer.paused"
+    echo '{"state": "MERGED"}' ;;
   *) echo '[]' ;;
 esac
 SH
@@ -236,6 +239,12 @@ echo code-9 >>"$state/closeout.tried"; : >"$T/claude-args"
 "$ROOT/bin/bugflow" run "$T/repo" 2>"$T/run.err" || fail "run (closeout.tried with another source's)"
 [ "$(sort "$state/closeout.tried")" = $'bugs-3\ncode-9' ] || fail "closeout.tried: $(cat "$state/closeout.tried")"
 [ -s "$T/run.err" ] && fail "the run said: $(cat "$T/run.err")"
+# Paused once the run has the close-out's claim (before its first session): no close-out, and the claim let go.
+touch "$T/pause-on-check"; echo 0 >"$T/home/runner.next"; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run --wake "$T/repo"
+rm -f "$T/pause-on-check" "$T/home/fixer.paused"
+grep -q 'close out' "$T/claude-args" && fail "a close-out went while paused"
+[ -e "$state/claims/closeout" ] && fail "a paused run kept the close-out's claim"
 # A close-out beside the run going (its claim held): the run's waits for a later run, and none starts beside.
 mkdir -p "$state/claims/closeout"; echo $$ >"$state/claims/closeout/pid"; : >"$state/claims/closeout/side"
 : >"$T/claude-args"
