@@ -2,7 +2,7 @@
 
 ## Running the checks
 
-`.github/bugflow.json`'s `verify` lists them (`jq -r '.verify[]' .github/bugflow.json`). None depends on another, so:
+`.github/bugflow.json`'s `verify` lists them (`jq -r '.verify[] | .run? // .' .github/bugflow.json`). None depends on another, so:
 
 - Run them in parallel, in the background, each with its full output saved to a file in the scratchpad. Read the
   results from those files: never run a suite again just to see its summary line.
