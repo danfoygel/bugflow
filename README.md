@@ -591,9 +591,9 @@ killed (it says so: `bugflow resume` lifts it).
 ## Tests
 
 ```bash
-python3 -m unittest discover runner   # config, rendering, check, status; the app updates' holds and passes
-runner/test_run.sh                    # bin/bugflow end to end, with stand-ins for gh and claude
-runner/test_apps.sh                   # devices and apps end to end, with stand-ins for devicectl, xcodebuild and gh
+python3 runner/tests.py   # config, rendering, check, status; the app updates' holds and passes (a process per file)
+runner/test_run.sh        # bin/bugflow end to end, with stand-ins for gh and claude
+runner/test_apps.sh       # devices and apps end to end, with stand-ins for devicectl, xcodebuild and gh
 actionlint .github/workflows/*.yml templates/*.yml
 ```
 

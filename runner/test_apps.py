@@ -1,7 +1,9 @@
 """Tests for runner/apps.py: python3 -m unittest discover runner (no devices, Xcode or GitHub: those are replaced;
 git is real, in a temporary directory)."""
+import atexit
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -40,6 +42,39 @@ def commit(repo, name):
     return sh(repo, "git", "rev-parse", "--short", "HEAD")
 
 
+_demo = None
+
+
+def demo():
+    """Base's repo, made once a run (each test copies it: making it, a dozen git commands, was most of this file's
+    time): a temporary directory with origin (me/demo.git, main: a, then b; feature: a, then f) and its clone (demo,
+    on main), and those commits."""
+    global _demo
+    if _demo is None:
+        tmp = tempfile.mkdtemp()
+        atexit.register(shutil.rmtree, tmp, True)
+        origin = os.path.join(tmp, "me", "demo.git")
+        os.makedirs(origin)
+        sh(origin, "git", "init", "-q", "--bare", "-b", "main")
+        co = os.path.join(tmp, "demo")
+        sh(tmp, "git", "clone", "-q", origin, co)
+        for key, value in (("user.email", "t@example.com"), ("user.name", "T"), ("commit.gpgsign", "false")):
+            sh(co, "git", "config", key, value)
+        sh(co, "git", "checkout", "-qb", "main")
+        a = commit(co, "a")
+        sh(co, "git", "push", "-q", "origin", "main")
+        sh(co, "git", "checkout", "-qb", "feature")
+        f = commit(co, "f")
+        sh(co, "git", "push", "-q", "origin", "feature")
+        sh(co, "git", "checkout", "-q", "main")
+        b = commit(co, "b")
+        sh(co, "git", "push", "-q", "origin", "main")
+        sh(co, "git", "fetch", "-q")
+        _demo = {"dir": tmp, "origin": origin, "a": a, "f": f, "b": b,
+                 "target": sh(co, "git", "rev-parse", "origin/main")}
+    return _demo
+
+
 class Base(unittest.TestCase):
     """A temporary $BUGFLOW_HOME with three devices, and a repo whose origin has main (a, then b) and a branch
     `feature` (a, then f) that isn't in main."""
@@ -61,24 +96,18 @@ class Base(unittest.TestCase):
             "sam 00008130-BBBB0000000000000 kids",
             "lee 00008110-CCCC0000000000000 kids,family  # the old phone",
         ])
-        origin = os.path.join(self.tmp, "me", "demo.git")
-        os.makedirs(origin)
-        sh(origin, "git", "init", "-q", "--bare", "-b", "main")
+        repo = demo()
+        for name in ("me", "demo"):
+            shutil.copytree(os.path.join(repo["dir"], name), os.path.join(self.tmp, name), symlinks=True)
         self.co = os.path.join(self.tmp, "demo")
-        sh(self.tmp, "git", "clone", "-q", origin, self.co)
-        for key, value in (("user.email", "t@example.com"), ("user.name", "T"), ("commit.gpgsign", "false")):
-            sh(self.co, "git", "config", key, value)
-        sh(self.co, "git", "checkout", "-qb", "main")
-        self.a = commit(self.co, "a")
-        sh(self.co, "git", "push", "-q", "origin", "main")
-        sh(self.co, "git", "checkout", "-qb", "feature")
-        self.f = commit(self.co, "f")
-        sh(self.co, "git", "push", "-q", "origin", "feature")
-        sh(self.co, "git", "checkout", "-q", "main")
-        self.b = commit(self.co, "b")
-        sh(self.co, "git", "push", "-q", "origin", "main")
-        sh(self.co, "git", "fetch", "-q")
-        self.target = sh(self.co, "git", "rev-parse", "origin/main")
+        # The copy's origin is its own, not the one it was copied from (which every test would push to).
+        config = os.path.join(self.co, ".git", "config")
+        with open(config) as f:
+            text = f.read()
+        self.assertIn(repo["origin"], text)
+        with open(config, "w") as f:
+            f.write(text.replace(repo["origin"], os.path.join(self.tmp, "me", "demo.git")))
+        self.a, self.f, self.b, self.target = repo["a"], repo["f"], repo["b"], repo["target"]
         self.app = {"repo": "me/demo", "checkout": self.co, "name": "Demo", "scheme": "Demo", "project": "Demo.xcodeproj",
                     "xcodegen": False, "product": "Demo.app", "bundle_id": "me.demo", "to": ["kids"]}
         apps.save_app(self.app)

@@ -6,15 +6,15 @@
   "owner_name": "Dan",
   "public": true,
   "verify": [
-    "python3 -m unittest discover runner",
-    "runner/test_run.sh",
-    "swift test --package-path menubar   # when menubar/ changes",
-    "shellcheck bin/bugflow runner/test_run.sh",
-    "actionlint -shellcheck= .github/workflows/*.yml templates/*.yml"
+    { "run": "python3 runner/tests.py", "parallel": true },
+    { "run": "runner/test_run.sh", "parallel": true },
+    { "run": "shellcheck bin/bugflow runner/test_run.sh", "parallel": true },
+    { "run": "actionlint -shellcheck= .github/workflows/*.yml templates/*.yml", "parallel": true },
+    "swift test --package-path menubar   # when menubar/ changes"
   ],
   "checks_after_merge": [
-    "python3 -m unittest discover runner",
-    "runner/test_run.sh",
+    { "run": "python3 runner/tests.py", "parallel": true },
+    { "run": "runner/test_run.sh", "parallel": true },
     "swift test --package-path menubar"
   ],
   "fixer": {
