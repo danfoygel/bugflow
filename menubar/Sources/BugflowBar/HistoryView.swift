@@ -1,9 +1,9 @@
 import SwiftUI
 
 /// Every fixer run runs.log has, newest first, for one repo or all of them: what each did, what it cost, and its
-/// stream (View) or its session in the desktop app (Open). The local review's sessions that checked a run's push (its
-/// risk check, and a review the runner ran) sit under that run (Runs.grouped). Above them, the sessions still to
-/// come: those the run going now has lined up, and approved issues the next check will pick up.
+/// stream (View) or its session in the desktop app (Open). One flat list by start time: the local review's sessions
+/// (risk checks, reviews) are rows of their own like any other. Above them, the sessions still to come: those the run
+/// going now has lined up, and approved issues the next check will pick up.
 struct HistoryView: View {
     @EnvironmentObject var store: Store
     @Environment(\.openWindow) private var openWindow
@@ -19,20 +19,10 @@ struct HistoryView: View {
         }
         let runs = shown
             .flatMap { status in
-                Runs.grouped(store.runs[status.checkout]?.all ?? []).map { group in
-                    HistoryRow(checkout: status.checkout, item: .run(group.run),
-                               children: group.checks.isEmpty ? nil : group.checks.map {
-                                   HistoryRow(checkout: status.checkout, item: .run($0))
-                               })
-                }
+                (store.runs[status.checkout]?.all ?? []).map { HistoryRow(checkout: status.checkout, item: .run($0)) }
             }
             .sorted { ($0.run?.started ?? .distantPast) > ($1.run?.started ?? .distantPast) }
         return queued + runs
-    }
-
-    /// The rows and the checks under them, for finding the selected one and the totals.
-    private func flat(_ rows: [HistoryRow]) -> [HistoryRow] {
-        rows.flatMap { [$0] + ($0.children ?? []) }
     }
 
     /// A repo's sessions still to come, next first: the run going now's queue, then the approved issues it didn't
@@ -53,11 +43,10 @@ struct HistoryView: View {
 
     var body: some View {
         let rows = self.rows
-        let all = flat(rows)
         VStack(spacing: 0) {
-            header(all)
+            header(rows)
             Divider()
-            Table(rows, children: \.children, selection: $selection) {
+            Table(rows, selection: $selection) {
                 TableColumn("Started") { row in
                     HStack(spacing: 6) {
                         switch row.item {
@@ -105,15 +94,15 @@ struct HistoryView: View {
                 .width(min: 200)
             }
             .contextMenu(forSelectionType: HistoryRow.ID.self) { ids in
-                if let row = all.first(where: { ids.contains($0.id) }), let run = row.run {
+                if let row = rows.first(where: { ids.contains($0.id) }), let run = row.run {
                     RunActions(run: run, checkout: row.checkout)
                 }
             } primaryAction: { ids in
-                if let row = all.first(where: { ids.contains($0.id) }), let run = row.run {
+                if let row = rows.first(where: { ids.contains($0.id) }), let run = row.run {
                     watch(run, checkout: row.checkout, with: openWindow)
                 }
             }
-            if let row = all.first(where: { $0.id == selection }) {
+            if let row = rows.first(where: { $0.id == selection }) {
                 Divider()
                 switch row.item {
                 case .run(let run): Detail(run: run, checkout: row.checkout)
@@ -172,9 +161,6 @@ struct HistoryRow: Identifiable {
 
     let checkout: String
     let item: Item
-    /// The local review's sessions that checked this run's push (Runs.grouped); nil when there are none, so the
-    /// table shows no disclosure triangle.
-    var children: [HistoryRow]? = nil
 
     var id: String {
         switch item {
