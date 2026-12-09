@@ -434,7 +434,7 @@ final class RunsTests: XCTestCase {
             "2026-12-08 18:07:00 start gone (risk: claude-opus-5-5, high): #129: review of PR #210 at 5f00000",
             "2026-12-08 19:04:52 start close (housekeeping: sonnet, low): #129: PR #210 is merged;#130: PR #211 is merged",
             "2026-12-08 19:06:15 end   close (exit 0): $0.46 Closed both.",
-            "2026-12-08 20:00:00 start code (large: opus, high): wife360#196: approved",
+            "2026-12-08 20:00:00 start code (large: opus, high): app#196: approved",
             "2026-12-08 20:10:00 end   code (exit 0): $1.50 Fixed.",
             "2026-12-08 21:00:00 start opt (optimize: opus, high): 17 fixes merged since 2026-12-05 23:11",
             "2026-12-08 21:10:00 end   opt (exit 0): $0.90 Proposals.",
@@ -454,14 +454,14 @@ final class RunsTests: XCTestCase {
         XCTAssertTrue(cost.help.contains("1 run cut short"))
 
         XCTAssertEqual(ItemCost.of("#7", in: runs.all)?.text, "$1.00")
-        XCTAssertEqual(ItemCost.of("wife360#196", in: runs.all)?.text, "$1.50")
+        XCTAssertEqual(ItemCost.of("app#196", in: runs.all)?.text, "$1.50")
         XCTAssertNil(ItemCost.of("#196", in: runs.all))
         XCTAssertNil(ItemCost.of("#9", in: runs.all))
     }
 
     func testRef() {
         XCTAssertEqual(Runs.ref(of: "#76: PR #166 is merged"), "#76")
-        XCTAssertEqual(Runs.ref(of: "wife360#196: approved"), "wife360#196")
+        XCTAssertEqual(Runs.ref(of: "app#196: approved"), "app#196")
         XCTAssertNil(Runs.ref(of: "17 fixes merged since 2026-12-05 23:11"))
         XCTAssertNil(Runs.ref(of: "danfoygel/x#3: approved"))
     }

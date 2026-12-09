@@ -135,7 +135,9 @@ struct ItemCost: Equatable {
             }
         }
         guard !cost.parts.isEmpty else { return nil }
-        cost.parts.sort { order.firstIndex(of: $0.step)! < order.firstIndex(of: $1.step)! }
+        // A step `order` doesn't list yet goes last rather than trapping.
+        let rank = { (step: RunStep) in order.firstIndex(of: step) ?? order.count }
+        cost.parts.sort { rank($0.step) < rank($1.step) }
         return cost
     }
 
