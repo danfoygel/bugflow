@@ -1610,6 +1610,28 @@ class GhRetryTests(unittest.TestCase):
         self.assertEqual(value, {"number": 95})
         self.assertEqual((len(calls), slept), (2, [2]))
 
+    def test_a_failure_to_reach_github_is_asked_again(self):
+        # What gh says, and only that, when the DNS lookup of api.github.com times out.
+        unreachable = (1, "", "error connecting to api.github.com\ncheck your internet connection or "
+                              "https://githubstatus.com")
+        value, calls, slept = self.run_gh([unreachable, unreachable, (0, '{"number": 95}', "")])
+        self.assertEqual(value, {"number": 95})
+        self.assertEqual((len(calls), slept), (3, [2, 5]))
+
+    def test_the_failure_names_the_command_not_its_flags(self):
+        def fail(cmd, **kwargs):
+            return bugflow.subprocess.CompletedProcess(cmd, 1, "", "HTTP 401: Bad credentials")
+
+        real_run = bugflow.subprocess.run
+        bugflow.subprocess.run = fail
+        try:
+            with self.assertRaisesRegex(RuntimeError, r"^gh api graphql: HTTP 401"):
+                bugflow.gh("api", "graphql", "-f", "query={q}")
+            with self.assertRaisesRegex(RuntimeError, r"^gh pr view 95: HTTP 401"):
+                bugflow.gh("pr", "view", "95", "--json", "number")
+        finally:
+            bugflow.subprocess.run = real_run
+
     def test_a_killed_gh_is_asked_again(self):
         value, calls, _ = self.run_gh([bugflow.subprocess.TimeoutExpired("gh", 60), (0, "[]", "")])
         self.assertEqual((value, len(calls)), ([], 2))

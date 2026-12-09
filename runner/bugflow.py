@@ -47,6 +47,7 @@ repo's state directory): it only asks GitHub (through `gh`, logged in as the own
 connection) and reads files. Python 3.9, no packages.
 """
 import functools
+import itertools
 import json
 import os
 import re
@@ -431,7 +432,10 @@ def load(checkout, from_main=True, source=None):
 # ------------------------------------------------------------------------------------------------------------ GitHub
 
 # A gh failure that's the network's or GitHub's, not the request's: worth asking again.
+# gh says "error connecting to api.github.com" for any failure to reach it (a DNS lookup that timed out, say), with
+# nothing more.
 FLAKY = re.compile(r"timed out|timeout|connection (reset|refused)|unexpected EOF|TLS handshake|no such host|"
+                   r"error connecting to|"
                    r"network is unreachable|HTTP 50[0234]|HTTP 429|secondary rate limit", re.I)
 GH_WAITS = (2, 5)   # seconds before each retry
 
@@ -457,7 +461,8 @@ def gh(*args):
             if out.returncode == 0:
                 return json.loads(out.stdout or "null")
             if wait is None or not FLAKY.search(out.stderr):
-                said = f"gh {' '.join(args[:3])}: {out.stderr.strip()[:200]}"
+                said = f"gh {' '.join(itertools.takewhile(lambda arg: not arg.startswith('-'), args[:3]))}: " \
+                       f"{out.stderr.strip()[:200]}"   # "gh api graphql: …", not "gh api graphql -f: …"
                 if args[:2] == ("api", "graphql"):
                     # gh fails a GraphQL answer that has errors, even one of a node that isn't there beside the data:
                     # it fails here too, but with the answer, for gql to weigh.
