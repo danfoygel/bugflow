@@ -57,6 +57,18 @@ struct FixerRun: Identifiable, Hashable, Codable {
         return Runs.awake(from: started, to: now, asleepFrom: sameBoot ? asleepAtStart : nil, asleepTo: asleepNow)
     }
     var steps: [RunStep] { RunStep.of(tier: tier, reasons: reasons) }
+    /// The reports its reasons name, as bin/bugflow names them (cfg.ref): #N, or <code repo's name>#N for one of the
+    /// code repo's own issues, which `issues` leaves out.
+    var refs: [String] {
+        var out: [String] = []
+        for ref in reasons.compactMap(Runs.ref(of:)) where !out.contains(ref) { out.append(ref) }
+        return out
+    }
+    /// The step it took for one of its reports: its tier's, or that report's reasons' (a session from before per-job
+    /// sessions could take several reports, each with a step of its own).
+    func step(for ref: String) -> RunStep? {
+        RunStep.of(tier: tier, reasons: reasons.filter { Runs.ref(of: $0) == ref }).first
+    }
     var summaryText: String? {
         guard let summary else { return nil }
         guard loggedCost != nil, let space = summary.firstIndex(of: " ") else { return summary }
@@ -76,6 +88,78 @@ struct QueuedRun: Hashable {
     let state: State
 
     var steps: [RunStep] { RunStep.of(tier: tier, reasons: reasons) }
+}
+
+/// What a report's sessions on this Mac cost, step by step: runs.log's figures (each run's own, a resumed round's
+/// less the round before), for its row's total and that total's tooltip. Triage and approval happen on GitHub, which
+/// says nothing of their cost, so they aren't in it.
+struct ItemCost: Equatable {
+    struct Part: Equatable {
+        let step: RunStep
+        var runs: Int
+        var cost: Double
+    }
+
+    /// Each step's runs and what they cost, in the order a report goes through them (`order`).
+    var parts: [Part] = []
+    /// Runs of it cut short, with no end line and so no figure.
+    var cutShort = 0
+    /// Whether a run of it is going now: its figure comes when it ends.
+    var going = false
+    /// Whether a figure is a share of a run that took several reports (before per-job sessions), split evenly.
+    var shared = false
+
+    var total: Double { parts.reduce(0) { $0 + $1.cost } }
+    var text: String { Self.dollars(total) }
+
+    /// The cost of one report's runs (`ref` as bin/bugflow names it: StatusItem.name), or nil when no run that
+    /// finished names it.
+    static func of(_ ref: String, in runs: [FixerRun]) -> ItemCost? {
+        var cost = ItemCost()
+        for run in runs {
+            let refs = run.refs
+            guard refs.contains(ref) else { continue }
+            switch run.state {
+            case .running: cost.going = true
+            case .stopped: cost.cutShort += 1
+            case .finished:
+                guard let value = run.costValue, let step = run.step(for: ref) else { continue }
+                if refs.count > 1 { cost.shared = true }
+                let share = value / Double(refs.count)
+                if let i = cost.parts.firstIndex(where: { $0.step == step }) {
+                    cost.parts[i].runs += 1
+                    cost.parts[i].cost += share
+                } else {
+                    cost.parts.append(Part(step: step, runs: 1, cost: share))
+                }
+            }
+        }
+        guard !cost.parts.isEmpty else { return nil }
+        // A step `order` doesn't list yet goes last rather than trapping.
+        let rank = { (step: RunStep) in order.firstIndex(of: step) ?? order.count }
+        cost.parts.sort { rank($0.step) < rank($1.step) }
+        return cost
+    }
+
+    /// The steps as a report goes through them: device data before triage plans, the fix, its push's review and risk
+    /// check, the review's findings addressed, and the close-out once it's merged.
+    static let order: [RunStep] = [.deviceData, .fix, .review, .risk, .addressReview, .closeOut, .optimize]
+
+    /// The tooltip: the total, each step's runs and cost, then what it leaves out.
+    var help: String {
+        var lines = ["\(text) on this Mac, by step:"]
+        lines += parts.map { "\($0.step.name)\($0.runs > 1 ? " ×\($0.runs)" : ""): \(Self.dollars($0.cost))" }
+        if going { lines.append("A run going now counts once it ends") }
+        if cutShort > 0 {
+            lines.append(cutShort == 1 ? "1 run cut short isn't counted: it left no cost"
+                         : "\(cutShort) runs cut short aren't counted: they left no cost")
+        }
+        if shared { lines.append("A run that took several reports is split evenly among them") }
+        lines.append("Triage and approval happen on GitHub and aren't counted")
+        return lines.joined(separator: "\n")
+    }
+
+    static func dollars(_ value: Double) -> String { String(format: "$%.2f", value) }
 }
 
 /// The state machine's step a session takes (docs/state-machine.svg's Mac arrows, the fixer's skill's numbered steps):
@@ -279,6 +363,18 @@ enum Runs {
 
     static func reasonList(_ text: String) -> [String] {
         text.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    /// The report a reason is about, as bin/bugflow's cfg.ref names it: what's before its `:` when that's `#N` or
+    /// `<code repo's name>#N`. Nil for one that names none (the optimizer's).
+    static func ref(of reason: String) -> String? {
+        guard let colon = reason.firstIndex(of: ":") else { return nil }
+        let ref = reason[..<colon]
+        guard let hash = ref.lastIndex(of: "#") else { return nil }
+        let number = ref[ref.index(after: hash)...], name = ref[..<hash]
+        guard !number.isEmpty, number.allSatisfy(\.isNumber),
+              name.allSatisfy({ $0.isLetter || $0.isNumber || "._-".contains($0) }) else { return nil }
+        return String(ref)
     }
 
     /// As bin/bugflow names a run: the issue numbers its reasons start with.
