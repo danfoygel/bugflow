@@ -5,6 +5,23 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**The Fixer runs window is one flat list, newest first.** Risk checks and reviews no longer fold under the run whose
+push they checked: every session is a row of its own, in the order it started.
+
+**Each report's row in the menu shows what its runs cost.** Under the strip, a report's row gives the total of every
+fixer run on this Mac that named it (runs.log's figures, a resumed round's own part), and its tooltip breaks that down
+by step: fix, review, risk check, address review, close-out and device data, with how many runs each took. A run going
+now counts once it ends, a run cut short has no figure to count, an old session that took several reports is split
+evenly among them, and triage and approval happen on GitHub, which reports no cost, so they aren't in it. A code
+repo's own issues are matched by their `<repo>#N` name; the owner's own PRs have no runs and show no cost.
+
+**Only what's under way blinks.** In the menubar, every yellow step light blinked, so a row whose fix the fixer only
+starts at its next check, or whose merge waits for the next check, blinked just like triage reading a report or checks
+running, and a list of approved issues was a wall of blinking hammers. Now a step's light blinks only while it's under
+way (triage reading it, the fixer at work, Claude reviewing, checks running, the close-out checking main), as a
+device's already did only while it's being installed on; one only left to bugflow or to a PR's Claude session is steady
+yellow, its tooltip saying so as before.
+
 **An optimizer proposal isn't lost when the code repo lacks its report label.** The optimizer now adds the code repo's
 report label to the issues it files, and `gh issue create` fails outright when a label isn't in the repo (`bugflow
 labels` never ran there), which dropped the proposal with only a "couldn't post" in `check.log`. It's now filed again
