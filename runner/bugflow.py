@@ -2999,11 +2999,22 @@ def optimize_post(cfg, folder, now=None):
             target["labeled"] = True
         # The code repo's report label too, when it has one (bugflow labels made it): triage plans the proposal, and
         # the owner's 👍 sends it to the fixer.
-        report = ["--label", target["report"]] if target["report"] else []
-        command = (["issue", "create", "--repo", repo, "--label", OPTIMIZE_LABEL, *report, "--title", title]
-                   if issue else ["issue", "comment", number, "--repo", repo])
-        posted = subprocess.run(["gh", *command, "--body-file", "-"], input=text, capture_output=True, text=True,
-                                timeout=60)
+        report = ["--label", target["report"]] if issue and target["report"] else []
+
+        def post(labels):
+            command = (["issue", "create", "--repo", repo, "--label", OPTIMIZE_LABEL, *labels, "--title", title]
+                       if issue else ["issue", "comment", number, "--repo", repo])
+            return subprocess.run(["gh", *command, "--body-file", "-"], input=text, capture_output=True, text=True,
+                                  timeout=60)
+        posted = post(report)
+        if posted.returncode != 0 and report:
+            # Most likely the report label isn't in the repo (bugflow labels never ran): filed without it, the
+            # proposal waits for the owner to add one, as it did before, rather than being lost.
+            unlabeled = post([])
+            if unlabeled.returncode == 0:
+                said.append(f"{name}: filed without {target['report']} ({posted.stderr.strip()[:200]}): add it, or "
+                            "run bugflow labels, to have it triaged")
+            posted = unlabeled
         if posted.returncode != 0:
             said.append(f"{name}: couldn't post: {posted.stderr.strip()[:200]}")
             continue
