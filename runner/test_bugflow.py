@@ -2559,6 +2559,16 @@ class OptimizeTests(unittest.TestCase):
         self.assertIn("issue-1.md: filed without audit (could not add label: 'audit' not found)", said)
         self.assertIn("opened https://github.com/me/demo/issues/2: Ours again", said)
         self.assertNotIn("couldn't post", said)
+        # Any other failure isn't retried: GitHub may have made the issue anyway, and a second would be a duplicate.
+        posted.clear()
+
+        def run(command, **kw):
+            posted.append(command)
+            return real(["sh", "-c", "echo 'HTTP 502: Bad Gateway' >&2; exit 1"], capture_output=True, text=True)
+        bugflow.subprocess.run = run
+        said = "\n".join(bugflow.optimize_post(both, folder))
+        self.assertEqual(len([c for c in posted if c[1:3] == ["issue", "create"]]), 1)
+        self.assertIn("issue-1.md: couldn't post: HTTP 502: Bad Gateway", said)
 
     def test_private_names_skip_generic_words(self):
         # A repo or app called by an ordinary word would refuse nearly every proposal: those words are left, but

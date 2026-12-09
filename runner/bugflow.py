@@ -3007,9 +3007,11 @@ def optimize_post(cfg, folder, now=None):
             return subprocess.run(["gh", *command, "--body-file", "-"], input=text, capture_output=True, text=True,
                                   timeout=60)
         posted = post(report)
-        if posted.returncode != 0 and report:
-            # Most likely the report label isn't in the repo (bugflow labels never ran): filed without it, the
-            # proposal waits for the owner to add one, as it did before, rather than being lost.
+        if (posted.returncode != 0 and report and target["report"] in posted.stderr
+                and "not found" in posted.stderr.lower()):
+            # The report label isn't in the repo (bugflow labels never ran; gh checks the labels before it makes the
+            # issue, so nothing was made): filed without it, the proposal waits for the owner to add one, as it did
+            # before, rather than being lost. Only then: after any other failure the issue may have been made.
             unlabeled = post([])
             if unlabeled.returncode == 0:
                 said.append(f"{name}: filed without {target['report']} ({posted.stderr.strip()[:200]}): add it, or "
