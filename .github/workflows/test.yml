@@ -31,7 +31,7 @@ jobs:
           python-version: "3.9"  # the Mac's /usr/bin/python3
       - name: Runner
         run: |
-          python3 -m unittest discover runner
+          python3 runner/tests.py
           python3 .github/changelog.py check
           runner/test_run.sh
           runner/test_apps.sh
