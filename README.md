@@ -463,7 +463,8 @@ bin/bugflow install                                     # the launchd jobs, bugf
   never one of those, logged or not: an install `devicectl` gave up on (the connection dropped) can land anyway.
   A branch's build can share a number with main's (a squash-merged one-commit PR's always does), so it goes by what
   could have landed on that device: the installs `devicectl` gave up on since its last install, if any had that number
-  (main's only if each was main), else main's unless a branch's install on that device had the number. `hold` holds a device by hand.
+  (main's only if each was main), else main's unless a branch's install on that device since its last install of main
+  had the number. `hold` holds a device by hand.
   `release --install` (the menubar's **Install now** on a held device, in App installs) overrides any hold at once:
   it releases the device and installs the updates' build of main on it now, building it first if need be. It
   refuses a main that didn't build or pass its tests, leaving the hold; a device the install doesn't reach after

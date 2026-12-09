@@ -737,9 +737,11 @@ class UpdateTests(Base):
         self.assertFalse(apps.unlogged(self.app, "sam", "42", "has main"))
         self.log("lee", "feature", self.f, "42")             # another device's: can't be what's on sam
         self.assertFalse(apps.unlogged(self.app, "sam", "42", "has main"))
-        self.log("sam", "feature", self.f, "42")             # this device's own, before its last install
-        self.log("sam", "main", self.a, "30")
+        self.log("sam", "feature", self.f, "42")             # this device's own, since its last install of main
+        self.log("sam", "other", self.f, "30")
         self.assertTrue(apps.unlogged(self.app, "sam", "42", "has main"))
+        self.log("sam", "main", self.target, "45")            # main replaced it since: it can't hold sam for good
+        self.assertFalse(apps.unlogged(self.app, "sam", "42", "has main"))
 
     def release_install(self, *devices):
         args = apps.argparse.Namespace(devices=list(devices), app=self.co, install=True)

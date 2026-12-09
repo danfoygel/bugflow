@@ -1084,8 +1084,9 @@ def unlogged(app, name, version, why):
     A build number is a commit count, so a branch's build can share one with main's (a squash-merged one-commit PR's
     always does). The only way a build from here lands unlogged is a failed attempt on this device, which leaves
     tried-<device> (every try since its last install): when one's number is the device's, that's what landed, main's
-    only if every such try was the updates' install or of a commit main built. With none (a failure from before tried-<device> was kept), main's if main had the number
-    and no branch's install on this device did."""
+    only if every such try was the updates' install or of a commit main built. With none (a failure from before
+    tried-<device> was kept), main's if main had the number and no branch's install on this device since its last
+    install of main did: one before that was replaced by main, so it can't hold the device for good."""
     if version is None or why.startswith("released"):
         return False
     last = last_install(app["repo"], name)
@@ -1103,8 +1104,8 @@ def unlogged(app, name, version, why):
     own = set()
     for line in read_lines(os.path.join(HOME, "installs.log")):
         parts = line.split()
-        if len(parts) > 6 and parts[2] == slug and parts[3] == name and parts[5] not in mains:
-            own.add(parts[6])
+        if len(parts) > 6 and parts[2] == slug and parts[3] == name:
+            own = set() if parts[5] in mains else own | {parts[6]}
     return version not in builds or version in own
 
 
