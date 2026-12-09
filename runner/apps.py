@@ -45,7 +45,8 @@ State in $BUGFLOW_HOME (default ~/.claude/bugflow): devices (private: never in a
 from here: time, app, device, branch, commit, build number, and `update` or `hand`), apps.log (the updates' events),
 apps.paused (`bugflow pause installs`, or the menubar app's Pause installs: when it was paused), and per app
 <owner>--<name>/ with app.json, checkout/, hold-<device>, release-<device>, waiting-<device>, unanswered-<device>,
-built, build.log and main-builds (each build of main: build number and commit).
+built, build.log, main-builds (each build of main: build number and commit) and tried-<device> (an
+install devicectl gave up on, as its installs.log line would have been).
 Python 3.9, no packages; macOS's xcrun devicectl, xcodebuild and xcodegen, and `gh` for a branch's PR.
 """
 import argparse
@@ -769,12 +770,19 @@ def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK
 
         def attempt_one(name, udid):
             worked, out = attempt(["device", "install", "app", "--device", udid, product_path(app, src)], deadline)
+            line = (f"{stamp()} {app['repo'].replace('/', '--')} {name} {branch} {found['commit']} "
+                    f"{found['version']} {how}")
+            tried = os.path.join(state_dir(app["repo"]), f"tried-{name}")
             if not worked:
+                # It may have landed all the same (the connection dropped at the end): unlogged() goes by what was
+                # tried, so a branch's build that landed this way is never taken for main's.
+                write_lines(tried, [line])
                 results[name] = f"NOT installed: {reason(out)}"
                 return
             with log, open(os.path.join(HOME, "installs.log"), "a") as f:
-                f.write(f"{stamp()} {app['repo'].replace('/', '--')} {name} {branch} {found['commit']} "
-                        f"{found['version']} {how}\n")
+                f.write(line + "\n")
+            if os.path.exists(tried):
+                os.remove(tried)
             results[name] = "installed"
             if launch:
                 worked, out = attempt(["device", "process", "launch", "--device", udid, "--terminate-existing",
@@ -1046,19 +1054,41 @@ def known_build(app, name, on):
 
 
 def main_builds(app):
-    """The build numbers (CFBundleVersion) of the builds of main made here: main-builds, which build_main adds to as
-    each commit builds, and installs.log's lines from the updates (which only ever install main), for the builds from
-    before main-builds was kept."""
-    found = {line.split()[0] for line in read_lines(os.path.join(state_dir(app["repo"]), "main-builds")) if line.strip()}
-    return found | {i["version"] for i in installs(app) if i["how"] == "update" and i["version"]}
+    """The build numbers (CFBundleVersion) that can only be builds of main made here: main-builds (build_main adds
+    each commit of main as it builds) and installs.log's lines that say "update" (the updates only ever install main;
+    a line from before the log said how isn't counted), less any number something else here had: a build number is a
+    commit count, so a branch's build can share one with a commit of main. Something else: a line in installs.log, or
+    a failed install's tried-<device>, of a commit that isn't one of main's builds (another branch, or uncommitted
+    changes)."""
+    builds = {}   # number: commits
+    for line in read_lines(os.path.join(state_dir(app["repo"]), "main-builds")):
+        parts = line.split()
+        if len(parts) >= 2:
+            builds.setdefault(parts[0], set()).add(parts[1])
+    slug = app["repo"].replace("/", "--")
+    state = state_dir(app["repo"])
+    lines = read_lines(os.path.join(HOME, "installs.log"))
+    tried = [f for f in os.listdir(state) if f.startswith("tried-")] if os.path.isdir(state) else []
+    lines += [line for f in tried for line in read_lines(os.path.join(state, f))]
+    others = []
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 7 or parts[2] != slug:
+            continue
+        if len(parts) > 7 and parts[7] == "update" and not parts[5].endswith("-dirty"):
+            builds.setdefault(parts[6], set()).add(parts[5])
+        else:
+            others.append((parts[6], parts[5]))
+    mains = {commit for commits in builds.values() for commit in commits}
+    return set(builds) - {version for version, commit in others if commit not in mains}
 
 
 def unlogged(app, name, version, why):
     """Whether a device's build (its CFBundleVersion) isn't the one its last install from here put on, so the updates
     leave it alone: from Xcode's Run button, say. Not after a release (verdict's why "released …"), not when the
-    log's line has no build number (from before the log had them), and not when it's a build of main made here: an
-    install whose devicectl gave up (the connection dropped) can land all the same, with no line in the log, and
-    main is nothing anyone is testing."""
+    log's line has no build number (from before the log had them), and not when it can only be a build of main made
+    here (main_builds()): an install whose devicectl gave up (the connection dropped) can land all the same, with no
+    line in the log, and main is nothing anyone is testing."""
     if version is None or why.startswith("released"):
         return False
     last = last_install(app["repo"], name)

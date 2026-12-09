@@ -633,6 +633,42 @@ class UpdateTests(Base):
         with open(os.path.join(apps.HOME, "installs.log"), "a") as f:
             f.write(f"2026-11-21 10:00:00 me--demo lee feature {self.f} 43 hand\n")
         self.assertTrue(apps.unlogged(self.app, "sam", "43", "has main"))   # a hand install isn't main's
+        self.log("lee", "main", self.target, "44")                           # nor a line that doesn't say how
+        self.assertTrue(apps.unlogged(self.app, "sam", "44", "has main"))
+
+    def hand_install_that_drops(self, device, branch, commit_, version):
+        # `apps install` of a branch's build on a device, which devicectl gives up on.
+        src = os.path.join(self.tmp, "hand")
+        os.makedirs(apps.product_path(self.app, src), exist_ok=True)
+        with open(os.path.join(src, "build", ".bugflow-built"), "w") as f:
+            json.dump({"commit": commit_, "version": version}, f)
+        apps.attempt = lambda args, deadline: (False, "not answering")
+        quiet(apps.install, self.app, src, [(device, "00008130-BBBB0000000000000")], branch)
+
+    def test_branch_build_sharing_mains_number_is_still_held(self):
+        # Build numbers are commit counts: a branch's build can have main's number. One that landed though devicectl
+        # gave up is held, not taken for main's.
+        self.log("sam", "main", self.a, "30")
+        works = apps.attempt
+        self.versions["00008130-BBBB0000000000000"] = "30"
+        self.run_update()                                   # main's build 42, installed on sam
+        self.assertEqual(apps.last_install("me/demo", "sam")[1:], ("main", self.target, "42"))
+        self.log("sam", "main", self.a, "30")               # say sam had gone back to an older main since
+        self.hand_install_that_drops("sam", "feature", self.f, "42")
+        self.assertTrue(apps.unlogged(self.app, "sam", "42", "has main"))
+        apps.attempt, self.installs[:] = works, []
+        self.versions["00008130-BBBB0000000000000"] = "42"
+        self.run_update()
+        self.assertEqual(self.installs, [])                 # the branch's build isn't overwritten
+        self.assertTrue(any("doesn't know (build 42" in note for note in self.notes))
+
+    def test_number_a_branch_had_elsewhere_is_not_mains(self):
+        self.log("sam", "main", self.a, "30")
+        with open(os.path.join(apps.state_dir("me/demo"), "main-builds"), "a") as f:
+            f.write(f"42 {self.target}\n")
+        self.assertFalse(apps.unlogged(self.app, "sam", "42", "has main"))
+        self.log("lee", "feature", self.f, "42")             # a hand install of a branch, same number
+        self.assertTrue(apps.unlogged(self.app, "sam", "42", "has main"))
 
     def release_install(self, *devices):
         args = apps.argparse.Namespace(devices=list(devices), app=self.co, install=True)
