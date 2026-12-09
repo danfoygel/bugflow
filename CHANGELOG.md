@@ -5,6 +5,25 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**The Python tests take about 15s, not 70.** Each of `runner/test_apps.py`'s 78 repo tests built the same demo repo
+(a bare origin, a clone, three commits, a dozen `git` commands) in its own `setUp`: 31s of the suite. It's now made
+once a run and copied for each test. And the four test files, which ran one after another, now run at once with
+`python3 runner/tests.py` (a process per `test_*.py`, so a new file is picked up without a change). `verify`,
+`checks_after_merge` and CI use it, and `verify`'s commands other than the menubar's run in parallel. A new
+`CLAUDE.md` says how to run the checks without waiting on them twice.
+
+**A moment without GitHub is asked again, not shown red on every repo.** When this Mac couldn't reach api.github.com
+(a DNS lookup that timed out, say), gh said only "error connecting to api.github.com", which bugflow didn't count as
+a blip: every repo in the menubar went red at once with "can't read GitHub", and a fixer check failed the same way. It's
+now asked again after 2 and 5 seconds, like a timeout or a 502, and the message names the command (`gh api graphql:`)
+without its flags.
+
+**An install that landed though `devicectl` gave up no longer holds the device.** When the connection dropped at the
+end of an install, the updates logged it as not installed, but the build could land all the same. The next look found
+a build the install log didn't know and held the device as "from Xcode?", until `bugflow apps release`. Now a build
+number the updates made of main (recorded in the app's new `main-builds` as each commit builds, and in installs.log's
+`update` lines for builds from before) is never taken for an Xcode build, so the device just goes on getting main.
+
 **The Fixer runs window is one flat list, newest first.** Risk checks and reviews no longer fold under the run whose
 push they checked: every session is a row of its own, in the order it started.
 
