@@ -481,7 +481,7 @@ main and on which days the updates have waited for it to be locked), `unanswered
 main hasn't said which build it has, for which commit of main, and why), `first-<device>` (when a device with no install from
 here was first met, for its reminder), `failed-<commit>`, `build.log`, `main-builds` (each build of main: its build
 number and commit) and `tried-<device>` (the installs `devicectl` gave up on since the
-device's last install, as their `installs.log` lines would have been). Errors from the
+device's last install, as their `installs.log` lines would have been, until the device shows a build none of them is). Errors from the
 launchd job go to `apps-launchd.log`.
 
 ## The menubar app

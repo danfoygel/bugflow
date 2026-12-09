@@ -706,6 +706,29 @@ class UpdateTests(Base):
         quiet(apps.build_main, self.app, self.target, "main")
         self.assertEqual(apps.read_lines(path), [f"42 {self.target}"])   # once
 
+    def test_tries_that_didnt_land_are_forgotten_once_the_device_answers(self):
+        self.log("sam", "main", self.a, "30")
+        self.versions["00008130-BBBB0000000000000"] = "30"
+        works = apps.attempt
+        apps.attempt = lambda args, deadline: (False, "not answering")
+        self.run_update()                                   # main's 42 tried, and it didn't land
+        tried = os.path.join(apps.state_dir("me/demo"), "tried-sam")
+        self.assertTrue(os.path.exists(tried))
+        apps.attempt = works
+        self.unlocked.add("00008130-BBBB0000000000000")     # answers 30, but isn't installed on (in use)
+        self.run_update()
+        self.assertFalse(os.path.exists(tried))
+
+    def test_failed_release_install_that_landed_is_mains(self):
+        # release --install logs "hand" on main; its build is in main-builds, so a try of it that landed is main's.
+        self.log("sam", "feature", self.f, "11")
+        self.prs["feature"] = ("OPEN", 7)
+        apps.attempt = lambda args, deadline: (False, "not answering")
+        self.release_install("sam")
+        tried = apps.read_lines(os.path.join(apps.state_dir("me/demo"), "tried-sam"))
+        self.assertTrue(tried[0].endswith(f"sam main {self.target} 42 hand"))
+        self.assertFalse(apps.unlogged(self.app, "sam", "42", "has feature"))
+
     def test_without_a_try_only_this_devices_branch_installs_count(self):
         # History from before tried-<device>: main had 42, so it's main's, unless this device had a branch's 42.
         self.log("sam", "main", self.a, "30")

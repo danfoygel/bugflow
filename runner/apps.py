@@ -46,7 +46,8 @@ from here: time, app, device, branch, commit, build number, and `update` or `han
 apps.paused (`bugflow pause installs`, or the menubar app's Pause installs: when it was paused), and per app
 <owner>--<name>/ with app.json, checkout/, hold-<device>, release-<device>, waiting-<device>, unanswered-<device>,
 built, build.log, main-builds (each build of main: build number and commit) and tried-<device> (the
-installs devicectl gave up on since the device's last install, as their installs.log lines would have been).
+installs devicectl gave up on since the device's last install, as their installs.log lines would have been, until
+the device shows a build none of them is).
 Python 3.9, no packages; macOS's xcrun devicectl, xcodebuild and xcodegen, and `gh` for a branch's PR.
 """
 import argparse
@@ -1107,6 +1108,15 @@ def unlogged(app, name, version, why):
     return version not in builds or version in own
 
 
+def forget_tries(app, name, version):
+    """A device's tried-<device> goes once it has said which build it has and none of the tries is that build: none of
+    them landed, so none can say what a later build is (one from Xcode with the same number, say)."""
+    path = os.path.join(state_dir(app["repo"]), f"tried-{name}")
+    tried = [line.split() for line in read_lines(path)]
+    if tried and not any(len(parts) > 6 and parts[6] == version for parts in tried):
+        os.remove(path)
+
+
 def unlogged_hold(app, name, version, state, why):
     """verdict()'s (state, why) as the report says it: held when the device's build is one the install log doesn't
     know, since install_due would leave it, whatever the log says it should have."""
@@ -1443,6 +1453,7 @@ def install_due(app, src, due, target, main, lock, say):
             say(f"  {name}: didn't say which build it has ({why}): next time")
             continue
         answered(app, name)
+        forget_tries(app, name, version)
         if version == "none":
             # Deleted since the pass looked, or only the App Store's copy (the updates don't put a developer build
             # on), or devicectl's empty answer (inventory()). Nothing is kept of it: the next pass asks again, and once
