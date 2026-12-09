@@ -461,8 +461,9 @@ bin/bugflow install                                     # the launchd jobs, bugf
   build on it the install log doesn't know, from Xcode's Run button say. Builds from here number `CFBundleVersion` by
   commit count, and the log records it, while Xcode's keep the project's (usually 1). A build of main from here is
   never one of those, logged or not: an install `devicectl` gave up on (the connection dropped) can land anyway.
-  Since a branch's build can share a number with main's, a number counts as main's only if nothing else here had it:
-  no branch's install, logged or given up on. `hold` holds a device by hand.
+  A branch's build can share a number with main's (a squash-merged one-commit PR's always does), so it goes by what
+  could have landed on that device: its last install `devicectl` gave up on, if that's the number (main's only if
+  it was main), else main's unless a branch's install on that device had the number. `hold` holds a device by hand.
   `release --install` (the menubar's **Install now** on a held device, in App installs) overrides any hold at once:
   it releases the device and installs the updates' build of main on it now, building it first if need be. It
   refuses a main that didn't build or pass its tests, leaving the hold; a device the install doesn't reach after

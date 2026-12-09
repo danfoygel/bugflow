@@ -662,12 +662,32 @@ class UpdateTests(Base):
         self.assertEqual(self.installs, [])                 # the branch's build isn't overwritten
         self.assertTrue(any("doesn't know (build 42" in note for note in self.notes))
 
-    def test_number_a_branch_had_elsewhere_is_not_mains(self):
+    def test_branch_number_elsewhere_doesnt_stop_mains_dropped_install(self):
+        # A squash-merged one-commit PR: its branch build, tested on lee, had the number main has after the merge. Main's
+        # install on sam that devicectl gave up on, but that landed, is still main's.
+        self.log("sam", "main", self.a, "30")
+        self.log("lee", "feature", self.f, "42")
+        works = apps.attempt
+        self.versions["00008130-BBBB0000000000000"] = "30"
+        apps.attempt = lambda args, deadline: (False, "not answering")
+        self.run_update()                                   # main's build 42 on sam, dropped
+        self.assertEqual(apps.last_install("me/demo", "sam")[3], "30")
+        self.assertFalse(apps.unlogged(self.app, "sam", "42", "has main"))
+        apps.attempt = works
+        self.versions["00008130-BBBB0000000000000"] = "42"
+        self.run_update()
+        self.assertEqual(self.installs, ["00008130-BBBB0000000000000"])
+
+    def test_without_a_try_only_this_devices_branch_installs_count(self):
+        # History from before tried-<device>: main had 42, so it's main's, unless this device had a branch's 42.
         self.log("sam", "main", self.a, "30")
         with open(os.path.join(apps.state_dir("me/demo"), "main-builds"), "a") as f:
             f.write(f"42 {self.target}\n")
         self.assertFalse(apps.unlogged(self.app, "sam", "42", "has main"))
-        self.log("lee", "feature", self.f, "42")             # a hand install of a branch, same number
+        self.log("lee", "feature", self.f, "42")             # another device's: can't be what's on sam
+        self.assertFalse(apps.unlogged(self.app, "sam", "42", "has main"))
+        self.log("sam", "feature", self.f, "42")             # this device's own, before its last install
+        self.log("sam", "main", self.a, "30")
         self.assertTrue(apps.unlogged(self.app, "sam", "42", "has main"))
 
     def release_install(self, *devices):
