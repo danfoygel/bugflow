@@ -840,25 +840,33 @@ def cmd_apps_install(args):
 
 # ---------------------------------------------------------------------------------------------------------- the updates
 
+def install_lines(repo=None, path=None):
+    """installs.log's lines (or, with path, a tried-<device>'s, which install() writes the same way), oldest first,
+    for one app's repo or all: [{when, slug, device, branch, commit, version, how}]. version and how are None on a
+    line from before the log had them. One line is "date time slug device branch commit version how", and none of
+    those has a space in it (git refuses one in a branch's name)."""
+    slug = repo.replace("/", "--") if repo else None
+    found = []
+    for line in read_lines(path or os.path.join(HOME, "installs.log")):
+        parts = line.split()
+        if len(parts) < 6 or (slug and parts[2] != slug):
+            continue
+        found.append({"when": f"{parts[0]} {parts[1]}", "slug": parts[2], "device": parts[3], "branch": parts[4],
+                      "commit": parts[5], "version": parts[6] if len(parts) > 6 else None,
+                      "how": parts[7] if len(parts) > 7 else None})
+    return found
+
+
 def last_install_at(device):
     """When anything was last installed on a device from here (seconds, any app), or None."""
-    found = None
-    for line in read_lines(os.path.join(HOME, "installs.log")):
-        parts = line.split()
-        if len(parts) >= 6 and parts[3] == device:
-            found = epoch(f"{parts[0]} {parts[1]}")
-    return found
+    found = [line["when"] for line in install_lines() if line["device"] == device]
+    return epoch(found[-1]) if found else None
 
 
 def last_install(repo, device):
     """A device's last line for an app in installs.log: (time, branch, commit, version or None), or None."""
-    slug = repo.replace("/", "--")
-    found = None
-    for line in read_lines(os.path.join(HOME, "installs.log")):
-        parts = line.split()
-        if len(parts) >= 6 and parts[2] == slug and parts[3] == device:
-            found = (f"{parts[0]} {parts[1]}", parts[4], parts[5], parts[6] if len(parts) > 6 else None)
-    return found
+    found = [line for line in install_lines(repo) if line["device"] == device]
+    return (found[-1]["when"], found[-1]["branch"], found[-1]["commit"], found[-1]["version"]) if found else None
 
 
 def pr_state(repo, branch):
@@ -1066,11 +1074,9 @@ def main_builds(app):
         parts = line.split()
         if len(parts) >= 2:
             builds.setdefault(parts[0], set()).add(parts[1])
-    slug = app["repo"].replace("/", "--")
-    for line in read_lines(os.path.join(HOME, "installs.log")):
-        parts = line.split()
-        if len(parts) > 7 and parts[2] == slug and parts[7] == "update" and not parts[5].endswith("-dirty"):
-            builds.setdefault(parts[6], set()).add(parts[5])
+    for line in install_lines(app["repo"]):
+        if line["how"] == "update" and line["version"] and not line["commit"].endswith("-dirty"):
+            builds.setdefault(line["version"], set()).add(line["commit"])
     return builds
 
 
@@ -1095,27 +1101,28 @@ def unlogged(app, name, version, why):
         return False
     builds = main_builds(app)
     mains = {commit for commits in builds.values() for commit in commits}
-    tried = [line.split() for line in read_lines(os.path.join(state_dir(app["repo"]), f"tried-{name}"))]
-    tried = [parts for parts in tried if len(parts) > 7 and parts[6] == version]
+    tried = [line for line in tries(app, name) if line["version"] == version]
     if tried:
         # Which of them landed, no one knows: main's only if every one was.
-        return not all(parts[7] == "update" or parts[5] in mains for parts in tried)
-    slug = app["repo"].replace("/", "--")
+        return not all(line["how"] == "update" or line["commit"] in mains for line in tried)
     own = set()
-    for line in read_lines(os.path.join(HOME, "installs.log")):
-        parts = line.split()
-        if len(parts) > 6 and parts[2] == slug and parts[3] == name:
-            own = set() if parts[5] in mains else own | {parts[6]}
+    for line in install_lines(app["repo"]):
+        if line["device"] == name:
+            own = set() if line["commit"] in mains else own | {line["version"]}
     return version not in builds or version in own
+
+
+def tries(app, name):
+    """A device's tried-<device>: the installs devicectl gave up on since its last install, as install_lines()."""
+    return install_lines(path=os.path.join(state_dir(app["repo"]), f"tried-{name}"))
 
 
 def forget_tries(app, name, version):
     """A device's tried-<device> goes once it has said which build it has and none of the tries is that build: none of
     them landed, so none can say what a later build is (one from Xcode with the same number, say)."""
-    path = os.path.join(state_dir(app["repo"]), f"tried-{name}")
-    tried = [line.split() for line in read_lines(path)]
-    if tried and not any(len(parts) > 6 and parts[6] == version for parts in tried):
-        os.remove(path)
+    tried = tries(app, name)
+    if tried and not any(line["version"] == version for line in tried):
+        os.remove(os.path.join(state_dir(app["repo"]), f"tried-{name}"))
 
 
 def unlogged_hold(app, name, version, state, why):
@@ -1569,21 +1576,17 @@ def installs(app):
     """Every install of an app from installs.log, oldest first: [{at (seconds), device, branch, commit, version, how}].
     how: "update" or "hand"; on a line from before the log said, "update" if apps.log has the updates' notification of
     it (install_due's), else "hand". version is None on a line from before the log had it."""
-    slug = app["repo"].replace("/", "--")
     notified = None
     found = []
-    for line in read_lines(os.path.join(HOME, "installs.log")):
-        parts = line.split()
-        if len(parts) < 6 or parts[2] != slug:
-            continue
-        how = parts[7] if len(parts) > 7 else None
+    for line in install_lines(app["repo"]):
+        how = line["how"]
         if how is None:
             if notified is None:
                 notified = {entry[20:] for entry in read_lines(os.path.join(HOME, "apps.log"))}
-            text = f"{app.get('name')} on {title(parts[3])}'s device: {parts[4]} at {parts[5][:7]}"
+            text = f"{app.get('name')} on {title(line['device'])}'s device: {line['branch']} at {line['commit'][:7]}"
             how = "update" if text in notified else "hand"
-        found.append({"at": epoch(f"{parts[0]} {parts[1]}"), "device": parts[3], "branch": parts[4],
-                      "commit": parts[5], "version": parts[6] if len(parts) > 6 else None, "how": how})
+        found.append({"at": epoch(line["when"]), "device": line["device"], "branch": line["branch"],
+                      "commit": line["commit"], "version": line["version"], "how": how})
     return found
 
 
