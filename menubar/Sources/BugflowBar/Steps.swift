@@ -4,8 +4,9 @@ import SwiftUI
 // Each bug report and PR as a strip of steps, in the workflow's order (README's state machine), and, for a fix that's
 // merged, an icon per device that should get it. From `bugflow status --json`'s items (runner/bugflow.py items).
 
-/// Where a step stands: done (green); auto, in progress or left to bugflow or a PR's Claude session (yellow, blinking; a device's blinks only
-/// while it's being installed on); you, waiting on the owner (red); todo, not reached yet; skip, not needed for this one.
+/// Where a step stands: done (green); auto, in progress or left to bugflow or a PR's Claude session (yellow; it blinks
+/// only while it's under way, a step `going` or a device being installed on); you, waiting on the owner (red); todo,
+/// not reached yet; skip, not needed for this one.
 enum Light: String, Codable {
     case done, auto, you, todo, skip
 }
@@ -292,7 +293,9 @@ extension Color {
     }
 }
 
-/// One light: a step's symbol (or a device's) on its colour. Yellow blinks, unless `blink` is false.
+/// One light: a step's symbol (or a device's) on its colour. Yellow blinks with `blink`: only what's under way now
+/// (a step `going`, a device being installed on), so one only left to bugflow or a session (its next check, say) is
+/// steady.
 struct LightView: View {
     let light: Light
     let symbol: String
@@ -300,7 +303,7 @@ struct LightView: View {
     var width: CGFloat = 20
     /// Shown in place of the symbol: a device's short name.
     var text: String? = nil
-    var blink = true
+    var blink = false
     @State private var dim = false
 
     var body: some View {
@@ -364,7 +367,9 @@ struct StripView: View {
             ForEach(Array(Step.slots(item).enumerated()), id: \.offset) { index, step in
                 let key = Step.keys[index]
                 if let step {
-                    LightView(light: step.state, symbol: Step.symbols[key] ?? "circle", help: Step.help(step))
+                    LightView(light: step.state, symbol: Step.symbols[key] ?? "circle", help: Step.help(step),
+                              blink: step.going == true)
+                        .id("\(key) \(step.state) \(step.going == true)")   // a step starts (or stops) blinking
                 } else {
                     Color.clear.frame(width: 20, height: 20)
                 }
