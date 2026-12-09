@@ -2539,6 +2539,26 @@ class OptimizeTests(unittest.TestCase):
         comments = [c for c in posted if c[1:3] == ["issue", "comment"]]
         self.assertEqual(len(comments), 1)
         self.assertNotIn("--label", comments[0])
+        # A report label the repo hasn't: filed again without it, and said, rather than lost.
+        folder = tempfile.mkdtemp()
+        os.makedirs(os.path.join(folder, "out"))
+        with open(os.path.join(folder, "out", "issue-1.md"), "w") as f:
+            f.write("# Ours again\n\nBody.")
+        posted.clear()
+
+        def run(command, **kw):
+            posted.append(command)
+            if "audit" in command:
+                return real(["sh", "-c", "echo \"could not add label: 'audit' not found\" >&2; exit 1"],
+                            capture_output=True, text=True)
+            return real(["echo", "https://github.com/me/demo/issues/2"], capture_output=True, text=True)
+        bugflow.subprocess.run = run
+        said = "\n".join(bugflow.optimize_post(both, folder))
+        creates = [c for c in posted if c[1:3] == ["issue", "create"]]
+        self.assertEqual([c.count("--label") for c in creates], [2, 1])
+        self.assertIn("issue-1.md: filed without audit (could not add label: 'audit' not found)", said)
+        self.assertIn("opened https://github.com/me/demo/issues/2: Ours again", said)
+        self.assertNotIn("couldn't post", said)
 
     def test_private_names_skip_generic_words(self):
         # A repo or app called by an ordinary word would refuse nearly every proposal: those words are left, but
