@@ -734,6 +734,17 @@ class UpdateTests(Base):
         self.assertEqual(self.installs, [])                 # the branch's build isn't overwritten
         self.assertTrue(apps.unlogged(self.app, "sam", "42", "has main"))
 
+    def test_history_from_before_the_log_said_how_holds(self):
+        # A line without "update"/"hand" isn't counted as main's, even when apps.log's notification would make
+        # installs() guess "update": a wrong guess would let main overwrite a branch's build. So a device whose only
+        # record of 42 is such a line is held (the safe side: `release` gives it back) rather than updated.
+        self.log("sam", "main", self.a, "30")
+        self.log("lee", "main", self.target, "42")          # no how: from before the log said
+        apps.event(f"Demo on Lee's device: main at {self.target[:7]}")
+        self.assertEqual(apps.installs(self.app)[-1]["how"], "update")   # installs() guesses it was the updates'
+        self.assertNotIn("42", apps.main_builds(self.app))
+        self.assertTrue(apps.unlogged(self.app, "sam", "42", "has main"))
+
     def test_failed_release_install_that_landed_is_mains(self):
         # release --install logs "hand" on main; its build is in main-builds, so a try of it that landed is main's.
         self.log("sam", "feature", self.f, "11")
