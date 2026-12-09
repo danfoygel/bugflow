@@ -719,6 +719,21 @@ class UpdateTests(Base):
         self.run_update()
         self.assertFalse(os.path.exists(tried))
 
+    def test_an_empty_answer_doesnt_forget_the_tries(self):
+        # A branch's 42 dropped but landed; then devicectl answers empty once (its spurious "none"); then 42.
+        self.log("sam", "main", self.a, "30")
+        apps.note_main_build(apps.state_dir("me/demo"), "42", self.target)
+        works = apps.attempt
+        self.hand_install_that_drops("sam", "feature", self.f, "42")
+        apps.attempt = works
+        self.versions["00008130-BBBB0000000000000"] = "none"
+        self.run_update()
+        self.assertTrue(os.path.exists(os.path.join(apps.state_dir("me/demo"), "tried-sam")))
+        self.versions["00008130-BBBB0000000000000"] = "42"
+        self.run_update()
+        self.assertEqual(self.installs, [])                 # the branch's build isn't overwritten
+        self.assertTrue(apps.unlogged(self.app, "sam", "42", "has main"))
+
     def test_failed_release_install_that_landed_is_mains(self):
         # release --install logs "hand" on main; its build is in main-builds, so a try of it that landed is main's.
         self.log("sam", "feature", self.f, "11")

@@ -1454,13 +1454,14 @@ def install_due(app, src, due, target, main, lock, say):
             say(f"  {name}: didn't say which build it has ({why}): next time")
             continue
         answered(app, name)
-        forget_tries(app, name, version)
         if version == "none":
             # Deleted since the pass looked, or only the App Store's copy (the updates don't put a developer build
             # on), or devicectl's empty answer (inventory()). Nothing is kept of it: the next pass asks again, and once
             # the hourly look agrees, the device is left alone.
             event(f"{app['name']}: {name} says it has no developer build of it: not installed, asked again next pass")
             continue
+        # Only a real build number says no try landed: "none" may be devicectl's empty answer.
+        forget_tries(app, name, version)
         if unlogged(app, name, version, why):
             notify_once(f"unlogged {app['repo']} {name} {version}",
                         f"{app['name']} on {title(name)}'s device is a build the install log doesn't know "
