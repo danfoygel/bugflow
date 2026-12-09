@@ -325,7 +325,8 @@ last 60 days, and nothing from the bug reports themselves (numbers only: in a pu
 bugflow's repo is public, so its issues don't name the app, its repos or its files either, nor cite an issue or PR by
 number (there a `#12` would link to bugflow's own). An issue in the code repo also gets the label that makes it a
 bug report there (`code_issues`' label, or `bug_label` when the reports are the code repo's own issues), so triage
-plans it like any report and your 👍 sends it to the fixer; nothing is fixed until you approve it. bugflow's repo gets
+plans it like any report and your 👍 sends it to the fixer; nothing is fixed until you approve it (if the repo hasn't
+that label, the issue is filed without it and `check.log` says so: `bugflow labels` makes it). bugflow's repo gets
 `bugflow-optimize` alone (from another repo's optimizer, bugflow's report label isn't known), so those wait for you
 to add one; and with a bug repository of its own and no `code_issues`, the code repo's issues aren't reports at all.
 
