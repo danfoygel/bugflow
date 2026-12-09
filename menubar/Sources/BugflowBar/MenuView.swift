@@ -379,6 +379,15 @@ private struct ItemRow: View {
                     WatchButton(run: run, checkout: checkout, label: "Watch")
                         .controlSize(.mini)
                 }
+                // What its runs on this Mac cost in all, under the strip; the tooltip gives each step's.
+                if let cost {
+                    Spacer(minLength: 4)
+                    Text(cost.text)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                        .tooltip(cost.help)
+                }
             }
             .padding(.leading, 66)
         }
@@ -388,6 +397,11 @@ private struct ItemRow: View {
     }
 
     private var needsYou: Bool { item.needsYou || devices.contains { $0.light == .you } }
+
+    /// A report's runs' cost (an owner's PR has no runs of its own: runs.log's `#N` is a report's).
+    private var cost: ItemCost? {
+        item.isPR ? nil : ItemCost.of(item.name, in: store.runs[checkout]?.all ?? [])
+    }
 
     private func captionText(run: FixerRun?) -> String {
         if item.fixed != nil { return Devices.caption(devices) }

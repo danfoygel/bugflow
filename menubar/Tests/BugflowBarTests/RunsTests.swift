@@ -414,4 +414,55 @@ final class RunsTests: XCTestCase {
                        "This is an automated run\nYour job")
         XCTAssertNil(Runs.prompt(logPath: stateDir + "/runs/1-xyz.jsonl", session: "xyz", projectsDir: projects))
     }
+
+    /// A report's cost: each step's finished runs, a resumed round's own part, a code repo issue's runs by its ref,
+    /// an old multi-report session split evenly, and runs cut short only noted.
+    func testItemCost() throws {
+        let runs = try read([
+            "2026-11-30 08:48:28 start aaaa: #7: approved;#8: approved",
+            "2026-11-30 09:10:25 end   aaaa (exit 0): $2.00 Two fixes.",
+            "2026-12-08 17:48:53 start fix1 (large: opus, high): #129: approved",
+            "2026-12-08 18:01:27 end   fix1 (exit 0): $3.01 I opened PR #210.",
+            "2026-12-08 18:01:36 start rev1 (review: claude-opus-5-5, high): #129: review of PR #210 at 4e8cda6",
+            "2026-12-08 18:01:36 start risk1 (risk: claude-opus-5-5, high): #129: review of PR #210 at 4e8cda6",
+            "2026-12-08 18:02:44 end   rev1 (exit 0): $0.46 Merge after fixes.",
+            "2026-12-08 18:02:44 end   risk1 (exit 0): $0.20 Low.",
+            "2026-12-08 18:03:00 start fix1 (large: opus, high): #129: review of PR #210 has findings (round 1)",
+            "2026-12-08 18:05:00 end   fix1 (exit 0): $3.51 Addressed.",
+            "2026-12-08 18:05:10 start rev2 (review: claude-opus-5-5, high): #129: review of PR #210 at 5f00000",
+            "2026-12-08 18:06:00 end   rev2 (exit 0): $0.20 Good.",
+            "2026-12-08 18:07:00 start gone (risk: claude-opus-5-5, high): #129: review of PR #210 at 5f00000",
+            "2026-12-08 19:04:52 start close (housekeeping: sonnet, low): #129: PR #210 is merged;#130: PR #211 is merged",
+            "2026-12-08 19:06:15 end   close (exit 0): $0.46 Closed both.",
+            "2026-12-08 20:00:00 start code (large: opus, high): wife360#196: approved",
+            "2026-12-08 20:10:00 end   code (exit 0): $1.50 Fixed.",
+            "2026-12-08 21:00:00 start opt (optimize: opus, high): 17 fixes merged since 2026-12-05 23:11",
+            "2026-12-08 21:10:00 end   opt (exit 0): $0.90 Proposals.",
+        ])
+        let cost = try XCTUnwrap(ItemCost.of("#129", in: runs.all))
+        XCTAssertEqual(cost.parts.map(\.step), [.fix, .review, .risk, .addressReview, .closeOut])
+        XCTAssertEqual(cost.parts.map(\.runs), [1, 2, 1, 1, 1])
+        for (part, expected) in zip(cost.parts, [3.01, 0.66, 0.2, 0.5, 0.23]) {
+            XCTAssertEqual(part.cost, expected, accuracy: 0.001)
+        }
+        XCTAssertEqual(cost.text, "$4.60")
+        XCTAssertEqual(cost.cutShort, 1)
+        XCTAssertTrue(cost.shared)
+        XCTAssertEqual(cost.help.split(separator: "\n").prefix(3), ["$4.60 on this Mac, by step:", "Fix: $3.01",
+                                                                   "Review ×2: $0.66"])
+        XCTAssertTrue(cost.help.contains("Address review: $0.50\nClose out: $0.23"))
+        XCTAssertTrue(cost.help.contains("1 run cut short"))
+
+        XCTAssertEqual(ItemCost.of("#7", in: runs.all)?.text, "$1.00")
+        XCTAssertEqual(ItemCost.of("wife360#196", in: runs.all)?.text, "$1.50")
+        XCTAssertNil(ItemCost.of("#196", in: runs.all))
+        XCTAssertNil(ItemCost.of("#9", in: runs.all))
+    }
+
+    func testRef() {
+        XCTAssertEqual(Runs.ref(of: "#76: PR #166 is merged"), "#76")
+        XCTAssertEqual(Runs.ref(of: "wife360#196: approved"), "wife360#196")
+        XCTAssertNil(Runs.ref(of: "17 fixes merged since 2026-12-05 23:11"))
+        XCTAssertNil(Runs.ref(of: "danfoygel/x#3: approved"))
+    }
 }
