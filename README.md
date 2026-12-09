@@ -462,8 +462,8 @@ bin/bugflow install                                     # the launchd jobs, bugf
   commit count, and the log records it, while Xcode's keep the project's (usually 1). A build of main from here is
   never one of those, logged or not: an install `devicectl` gave up on (the connection dropped) can land anyway.
   A branch's build can share a number with main's (a squash-merged one-commit PR's always does), so it goes by what
-  could have landed on that device: its last install `devicectl` gave up on, if that's the number (main's only if
-  it was main), else main's unless a branch's install on that device had the number. `hold` holds a device by hand.
+  could have landed on that device: the installs `devicectl` gave up on since its last install, if any had that number
+  (main's only if each was main), else main's unless a branch's install on that device had the number. `hold` holds a device by hand.
   `release --install` (the menubar's **Install now** on a held device, in App installs) overrides any hold at once:
   it releases the device and installs the updates' build of main on it now, building it first if need be. It
   refuses a main that didn't build or pass its tests, leaving the hold; a device the install doesn't reach after
@@ -480,7 +480,8 @@ each device when a pass last looked), and per app `<owner>--<name>/` with
 main and on which days the updates have waited for it to be locked), `unanswered-<device>` (since when a device due
 main hasn't said which build it has, for which commit of main, and why), `first-<device>` (when a device with no install from
 here was first met, for its reminder), `failed-<commit>`, `build.log`, `main-builds` (each build of main: its build
-number and commit) and `tried-<device>` (an install `devicectl` gave up on, as its `installs.log` line would have been). Errors from the
+number and commit) and `tried-<device>` (the installs `devicectl` gave up on since the
+device's last install, as their `installs.log` lines would have been). Errors from the
 launchd job go to `apps-launchd.log`.
 
 ## The menubar app

@@ -678,6 +678,34 @@ class UpdateTests(Base):
         self.run_update()
         self.assertEqual(self.installs, ["00008130-BBBB0000000000000"])
 
+    def test_later_try_that_didnt_land_keeps_the_earlier_one(self):
+        # A branch's 42 landed though devicectl gave up; a later try (another branch's 43) didn't land. 42 is still
+        # known for the branch's, not taken for main's.
+        self.log("sam", "main", self.a, "30")
+        apps.note_main_build(apps.state_dir("me/demo"), "42", self.target)
+        self.hand_install_that_drops("sam", "feature", self.f, "42")
+        self.hand_install_that_drops("sam", "other", self.f, "43")
+        self.assertTrue(apps.unlogged(self.app, "sam", "42", "has main"))
+
+    def test_mains_dropped_try_after_a_logged_branch_install_is_mains(self):
+        # sam had feature's 42 logged; since then main's 42 was tried and dropped but landed: that's main's.
+        self.log("sam", "feature", self.f, "42")
+        self.log("sam", "main", self.a, "30")
+        self.versions["00008130-BBBB0000000000000"] = "30"
+        apps.attempt = lambda args, deadline: (False, "not answering")
+        self.run_update()
+        self.assertFalse(apps.unlogged(self.app, "sam", "42", "has main"))
+
+    def test_main_build_from_before_main_builds_is_noted_when_reused(self):
+        self.log("sam", "main", self.a)
+        self.run_update()
+        path = os.path.join(apps.state_dir("me/demo"), "main-builds")
+        self.assertEqual(apps.read_lines(path), [f"42 {self.target}"])
+        os.remove(path)
+        quiet(apps.build_main, self.app, self.target, "main")   # already built: reused
+        quiet(apps.build_main, self.app, self.target, "main")
+        self.assertEqual(apps.read_lines(path), [f"42 {self.target}"])   # once
+
     def test_without_a_try_only_this_devices_branch_installs_count(self):
         # History from before tried-<device>: main had 42, so it's main's, unless this device had a branch's 42.
         self.log("sam", "main", self.a, "30")

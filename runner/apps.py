@@ -45,8 +45,8 @@ State in $BUGFLOW_HOME (default ~/.claude/bugflow): devices (private: never in a
 from here: time, app, device, branch, commit, build number, and `update` or `hand`), apps.log (the updates' events),
 apps.paused (`bugflow pause installs`, or the menubar app's Pause installs: when it was paused), and per app
 <owner>--<name>/ with app.json, checkout/, hold-<device>, release-<device>, waiting-<device>, unanswered-<device>,
-built, build.log, main-builds (each build of main: build number and commit) and tried-<device> (an
-install devicectl gave up on, as its installs.log line would have been).
+built, build.log, main-builds (each build of main: build number and commit) and tried-<device> (the
+installs devicectl gave up on since the device's last install, as their installs.log lines would have been).
 Python 3.9, no packages; macOS's xcrun devicectl, xcodebuild and xcodegen, and `gh` for a branch's PR.
 """
 import argparse
@@ -775,8 +775,11 @@ def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK
             tried = os.path.join(state_dir(app["repo"]), f"tried-{name}")
             if not worked:
                 # It may have landed all the same (the connection dropped at the end): unlogged() goes by what was
-                # tried, so a branch's build that landed this way is never taken for main's.
-                write_lines(tried, [line])
+                # tried, so a branch's build that landed this way is never taken for main's. Every try since the
+                # device's last install is kept: a later one that didn't land says nothing about an earlier one.
+                os.makedirs(os.path.dirname(tried), exist_ok=True)
+                with log, open(tried, "a") as f:
+                    f.write(line + "\n")
                 results[name] = f"NOT installed: {reason(out)}"
                 return
             with log, open(os.path.join(HOME, "installs.log"), "a") as f:
@@ -1079,8 +1082,8 @@ def unlogged(app, name, version, why):
 
     A build number is a commit count, so a branch's build can share one with main's (a squash-merged one-commit PR's
     always does). The only way a build from here lands unlogged is a failed attempt on this device, which leaves
-    tried-<device>: when its number is the device's, that's what landed, main's only if it was the updates' install or
-    of a commit main built. With none (a failure from before tried-<device> was kept), main's if main had the number
+    tried-<device> (every try since its last install): when one's number is the device's, that's what landed, main's
+    only if every such try was the updates' install or of a commit main built. With none (a failure from before tried-<device> was kept), main's if main had the number
     and no branch's install on this device did."""
     if version is None or why.startswith("released"):
         return False
@@ -1090,10 +1093,11 @@ def unlogged(app, name, version, why):
         return False
     builds = main_builds(app)
     mains = {commit for commits in builds.values() for commit in commits}
-    tried = read_lines(os.path.join(state_dir(app["repo"]), f"tried-{name}"))
-    parts = tried[0].split() if tried else []
-    if len(parts) > 7 and parts[6] == version:
-        return not (parts[7] == "update" or parts[5] in mains)
+    tried = [line.split() for line in read_lines(os.path.join(state_dir(app["repo"]), f"tried-{name}"))]
+    tried = [parts for parts in tried if len(parts) > 7 and parts[6] == version]
+    if tried:
+        # Which of them landed, no one knows: main's only if every one was.
+        return not all(parts[7] == "update" or parts[5] in mains for parts in tried)
     slug = app["repo"].replace("/", "--")
     own = set()
     for line in read_lines(os.path.join(HOME, "installs.log")):
@@ -1270,6 +1274,16 @@ def update(app, known, dry, say=print, apps_on=None):
         lock.release()
 
 
+def note_main_build(state, version, target):
+    """main-builds, for unlogged(): build number `version` is main's at `target`. Once."""
+    path = os.path.join(state, "main-builds")
+    line = f"{version} {target}"
+    if line not in read_lines(path):
+        os.makedirs(state, exist_ok=True)
+        with open(path, "a") as f:
+            f.write(line + "\n")
+
+
 def build_main(app, target, main):
     """main at `target`, built once per commit in the updates' own checkout, after the app's --test command passes:
     (that checkout, or None when it didn't build or pass its tests, and whether it built, or tried, just now).
@@ -1279,6 +1293,7 @@ def build_main(app, target, main):
     src = ensure_checkout(app)
     have = built(app, src)
     if have and have["commit"] == target:
+        note_main_build(state, have["version"], target)   # built before main-builds was kept, say
         return src, False
     git(src, "reset", "-q", "--hard", target)
     git(src, "clean", "-qfd")
@@ -1317,8 +1332,7 @@ def build_main(app, target, main):
         os.remove(os.path.join(state, "broken-filed"))   # main builds again: the next failure is handed over anew
     if os.path.exists(os.path.join(state, f"failed-{short}")):
         os.remove(os.path.join(state, f"failed-{short}"))   # a signing failure, fixed since
-    with open(os.path.join(state, "main-builds"), "a") as f:
-        f.write(f"{have['version']} {target}\n")   # for unlogged(): this build number is main's
+    note_main_build(state, have["version"], target)
     event(f"{app['name']}: built {main} at {short} (build {have['version']})")
     return src, True
 
