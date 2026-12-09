@@ -305,8 +305,8 @@ of the fixer for each round. Now a round is a few minutes inside the session tha
   and any PR you comment `/review` on. Nothing reviews the fixer's PRs while the Mac is off, but nothing fixes them
   then either.
 - Each review's outcome is in `reviews.log`; the runner's sessions are runs of their own (tiers `risk`, and `review`
-  when it reviews) in `runs.log`, shown in the menubar app's Fixer runs under the run whose push they checked, though
-  they can't be opened in the desktop app. The fixer's reviewer is part of the fixer's run.
+  when it reviews) in `runs.log`, shown in the menubar app's Fixer runs as rows of their own, though they can't be
+  opened in the desktop app. The fixer's reviewer is part of the fixer's run.
 
 ### The optimizer
 
