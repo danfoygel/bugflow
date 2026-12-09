@@ -2,11 +2,29 @@
 # bin/bugflow end to end, without GitHub or Claude: a fake `gh` (answers two approved issues, one sized small, and one
 # that needs device data, and records what it's asked) and a fake `claude` (records its arguments and prints a stream-json result).
 # Run: runner/test_run.sh
+# Its parts run at once, each in a subshell with its own $T (or $L, $K, $U), BUGFLOW_HOME and BUGFLOW_PATH: what they
+# set is meant to stay in them.
+# shellcheck disable=SC2030,SC2031
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/bin" "$T/repo/.github" "$T/home"
+mkdir -p "$T/bin" "$T/repo/.github" "$T/home" "$T/fast"
+# Python and git as bin/bugflow would find them, quicker to start, which is most of what this test spends: each part
+# below puts them in its BUGFLOW_PATH (fast_tools), which bugflow puts first on its PATH. `python3 -I`, as bugflow
+# runs it, ignores PYTHONPYCACHEPREFIX, and macOS's Python then has nowhere to cache the standard library's bytecode,
+# so every call compiles what it imports again (about half of its ~120 ms): this one names a cache. And on a Mac,
+# /usr/bin/python3 and /usr/bin/git are launchers that find the developer tools' copies (~8 ms a call): these run those.
+found() { PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" command -v "$1"; }
+fast() { if [ "$(found "$1")" = "/usr/bin/$1" ] && xcrun -f "$1" 2>/dev/null; then :; else found "$1"; fi; }
+printf '#!/bin/sh\nexec %q -X pycache_prefix=%q "$@"\n' "$(fast python3)" "$T/pycache" >"$T/fast/python3"
+chmod +x "$T/fast/python3"
+fast_git=$(fast git)
+# fast_tools <dir>: them in a part's BUGFLOW_PATH; and on the test's own PATH.
+fast_tools() { ln -s "$T/fast/python3" "$1/python3" && ln -s "$fast_git" "$1/git"; }
+ln -s "$fast_git" "$T/fast/git"
+export PATH="$T/fast:$PATH"
+fast_tools "$T/bin"
 cat >"$T/repo/.github/bugflow.json" <<'JSON'
 {"app": "Demo", "code_repo": "me/demo", "bugs_repo": "me/demo-bugs", "owner": "me", "owner_name": "Sam",
  "verify": ["make test"], "fixer": {"model": "sonnet", "budget_usd": 3, "small": {"model": "haiku", "budget_usd": 2}}}
@@ -84,12 +102,32 @@ printf '#!/bin/sh\necho "$*" >>"%s/xcrun-calls"\n' "$T" >"$T/bin/xcrun"
 chmod +x "$T/bin/gh" "$T/bin/claude" "$T/bin/xcrun"
 export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_KEYCHAIN_ITEM=bugflow-test-none
 export BUGFLOW_OPTIMIZE_DIR="$T/optimize" BUGFLOW_REPO=me/bugflow
+export BUGFLOW_REVIEW_DIR="$T/local/work"
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+# The test's parts (the fixer's runs in three, the local review, the fixer's worktree and bugflow update) share nothing
+# but the above: each has its own BUGFLOW_HOME, repos and stand-ins. So they go at once, each in a subshell of its own
+# (whose `wait` waits for its own jobs alone), its output kept in $T/<part>.out and shown once all are done. A part
+# that gets to its end says so; one that fails stops there (fail).
+parts=()
+# Each part's subshell ends: echo "<part>: ok, ${SECONDS}s"; ) >"$T/<part>.out" 2>&1 & part <part>
+part() { parts+=("$1:$!"); }
 fail() { echo "FAIL: $*"; exit 1; }
 # runs.log without its lines' asleep figures (bin/bugflow's asleep), which vary: for matching a line's parentheses.
 logged() { sed -E 's/; asleep [0-9]+\)/)/' "$state/runs.log"; }
 # next_in <min> <max>: the next `run --wake` is that many seconds from now.
 next_in() { local d=$(($(cat "$T/home/runner.next") - $(date +%s))); [ "$d" -ge "$1" ] && [ "$d" -le "$2" ]; }
 
+# fixer_copy <dir>: another $T, for a part of the fixer's runs below: its repo, and the stand-ins recording there.
+fixer_copy() {
+    mkdir -p "$1/bin" "$1/home" && cp -R "$T/repo" "$1/" || return 1
+    for f in gh claude xcrun; do sed "s|$T/|$1/|g" "$T/bin/$f" >"$1/bin/$f" && chmod +x "$1/bin/$f"; done
+    fast_tools "$1/bin"
+}
+fixer_copy "$T/resume" || fail "fixer_copy resume"
+fixer_copy "$T/merge" || fail "fixer_copy merge"
+
+# The fixer's runs: a first one, a lock held (side jobs beside a run going), close-outs.
+(
 "$ROOT/bin/bugflow" register "$T/repo" >/dev/null || fail register
 [ "$("$ROOT/bin/bugflow" list)" = "$(cd "$T/repo" && pwd -P)" ] || fail list
 [ "$("$ROOT/bin/bugflow" check "$T/repo" | tail -n +2)" = $'#4: needs device data\n#5: approved\n#6: approved' ] || fail check
@@ -299,8 +337,18 @@ wait "$stopping"; rm "$T/slow-device"
 : >"$T/claude-args"; touch "$T/home/fixer.paused"; echo 0 >"$T/home/runner.next"
 "$ROOT/bin/bugflow" run --wake; sleep 1
 [ -s "$T/claude-args" ] && fail "started a side job while paused"
-rm -f "$T/home/fixer.paused"; echo $(($(date +%s) + 60)) >"$T/home/runner.next"
-rm -rf "$state/run.lock"
+rm -f "$T/home/fixer.paused"
+echo "fixer: ok, ${SECONDS}s"
+) >"$T/fixer.out" 2>&1 & part fixer
+
+# launchd's runs, pauses, and the sessions bugflow update stops and the next run resumes: in a $T of their own
+# (fixer_copy), after a first run like the one above, whose jobs the next runs find again.
+(
+T="$T/resume" && state="$T/home/me--demo"
+export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_OPTIMIZE_DIR="$T/optimize"
+"$ROOT/bin/bugflow" register "$T/repo" >/dev/null || fail "register (resume)"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "first run (resume)"
+: >"$T/claude-args"; echo $(($(date +%s) + 60)) >"$T/home/runner.next"
 # As launchd runs it (--wake, every minute): nothing until the next wake is due.
 "$ROOT/bin/bugflow" run --wake || fail "early wake"
 sleep 1; [ -s "$T/claude-args" ] && fail "ran before the next wake was due"
@@ -543,6 +591,14 @@ next_in 290 300 || fail "the next wake isn't five minutes after a run with nothi
 "$ROOT/bin/bugflow" run --force "$T/repo" || fail "forced run"
 logged | grep -q 'start .* (housekeeping: sonnet, low): forced test run' || fail "forced housekeeping"
 grep -q 'Your job this run: close out and owner notes' "$T/claude-args" || fail "forced job"
+echo "resume: ok, ${SECONDS}s"
+) >"$T/resume.out" 2>&1 & part resume
+
+# Merges with no session, code_issues and the optimizer: in a $T of their own too.
+(
+T="$T/merge" && state="$T/home/me--demo"
+export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_OPTIMIZE_DIR="$T/optimize"
+"$ROOT/bin/bugflow" register "$T/repo" >/dev/null || fail "register (merge)"
 # A low-risk fix that looks good, its checks passed since its review: merged with no session.
 : >"$T/claude-args"; : >"$T/gh-calls"
 cat >"$T/bin/gh" <<SH
@@ -744,14 +800,16 @@ grep -q '^pr list .*--label fixer' "$T/gh-calls" && fail "the optimizer counted 
 cp "$T/bugflow.json.saved" "$T/repo/.github/bugflow.json"; rm -f "$T/merged"
 "$ROOT/bin/bugflow" unregister "$T/repo" >/dev/null || fail unregister
 [ -z "$("$ROOT/bin/bugflow" list)" ] || fail "still listed after unregister"
+echo "merge: ok, ${SECONDS}s"
+) >"$T/merge.out" 2>&1 & part merge
 
 # The local review (review.local): a real origin, with main and the fix as PR #9's head (a symlink in it, too); the
 # fixer's session "opens" it, the review finds something, the fixer is resumed and pushes, the second review looks
 # good and the risk is low, so it merges.
+(
 L="$T/local"
 mkdir -p "$L/bin" "$L/home"
-export BUGFLOW_REVIEW_DIR="$L/work"
-export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+fast_tools "$L/bin"
 git init -q --bare "$L/origin.git"
 git clone -q "$L/origin.git" "$L/repo" 2>/dev/null
 mkdir -p "$L/repo/.github"
@@ -1000,15 +1058,21 @@ own="$L/work/me--demo/self-$(git -C "$fw" rev-parse HEAD)/review.prompt"
 [ "$task" = "Review the change as $own says: read it first, and follow it exactly." ] || fail "self-review's line: $task"
 grep -qF "\`$(cd "$fw" && pwd -P)\` is a checkout of the PR's head" "$own" || fail "self-review's prompt names the checkout"
 git -C "$fw" switch -q --detach origin/main
-[ -n "${BUGFLOW_TEST_KEEP:-}" ] && cp -R "$L" "$BUGFLOW_TEST_KEEP"
+[ -z "${BUGFLOW_TEST_KEEP:-}" ] || cp -R "$L" "$BUGFLOW_TEST_KEEP"
+echo "local: ok, ${SECONDS}s"
+) >"$T/local.out" 2>&1 & part local
 
 # The fixer's worktree when what a session left isn't simply kept, in a repo of its own with nothing to do: each forced
-# run (one housekeeping session) prepares the worktree first. In a subshell, for its own BUGFLOW_HOME.
+# run (one housekeeping session) prepares the worktree first.
 (
 K="$T/keep"
 mkdir -p "$K/bin" "$K/home"
 printf '#!/bin/bash\necho "[]"\n' >"$K/bin/gh"
-chmod +x "$K/bin/gh"
+# The fixer's stand-in claude and xcrun, recording in $K, not in the fixer's runs' $T beside it.
+sed "s|$T/|$K/|g" "$T/bin/claude" >"$K/bin/claude"
+sed "s|$T/|$K/|g" "$T/bin/xcrun" >"$K/bin/xcrun"
+chmod +x "$K/bin/gh" "$K/bin/claude" "$K/bin/xcrun"
+fast_tools "$K/bin"
 git init -q --bare "$K/origin.git"
 git clone -q "$K/origin.git" "$K/repo" 2>/dev/null
 mkdir -p "$K/repo/.github"
@@ -1017,7 +1081,7 @@ echo '{"app": "Demo", "code_repo": "me/demo", "bugs_repo": "me/demo-bugs", "owne
 printf 'one\n' >"$K/repo/app.txt"
 mkdir -p "$K/repo/src/gen" && echo main >"$K/repo/src/main.swift" && echo old >"$K/repo/src/gen/tracked"
 git -C "$K/repo" add -A && git -C "$K/repo" commit -qm main && git -C "$K/repo" push -q origin HEAD:refs/heads/main
-export BUGFLOW_HOME="$K/home" BUGFLOW_PATH="$K/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_KEEP_MAX=5
+export BUGFLOW_HOME="$K/home" BUGFLOW_PATH="$K/bin" BUGFLOW_CLAUDE="$K/bin/claude" BUGFLOW_KEEP_MAX=5
 kw="$K/repo/.claude/worktrees/bugflow-fixer" kstate="$K/home/me--demo"
 # The ref the last "kept as" line in check.log names (two kept in the same second sort by their commit, not by time).
 kept() { grep -o 'kept as refs/bugflow-left/[^ ]*' "$kstate/check.log" | tail -1 | cut -d' ' -f3; }
@@ -1046,7 +1110,7 @@ touch -t 202001010000 "$kstate/git.lock"
 [ "$(grep -c ' start ' "$kstate/runs.log")" = $((before + 1)) ] || fail "an old git lock with no pid held the worktree"
 [ -e "$kstate/git.lock" ] && fail "git.lock left behind"
 # The runner's render names its own worktree; anything else's, the one for a session by hand.
-grep -qxF "W=$(cd "$K/repo" && pwd -P)/.claude/worktrees/bugflow-fixer" "$T/claude-args" \
+grep -qxF "W=$(cd "$K/repo" && pwd -P)/.claude/worktrees/bugflow-fixer" "$K/claude-args" \
     || fail "the runner's sessions aren't told its worktree"
 # Leftovers kept more than 30 days ago (by the time in their ref's name) go at the next reset; newer ones stay.
 recent="refs/bugflow-left/$(date +%Y%m%d-%H%M%S)-recent"
@@ -1132,13 +1196,16 @@ chmod 755 "$kw/stuck"
 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (reset at last)"
 [ "$(grep -c ' start ' "$kstate/runs.log")" = $((starts + 1)) ] || fail "no session once the reset worked"
 [ ! -e "$kw/stuck" ] || fail "not reset once it could be"
-) || exit 1
+echo "keep: ok, ${SECONDS}s"
+) >"$T/keep.out" 2>&1 & part keep
 
 # bugflow update: a copy of bugflow with an origin of its own, a stand-in menubar build and pkill, and a post-merge hook
 # saying whether launchd's fixer runs were paused while it pulled. The app is quit first, main fast-forwards, then the
 # build installs; a pull or build that fails leaves the app off; a fixer run going stops it before anything changes.
+(
 U="$T/update"
 mkdir -p "$U/bin" "$U/seed/bin" "$U/seed/menubar" "$U/home"
+fast_tools "$U/bin"
 g() { git -c user.name=T -c user.email=t@example.com -c commit.gpgsign=false "$@"; }
 # HOME a stand-in too: an update rewrites launchd's plists under it that differ from what the new version writes.
 up() { HOME="$U/me" BUGFLOW_HOME="$U/home" BUGFLOW_PATH="$U/bin" "$U/bugflow/bin/bugflow" update "$@" 2>&1; }
@@ -1438,4 +1505,14 @@ grep -q "<string>$U/home</string>" "$agents/bugflow.runner.plist" || fail "the r
 : >"$U/calls"
 out=$(up) || fail "update with a current plist: $out"
 grep -q launchctl "$U/calls" && fail "update reloaded a current job: $(cat "$U/calls")"
+echo "update: ok, ${SECONDS}s"
+) >"$T/update.out" 2>&1 & part update
+
+# Each part's output once it's done, and whether all passed.
+failed=""
+for p in "${parts[@]}"; do
+    wait "${p#*:}" || failed+=" ${p%%:*}"
+    cat "$T/${p%%:*}.out"
+done
+[ -z "$failed" ] || { echo "test_run.sh: failed:$failed"; exit 1; }
 echo "test_run.sh: ok"
