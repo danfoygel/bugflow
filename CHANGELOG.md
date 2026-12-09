@@ -5,6 +5,13 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**The optimizer's proposals go to triage by themselves.** Its issues in the code repo were labeled
+`bugflow-optimize` alone, and that isn't a report label, so none was triaged or reached the fixer until you added the
+report label by hand. Each new issue it files in the code repo now also gets the label that makes it a bug report
+there: `code_issues`' label (`audit`, say), or `bug_label` when the reports are the code repo's own issues. Triage
+plans it like any report, and your 👍 sends it to the fixer; nothing is fixed before you approve it. Issues it files in
+bugflow's repo, and comments, are unchanged.
+
 **A merged fix's issue closes within minutes, even while the fixer is busy.** The close-out was the first session of
 a run, but only a run that found the merge when it started: a PR that merged while a run was working through its
 fixes waited until every fix that run had lined up was done (half an hour or more on a busy evening), then a minute
