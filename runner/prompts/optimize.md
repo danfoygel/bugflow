@@ -62,8 +62,9 @@ estimate what the change would save. Nothing found is a fine outcome: then open 
 
 ## Proposing issues
 Write each proposal as a Markdown file in the proposals folder your first message names; the runner files them as
-{{owner_name}} once you've finished, labeled `bugflow-optimize` and nothing else (so none reaches triage or the fixer
-before {{owner_name}} has read it).
+{{owner_name}} once you've finished, labeled `bugflow-optimize` and, in `{{code_repo}}`, the label that makes it a
+bug report there: triage plans each of those like any report, and none reaches the fixer before {{owner_name}}
+approves it.
 1. The file's name says where it goes: `issue-<n>.md` and `comment-<N>.md` for `{{code_repo}}`, and
    `bugflow-issue-<n>.md` and `bugflow-comment-<N>.md` for `{{bugflow_repo}}`.
 2. First read what's been filed there (`filed.json`, `filed-bugflow.json`). Don't propose what's open, or was closed

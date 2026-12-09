@@ -323,9 +323,11 @@ the runner could do once instead of each session doing it. Each issue says what 
 what cost, the change, and what it would save; at most three a go in each repo, none that's open or was closed in the
 last 60 days, and nothing from the bug reports themselves (numbers only: in a public repo the issues are public).
 bugflow's repo is public, so its issues don't name the app, its repos or its files either, nor cite an issue or PR by
-number (there a `#12` would link to bugflow's own). The issues get no report
-label, so nothing reaches triage or the fixer until you add one (or, when every issue in the code repo is a report,
-approve it).
+number (there a `#12` would link to bugflow's own). An issue in the code repo also gets the label that makes it a
+bug report there (`code_issues`' label, or `bug_label` when the reports are the code repo's own issues), so triage
+plans it like any report and your 👍 sends it to the fixer; nothing is fixed until you approve it. bugflow's repo gets
+`bugflow-optimize` alone (from another repo's optimizer, bugflow's report label isn't known), so those wait for you
+to add one; and with a bug repository of its own and no `code_issues`, the code repo's issues aren't reports at all.
 
 The session reads text reporters wrote (it's in the streams), so it's read-only, like the local review's sessions:
 Read, Glob and Grep, confined to its inputs, the streams, main in the fixer's worktree (reset first) and this

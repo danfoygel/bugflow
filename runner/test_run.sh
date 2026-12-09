@@ -723,7 +723,9 @@ grep -q 'opened https://github.com/me/bugflow/issues/7: Retry a flaky build once
     || fail "check.log about the optimizer's issue for bugflow"
 grep -A2 -x -- --append-system-prompt "$T/claude-args" | grep -q "^You are bugflow's optimizer for Demo" \
     || fail "the optimizer's instructions in its system prompt"
-grep -qF 'bugflow-optimize` and nothing else' "$T/claude-args" || fail "the optimizer's rendered rules"
+# shellcheck disable=SC2016 # the backticks are the prompt's
+grep -qF 'bugflow-optimize` and, in `me/demo`, the label that makes it a' "$T/claude-args" \
+    || fail "the optimizer's rendered rules"
 grep -qx 'Demo · .* · optimize' "$T/claude-args" || fail "the optimizer's session name"
 grep -q '{{' "$T/claude-args" && fail "unrendered placeholder in the optimizer's"
 last=$(cat "$state/optimize.last")

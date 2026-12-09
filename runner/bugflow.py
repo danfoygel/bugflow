@@ -1862,6 +1862,18 @@ def code_issues_label(cfg):
     return (cfg.values.get("code_issues") or {}).get("label") or ""
 
 
+def code_report_label(cfg):
+    """The label that makes one of the code repo's issues a bug report: code_issues' label, or bug_label when the
+    reports are the code repo's own issues; "" when every issue there is one, and None when none is (a bug
+    repository of its own, without code_issues)."""
+    label = code_issues_label(cfg)
+    if label is not None:
+        return label
+    if (cfg.values.get("bugs_repo") or cfg.code_repo) == cfg.code_repo:
+        return cfg.values.get("bug_label") or ""
+    return None
+
+
 # What fetch_status asks GraphQL for: each node's fields, which status_gh turns into gh's --json shapes. Nested lists
 # are the last NESTED (the latest comments, commits); an item with more comments than that is read again with gh
 # (status_gh).
@@ -2929,7 +2941,9 @@ def optimize_post(cfg, folder, now=None):
     """Files what the optimizer's session proposed in `folder`/out (it writes files; this posts them, as the owner,
     through `gh`), each in its repo (optimize_targets: the code repo's, or with a bugflow- prefix bugflow's):
     issue-<n>.md, a new issue each (its first line the title, the rest the body), at most OPTIMIZE_MAX_ISSUES a repo,
-    labeled bugflow-optimize (made if it isn't there) and nothing else; and comment-<N>.md, a comment on issue N,
+    labeled bugflow-optimize (made if it isn't there) and, in the code repo, the label that makes it a bug report there
+    (code_report_label: code_issues' or bug_label), so triage plans it and it waits only for the owner's approval;
+    and comment-<N>.md, a comment on issue N,
     only one of that repo's open bugflow-optimize issues (asked again now). Each body starts with OPTIMIZE_MARK. One
     that holds a token or key, an email address or a path on this Mac, or repeats an issue's title (open, or closed in
     the last OPTIMIZE_RECENT_DAYS) isn't posted, and nor is one for bugflow's repo from another that names the app or
@@ -2941,7 +2955,8 @@ def optimize_post(cfg, folder, now=None):
     repos, targets = {}, {}
     for prefix, repo, _ in optimize_targets(cfg):
         targets[prefix] = repos.setdefault(repo, {"repo": repo, "opened": 0, "filed": None,
-                                                  "names": private_names(cfg) if repo != cfg.code_repo else ()})
+                                                  "names": private_names(cfg) if repo != cfg.code_repo else (),
+                                                  "report": code_report_label(cfg) if repo == cfg.code_repo else None})
     said = []
     names = sorted(os.listdir(out)) if os.path.isdir(out) else []
     for name in names:
@@ -2982,7 +2997,10 @@ def optimize_post(cfg, folder, now=None):
                             "--description", "bugflow's optimizer: a change that would make the fixer faster, cheaper "
                             "or better"], capture_output=True, text=True, timeout=60)
             target["labeled"] = True
-        command = (["issue", "create", "--repo", repo, "--label", OPTIMIZE_LABEL, "--title", title]
+        # The code repo's report label too, when it has one (bugflow labels made it): triage plans the proposal, and
+        # the owner's 👍 sends it to the fixer.
+        report = ["--label", target["report"]] if target["report"] else []
+        command = (["issue", "create", "--repo", repo, "--label", OPTIMIZE_LABEL, *report, "--title", title]
                    if issue else ["issue", "comment", number, "--repo", repo])
         posted = subprocess.run(["gh", *command, "--body-file", "-"], input=text, capture_output=True, text=True,
                                 timeout=60)
