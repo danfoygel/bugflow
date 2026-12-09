@@ -606,6 +606,34 @@ class UpdateTests(Base):
         self.assertEqual(self.installs, ["00008130-BBBB0000000000000"])
         self.assertFalse(os.path.exists(os.path.join(apps.state_dir("me/demo"), "release-sam")))
 
+    def test_install_that_landed_though_devicectl_gave_up_is_not_held(self):
+        # devicectl gave up on sam (the connection dropped at the end), but main's build 42 landed: not in the log,
+        # yet no Xcode build either. The updates go on with it, and the status doesn't call it held.
+        self.log("sam", "main", self.a, "30")
+        self.versions["00008130-BBBB0000000000000"] = "30"
+        apps.attempt = lambda args, deadline: (False, "not answering")
+        self.run_update()
+        self.assertEqual(self.builds, [self.b])
+        self.assertEqual(apps.last_install("me/demo", "sam")[3], "30")   # the failure isn't logged
+        self.versions["00008130-BBBB0000000000000"] = "42"                # but it landed
+        self.assertFalse(apps.unlogged(self.app, "sam", "42", "has main"))
+        self.assertTrue(apps.unlogged(self.app, "sam", "1", "has main"))   # Xcode's still is
+        apps.attempt = lambda args, deadline: (self.installs.append(args[args.index("--device") + 1]) or True, "")
+        self.run_update()
+        self.assertEqual(self.installs, ["00008130-BBBB0000000000000"])
+        self.assertFalse(any("doesn't know" in note for note in self.notes))
+
+    def test_build_the_updates_installed_elsewhere_is_known(self):
+        # From before main-builds was kept: the updates' line for another device says build 42 is main's.
+        self.log("sam", "main", self.a, "30")
+        self.assertTrue(apps.unlogged(self.app, "sam", "42", "has main"))
+        with open(os.path.join(apps.HOME, "installs.log"), "a") as f:
+            f.write(f"2026-11-21 10:00:00 me--demo lee main {self.target} 42 update\n")
+        self.assertFalse(apps.unlogged(self.app, "sam", "42", "has main"))
+        with open(os.path.join(apps.HOME, "installs.log"), "a") as f:
+            f.write(f"2026-11-21 10:00:00 me--demo lee feature {self.f} 43 hand\n")
+        self.assertTrue(apps.unlogged(self.app, "sam", "43", "has main"))   # a hand install isn't main's
+
     def release_install(self, *devices):
         args = apps.argparse.Namespace(devices=list(devices), app=self.co, install=True)
         out = StringIO()

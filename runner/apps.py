@@ -37,14 +37,15 @@ came from a branch is held while that branch is being tested: until the branch i
 branch is gone, or `release`. So is a build with uncommitted changes (until `release` or the next install), a
 device with no install from here at all (until its first `release`: it may be testing a build from elsewhere), and
 one with a build the install log doesn't know: builds from here number CFBundleVersion by commit count, and Xcode's
-own stay at the project's (usually 1). Notifies at each install, and
+own stay at the project's (usually 1); a build of main from here isn't one of those, logged or not (an install
+devicectl gave up on can land anyway). Notifies at each install, and
 once a day about a device held, or behind and unseen, for 3 days.
 
 State in $BUGFLOW_HOME (default ~/.claude/bugflow): devices (private: never in a repo), installs.log (every install
 from here: time, app, device, branch, commit, build number, and `update` or `hand`), apps.log (the updates' events),
 apps.paused (`bugflow pause installs`, or the menubar app's Pause installs: when it was paused), and per app
 <owner>--<name>/ with app.json, checkout/, hold-<device>, release-<device>, waiting-<device>, unanswered-<device>,
-built and build.log.
+built, build.log and main-builds (each build of main: build number and commit).
 Python 3.9, no packages; macOS's xcrun devicectl, xcodebuild and xcodegen, and `gh` for a branch's PR.
 """
 import argparse
@@ -1044,15 +1045,25 @@ def known_build(app, name, on):
     return has, version
 
 
+def main_builds(app):
+    """The build numbers (CFBundleVersion) of the builds of main made here: main-builds, which build_main adds to as
+    each commit builds, and installs.log's lines from the updates (which only ever install main), for the builds from
+    before main-builds was kept."""
+    found = {line.split()[0] for line in read_lines(os.path.join(state_dir(app["repo"]), "main-builds")) if line.strip()}
+    return found | {i["version"] for i in installs(app) if i["how"] == "update" and i["version"]}
+
+
 def unlogged(app, name, version, why):
     """Whether a device's build (its CFBundleVersion) isn't the one its last install from here put on, so the updates
-    leave it alone: from Xcode's Run button, say. Not after a release (verdict's why "released …"), and not when the
-    log's line has no build number (from before the log had them)."""
+    leave it alone: from Xcode's Run button, say. Not after a release (verdict's why "released …"), not when the
+    log's line has no build number (from before the log had them), and not when it's a build of main made here: an
+    install whose devicectl gave up (the connection dropped) can land all the same, with no line in the log, and
+    main is nothing anyone is testing."""
     if version is None or why.startswith("released"):
         return False
     last = last_install(app["repo"], name)
     logged = last[3] if last else None
-    return bool(logged) and version != logged
+    return bool(logged) and version != logged and version not in main_builds(app)
 
 
 def unlogged_hold(app, name, version, state, why):
@@ -1269,6 +1280,8 @@ def build_main(app, target, main):
         os.remove(os.path.join(state, "broken-filed"))   # main builds again: the next failure is handed over anew
     if os.path.exists(os.path.join(state, f"failed-{short}")):
         os.remove(os.path.join(state, f"failed-{short}"))   # a signing failure, fixed since
+    with open(os.path.join(state, "main-builds"), "a") as f:
+        f.write(f"{have['version']} {target}\n")   # for unlogged(): this build number is main's
     event(f"{app['name']}: built {main} at {short} (build {have['version']})")
     return src, True
 
