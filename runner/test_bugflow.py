@@ -2503,6 +2503,43 @@ class OptimizeTests(unittest.TestCase):
         # The code repo's own may cite its numbers.
         self.assertIsNone(bugflow.proposal_problem("Faster checks", "As in #12.", ()))
 
+    def test_post_labels_code_repo_reports(self):
+        # A new issue in the code repo is a bug report there too, so triage plans it: code_issues' label, or
+        # bug_label when the reports are the code repo's own issues. Never in bugflow's repo, nor where the code
+        # repo's issues aren't reports or every one is.
+        self.assertIsNone(bugflow.code_report_label(self.cfg))
+        both = bugflow.load(checkout(dict(VALUES, code_issues={"label": "audit"})))
+        self.assertEqual(bugflow.code_report_label(both), "audit")
+        self.assertEqual(bugflow.code_report_label(bugflow.load(checkout(dict(VALUES, public=False, code_issues={})))),
+                         "")
+        same = bugflow.load(checkout(dict(VALUES, bugs_repo=None, bug_label="bug")))
+        self.assertEqual(bugflow.code_report_label(same), "bug")
+        self.assertEqual(bugflow.code_report_label(bugflow.load(checkout(dict(VALUES, bugs_repo=None)))), "")
+        self.addCleanup(setattr, bugflow, "BUGFLOW_REPO", bugflow.BUGFLOW_REPO)
+        bugflow.BUGFLOW_REPO = "me/bugflow"
+        folder = tempfile.mkdtemp()
+        out = os.path.join(folder, "out")
+        os.makedirs(out)
+        for name, title in [("issue-1.md", "Ours"), ("bugflow-issue-1.md", "Theirs"), ("comment-3.md", "")]:
+            with open(os.path.join(out, name), "w") as f:
+                f.write(f"# {title}\n\nBody." if title else "Again.")
+        bugflow.gh = lambda *args: [{"number": 3, "title": "Older", "state": "OPEN"}]
+        posted = []
+        real = bugflow.subprocess.run
+
+        def run(command, **kw):
+            posted.append(command)
+            return real(["echo", "https://github.com/x/y/issues/1"], capture_output=True, text=True)
+        bugflow.subprocess.run = run
+        self.addCleanup(setattr, bugflow.subprocess, "run", real)
+        bugflow.optimize_post(both, folder)
+        labels = {c[c.index("--title") + 1]: [c[i + 1] for i, a in enumerate(c) if a == "--label"]
+                  for c in posted if c[1:3] == ["issue", "create"]}
+        self.assertEqual(labels, {"Ours": ["bugflow-optimize", "audit"], "Theirs": ["bugflow-optimize"]})
+        comments = [c for c in posted if c[1:3] == ["issue", "comment"]]
+        self.assertEqual(len(comments), 1)
+        self.assertNotIn("--label", comments[0])
+
     def test_private_names_skip_generic_words(self):
         # A repo or app called by an ordinary word would refuse nearly every proposal: those words are left, but
         # the repos in full aren't.
