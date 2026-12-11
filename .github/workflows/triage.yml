@@ -378,7 +378,14 @@ jobs:
             3. If the report says when its build was made, compare it with `git -C code log --since=<built>
                --oneline` (and `gh pr list --repo ${{ env.CODE_REPO }} --state merged --limit 30`, if that
                works): say if something since may already have fixed it.
-            4. Check `gh issue list --repo ${{ github.repository }} --state all` for duplicates.
+            4. Check `gh issue list --repo ${{ github.repository }} --state all` for duplicates. Reports often come
+               in bursts, each triaged at the same time as the others, so one filed minutes ago may have no triage
+               yet: read the open ones from the last day too (`gh issue list --repo ${{ github.repository }}
+               --state open --search "created:>=<yesterday>" --json number,title,body,labels`). You can't see their
+               screenshots: judge by their text and the screen they were filed from, and when that can't settle it,
+               say "may be the same as #N" rather than calling it a duplicate. Of two open reports asking for the
+               same thing, the newer (higher number) is the duplicate: recommend closing it as `Duplicate of #N`,
+               and never call the older one a duplicate of a newer one, whose triage is deciding the same.
             5. Some reports are requests, not code bugs: say so and what someone would need to do. A BugFiler
                report filed as an idea (label `enhancement`) is one. One filed as a question (label `question`)
                gets an answer from the code, in plain words, and recommend close unless the answer shows a bug.
@@ -428,6 +435,8 @@ jobs:
             <1–2 sentences: the cause, with one or two `path/File:line` references.>
 
             **Plan:** 1–4 short bullets (what changes where; tests if logic changes).
+            **Fix with:** #N, #M, only for a small fix that belongs in one PR with other open small fixes (below).
+            Omit if none.
             **Questions:** only ones that change the plan. Omit if none.
 
             Add a **Verify:** line only when it needs a particular device or step.
@@ -443,7 +452,7 @@ jobs:
 
             After posting, write that one word (`fix`, `investigate`, `close` or `device`) and nothing else to the file
             `./triage-recommendation` with Write; the workflow labels the issue from it. When you only answered a
-            question and the triage didn't change, don't write the file.
+            question and the triage didn't change, or only its **Fix with:** line changed, don't write the file.
 
             Size every plan you'd recommend fixing; the fixer runs a small one on a lighter, cheaper model:
             - `small`: the cause is clear and the change contained: a few lines in one or two files, no new types or
@@ -455,6 +464,25 @@ jobs:
             `./triage-size` with Write. When the issue already has a `size-*` label (`gh issue view` shows its
             labels) and the size of the work hasn't changed, don't write the file: ${{ needs.gate.outputs.owner_name }}
             may have set it.
+
+            ## Fixing together
+            The fixer makes a PR per issue, and each PR costs a review, a risk check, a close-out and often a merge
+            conflict with the next, besides ${{ needs.gate.outputs.owner_name }}'s 👍 when it changes what's on
+            screen. Small fixes to the same screen or files go better as one PR. So when you size this one `small`,
+            list the open issues labeled `recommend-fix` and `size-small` (`gh issue list --repo
+            ${{ github.repository }} --state open --label recommend-fix --label size-small --json number,title`),
+            read the plans of the ones that might fit, and name those whose plan changes the same screen or the
+            same files as this one's, and that would make one PR easy to review together, on a **Fix with:** line:
+            at most four, never a large fix, an investigate or a close. The fixer puts the ones
+            ${{ needs.gate.outputs.owner_name }} has approved into one fix, at most five to a PR. Name one only when
+            the two plainly go together; a vague likeness (the same app area, the same kind of change) isn't enough.
+            An older issue's triage can't name this one, so the link goes here. When
+            ${{ needs.gate.outputs.owner_name }} says to fix one on its own, or a revised plan no longer fits the
+            ones it named, post the whole triage again, under its heading, with `**Fix with:** none` (or the new
+            list): the fixer reads the line only from the latest comment with that heading. When only that line
+            changes, the plan is as it was: keep everything else the same and write neither
+            `./triage-recommendation` nor `./triage-size`, so the approval stands (a recommendation written takes
+            `approved` off as a changed plan).
 
             ## Title
             The issue's title should say what the issue is now, for someone scanning the issue list. Reporters'

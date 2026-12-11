@@ -76,13 +76,13 @@ final class RunsTests: XCTestCase {
     func testQueue() throws {
         try FileManager.default.createDirectory(atPath: stateDir + "/run.lock", withIntermediateDirectories: true)
         try "\(getpid())\n".write(toFile: stateDir + "/run.lock/pid", atomically: true, encoding: .utf8)
-        try "housekeeping\t#2: PR #28 is merged;#4: PR #30 is merged\nsmall\t#9: approved\n"
+        try "housekeeping\t#2: PR #28 is merged;#4: PR #30 is merged\nsmall\t#9: approved\nsmall\t#12: approved, with #14, #15\n"
             .write(toFile: stateDir + "/run.lock/queue", atomically: true, encoding: .utf8)
         var runs = try read(["2026-12-01 21:37:00 start 57541f6c (large: opus, high): #11: approved"])
         XCTAssertEqual(runs.current?.session, "57541f6c")
-        XCTAssertEqual(runs.queued.map(\.tier), ["housekeeping", "small"])
+        XCTAssertEqual(runs.queued.map(\.tier), ["housekeeping", "small", "small"])
         XCTAssertEqual(runs.queued.first?.reasons, ["#2: PR #28 is merged", "#4: PR #30 is merged"])
-        XCTAssertEqual(runs.queued.map(\.issues), [[2, 4], [9]])
+        XCTAssertEqual(runs.queued.map(\.issues), [[2, 4], [9], [12, 14, 15]])  // a grouped fix: all of its issues
         XCTAssertEqual(runs.queued.first?.state, .linedUp)
 
         try "999999\n".write(toFile: stateDir + "/run.lock/pid", atomically: true, encoding: .utf8)

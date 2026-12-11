@@ -1007,6 +1007,70 @@ class WorkTests(unittest.TestCase):
         self.answers[("pr", "list", "merged")] = []  # closed unmerged
         self.assertEqual(self.reasons(), ["#5: approved", "#6: approved"])
 
+    def test_grouped_fixes(self):
+        # Small fixes triage linked go in one job under the oldest, either way round and through each other; a large
+        # one, broken-main, one the owner hasn't approved and a link from anyone but triage don't pull one in.
+        self.pr()
+
+        def triage(text, at="2026-01-01T00:00:00Z", login=bugflow.TRIAGE_BOT):
+            return comment(login, f"{bugflow.TRIAGE}\n**Bug** · high confidence · recommend fix · small fix\n{text}", at)
+
+        small = [{"name": "size-small"}]
+        self.answers[("approved",)] = [
+            {"number": 12, "labels": small, "comments": [triage("**Fix with:** #8, #11 (the same screen)")]},
+            {"number": 11, "labels": small, "comments": []},
+            {"number": 9, "labels": small, "comments": [triage("**Fix with:** #5")]},
+            {"number": 8, "labels": small, "comments": [triage("**Plan:** one line")]},
+            {"number": 6, "labels": [], "comments": [triage("**Fix with:** #5")]},   # large: alone
+            {"number": 5, "labels": small, "comments": []},
+            {"number": 14, "labels": small + [{"name": bugflow.BROKEN}], "comments": [triage("**Fix with:** #5")]},
+            {"number": 15, "labels": small, "comments": [triage("**Fix with:** #13")]},   # #13 isn't approved
+            # Only the triage's word counts; and a later triage without the line leaves it alone.
+            {"number": 16, "labels": small, "comments": [comment("me", "**Fix with:** #5", "2026-01-02T00:00:00Z")]},
+            {"number": 17, "labels": small, "comments": [triage("**Fix with:** #5"),
+                                                         triage("**Plan:** changed", "2026-01-02T00:00:00Z")]},
+            # A later triage saying "none" ungroups.
+            {"number": 18, "labels": small, "comments": [triage("**Fix with:** #5"),
+                                                         triage("**Fix with:** none", "2026-01-02T00:00:00Z")]},
+            # The same token's comment without triage's heading (another workflow's) doesn't count.
+            {"number": 19, "labels": small, "comments": [triage("**Plan:** x"), comment(
+                bugflow.TRIAGE_BOT, "Pulled twice already.\n**Fix with:** #5", "2026-01-02T00:00:00Z")]},
+        ]
+        jobs = bugflow.find_work(self.cfg)[0]
+        self.assertEqual([(j["kind"], j["issue"], j["tier"], j["reason"]) for j in jobs], [
+            ("fix", 5, "small", "#5: approved, with #9"),
+            ("fix", 6, "large", "#6: approved"),
+            ("fix", 8, "small", "#8: approved, with #11, #12"),
+            ("fix", 14, "small", "#14: approved"),
+            ("fix", 15, "small", "#15: approved"),
+            ("fix", 16, "small", "#16: approved"),
+            ("fix", 17, "small", "#17: approved"),
+            ("fix", 18, "small", "#18: approved"),
+            ("fix", 19, "small", "#19: approved"),
+        ])
+        # At most GROUP_MAX to a group, the rest in groups of their own.
+        self.answers[("approved",)] = [{"number": n, "labels": small, "comments": [triage(f"**Fix with:** #{n - 1}")]}
+                                       for n in range(20, 20 + bugflow.GROUP_MAX + 2)]
+        self.assertEqual(self.reasons(), [
+            "#20: approved, with " + ", ".join(f"#{n}" for n in range(21, 20 + bugflow.GROUP_MAX)),
+            f"#{20 + bugflow.GROUP_MAX}: approved, with #{21 + bugflow.GROUP_MAX}"])
+
+    def test_one_pr_for_a_group(self):
+        # Two issues fixed in one PR: the PR's work (a review, here) is the oldest one's job alone; once it merges,
+        # each issue is closed out, from one look at the PR's state.
+        self.pr(comments=[comment("me", "Rename it", "2026-01-03T00:00:00Z")])
+        fix = self.answers[("pr-open",)][0]["comments"][0]
+        self.answers[("pr-open",)] = [{"number": 4, "comments": [fix], "labels": [{"name": "size-small"}]},
+                                      {"number": 3, "comments": [fix], "labels": [{"name": "size-small"}]}]
+        self.answers[("approved",)] = []
+        self.assertEqual(self.reasons(), ["#3: Sam commented on PR #7"])
+        self.answers[("pr", "view", "7", "state")] = {"state": "MERGED"}
+        asked = []
+        fake = self.fake_gh
+        bugflow.gh = lambda *args: asked.append(args) or fake(*args)
+        self.assertEqual(self.reasons(), ["#3: PR #7 is merged", "#4: PR #7 is merged"])
+        self.assertEqual(sum(args[:2] == ("pr", "view") for args in asked), 1, asked)
+
     def test_pr_open_without_a_link_warns(self):
         self.pr()
         self.answers[("pr-open",)] = [{"number": 3, "comments": []}]
@@ -1060,6 +1124,17 @@ class StatusTests(unittest.TestCase):
         owners = {g["key"] for g in data["issue_groups"] + data["pr_groups"] if g["owner"]}
         self.assertEqual(owners, {"approve", "answer", "close", "thumbs", "screenshots", "merge", "findings", "conflicts",
                                   "failing"})
+
+    def test_a_grouped_fixs_issues_share_its_pr(self):
+        cfg = bugflow.load(checkout())
+        fix = comment("me", f"### {bugflow.FIX_READY}\nhttps://github.com/me/demo/pull/7", "2026-01-01T00:00:00Z")
+        issues = [{"number": n, "labels": [{"name": "pr-open"}], "comments": [fix]} for n in (4, 3)]
+        prs = [{"number": 7, "isDraft": False, "mergeable": "MERGEABLE", "labels": [{"name": "fixer"}],
+                "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": []}]
+        data = bugflow.status_data(cfg, issues, prs)
+        self.assertEqual([(i["number"], i["pr"]) for i in data["issues"]], [(3, 7), (4, 7)])
+        self.assertEqual([p["issue"] for p in data["prs"]], [3])
+        self.assertEqual(sorted((i["number"], i["pr"]) for i in data["items"]), [(3, 7), (4, 7)])
 
     def test_what_waits_for_a_thumbs_up(self):
         cfg = bugflow.load(checkout())
