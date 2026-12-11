@@ -1600,7 +1600,7 @@ class AutofixTests(unittest.TestCase):
         issues = [issue(1, ["recommend-investigate", "needs-device"]), issue(2, [], [pulled]),
                   issue(3, ["recommend-investigate"], [missed]), issue(4, ["recommend-fix"], [missed, pulled]),
                   issue(5, ["recommend-fix"], [missed]), issue(6, ["recommend-fix"], [quoted])]
-        closed = [issue(7, [], [pulled, fixed]), issue(8, [], [fixed])]
+        closed = [issue(7, [], [pulled, fixed]), issue(8, [], [fixed]), issue(9, [], [missed, fixed])]
 
         def seen(n, items=None):
             item = next(i for i in items or bugflow.status_data(cfg, issues, [], closed)["items"] if i["number"] == n)
@@ -1617,6 +1617,7 @@ class AutofixTests(unittest.TestCase):
         self.assertEqual(seen(6), ("dy" + "t" * 5, None, None))
         self.assertEqual(seen(7)[0], "d" * 8)
         self.assertEqual(seen(8)[0], "d" * 7)
+        self.assertEqual(seen(9)[:2], ("ds" + "d" * 6, "Not reached"))   # fixed from the owner's answers instead
 
         # Its job going (bin/bugflow's claims/bugs-1, its process alive): under way.
         home = tempfile.mkdtemp()

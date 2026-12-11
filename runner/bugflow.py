@@ -1877,7 +1877,9 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=()):
         fix = fixed_commit(cfg, issue)
         if not fix:
             continue
-        listed = [dict(step("done"), key=key) for key in STEPS if key != "device" or device_said(cfg, issue)]
+        said = device_said(cfg, issue)
+        listed = [dict(step("skip", "Not reached") if key == "device" and said == DEVICE_NOT_REACHED else step("done"),
+                       key=key) for key in STEPS if key != "device" or said]
         out.append({"kind": "issue", "number": issue["number"], "ref": issue_ref(cfg, issue),
                     "title": issue.get("title", ""), "url": issue.get("url", ""), "created": issue.get("createdAt"),
                     "pr": None, "pr_url": None, "steps": listed, "caption": "Fixed", "fixed": fix})
