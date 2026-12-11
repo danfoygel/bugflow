@@ -1,0 +1,159 @@
+"""Tests for the cloud cost steps in .github/workflows/: python3 -m unittest discover runner -p test_workflows.py.
+
+They run the workflows' own text (the marker strip, triage.yml's "Post the triage" step), read out of the YAML, so they
+can't drift from it: a stand-in `gh` on the PATH takes what would be posted."""
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+
+import bugflow
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir)
+WORKFLOWS = os.path.join(ROOT, ".github", "workflows")
+
+
+def read(name):
+    with open(os.path.join(WORKFLOWS, name)) as f:
+        return f.read()
+
+
+def step_script(text, name):
+    """The `run: |` script of the step named `name`, as bash gets it."""
+    start = text.index(f"- name: {name}\n")
+    run = text.index("        run: |\n", start) + len("        run: |\n")
+    lines = []
+    for line in text[run:].split("\n"):
+        if line and not line.startswith("          "):
+            break
+        lines.append(line[10:])
+    return "\n".join(lines).rstrip() + "\n"
+
+
+class StripTests(unittest.TestCase):
+    """The strip that takes markers out of what Claude wrote, before the workflow posts it with its own."""
+
+    STRIPS = re.findall(r"perl -0777 -pe '([^']*)'", read("triage.yml") + read("review.yml"))
+
+    def strip(self, text):
+        return subprocess.run(["perl", "-0777", "-pe", self.STRIPS[0]], input=text, capture_output=True, text=True,
+                              check=True).stdout
+
+    def test_the_same_in_all_three_places(self):
+        # Post the triage, Post the review, Decide the risk.
+        self.assertEqual(len(self.STRIPS), 3)
+        self.assertEqual(len(set(self.STRIPS)), 1)
+
+    def test_no_marker_survives(self):
+        marker = "<!-- bugflow-cost: triage 999 run=99999999999-1 -->"
+        for text, left in [
+            (f"a {marker} b", "a  b"),
+            (f"a{marker}{marker}b", "ab"),                                      # adjacent
+            ("a <!-- bugflow-<!-- bugflow-cost:-->cost: triage 9 run=1-1 --> b", "a  b"),   # nested
+            ("a <!-- bugflow-<!-- bugflow-<!-- bugflow-cost:-->cost:-->cost: risk 9 run=1-1 --> b", "a  b"),
+            ("a --<!-- bugflow-cost: x -->> b", "a --> b"),                     # a splice that leaves no marker
+            ("a <!-- bugflow-cost:\ntriage 9 run=1-1 --> b", "a <!-- bugflow-cost:\ntriage 9 run=1-1 --> b"),
+            ("plain `<!-- other -->` text\n", "plain `<!-- other -->` text\n"),
+        ]:
+            with self.subTest(text=text):
+                out = self.strip(text)
+                self.assertEqual(out, left)
+                self.assertEqual(bugflow.CLOUD_COST.findall(out), [])
+
+    def test_the_workflows_marker_is_counted(self):
+        # What the posting steps append, as cost-marker.py and Post the triage print it.
+        posted = self.strip("plan") + "\n\n<!-- bugflow-cost: triage 0.4322 run=777-1 -->\n"
+        self.assertEqual(bugflow.CLOUD_COST.findall(posted), [("triage", "0.4322", "777-1")])
+
+
+class PostTriageTests(unittest.TestCase):
+    """triage.yml's "Post the triage": posts what Claude wrote with the run's cost, and fails only when Claude
+    changed something (a recommendation, size or title) without a comment to say so."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.work = os.path.join(self.dir, "work")
+        os.makedirs(os.path.join(self.dir, "bin"))
+        os.makedirs(self.work)
+        self.posted = os.path.join(self.dir, "posted")
+        gh = os.path.join(self.dir, "bin", "gh")
+        with open(gh, "w") as f:
+            f.write(f'#!/bin/bash\necho "$*" > {self.posted}\ncat >> {self.posted}\n')
+        os.chmod(gh, os.stat(gh).st_mode | stat.S_IEXEC)
+        self.script = os.path.join(self.dir, "step.sh")
+        with open(self.script, "w") as f:
+            f.write(step_script(read("triage.yml"), "Post the triage"))
+        self.execution = os.path.join(self.dir, "execution.json")
+        with open(self.execution, "w") as f:
+            json.dump([{"type": "system"}, {"type": "result", "total_cost_usd": 0.43217}], f)
+
+    def write(self, name, text):
+        with open(os.path.join(self.work, name), "w") as f:
+            f.write(text)
+
+    def run_step(self, outcome="success", execution=None):
+        env = dict(os.environ, PATH=os.path.join(self.dir, "bin") + os.pathsep + os.environ["PATH"],
+                   GITHUB_REPOSITORY="me/bugs", ISSUE="5", RUN="777-1", OUTCOME=outcome,
+                   EXECUTION=self.execution if execution is None else execution)
+        done = subprocess.run(["bash", "-e", self.script], cwd=self.work, env=env, capture_output=True, text=True)
+        if not os.path.exists(self.posted):
+            return done.returncode, done.stdout, None
+        with open(self.posted) as f:
+            return done.returncode, done.stdout, f.read()
+
+    def test_posts_with_the_cost_and_none_of_claudes_markers(self):
+        self.write("triage-comment.md", "### 🤖 Triage (Claude)\nplan\n"
+                                        "<!-- bugflow-<!-- bugflow-cost:-->cost: triage 999 run=99999999999-1 -->\n")
+        code, _, posted = self.run_step()
+        self.assertEqual(code, 0)
+        self.assertEqual(posted, "issue comment 5 --repo me/bugs --body-file -\n### 🤖 Triage (Claude)\nplan\n\n"
+                                 "<!-- bugflow-cost: triage 0.4322 run=777-1 -->\n")
+
+    def test_without_a_cost_posted_without_a_marker(self):
+        self.write("triage-comment.md", "### 🤖 Triage (Claude)\nplan\n")
+        code, out, posted = self.run_step(execution="")
+        self.assertEqual(code, 0)
+        self.assertIn("::warning::No cost", out)
+        self.assertTrue(posted.endswith("plan\n"))
+
+    def test_nothing_written_is_only_a_warning(self):
+        # An owner's "thanks" that needs no answer, or Claude's step failing before it wrote anything.
+        for outcome in ("success", "failure"):
+            with self.subTest(outcome=outcome):
+                code, out, posted = self.run_step(outcome)
+                self.assertEqual((code, posted), (0, None))
+                self.assertIn("::warning::Triage wrote no comment", out)
+
+    def test_the_files_agree(self):
+        # The guard is all that stops labels or the title changing with nothing said: it must check every file the
+        # later steps act on, and the clear step must take out each file Claude writes, the prompt's names.
+        text = read("triage.yml")
+        cleared = set(re.search(r"- name: Clear Claude's files\n\s+run: rm -f ([^\n]+)", text).group(1).split())
+        guarded = set(re.findall(r"\[ -e (triage-[\w.-]+) \]", step_script(text, "Post the triage")))
+        applied = set(re.findall(r"\[ -f (triage-[\w.-]+) \]", step_script(text, "Label recommendation")
+                                 + step_script(text, "Retitle")))
+        written = set(re.findall(r"`\./(triage-[\w.-]+)`", text))
+        self.assertEqual(guarded, {"triage-recommendation", "triage-size", "triage-title"})
+        self.assertEqual(applied, guarded)
+        self.assertEqual(cleared, guarded | {"triage-comment.md"})
+        self.assertEqual(written, cleared)
+
+    def test_a_change_without_a_comment_fails(self):
+        for name in ("triage-recommendation", "triage-size", "triage-title"):
+            with self.subTest(name=name):
+                self.write(name, "x\n")
+                code, out, posted = self.run_step()
+                self.assertEqual((code, posted), (1, None))
+                self.assertIn("::error::", out)
+                os.remove(os.path.join(self.work, name))
+        self.write("triage-recommendation", "fix\n")
+        self.assertEqual(self.run_step("failure")[0], 0)   # Claude's step failed: as before, only a warning
+
+
+if __name__ == "__main__":
+    unittest.main()
