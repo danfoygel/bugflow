@@ -260,7 +260,8 @@ the Mac next to the devices. It posts **Needs device data** with which device, w
 answer, labeled `recommend-investigate` and `needs-device`. The fixer's next run pulls the data, comments "📱 Device
 data" with the answers, and takes both labels off; losing `recommend-investigate` runs triage again, which plans from
 the findings. A device it can't reach gets "📱 Device data not reached" and the issue stays with you: add
-`needs-device` again to retry. Triage asks at most twice per issue.
+`needs-device` again to retry. Triage plans again without the data, and the menubar's device light stays red until you
+approve or close the report. Triage asks at most twice per issue.
 
 It's on once the code repo's `.github/bugflow.md` has a `## Devices` section: which devices, the commands that copy
 and read their data, where copies go and when to delete them, and what the fixer must never do to a device. Without

@@ -1580,9 +1580,11 @@ def step(state, why="", going=False, by=None):
 def caption(steps, conflicting=False):
     """What an item waits on, in a line: its first step waiting on the owner, else its first step in progress. With
     `conflicting` (its PR conflicts with main), led by that, unless the line is already the merge step's (which says
-    who merges main in): a line from an earlier step (a high risk rating, say) would hide it."""
+    who merges main in): a line from an earlier step (a high risk rating, say) would hide it. A device data step
+    leads only when no other step waits the same way."""
     for state in ("you", "auto"):
-        found = [s for s in steps if s["state"] == state and s["why"]]
+        # A device not reached is the owner's to retry, but not the line: what triage made of the report is.
+        found = sorted((s for s in steps if s["state"] == state and s["why"]), key=lambda s: s.get("key") == "device")
         if found:
             lead = CONFLICTS + " · " if conflicting and found[0].get("key") != "merge" else ""
             return lead + found[0]["why"]
@@ -1770,7 +1772,9 @@ def issue_steps(cfg, issue, group, pr, closing=None, tried=()):
 def device_step(cfg, issue, group):
     """An open report's device data step, or None for one triage never asked it for: under way while it's labeled
     needs-device (going while a device data job holds its claim), else as the fixer's latest "📱 Device data" comment
-    left it. One not reached waits on the owner while triage still has questions (recommend-investigate)."""
+    left it. One not reached waits on the owner while triage has questions or a verdict for them (until the report is
+    approved): they can wake the device and retry, or go on without the data. Not while triage reads it again: there's
+    nothing to go on with yet."""
     if NEEDS_DEVICE in labels_of(issue):
         going = claim_live(os.path.join(state_dir(cfg), "claims", closing_key(issue)))
         return step("auto", "The fixer pulls the data from the device triage named", going=going)
@@ -1778,8 +1782,11 @@ def device_step(cfg, issue, group):
     if said == DEVICE_DATA:
         return step("done", "Pulled from the device: triage plans from it")
     if said == DEVICE_NOT_REACHED:
-        return (step("you", "Not reached: wake the device and add needs-device again, or answer triage's questions")
-                if group == "answer" else step("skip", "Not reached"))
+        if group == "answer":
+            return step("you", "Not reached: wake the device and add needs-device again, or answer triage's questions")
+        if group in ("approve", "close"):
+            return step("you", "Not reached: wake the device and add needs-device again, or go on without it")
+        return step("skip", "Not reached")
     return None
 
 
