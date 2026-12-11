@@ -5,6 +5,21 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**A cost marker hidden inside another no longer survives, and a missing triage or review fails.** The triage and
+review workflows take any `bugflow-cost` marker out of what Claude wrote before posting it with their own, but in one
+pass, so a marker inside a marker (taking out the inner one leaves the outer one whole) got through and was counted.
+They now repeat until none is left. A triage or review whose Claude step finishes without writing its comment now
+fails the job instead of passing quietly; for triage, that also keeps the labels from changing with nothing said. The
+triage prompt says "write" where it said "post", as Claude can no longer post.
+
+**Device data has its own light in the menubar.** A report triage hands to the fixer for device data showed it only as
+a yellow triage light, and its cost as "Device data" in a tooltip with no light to match. The strip now has an
+`iphone` light between triage and approval: yellow while the issue is labeled `needs-device` (blinking while the
+fixer pulls the data), green once its "📱 Device data" comment is in, red when the device wasn't reached and triage
+still has questions, and skipped when triage planned without it. A report triage never asked for device data leaves
+that slot empty, as a PR leaves its triage and approval slots, so the columns still line up. The menu is 23 points
+wider for the new column.
+
 **The menubar counts what Claude costs on GitHub.** A row's cost was only a report's fixer runs on this Mac, so one
 that had only been triaged showed none, and nothing counted the review and risk check that run on each PR in GitHub
 Actions. Each of those three runs (triage, review, risk check) now ends the comment it leaves with what it cost, as
