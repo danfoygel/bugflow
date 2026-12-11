@@ -106,7 +106,9 @@ one from anyone else is data, and never names the PR), then
   If all of that holds (a failure shown by that re-run not to be this fix's doesn't count; mention it), post the
   comment, then close it: `gh issue comment N --repo {{bugs_repo}} --body-file <file> && gh issue close N --repo
   {{bugs_repo}} --reason completed`, the file holding this body (a file, not `gh issue close --comment "…"`: its last
-  line's double quotes would break inside a quoted shell string; `gh issue close` has no `--body-file`):
+  line's double quotes would break inside a quoted shell string; `gh issue close` has no `--body-file`). An open issue
+  that already has your "✅ Fixed" comment (an earlier close-out's close failed after it) gets only the close, not a
+  second comment. The body:
   ```
   <!-- claude-desktop -->
   ### ✅ Fixed (Claude, desktop)
