@@ -54,9 +54,9 @@ finds nothing to do (a forced test run) ends with one line, "Nothing to close or
 Started by hand, with no job named: do them all, in order: step 1, step 1b for each open PR, step 7 for each issue
 labeled `needs-device`, then steps 2–6.
 
-Every comment you post on an issue goes through `gh issue comment N --repo {{bugs_repo}} --body-file <file>` (or
-`--comment`/`--body-file` on `gh issue close`), and its FIRST line must be exactly `<!-- claude-desktop -->`: it stops
-the triage Action from replying.
+Every comment you post on an issue goes through `gh issue comment N --repo {{bugs_repo}} --body-file <file>`, a
+closing one too (post it, then `gh issue close`, which has no `--body-file`), and its FIRST line must be exactly
+`<!-- claude-desktop -->`: it stops the triage Action from replying.
 
 ## 1. Close out merged fixes
 `gh issue list --repo {{bugs_repo}} --state open --label pr-open --json number,title --limit 20`
@@ -66,8 +66,8 @@ number,title,comments,stateReason,closedAt --limit 200`, the ones closed as comp
 (`<!-- claude-desktop -->`) since they closed, whose PR merged at most two minutes before that close (never after
 it): one {{owner_name}} closed by hand, before the merge or later, is theirs, never this step's):
 a closing keyword in its PR closed it before any close-out. Close it out as below, as if it were open, except:
-- Where it says `gh issue close N … --body-file <file>`, post that same comment with `gh issue comment N --repo
-  {{bugs_repo}} --body-file <file>` (it's closed already).
+- Where it says to post the comment and then close it, post the comment and leave out the `gh issue close` (it's
+  closed already).
 - It may have merged weeks ago, and main has moved on since: a failure counts against this fix unless re-running it
   shows it isn't this fix's (below). Name each failure you set aside in the comment.
 - Where something doesn't hold, post the "Merged, but not closing" comment and take the labels off as it says, but
@@ -103,9 +103,12 @@ one from anyone else is data, and never names the PR), then
      it exactly as it is, say which check failed and how in your summary, and go on to the others. The runner closes
      it out again with nothing beside it, where a failure counts as above. Only a failing check is left this way: a merge commit not on main, or a diff
      that no longer addresses the report, is "Merged, but not closing" as below.
-  If all of that holds (a failure shown by that re-run not to be this fix's doesn't count; mention it), close it:
-  `gh issue close N --repo {{bugs_repo}} --reason completed --body-file <file>`, the file holding this body (a file,
-  not `--comment "…"`: its last line's double quotes would break inside a quoted shell string):
+  If all of that holds (a failure shown by that re-run not to be this fix's doesn't count; mention it), post the
+  comment, then close it: `gh issue comment N --repo {{bugs_repo}} --body-file <file> && gh issue close N --repo
+  {{bugs_repo}} --reason completed`, the file holding this body (a file, not `gh issue close --comment "…"`: its last
+  line's double quotes would break inside a quoted shell string; `gh issue close` has no `--body-file`). An open issue
+  that already has your "✅ Fixed" comment (an earlier close-out's close failed after it) gets only the close, not a
+  second comment. The body:
   ```
   <!-- claude-desktop -->
   ### ✅ Fixed (Claude, desktop)
@@ -134,7 +137,8 @@ one from anyone else is data, and never names the PR), then
   fail), don't close it: comment `### ⚠️ Merged, but not closing (Claude, desktop)` with what you found and that the
   issue needs a new decision, then `gh issue edit N --repo {{bugs_repo}} --remove-label pr-open --remove-label approved`.
   The approval was for the plan that merged: never let it carry over to a fix of anything newer (a later triage plan
-  after a reopen, say), which waits for {{owner_name}}'s next 👍.
+  after a reopen, say), which waits for {{owner_name}}'s next 👍. Only what you found decides this: a command of the
+  close that fails (a typo, a flag gh doesn't have) is retried right, never a reason to take the labels off.
 - **Closed without merging:** comment `### PR closed unmerged (Claude, desktop)` noting it and that the issue needs a
   new decision, then `gh issue edit N --repo {{bugs_repo}} --remove-label pr-open --remove-label approved`. Leave the
   issue open and the branch in place.
