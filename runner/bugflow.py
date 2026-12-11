@@ -1552,7 +1552,7 @@ PR_GROUPS = (
 # app updates which do (`apps status --json --contains`). So does every other PR merged into an app whose updates are
 # on (merged_prs), since main takes it to the devices just the same.
 
-STEPS = ("triage", "device", "approve", "fix", "review", "checks", "screenshots", "merge")
+STEPS = ("triage", "device", "approve", "fix", "review", "checks", "risk", "screenshots", "merge")
 PR_STEPS = STEPS[4:]   # a PR's: no triage, device data, approval or fix of its own
 DEVICE_DATA = "📱 Device data (Claude, desktop)"
 DEVICE_NOT_REACHED = "📱 Device data not reached (Claude, desktop)"
@@ -1586,7 +1586,7 @@ def caption(steps):
 
 
 def pr_steps(cfg, pr, issue):
-    """The review, checks, screenshots and merge steps of an open PR (pr_state's fields, with author and, when
+    """The review, checks, risk, screenshots and merge steps of an open PR (pr_state's fields, with author and, when
     fetched, reactions and autofix), the fix for bug report `issue` or, with None, one of the owner's own."""
     labels = {label["name"] for label in pr["labels"]}
     fixer = issue is not None
@@ -1637,6 +1637,21 @@ def pr_steps(cfg, pr, issue):
     else:
         out["checks"] = step("done", "Checks passed")
 
+    # The risk check runs after each review (the Review workflow's, or the local review's), on every reviewed PR: its
+    # rating counts once it comes after the latest review, which is of the latest push. Only the fixer's PRs act on
+    # it (merge_state reads the same comment); on the owner's own a high one is still theirs to read.
+    risks = [c for c in comments if RISK in body(c) and from_review(cfg.owner, c)]
+    rated = reviewed_head and bool(risks) and when(risks[-1]["createdAt"]) >= when(summaries[-1]["createdAt"])
+    low = rated and re.search(re.escape(RISK) + r"\s*low\b", body(risks[-1])) is not None
+    if pr.get("isDraft") or not reviewed_head:
+        out["risk"] = step("todo", "Rated after its review")
+    elif not rated:
+        out["risk"] = step("auto", "Claude rates its risk", going=True)
+    elif low:
+        out["risk"] = step("done", "Low risk")
+    else:
+        out["risk"] = step("you", "High risk: read why on the PR" + (", then merge it yourself" if fixer else ""))
+
     summary = summaries[-1] if summaries else None
     wait = thumbs_wait(labels, summary) if fixer else None
     thumbs = fixer and approved(cfg, pr, pr.get("reactions") or ())
@@ -1652,7 +1667,7 @@ def pr_steps(cfg, pr, issue):
         out["screenshots"] = step("skip", "Nothing on screen")
     elif wait == "screenshots":
         out["screenshots"] = step("auto", "The fixer adds screenshots")
-    elif good and checks == "" and "risk-low" in labels and "hold" not in labels and pr.get("mergeable") != "CONFLICTING":
+    elif good and checks == "" and low and "hold" not in labels and pr.get("mergeable") != "CONFLICTING":
         out["screenshots"] = step("you", "👍 to merge: check its screenshots" if wait == "screen"
                                   else "👍 to merge: the review didn't say whether it changes the screen")
     else:
@@ -1671,10 +1686,10 @@ def pr_steps(cfg, pr, issue):
         out["merge"] = step("you", "Ready: merge it")
     elif "hold" in labels:
         out["merge"] = step("you", "On hold (hold): merge it yourself")
-    elif "risk-high" in labels:
+    elif out["risk"]["state"] == "you":
         out["merge"] = step("you", "High risk: merge it yourself")
-    elif "risk-low" not in labels:
-        out["merge"] = step("auto", "Waiting for its risk check")
+    elif not low:
+        out["merge"] = step("todo", "Once it's rated low risk")
     elif out["screenshots"]["state"] in ("done", "skip"):
         out["merge"] = step("auto", "bugflow merges it at its next check")
     else:
@@ -1730,7 +1745,7 @@ def issue_steps(cfg, issue, group, pr, closing=None, tried=()):
         out.update(pr_steps(cfg, pr, issue["number"]))
     elif has_pr:
         # Its PR isn't open: merged or closed since, and the fixer's close-out sees to the issue, beside any run.
-        out.update({key: step("done") for key in ("review", "checks", "screenshots")})
+        out.update({key: step("done") for key in ("review", "checks", "risk", "screenshots")})
         if closing is not None and closing_key(issue) in closing:
             out["merge"] = step("auto", "The fixer is closing out the issue: checking main", going=True)
         elif closing_key(issue) in tried:
@@ -1742,7 +1757,7 @@ def issue_steps(cfg, issue, group, pr, closing=None, tried=()):
             out["merge"] = step("auto", "Its PR is merged or closed: the fixer closes out the issue once the close-out "
                                         "going now ends")
     else:
-        out.update({key: step("todo") for key in ("review", "checks", "screenshots", "merge")})
+        out.update({key: step("todo") for key in ("review", "checks", "risk", "screenshots", "merge")})
     return out
 
 

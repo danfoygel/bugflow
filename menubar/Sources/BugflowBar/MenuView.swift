@@ -49,7 +49,7 @@ struct MenuView: View {
             .onPreferenceChange(HeightKey.self) { listHeight = $0 }
             footer
         }
-        .frame(width: 563)
+        .frame(width: 586)
         .background(WindowAnchor())
         // The menubar window becomes key each time it opens (and closes when it stops being key).
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in

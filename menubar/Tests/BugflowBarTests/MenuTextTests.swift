@@ -42,25 +42,30 @@ final class MenuTextTests: XCTestCase {
         XCTAssertEqual(Step.help(StatusStep(key: "checks", state: .auto, why: "Checks running", going: true)),
                        "Checks running")
         XCTAssertEqual(Step.help(step("merge", .done)), "Merged")
+        XCTAssertEqual(Step.help(StatusStep(key: "risk", state: .auto, why: "Claude rates its risk", going: true)),
+                       "Rating the risk: Claude rates its risk")
+        XCTAssertEqual(Step.help(step("risk", .you, "High risk: read why on the PR")),
+                       "Risk check, waiting on you: High risk: read why on the PR")
+        XCTAssertEqual(Step.help(step("risk", .done, "Low risk")), "Risk rated: Low risk")
     }
 
     func testOwnerURLsGoWhereTheFirstRedStepIs() {
         let status = repo([
-            item(1, [.you, .todo, .todo, .todo, .todo, .todo, .todo]),                 // answer: the issue
-            item(2, pr: 20, [.done, .done, .done, .done, .done, .you, .todo]),         // 👍: the PR
-            item(3, pr: 30, [.done, .done, .done, .auto, .auto, .todo, .todo]),        // nothing for the owner
-            item(4, kind: "pr", [.done, .done, .done, .you]),                          // own PR: itself
+            item(1, [.you, .todo, .todo, .todo, .todo, .todo, .todo, .todo]),          // answer: the issue
+            item(2, pr: 20, [.done, .done, .done, .done, .done, .done, .you, .todo]),  // 👍: the PR
+            item(3, pr: 30, [.done, .done, .done, .auto, .auto, .todo, .todo, .todo]), // nothing for the owner
+            item(4, kind: "pr", [.done, .done, .done, .done, .you]),                   // own PR: itself
         ])
         XCTAssertEqual(status.forOwner(fixing: []).map(\.link), ["u1", "p20", "u4"])
     }
 
     func testNothingTheFixerIsOnWaitsOnTheOwner() {
-        let conflicts = item(2, pr: 20, [.done, .done, .done, .done, .done, .skip, .you])
-        let status = repo([item(1, [.you, .todo, .todo, .todo, .todo, .todo, .todo]), conflicts])
+        let conflicts = item(2, pr: 20, [.done, .done, .done, .done, .done, .done, .skip, .you])
+        let status = repo([item(1, [.you, .todo, .todo, .todo, .todo, .todo, .todo, .todo]), conflicts])
         XCTAssertEqual(status.forOwner(fixing: [2]).map(\.number), [1])
         let shown = conflicts.shown(fixing: [2])
         XCTAssertFalse(shown.needsYou)
-        XCTAssertEqual(shown.steps.map(\.state), [.done, .done, .done, .done, .done, .skip, .auto])
+        XCTAssertEqual(shown.steps.map(\.state), [.done, .done, .done, .done, .done, .done, .skip, .auto])
         XCTAssertEqual(conflicts.shown(fixing: [1]), conflicts)
         // A run names only the bug repository's issues by number: a code repo issue #2 isn't the one it's on.
         var own = conflicts
@@ -69,13 +74,18 @@ final class MenuTextTests: XCTestCase {
     }
 
     func testStripLeavesAPRsTriageAndApprovalEmpty() {
-        let slots = Step.slots(item(4, kind: "pr", [.auto, .done, .skip, .todo]))
-        XCTAssertEqual(slots.map { $0?.state }, [nil, nil, nil, nil, .auto, .done, .skip, .todo])
+        let slots = Step.slots(item(4, kind: "pr", [.auto, .done, .todo, .skip, .todo]))
+        XCTAssertEqual(slots.map { $0?.state }, [nil, nil, nil, nil, .auto, .done, .todo, .skip, .todo])
+        // A bugflow from before the risk check had a slot of its own sends none: the slot stays empty.
+        var old = item(5, kind: "pr", [.auto, .done, .todo, .skip, .todo])
+        old.steps.removeAll { $0.key == "risk" }
+        XCTAssertEqual(Step.slots(old).map { $0?.state }, [nil, nil, nil, nil, .auto, .done, nil, .skip, .todo])
     }
 
     func testStripLeavesDeviceDataEmptyWhereTriageNeverAskedForIt() {
-        let plain = item(5, [.done, .you, .todo, .todo, .todo, .todo, .todo])
-        XCTAssertEqual(Step.slots(plain).map { $0?.state }, [.done, nil, .you, .todo, .todo, .todo, .todo, .todo])
+        let plain = item(5, [.done, .you, .todo, .todo, .todo, .todo, .todo, .todo])
+        XCTAssertEqual(Step.slots(plain).map { $0?.state },
+                       [.done, nil, .you, .todo, .todo, .todo, .todo, .todo, .todo])
         var asked = plain
         asked.steps.insert(step("device", .auto, "The fixer pulls the data from the device triage named"), at: 1)
         XCTAssertEqual(Step.slots(asked).map { $0?.key }, Step.keys)
@@ -116,7 +126,7 @@ final class MenuTextTests: XCTestCase {
         XCTAssertEqual(repo([fixed]).fixedAndInstalled(apps: [app([has])]), 1)
         XCTAssertTrue(repo([fixed]).visible(apps: [app([has])]).isEmpty)
         // Not merged yet: every device waits on it, and it stays.
-        let open = item(6, [.done, .you, .todo, .todo, .todo, .todo, .todo])
+        let open = item(6, [.done, .you, .todo, .todo, .todo, .todo, .todo, .todo])
         XCTAssertEqual(Devices.lights(open, app([has])).map(\.light), [.todo])
         XCTAssertEqual(repo([open, fixed]).visible(apps: [app([has])]).map(\.number), [6])
         // No updates: no devices, and a fix leaves the list once it's closed.
@@ -127,11 +137,11 @@ final class MenuTextTests: XCTestCase {
         // The owner's own PR, merged: listed like a fix until every device has it, and the repo's merged ones are
         // changes, not just fixes.
         XCTAssertFalse(repo([fixed]).listsMerges)
-        let mine = item(7, kind: "pr", [.done, .done, .skip, .done], fixed: "m9")
+        let mine = item(7, kind: "pr", [.done, .done, .done, .skip, .done], fixed: "m9")
         XCTAssertEqual(repo([mine, fixed]).visible(apps: [app([has])]).map(\.number), [7])
         XCTAssertEqual(Devices.caption(Devices.lights(mine, app([has]))), "Merged · next update: dan")
         XCTAssertTrue(repo([mine, fixed]).listsMerges)
-        XCTAssertFalse(repo([item(8, kind: "pr", [.done, .auto, .skip, .todo])]).listsMerges)   // open: not merged
+        XCTAssertFalse(repo([item(8, kind: "pr", [.done, .auto, .todo, .skip, .todo])]).listsMerges)   // open: not merged
     }
 
     func testAFixTheDevicesWerentAskedAboutIsntListedAsMissing() {
@@ -142,7 +152,7 @@ final class MenuTextTests: XCTestCase {
         early.asked = []
         early.read = Date(timeIntervalSince1970: 1_800_000_000)   // 2027-01-15T08:00:00Z
         let fixed = item(5, pr: 50, Array(repeating: .done, count: 7), fixed: "m1")
-        let open = item(6, [.done, .you, .todo, .todo, .todo, .todo, .todo])
+        let open = item(6, [.done, .you, .todo, .todo, .todo, .todo, .todo, .todo])
         XCTAssertFalse(Devices.known(fixed, early))
         XCTAssertEqual(repo([open, fixed]).visible(apps: [early]).map(\.number), [6])
         XCTAssertEqual(repo([open, fixed]).checking(apps: [early]), 1)
@@ -167,9 +177,9 @@ final class MenuTextTests: XCTestCase {
         let running = RunningBugflow(checkout: "/Users/x/bugflow", commit: "c7280e5abc", contains: ["m1"])
         var status = repo([])
         status.running = running
-        let here = item(20, kind: "pr", [.done, .done, .done, .done], fixed: "m1")
-        let behind = item(21, kind: "pr", [.done, .done, .done, .done], fixed: "m2")
-        let open = item(22, kind: "pr", [.done, .auto, .skip, .todo])
+        let here = item(20, kind: "pr", [.done, .done, .done, .done, .done], fixed: "m1")
+        let behind = item(21, kind: "pr", [.done, .done, .done, .done, .done], fixed: "m2")
+        let open = item(22, kind: "pr", [.done, .auto, .todo, .skip, .todo])
         // No app, so no devices: the one column is the bugflow running here.
         XCTAssertEqual(Devices.columns(nil, running: running), 1)
         XCTAssertEqual(Devices.lights(here, nil, running: running).map(\.light), [.done])
