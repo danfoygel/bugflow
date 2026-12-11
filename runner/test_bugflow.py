@@ -1653,6 +1653,54 @@ class AutofixTests(unittest.TestCase):
         with ps("/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper\n"):
             self.assertFalse(bugflow.desktop_running())
 
+    def test_device_data_light(self):
+        """Device data is a step only for a report triage asked it for: under way while it's labeled needs-device
+        (going while its job holds the claim), then as the fixer's latest "📱 Device data" comment left it."""
+        cfg = bugflow.load(checkout())
+        pulled = comment("me", f"{bugflow.MARK}\n### {bugflow.DEVICE_DATA}\n**From:** the phone", "2026-01-02T00:00:00Z")
+        missed = comment("me", f"{bugflow.MARK}\n### {bugflow.DEVICE_NOT_REACHED}\nAsleep", "2026-01-01T00:00:00Z")
+        quoted = comment("someone", f"{bugflow.MARK}\n### {bugflow.DEVICE_DATA}\nNot the fixer's", "2026-01-01")
+        fixed = comment("me", f"{bugflow.MARK}\n### {bugflow.FIXED}\n"
+                        '<!-- bugfiler-fix {"commit":"abc1234def","mergedAt":"2026-01-04T00:00:00Z"} -->',
+                        "2026-01-05T00:00:00Z")
+
+        def issue(n, labels, comments=()):
+            return {"number": n, "title": f"Bug {n}", "url": f"u{n}", "labels": [{"name": x} for x in labels],
+                    "comments": list(comments), "createdAt": f"2026-01-0{n}T00:00:00Z"}
+
+        issues = [issue(1, ["recommend-investigate", "needs-device"]), issue(2, [], [pulled]),
+                  issue(3, ["recommend-investigate"], [missed]), issue(4, ["recommend-fix"], [missed, pulled]),
+                  issue(5, ["recommend-fix"], [missed]), issue(6, ["recommend-fix"], [quoted])]
+        closed = [issue(7, [], [pulled, fixed]), issue(8, [], [fixed]), issue(9, [], [missed, fixed])]
+
+        def seen(n, items=None):
+            item = next(i for i in items or bugflow.status_data(cfg, issues, [], closed)["items"] if i["number"] == n)
+            device = next((s for s in item["steps"] if s["key"] == "device"), None)
+            return "".join(s["state"][0] for s in item["steps"]), device and device["why"], device and device.get("going")
+
+        self.assertEqual(seen(1), ("aa" + "t" * 7, "The fixer pulls the data from the device triage named", None))
+        self.assertEqual(seen(2), ("ad" + "t" * 7, "Pulled from the device: triage plans from it", None))
+        self.assertEqual(seen(3), ("yy" + "t" * 7, "Not reached: wake the device and add needs-device again, or "
+                                                   "answer triage's questions", None))
+        self.assertEqual(seen(4)[0], "ddy" + "t" * 6)   # pulled on the retry
+        self.assertEqual(seen(5)[:2], ("dsy" + "t" * 6, "Not reached"))   # triage planned from the owner's answers
+        # Triage never asked (a heading in someone else's comment doesn't count): no step, so the slot stays empty.
+        self.assertEqual(seen(6), ("dy" + "t" * 6, None, None))
+        self.assertEqual(seen(7)[0], "d" * 9)
+        self.assertEqual(seen(8)[0], "d" * 8)
+        self.assertEqual(seen(9)[:2], ("ds" + "d" * 7, "Not reached"))   # fixed from the owner's answers instead
+
+        # Its job going (bin/bugflow's claims/bugs-1, its process alive): under way.
+        home = tempfile.mkdtemp()
+        old = os.environ.get("BUGFLOW_HOME")
+        os.environ["BUGFLOW_HOME"] = home
+        self.addCleanup(lambda: os.environ.pop("BUGFLOW_HOME") if old is None else os.environ.update(BUGFLOW_HOME=old))
+        claim = os.path.join(home, "me--demo", "claims", "bugs-1")
+        os.makedirs(claim)
+        with open(os.path.join(claim, "pid"), "w") as f:
+            f.write(f"{os.getpid()}\n")
+        self.assertTrue(seen(1)[2])
+
     def test_steps_and_groups(self):
         cfg = bugflow.load(checkout())
         findings = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes", "2026-01-03T00:00:00Z")

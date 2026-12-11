@@ -5,4 +5,4 @@ high, with the reasons on the PR. It goes by the latest risk comment after the l
 does, not by the `risk-low` / `risk-high` label, which still says the last push's rating until the new one comes.
 Merge is then grey until a fix is rated low. The owner's own PRs get the slot too: their rating acts on nothing, but
 a high one is red so it gets read. A menubar from before this leaves the new step out, and a new menubar with an
-older bugflow leaves the slot empty.
+older bugflow leaves the slot empty. The menu is 23 points wider for the new column.
