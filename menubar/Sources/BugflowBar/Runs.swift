@@ -377,11 +377,20 @@ enum Runs {
         return String(ref)
     }
 
-    /// As bin/bugflow names a run: the issue numbers its reasons start with.
+    /// As bin/bugflow names a run: the issue numbers its reasons start with, and a grouped fix's others
+    /// (`#N: approved, with #M, #K`).
     static func issues(in reasons: [String]) -> [Int] {
-        Array(Set(reasons.compactMap { reason -> Int? in
-            guard reason.hasPrefix("#") else { return nil }
-            return Int(reason.dropFirst().prefix { $0.isNumber })
+        Array(Set(reasons.flatMap { reason -> [Int] in
+            guard reason.hasPrefix("#") else { return [] }
+            let lead = Int(reason.dropFirst().prefix { $0.isNumber })
+            var others: [Int] = []
+            if let with = reason.range(of: ": approved, with ") {
+                others = reason[with.upperBound...].split(separator: ",").compactMap { ref -> Int? in
+                    let ref = ref.trimmingCharacters(in: .whitespaces)
+                    return ref.hasPrefix("#") ? Int(ref.dropFirst()) : nil
+                }
+            }
+            return (lead.map { [$0] } ?? []) + others
         })).sorted()
     }
 

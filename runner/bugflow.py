@@ -83,6 +83,13 @@ CHECKS_ROUNDS = 3  # "Checks fixed" comments on a PR before its failing checks a
 # Triage's handoff: an issue whose answer is on a device, for the fixer to pull (step 7).
 NEEDS_DEVICE = "needs-device"
 BROKEN = "broken-main"   # an issue the app updates filed, approved, when main didn't build (runner/apps.py)
+# Small fixes triage says belong together (the same screen or files) go in one session and one PR: its **Fix with:**
+# line names the others. The same strings are in the Triage workflow and SKILL.md.
+TRIAGE = "### 🤖 Triage (Claude)"
+TRIAGE_BOT = "github-actions"   # who posts triage's comments: the Triage workflow's token
+FIX_WITH = re.compile(r"^[ \t]*(?:[-*][ \t]+)?\*\*Fix with:?\*\*:?(.*)$", re.I | re.M)
+GROUP_MAX = 5    # issues in one grouped fix: past that a PR is too big to review, and one blocked issue holds up more
+WITH = ", with "   # a grouped fix job's reason: "<lead>: approved, with <ref>, <ref>" (bin/bugflow and the menubar read it)
 SUMMARY = "### 🤖 Review (Claude)"
 # What the local review's comments carry (runner/review.py posts them as the owner, through `gh`), so they don't count
 # as the owner's own words. The same string is in the fixer's SKILL.md and the Review workflow.
@@ -1122,14 +1129,22 @@ def find_work(cfg):
     def job(kind, issue, tier, reason):
         jobs.append({"kind": kind, "issue": issue, "tier": tier, "reason": reason})
 
-    for issue in gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "pr-open",
-                    "--json", "number,comments,labels", "--limit", "50"):
+    # Oldest first, so a grouped fix's PR (one PR for several issues, each with its "Fix ready") is its lead's: one
+    # review, merge or ask for the PR, under the lead's claim, and a close-out for each of its issues.
+    states = {}
+    for issue in sorted(gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "pr-open",
+                           "--json", "number,comments,labels", "--limit", "50"), key=lambda i: i["number"]):
         n = issue["number"]
         number = fix_pr(cfg, issue)
         if not number:
             warnings.append(f"{cfg.ref(n)} is pr-open but has no Fix ready comment with a PR link")
             continue
-        state = gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "state")["state"]
+        if number in states:
+            if states[number] == "OPEN":
+                continue   # the lead's job is the PR's
+            state = states[number]
+        else:
+            state = states[number] = gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "state")["state"]
         if state != "OPEN":
             job("close", n, "housekeeping", f"{cfg.ref(n)}: PR #{number} is {state.lower()}")
         else:
@@ -1175,10 +1190,14 @@ def find_work(cfg):
             job("device", n, "large", f"{cfg.ref(n)}: needs device data")
         else:
             warnings.append(f"{cfg.ref(n)} is labeled {NEEDS_DEVICE}, but {NOTES} has no Devices section saying how to get it")
-    for issue in sorted(gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "approved",
-                           "--search", "-label:fixing -label:pr-open", "--json", "number,labels", "--limit", "50"),
-                        key=lambda i: i["number"]):
-        job("fix", issue["number"], size(labels_of(issue)), f"{cfg.ref(issue['number'])}: approved")
+    approved = gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "approved",
+                  "--search", "-label:fixing -label:pr-open", "--json", "number,labels,comments", "--limit", "50")
+    tiers = {issue["number"]: size(labels_of(issue)) for issue in approved}
+    for group in fix_groups(approved):
+        reason = f"{cfg.ref(group[0])}: approved"
+        if group[1:]:
+            reason += WITH + ", ".join(cfg.ref(n) for n in group[1:])
+        job("fix", group[0], tiers[group[0]], reason)
     for issue in gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "fixing",
                     "--json", "number", "--limit", "50"):
         warnings.append(f"{cfg.ref(issue['number'])} is labeled fixing (fine while a run is going; stuck otherwise)")
@@ -1188,6 +1207,49 @@ def find_work(cfg):
 
 def labels_of(issue):
     return {label["name"] for label in issue.get("labels") or []}
+
+
+def fix_with(issue):
+    """The issue numbers triage says to fix together with this one: its latest comment that is a triage or has a
+    **Fix with:** line decides (a later one that changed the plan without the line, or says none, leaves it on its
+    own). Triage's comments only: anyone else's could pull an issue into another's fix."""
+    for comment in reversed(issue.get("comments") or []):
+        if author(comment) != TRIAGE_BOT:
+            continue
+        text = body(comment)
+        line = FIX_WITH.search(text)
+        if line:
+            return {int(n) for n in re.findall(r"(?<![\w/])#(\d+)\b", line.group(1))} - {issue["number"]}
+        if TRIAGE in text:
+            return set()
+    return set()
+
+
+def fix_groups(approved):
+    """The approved issues waiting for a fix (gh issue list's number,labels,comments) as the fix jobs' issues: lists
+    of numbers, the oldest first in each, the groups oldest first. Small fixes that triage linked with **Fix with:**
+    (either way round: an issue triaged earlier can't name a later one) go together, at most GROUP_MAX to a group,
+    and only ones in `approved`: the owner's 👍 still decides what's fixed. A large fix, or `broken-main`, goes alone."""
+    small = {i["number"]: i for i in approved if size(labels_of(i)) == "small" and BROKEN not in labels_of(i)}
+    links = {n: set() for n in small}
+    for n, issue in small.items():
+        for m in fix_with(issue) & small.keys():
+            links[n].add(m)
+            links[m].add(n)
+    groups, seen = [], set()
+    for n in sorted(i["number"] for i in approved):
+        if n in seen:
+            continue
+        together, todo = set(), [n]
+        while todo:
+            m = todo.pop()
+            if m not in together:
+                together.add(m)
+                todo.extend(links.get(m, ()))
+        seen |= together
+        members = sorted(together)
+        groups += [members[at:at + GROUP_MAX] for at in range(0, len(members), GROUP_MAX)]
+    return sorted(groups)
 
 
 # ------------------------------------------------------------------------------------------------------------ status
@@ -1201,7 +1263,7 @@ def issue_ref(cfg, issue):
 
 def issue_groups(cfg, issues):
     """Each open issue in one group, by its labels (each group a list of issue_refs), and the fix PRs (PR number →
-    the issue)."""
+    the issue; a grouped fix's, the oldest of its issues: fix_pr_of has each issue's PR)."""
     groups = {key: [] for key in ("approve", "answer", "close", "triage", "device", "fixer", "fixing", "pr")}
     fix_prs = {}
     for issue in sorted(issues, key=lambda i: (i.get("source") == "code", i["number"])):
@@ -1209,7 +1271,7 @@ def issue_groups(cfg, issues):
         if "pr-open" in labels:
             number = fix_pr(cfg, issue)
             if number:
-                fix_prs[int(number)] = issue
+                fix_prs.setdefault(int(number), issue)   # a grouped fix's PR is its oldest issue's
             groups["pr"].append(n)
         elif "fixing" in labels:
             groups["fixing"].append(n)
@@ -1226,6 +1288,16 @@ def issue_groups(cfg, issues):
         else:
             groups["triage"].append(n)
     return groups, fix_prs
+
+
+def fix_pr_of(cfg, issues):
+    """Each pr-open issue's fix PR, by its issue_ref (a grouped fix's issues share one)."""
+    out = {}
+    for issue in issues:
+        number = "pr-open" in labels_of(issue) and fix_pr(cfg, issue)
+        if number:
+            out[issue_ref(cfg, issue)] = int(number)
+    return out
 
 
 # -------------------------------------------------------------------------------------- Claude sessions with Auto-fix
@@ -1755,7 +1827,7 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=()):
     them), newest first, with its steps (in STEPS order, the bug reports' first two left out of a PR's) and a
     caption."""
     open_prs = {pr["number"]: pr for pr in prs}
-    pr_of = {issue_ref(cfg, issue): pr for pr, issue in fix_prs.items()}
+    pr_of = fix_pr_of(cfg, issues)
     pr_link = f"https://github.com/{cfg.code_repo}/pull/"
     out = []
     closing, tried = closing_out(cfg), closeout_tried(cfg)
@@ -1807,7 +1879,7 @@ def status_data(cfg, issues, prs, fixed=(), merged=()):
     cfg = primary(cfg)
     groups, fix_prs = issue_groups(cfg, issues)
     group_of = {ref: key for key, refs in groups.items() for ref in refs}
-    pr_of = {issue_ref(cfg, issue): pr for pr, issue in fix_prs.items()}
+    pr_of = fix_pr_of(cfg, issues)
 
     def described(table):
         return [{"key": key, "label": label.format(who=cfg.owner_name), "owner": owner} for key, label, owner in table]

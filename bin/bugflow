@@ -657,7 +657,7 @@ github_down() {
 give_up_resume() {
     local why=$1
     case $r_kind in
-        fix) unstick "$r_issue" "stopped for bugflow's update $why, and not resumed" ;;
+        fix) unstick_fix "$r_issue" "$r_reasons" "stopped for bugflow's update $why, and not resumed" ;;
         device) unstick_device "$r_issue" ;;
     esac
     if [ $? -eq 2 ]; then
@@ -708,7 +708,7 @@ resume_session() {
         2) github_down; return 1 ;;
         1)
             rm -f "$state/resume"
-            [ "$r_kind" = fix ] && gh issue edit "$r_issue" --repo "$bugs" --remove-label fixing </dev/null >/dev/null 2>&1
+            [ "$r_kind" = fix ] && unlabel_fixing "$r_issue" "$r_reasons"
             # Its labels may have moved on because the session finished its job just before it was stopped (a fix
             # that opened its PR): a push of its own is still reviewed by a later run's localreview job.
             why="$refp#$r_issue: didn't resume the $r_kind session bugflow's update stopped ($r_session): the issue no"
@@ -758,7 +758,7 @@ asked to end."
     last_session=$r_session last_log=$r_log last_tier=$r_tier last_model=$r_model last_effort=$r_effort
     last_budget=$r_budget
     case $r_kind in
-        fix) unstick "$r_issue" "${last_status:-no result}"; local_review "$r_issue" resume ;;
+        fix) unstick_fix "$r_issue" "$r_reasons" "${last_status:-no result}"; local_review "$r_issue" resume ;;
         review) local_review "$r_issue" resume ;;
         device) unstick_device "$r_issue" ;;
     esac
@@ -1247,21 +1247,23 @@ nothing beside it; step 1b's item 3 note for each PR above still with findings; 
             continue
         fi
         fixer_worktree || { dequeue; continue; }
-        # Claimed now, so a run started by hand skips it.
-        gh issue edit "$issue" --repo "$bugs" --add-label fixing </dev/null >/dev/null 2>&1 \
-            || echo "$(stamp) couldn't label $refp#$issue fixing" >>"$state/check.log"
+        # Claimed now, so a run started by hand skips it: a grouped fix's every issue (the claim is its lead's).
+        label_fixing "$issue" "$reason"
         last_status=""
-        run_session "$tier" \
-            "fix $refp#$issue (steps 3 to 6 for it alone; it's labeled fixing already; a $tier run)." \
-            "$reason" fix "$issue" </dev/null
+        local with what
+        with=$(companions "$reason" | sed "s/^/$refp#/" | paste -sd ',' - | sed 's/,/, /g')
+        what="fix $refp#$issue (steps 3 to 6 for it alone; it's labeled fixing already; a $tier run)."
+        [ -z "$with" ] || what="fix $refp#$issue together with $with (steps 3 to 6 for them as one fix in one PR; \
+they're all labeled fixing already; a $tier run)."
+        run_session "$tier" "$what" "$reason" fix "$issue" </dev/null
         code=$?
         if [ $code -eq 1 ]; then
-            gh issue edit "$issue" --repo "$bugs" --remove-label fixing </dev/null >/dev/null 2>&1
+            unlabel_fixing "$issue" "$reason"
             return 1
         fi
         # Stopped for the update: still labeled fixing, so no other run takes it, until it's resumed.
         [ $code -eq 3 ] && return 3
-        unstick "$issue" "${last_status:-no result}"
+        unstick_fix "$issue" "$reason" "${last_status:-no result}"
         if [ $code -eq 0 ]; then local_review "$issue" resume </dev/null || return 1; fi
     done <<<"$others"
     unclaim
@@ -1369,16 +1371,47 @@ dequeue() {
     sed 1d "$lock/queue" >"$lock/queue.tmp" 2>/dev/null && mv "$lock/queue.tmp" "$lock/queue"
 }
 
+# A grouped fix's other issues (runner/bugflow.py's fix_groups), from its job's reasons ("#N: approved, with #M,
+# #K"; <repo>#M in the code repo's pass): their numbers, a line each. None for a fix of one issue.
+companions() {
+    sed -n 's/^[^;]*: approved, with \([^;]*\).*$/\1/p' <<<"$1" | grep -oE '#[0-9]+' | tr -d '#'
+}
+
+# fixing on each issue of a fix job (fix_issues <issue> <reasons>: the issue, then its companions), or taken off them.
+fix_issues() { printf '%s\n' "$1"; companions "$2"; }
+label_fixing() {
+    local n
+    while read -r n; do
+        gh issue edit "$n" --repo "$bugs" --add-label fixing </dev/null >/dev/null 2>&1 \
+            || echo "$(stamp) couldn't label $refp#$n fixing" >>"$state/check.log"
+    done < <(fix_issues "$1" "$2")
+}
+unlabel_fixing() {
+    local n
+    while read -r n; do
+        gh issue edit "$n" --repo "$bugs" --remove-label fixing </dev/null >/dev/null 2>&1
+    done < <(fix_issues "$1" "$2")
+}
+# unstick for each issue of a fix job: unstick_fix <issue> <reasons> <how>. 2 when GitHub couldn't say for any of them.
+unstick_fix() {
+    local n code=0
+    while read -r n; do
+        unstick "$n" "$3" "$1" || code=2
+    done < <(fix_issues "$1" "$2")
+    return $code
+}
+
 # A fix run that ended with its issue still labeled fixing (out of budget, say) didn't finish: say so on the issue and
-# take it off the fixer's list until the owner approves it again, rather than retrying it every run. 2 when GitHub
-# couldn't say what the issue's labels are (so nothing was done).
+# take it off the fixer's list until the owner approves it again, rather than retrying it every run. unstick <issue>
+# <how> [<lead>]: <lead> the issue whose branch a grouped fix used. 2 when GitHub couldn't say what the issue's labels
+# are (so nothing was done).
 unstick() {
-    local issue=$1 how=$2 labels
+    local issue=$1 how=$2 lead=${3:-$1} labels
     labels=$(gh issue view "$issue" --repo "$bugs" --json labels --jq '.labels[].name' </dev/null 2>/dev/null) || return 2
     grep -qx fixing <<<"$labels" || return 0
     gh issue comment "$issue" --repo "$bugs" --body "<!-- claude-desktop -->
 ### 🛠 Fix stopped (Claude, desktop)
-The fixer's run for this issue ended before it finished ($how), so it's off the fixer's list. Anything it pushed is on a \`claude/$prefix-$issue-…\` branch. Approve again to retry." </dev/null >/dev/null 2>&1
+The fixer's run for this issue ended before it finished ($how), so it's off the fixer's list. Anything it pushed is on a \`claude/$prefix-$lead-…\` branch. Approve again to retry." </dev/null >/dev/null 2>&1
     gh issue edit "$issue" --repo "$bugs" --remove-label fixing --remove-label approved </dev/null >/dev/null 2>&1 \
         || echo "$(stamp) couldn't unlabel $refp#$issue after its run stopped" >>"$state/check.log"
     echo "$(stamp) $refp#$issue: the fix run stopped ($how); unlabeled approved and fixing" >>"$state/check.log"
