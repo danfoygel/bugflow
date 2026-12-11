@@ -1600,9 +1600,30 @@ def build_commit(app, name, version):
     return last[2].split("-")[0]
 
 
+_ANCESTORS = {}  # (checkout, build) → the commits `build` descends from: a commit's history never changes
+
+
+def ancestors(checkout, build):
+    """Every commit `build` descends from (itself too), full SHAs: one `git rev-list` (a few hundred commits take
+    milliseconds), kept for each build, so devices on the same build ask once. Empty for a build this checkout doesn't
+    have (not kept: a fetch may bring it)."""
+    key = (checkout, build)
+    if key not in _ANCESTORS:
+        code, out = git(checkout, "rev-list", build, "--")
+        if code != 0:
+            return frozenset()
+        _ANCESTORS[key] = frozenset(out.split())
+    return _ANCESTORS[key]
+
+
 def containing(checkout, commits, build):
-    """Which of `commits` the commit `build` has (each one it descends from), in `checkout`."""
-    return [c for c in commits if build and git(checkout, "merge-base", "--is-ancestor", c, build)[0] == 0]
+    """Which of `commits` (full or short SHAs) the commit `build` has (each one it descends from), in `checkout`. The
+    menubar asks about every listed fix of every repo at once, hundreds of them: a lookup in the build's ancestors
+    each, not a git call each (a `merge-base --is-ancestor` apiece took the answer to over half a minute)."""
+    if not build:
+        return []
+    has = ancestors(checkout, build)
+    return [c for c in commits if c in has or len(c) < 40 and any(a.startswith(c) for a in has)]
 
 
 def report(app, apps_on, last_seen, known=None, contains=()):

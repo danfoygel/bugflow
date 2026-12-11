@@ -79,10 +79,13 @@ final class Store: ObservableObject {
         defer { refreshing = false }
         // Alongside the status, since the devices are local and don't need GitHub (so a failed status doesn't stop them
         // either); and again after it, when it lists other fixes than the ones they were asked about, so they say which
-        // devices have each fix that's merged.
+        // devices have each fix that's merged. Not alongside the first: no fix is listed yet, so its answer would cover
+        // none, and every fix the status then lists would show as checking until the next one. Only after it, failed
+        // or not.
         let asked = fixCommits
-        if apps { Task { await refreshApps() } }
-        defer { if apps && fixCommits != asked { Task { await refreshApps() } } }
+        let alongside = apps && !repos.isEmpty
+        if alongside { Task { await refreshApps() } }
+        defer { if apps && (!alongside || fixCommits != asked) { Task { await refreshApps() } } }
         // "Updated" counts from when it began asking: a status of several repos takes a while, and the first repo's
         // answer is as old as the asking, not the last one's.
         let began = Date()

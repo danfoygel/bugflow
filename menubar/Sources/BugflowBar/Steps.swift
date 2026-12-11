@@ -230,6 +230,10 @@ enum Devices {
             guard let fixed = item.fixed else {
                 return DeviceLight(name: device.name, light: .todo, reason: "gets it once it's merged")
             }
+            // Merged before the devices' last answer, which wasn't asked about it: whether it's there isn't known yet.
+            if let app, !app.knows(fixed) {
+                return DeviceLight(name: device.name, light: .todo, reason: checking)
+            }
             if (device.contains ?? []).contains(fixed.commit) {
                 return DeviceLight(name: device.name, light: .done,
                                    reason: "has it" + (device.version.map { " (build \($0))" } ?? ""))
@@ -275,13 +279,16 @@ enum Devices {
 
     /// Whether a fixed item is still listed: some device that should have it doesn't yet. A held device doesn't keep
     /// it listed. With no devices to go to, a fix leaves the list when it closes.
-    /// Not listed either, until it's known: a fix the devices' last answer wasn't asked about (at startup, until the
-    /// answer about every listed fix comes in), so it isn't shown as missing from devices that may have it.
+    /// Listed too while it isn't known: a fix the devices' last answer wasn't asked about (one closed since, the
+    /// next answer a second away), its lights gray and its caption saying so, rather than gone until that answer.
     static func waiting(_ item: StatusItem, _ app: AppStatus?, running: RunningBugflow? = nil) -> Bool {
         guard item.fixed != nil else { return true }
-        guard known(item, app) else { return false }
+        guard known(item, app) else { return true }
         return lights(item, app, running: running).contains { $0.light != .done && $0.light != .skip }
     }
+
+    /// A device's reason while the devices' answer doesn't say whether it has a fix (known), and the caption's.
+    static let checking = "checking which devices have it"
 
     /// Whether the devices' answer says where a fix is (always, for an item not merged or with no devices to go to).
     static func known(_ item: StatusItem, _ app: AppStatus?) -> Bool {
@@ -310,13 +317,18 @@ enum Devices {
 
     /// A fixed item's caption: where the devices stand, the ones waiting on the owner first, each reason once:
     /// "Merged · not answering: sam · next update: stella, simon · has it: dan". A held device's gray light says it;
-    /// the caption leaves it out.
+    /// the caption leaves it out. Before the devices' answer covers it: "Merged · checking which devices have it".
     static func caption(_ lights: [DeviceLight]) -> String {
         var reasons: [(light: Light, reason: String, names: [String])] = []
         for light in lights {
             // The bugflow running here: its reason says it all ("running here", "not running here yet: …").
             if light.running {
                 reasons.append((light.light, light.reason, []))
+                continue
+            }
+            // Not known yet (checking): of every device alike, so it names none.
+            if light.reason == checking {
+                if !reasons.contains(where: { $0.reason == checking }) { reasons.append((.todo, checking, [])) }
                 continue
             }
             let reason = light.light == .done ? "has it" : light.reason
@@ -326,7 +338,7 @@ enum Devices {
                 reasons.append((light.light, reason, [light.name]))
             }
         }
-        let order: [Light] = [.you, .auto, .done]
+        let order: [Light] = [.todo, .you, .auto, .done]
         let parts = order.flatMap { light in
             reasons.filter { $0.light == light }.map {
                 $0.names.isEmpty ? $0.reason : "\($0.reason): \($0.names.joined(separator: ", "))"

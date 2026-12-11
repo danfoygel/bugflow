@@ -453,8 +453,26 @@ class VerdictTests(Base):
         self.assertIsNone(apps.build_commit(self.app, "sam", "99"))
         self.assertIsNone(apps.build_commit(self.app, "lee", None))
         self.assertEqual(apps.containing(self.co, [self.a], None), [])
-        # A commit this checkout hasn't fetched isn't in it.
+        # A commit this checkout hasn't fetched isn't in it, nor is anything in a build it hasn't.
         self.assertEqual(apps.containing(self.co, ["0" * 40], self.b), [])
+        self.assertEqual(apps.containing(self.co, [self.a], "0" * 40), [])
+        # A short SHA (a "✅ Fixed" marker's) is found by its prefix; the build itself counts.
+        self.assertEqual(apps.containing(self.co, [self.a[:7], self.f[:7]], self.a), [self.a[:7]])
+        self.assertEqual(apps.containing(self.co, [self.b], self.b), [self.b])
+
+    def test_containing_asks_git_once_a_build(self):
+        # Hundreds of fixes against each device: one rev-list per build, not a git call per fix.
+        self.log("sam", "main", self.b, "11")
+        calls = []
+        apps._ANCESTORS.clear()
+        real = apps.git
+        apps.git = lambda *a: calls.append(a) or real(*a)
+        try:
+            for _ in range(2):
+                apps.containing(self.co, [self.a, self.b, self.f, "0" * 40] * 50, self.b)
+        finally:
+            apps.git = real
+        self.assertEqual(len(calls), 1)
 
     def test_no_record_is_held_until_released(self):
         # It may have a build being tested from Xcode or another tool.

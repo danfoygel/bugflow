@@ -218,7 +218,6 @@ struct RepoSection: View {
         let items = repo.visible(apps: store.apps).map { $0.shown(fixing: fixing) }
         let forOwner = repo.forOwner(fixing: fixing)
         let columns = Devices.columns(app, running: repo.running)
-        let checking = repo.checking(apps: store.apps)
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(repo.name).font(.subheadline.weight(.semibold))
@@ -261,7 +260,7 @@ struct RepoSection: View {
                 Text("This bugflow's status has no steps: update the checkout the menubar app runs (bugflow update).")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else if items.isEmpty {
-                Text(columns == 0 || checking > 0 ? "Nothing open."
+                Text(columns == 0 ? "Nothing open."
                      : "Nothing open: every \(repo.listsMerges ? "change" : "fix") is merged and "
                        + "\(Devices.everywhere(app, running: repo.running)).")
                     .font(.callout).foregroundStyle(.secondary)
@@ -291,12 +290,6 @@ struct RepoSection: View {
                       + Devices.everywhere(app, running: repo.running), systemImage: "checkmark.circle")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if checking > 0 {
-                let what = repo.listsMerges ? (checking == 1 ? "merged change" : "merged changes")
-                    : (checking == 1 ? "fix" : "fixes")
-                Label("Checking which devices have \(checking) \(what)…", systemImage: "hourglass")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
             if let app {
                 AppLine(app: app, paused: store.installsPaused != nil)
             }
@@ -311,17 +304,11 @@ struct RepoSection: View {
 }
 
 extension RepoStatus {
-    /// The items the menu lists: every open one, and each fix still on its way to the devices.
+    /// The items the menu lists: every open one, and each fix still on its way to the devices (or not known yet to
+    /// have reached them: Devices.waiting).
     func visible(apps: [AppStatus]) -> [StatusItem] {
         let app = self.app(in: apps)
         return (items ?? []).filter { Devices.waiting($0, app, running: running) }
-    }
-
-    /// How many merged items the devices' last answer doesn't cover yet (Devices.known): neither listed nor counted
-    /// as everywhere until it does.
-    func checking(apps: [AppStatus]) -> Int {
-        let app = self.app(in: apps)
-        return (items ?? []).filter { !Devices.known($0, app) }.count
     }
 
     /// Whether what it keeps listed till it's everywhere is every merged change, not just the fixes: bugflow's own
