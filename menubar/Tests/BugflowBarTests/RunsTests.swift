@@ -428,7 +428,7 @@ final class RunsTests: XCTestCase {
         XCTAssertEqual(cost.text, "$4.60")
         XCTAssertEqual(cost.cutShort, 1)
         XCTAssertTrue(cost.shared)
-        XCTAssertEqual(cost.help.split(separator: "\n").prefix(3), ["$4.60 on this Mac, by step:", "Fix: $3.01",
+        XCTAssertEqual(cost.help.split(separator: "\n").prefix(3), ["$4.60 in all, by step:", "Fix: $3.01",
                                                                    "Review ×2: $0.66"])
         XCTAssertTrue(cost.help.contains("Address review: $0.50\nClose out: $0.23"))
         XCTAssertTrue(cost.help.contains("1 run cut short"))
@@ -437,6 +437,39 @@ final class RunsTests: XCTestCase {
         XCTAssertEqual(ItemCost.of("app#196", in: runs.all)?.text, "$1.50")
         XCTAssertNil(ItemCost.of("#196", in: runs.all))
         XCTAssertNil(ItemCost.of("#9", in: runs.all))
+
+        // Runs on GitHub, each step's, in the order a report goes through them, first in the tooltip and in the
+        // total; a report with only those has a cost too, and so does a PR, which has no runs on this Mac.
+        let cloud = ["risk": CloudCost(cost: 0.2, runs: 1), "triage": CloudCost(cost: 0.43, runs: 2),
+                     "review": CloudCost(cost: 1.0, runs: 2)]
+        let withCloud = try XCTUnwrap(ItemCost.of("#129", in: runs.all, cloud: cloud))
+        XCTAssertEqual(withCloud.cloud.map(\.step), ["triage", "review", "risk"])
+        XCTAssertEqual(withCloud.text, "$6.23")
+        XCTAssertEqual(withCloud.help.split(separator: "\n").prefix(5),
+                       ["$6.23 in all, by step:", "Triage (GitHub) ×2: $0.43", "Review (GitHub) ×2: $1.00",
+                        "Risk check (GitHub): $0.20", "Fix: $3.01"])
+        let onlyTriage = try XCTUnwrap(ItemCost.of("#9", in: runs.all, cloud: ["triage": CloudCost(cost: 0.2, runs: 1)]))
+        XCTAssertEqual(onlyTriage.text, "$0.20")
+        let pr = try XCTUnwrap(ItemCost.of(nil, in: runs.all, cloud: ["review": CloudCost(cost: 0.5, runs: 1)]))
+        XCTAssertEqual(pr.text, "$0.50")
+        XCTAssertTrue(pr.parts.isEmpty)
+        XCTAssertNil(ItemCost.of(nil, in: runs.all))
+        XCTAssertNil(ItemCost.of("#9", in: runs.all, cloud: [:]))
+    }
+
+    /// `bugflow status --json`'s cloud cost, under an item's `cloud`; none from a bugflow from before it said.
+    func testItemCloudDecodes() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        func item(_ cloud: String) throws -> StatusItem {
+            let json = #"{"kind": "issue", "number": 3, "title": "T", "url": "u", "created": null, "pr": null, "#
+                + #""pr_url": null, "steps": [], "caption": "c", "fixed": null"# + cloud + "}"
+            return try decoder.decode(StatusItem.self, from: Data(json.utf8))
+        }
+        XCTAssertEqual(try item(#", "cloud": {"triage": {"cost": 0.4012, "runs": 2}, "risk": {"cost": 0.1, "runs": 1}}"#).cloud,
+                       ["triage": CloudCost(cost: 0.4012, runs: 2), "risk": CloudCost(cost: 0.1, runs: 1)])
+        XCTAssertNil(try item("").cloud)
+        XCTAssertNil(try item(#", "cloud": null"#).cloud)
     }
 
     func testRef() {
