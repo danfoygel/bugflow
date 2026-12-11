@@ -91,6 +91,15 @@ TRIAGE_BOT = "github-actions"   # who posts triage's comments: the Triage workfl
 FIX_WITH = re.compile(r"^[ \t]*(?:[-*][ \t]+)?\*\*Fix with:?\*\*:?(.*)$", re.I | re.M)
 GROUP_MAX = 5    # issues in one grouped fix: past that a PR is too big to review, and one blocked issue holds up more
 WITH = ", with "   # a grouped fix job's reason: "<lead>: approved, with <ref>, <ref>" (bin/bugflow and the menubar read it)
+# A plan that builds on another issue's (reads a setting it adds, say) waits for that one to land: triage's **After:**
+# line names the issues to land first, and the fixer holds the issue, approved or not, until each is closed as fixed
+# or its PR is merged (waits_for, held_back). The latest triage with the line decides, and `**After:** none` lets it
+# go. When the other issue's triage finds the link (an older issue can't be named by a newer one's triage otherwise),
+# it writes **Before:**, and the Triage workflow posts a WAITS notice with its marker on each issue it names: one posted
+# since that issue's latest **After:** line adds to it. The same strings are in the Triage workflow and SKILL.md.
+AFTER = re.compile(r"^[ \t]*(?:[-*][ \t]+)?\*\*After:?\*\*:?(.*)$", re.I | re.M)
+WAITS = "### ⏳ Waits for"
+WAITS_MARK = re.compile(r"<!-- bugflow-after: (\d+) -->")
 SUMMARY = "### 🤖 Review (Claude)"
 # What the local review's comments carry (runner/review.py posts them as the owner, through `gh`), so they don't count
 # as the owner's own words. The same string is in the fixer's SKILL.md and the Review workflow.
@@ -1139,6 +1148,7 @@ def find_work(cfg):
     # Oldest first, so a grouped fix's PR (one PR for several issues, each with its "Fix ready") is its lead's: one
     # review, merge or ask for the PR, under the lead's claim, and a close-out for each of its issues.
     states = {}
+    landed = {}   # issue → whether its change is on main, as far as this check has read (lands_first)
     for issue in sorted(gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "pr-open",
                            "--json", "number,comments,labels", "--limit", "50"), key=lambda i: i["number"]):
         n = issue["number"]
@@ -1148,10 +1158,12 @@ def find_work(cfg):
             continue
         if number in states:
             if states[number] == "OPEN":
+                landed[n] = False
                 continue   # the lead's job is the PR's
             state = states[number]
         else:
             state = states[number] = gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "state")["state"]
+        landed[n] = state == "MERGED"
         if state != "OPEN":
             job("close", n, "housekeeping", f"{cfg.ref(n)}: PR #{number} is {state.lower()}")
         else:
@@ -1200,13 +1212,24 @@ def find_work(cfg):
     approved = gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "approved",
                   "--search", "-label:fixing -label:pr-open", "--json", "number,labels,comments", "--limit", "50")
     tiers = {issue["number"]: size(labels_of(issue)) for issue in approved}
-    for group in fix_groups(approved):
+    fixing = gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "fixing",
+                "--json", "number", "--limit", "50")
+    landed.update((issue["number"], False) for issue in approved + fixing)
+    held = held_back(approved, lambda n: lands_first(cfg, n, landed))
+    for group in fix_groups([issue for issue in approved if issue["number"] not in held]):
         reason = f"{cfg.ref(group[0])}: approved"
         if group[1:]:
             reason += WITH + ", ".join(cfg.ref(n) for n in group[1:])
         job("fix", group[0], tiers[group[0]], reason)
-    for issue in gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "fixing",
-                    "--json", "number", "--limit", "50"):
+    for n, waiting in held.items():
+        gone = [cfg.ref(m) for m in waiting if landed[m] is None]
+        if gone:
+            warnings.append(f"{cfg.ref(n)} waits for {', '.join(gone)} to land first, but it was closed without a fix "
+                            f"(or couldn't be read): tell triage on {cfg.ref(n)} what it should do now")
+    for cycle in wait_cycles(held):
+        warnings.append(f"{', '.join(cfg.ref(n) for n in sorted(cycle))} each wait for another of them to land first "
+                        "(triage's **After:**), so none is fixed: tell triage on one of them which goes first")
+    for issue in fixing:
         warnings.append(f"{cfg.ref(issue['number'])} is labeled fixing (fine while a run is going; stuck otherwise)")
     order = ("merge", "ask", "close", "notify", "review", "localreview", "device", "fix")
     return sorted(jobs, key=lambda j: order.index(j["kind"])), warnings
@@ -1214,6 +1237,23 @@ def find_work(cfg):
 
 def labels_of(issue):
     return {label["name"] for label in issue.get("labels") or []}
+
+
+def lands_first(cfg, n, landed):
+    """Whether issue n, which another waits for (waits_for), has landed: its fix PR merged, or the issue closed as
+    fixed. `landed` has what find_work read already (the pr-open issues' PRs, the approved and fixing issues); any
+    other is looked up once a check, and one closed without a fix, or that can't be read, is None there: not landed,
+    as the other's plan was written on top of it, so the owner (through triage) says what now."""
+    if n not in landed:
+        try:
+            found = gh("issue", "view", str(n), "--repo", cfg.bugs_repo, "--json", "state,stateReason")
+        except RuntimeError:
+            found = {"state": "UNREAD"}
+        if found.get("state") == "OPEN":
+            landed[n] = False
+        else:
+            landed[n] = True if found.get("state") == "CLOSED" and found.get("stateReason") == "COMPLETED" else None
+    return bool(landed[n])
 
 
 def fix_with(issue):
@@ -1227,8 +1267,66 @@ def fix_with(issue):
         line = FIX_WITH.search(text)
         if not line:
             return set()
-        return {int(n) for n in re.findall(r"(?<![\w/])#(\d+)\b", line.group(1))} - {issue["number"]}
+        return issue_numbers(line.group(1)) - {issue["number"]}
     return set()
+
+
+def issue_numbers(text):
+    """The #N references in a line of triage's (not owner/repo#N, not a URL's #anchor)."""
+    return {int(n) for n in re.findall(r"(?<![\w/])#(\d+)\b", text)}
+
+
+def waits_for(issue):
+    """The issues that must land before this one (gh issue's number,comments): the **After:** line of its latest
+    triage that has one ("none": none), and every WAITS notice posted since (each another issue's triage's **Before:**).
+    Only the Triage workflow's comments count, as for fix_with. A later triage without the line leaves it standing:
+    only `none` drops a wait, so an answer to a question that doesn't repeat it can't let an issue go too soon."""
+    found = set()
+    for comment in reversed(issue.get("comments") or []):
+        text = body(comment)
+        if author(comment) != TRIAGE_BOT:
+            continue
+        if TRIAGE in text:
+            line = AFTER.search(text)
+            if line:
+                found |= issue_numbers(line.group(1))
+                break
+        elif text.startswith(WAITS):
+            found |= {int(n) for n in WAITS_MARK.findall(text)}
+    return found - {issue["number"]}
+
+
+def held_back(issues, landed):
+    """The issues of `issues` (number,comments) that wait for another to land first, each with those it still waits
+    for, sorted: {number: [numbers]}. `landed(n)` says whether issue n's change is on main."""
+    held = {}
+    for issue in issues:
+        waiting = sorted(n for n in waits_for(issue) if not landed(n))
+        if waiting:
+            held[issue["number"]] = waiting
+    return held
+
+
+def wait_cycles(held):
+    """The sets of issues in `held` (held_back's) that wait for each other, so none ever lands first."""
+    cycles = []
+    for start in sorted(held):
+        ahead = reach(held, start)
+        cycle = {n for n in ahead if start in reach(held, n)}
+        if start in cycle and cycle not in cycles:
+            cycles.append(cycle)
+    return cycles
+
+
+def reach(held, start):
+    """Every issue `start` waits for, through the others it waits for (held: held_back's)."""
+    seen, todo = set(), list(held.get(start, ()))
+    while todo:
+        n = todo.pop()
+        if n not in seen:
+            seen.add(n)
+            todo.extend(held.get(n, ()))
+    return seen
 
 
 def fix_groups(approved):
@@ -1270,7 +1368,7 @@ def issue_ref(cfg, issue):
 def issue_groups(cfg, issues):
     """Each open issue in one group, by its labels (each group a list of issue_refs), and the fix PRs (PR number →
     the issue; a grouped fix's, the oldest of its issues: fix_pr_of has each issue's PR)."""
-    groups = {key: [] for key in ("approve", "answer", "close", "triage", "device", "fixer", "fixing", "pr")}
+    groups = {key: [] for key in ("approve", "answer", "close", "triage", "device", "fixer", "waits", "fixing", "pr")}
     fix_prs = {}
     for issue in sorted(issues, key=lambda i: (i.get("source") == "code", i["number"])):
         n, labels = issue_ref(cfg, issue), labels_of(issue)
@@ -1518,6 +1616,7 @@ ISSUE_GROUPS = (
     ("triage", "Waiting on triage", False),
     ("device", "Waiting on the fixer: device data for triage (needs-device)", False),
     ("fixer", "Waiting on the fixer (approved, by size)", False),
+    ("waits", "Waiting for another issue to land first (approved, triage's **After:**)", False),
     ("fixing", "Being fixed (fixing)", False),
     ("pr", "Waiting on their PR (pr-open)", False),
 )
@@ -1703,10 +1802,10 @@ def pr_steps(cfg, pr, issue):
     return out
 
 
-def issue_steps(cfg, issue, group, pr, closing=None, tried=()):
+def issue_steps(cfg, issue, group, pr, closing=None, tried=(), waits=()):
     """Every step of an open bug report in `group` (issue_groups'), with `pr` its open fix PR, if it has one,
-    `closing` the issues of the close-out going (closing_out), if one is, and `tried` those a close-out beside the
-    run's sessions left (closeout_tried)."""
+    `closing` the issues of the close-out going (closing_out), if one is, `tried` those a close-out beside the
+    run's sessions left (closeout_tried), and `waits` the issues it waits for to land first (held_back's, as refs)."""
     labels = labels_of(issue)
     broken = BROKEN in labels
     has_pr = "pr-open" in labels
@@ -1742,6 +1841,9 @@ def issue_steps(cfg, issue, group, pr, closing=None, tried=()):
         out["fix"] = step("done", f"PR #{pr['number']}" if pr else "PR opened")
     elif "fixing" in labels:
         out["fix"] = step("auto", "The fixer is working on it", going=True)
+    elif group == "waits":
+        out["fix"] = step("auto", f"Waits for {', '.join(waits)} to land first: the fixer starts it once "
+                                  + ("that's" if len(waits) == 1 else "they're") + " merged")
     elif group == "fixer":
         out["fix"] = step("auto", f"The fixer starts it at its next check (a {size(labels)} fix)")
     else:
@@ -1909,15 +2011,16 @@ def fixed_commit(cfg, issue):
     return None
 
 
-def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=(), cloud=None):
+def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=(), cloud=None, held=None):
     """The menubar's list: each open bug report, each fixed one still waiting for the devices, each open PR that
     isn't a fix, and each of `merged` (merged_prs: the other PRs merged lately, for an app whose updates are on
     and for bugflow's own repo, which the menubar keeps listed until the devices, or the bugflow running here, have
     them), newest first, with its steps (in STEPS order: device data only where triage asked for it, PR_STEPS for a
     PR), a caption, and what its runs in the cloud cost (`cloud`: a bug report's triage, and its fix PR's review and
     risk check; a PR's review and risk check), from their comments, or for a PR that isn't open, `cloud`
-    (status_finish's: PR number → its cloud_cost, as last seen open)."""
-    cloud = cloud or {}
+    (status_finish's: PR number → its cloud_cost, as last seen open). `held`: the issues in the `waits` group, each
+    with those it waits for (status_held's)."""
+    cloud, held = cloud or {}, held or {}
 
     def pr_cloud(number):
         pr = open_prs.get(number)
@@ -1930,6 +2033,8 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=(), cloud=None):
     closing, tried = closing_out(cfg), closeout_tried(cfg)
     # The fixes the fixer will make together (fix_groups, as find_work has them, a source at a time): each of a
     # group's issues names its first, the job's, in `fix_group` (the menubar puts them in one box). None alone.
+    # The fixes the fixer will make together (fix_groups, as find_work has them, a source at a time): each of a
+    # group's issues names its first, the job's, in `fix_group` (the menubar puts them in one box). None alone.
     lead_of = {}
     for source in {issue.get("source") for issue in issues}:
         waiting = [i for i in issues if i.get("source") == source and group_of[issue_ref(cfg, i)] == "fixer"]
@@ -1940,7 +2045,7 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=(), cloud=None):
     for issue in issues:
         ref = issue_ref(cfg, issue)
         number = pr_of.get(ref)
-        steps = issue_steps(cfg, issue, group_of[ref], open_prs.get(number), closing, tried)
+        steps = issue_steps(cfg, issue, group_of[ref], open_prs.get(number), closing, tried, held.get(ref, ()))
         listed = [dict(steps[key], key=key) for key in STEPS if key in steps]
         out.append({"kind": "issue", "number": issue["number"], "ref": ref, "title": issue.get("title", ""),
                     "url": issue.get("url", ""), "created": issue.get("createdAt"), "pr": number,
@@ -1985,6 +2090,23 @@ def primary(cfg):
     return cfg if cfg.source == "bugs" else Config(cfg.checkout, cfg.values, cfg.notes, "bugs")
 
 
+def status_held(cfg, waiting, issues, pr_of, open_prs):
+    """The issues of `waiting` (approved, for the fixer) that wait for another to land first (held_back, as find_work
+    holds them), by issue_ref, each with the refs of those it waits for. Of `issues` (every open one), one that isn't
+    among them counts as landed (closed), and so does one whose fix PR (`pr_of`) isn't in `open_prs` any more."""
+    held = {}
+    for source in {issue.get("source") for issue in waiting}:
+        mine = {i["number"]: i for i in issues if i.get("source") == source}
+        ref_of = {n: issue_ref(cfg, i) for n, i in mine.items()}
+
+        def landed(n):
+            return n not in mine or "pr-open" in labels_of(mine[n]) and pr_of.get(ref_of[n]) not in open_prs
+
+        for n, after in held_back([i for i in waiting if i.get("source") == source], landed).items():
+            held[ref_of[n]] = [ref_of.get(m, f"#{m}") for m in after]
+    return held
+
+
 def status_data(cfg, issues, prs, fixed=(), merged=(), cloud=None):
     """The status as data (`status --json`): `issues` from gh issue list (number,title,url,labels,comments,
     createdAt; a code repo issue tagged `source` "code", as fetch_status does), `prs` from gh pr view
@@ -1993,8 +2115,12 @@ def status_data(cfg, issues, prs, fixed=(), merged=(), cloud=None):
     that aren't open cost in the cloud (status_finish's), for `items`."""
     cfg = primary(cfg)
     groups, fix_prs = issue_groups(cfg, issues)
-    group_of = {ref: key for key, refs in groups.items() for ref in refs}
     pr_of = fix_pr_of(cfg, issues)
+    held = status_held(cfg, [i for i in issues if issue_ref(cfg, i) in groups["fixer"]], issues, pr_of,
+                       {pr["number"] for pr in prs})
+    groups["waits"] = [ref for ref in groups["fixer"] if ref in held]
+    groups["fixer"] = [ref for ref in groups["fixer"] if ref not in held]
+    group_of = {ref: key for key, refs in groups.items() for ref in refs}
 
     def described(table):
         return [{"key": key, "label": label.format(who=cfg.owner_name), "owner": owner} for key, label, owner in table]
@@ -2019,7 +2145,7 @@ def status_data(cfg, issues, prs, fixed=(), merged=(), cloud=None):
         "issue_groups": described(ISSUE_GROUPS), "pr_groups": described(PR_GROUPS),
         "issues": out_issues,
         "prs": out_prs,
-        "items": items(cfg, issues, prs, fixed, group_of, fix_prs, merged, cloud),
+        "items": items(cfg, issues, prs, fixed, group_of, fix_prs, merged, cloud, held),
     }
 
 

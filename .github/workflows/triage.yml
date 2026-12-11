@@ -437,6 +437,8 @@ jobs:
             **Plan:** 1–4 short bullets (what changes where; tests if logic changes).
             **Fix with:** #N, #M, only for a small fix that belongs in one PR with other open small fixes (below).
             Omit if none.
+            **After:** #N / **Before:** #N, only when one plan has to land before the other's (Order, below). Omit if
+            none.
             **Questions:** only ones that change the plan. Omit if none.
 
             Add a **Verify:** line only when it needs a particular device or step.
@@ -483,6 +485,25 @@ jobs:
             changes, the plan is as it was: keep everything else the same and write neither
             `./triage-recommendation` nor `./triage-size`, so the approval stands (a recommendation written takes
             `approved` off as a changed plan).
+
+            ## Order
+            The fixer takes approved issues oldest first, each off the latest main, and reads only these lines, not
+            the plan's bullets, for what goes first ("land #N first" in a bullet isn't seen). So when this plan builds
+            on another open issue's (it uses a setting, field, type or screen that one's plan adds), say so on a line:
+            - `**After:** #N, #M`: this one waits. The fixer holds it, approved or not, until each of those is closed
+              as fixed or its PR is merged.
+            - `**Before:** #N`: the other way round, #N waits for this one, when #N's own triage doesn't say so (an
+              older issue's triage can't name this one). The workflow posts a "⏳ Waits for #<this one>" comment on
+              #N, which holds it as an **After:** line there would.
+            Only for a real dependency: two plans that touch the same files or screen don't need one (the fixer
+            merges main into the second), and a small fix that goes in the same PR is **Fix with:**. Only open
+            issues of this repo, never one that waits for this one (that would hold both forever).
+            An **After:** line holds until a later triage of this issue writes another, so a triage that leaves it
+            out doesn't drop it: write `**After:** none` when it no longer applies (${{ needs.gate.outputs.owner_name }}
+            said to fix this one without waiting, or the plan stopped needing the other). A "⏳ Waits for #N
+            (Triage)" comment on this issue is #N's triage saying so: keep #N on your **After:** line unless
+            ${{ needs.gate.outputs.owner_name }} says otherwise. When only one of these lines changes, the plan is as
+            it was: write neither `./triage-recommendation` nor `./triage-size`, so the approval stands.
 
             ## Title
             The issue's title should say what the issue is now, for someone scanning the issue list. Reporters'
@@ -564,6 +585,46 @@ jobs:
           body=$(perl -0777 -pe '1 while s/<!-- bugflow-cost:[^>\n]*-->//g' triage-comment.md)
           { printf '%s\n' "$body"; [ -z "$marker" ] || printf '\n%s\n' "$marker"; } \
             | gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file - >/dev/null
+
+      # A **Before:** #N line in the triage just posted: #N's plan builds on this one's, so #N gets a "⏳ Waits for"
+      # comment with a hidden marker naming this issue, and the fixer holds #N until this one lands (runner/bugflow.py
+      # waits_for: the same strings). Once per pair, only on an open issue; this token's comment starts no run, so it
+      # doesn't triage #N. Its triage reads the comment the next time it runs, and keeps it on its own **After:** line
+      # unless the owner says otherwise. Its own edits: a notice that can't be posted is only a warning.
+      - name: Note the waiting issues
+        if: ${{ !cancelled() && steps.claude.outcome != 'skipped' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -s triage-comment.md ] || exit 0
+          python3 - <<'EOF'
+          import json, os, re, subprocess
+          issue, repo = int(os.environ["ISSUE"]), os.environ["GITHUB_REPOSITORY"]
+          with open("triage-comment.md") as f:
+              line = re.search(r"^[ \t]*(?:[-*][ \t]+)?\*\*Before:?\*\*:?(.*)$", f.read(), re.I | re.M)
+          mark = f"<!-- bugflow-after: {issue} -->"
+          for n in sorted({int(n) for n in re.findall(r"(?<![\w/])#(\d+)\b", line.group(1))} - {issue} if line else ()):
+              read = subprocess.run(["gh", "issue", "view", str(n), "--repo", repo, "--json", "state,comments"],
+                                    capture_output=True, text=True)
+              try:
+                  found = json.loads(read.stdout) if read.returncode == 0 else None
+              except ValueError:
+                  found = None
+              if not isinstance(found, dict):
+                  print(f"::warning::Couldn't read #{n}, so it isn't told to wait for #{issue}")
+              elif found.get("state") != "OPEN":
+                  print(f"#{n} isn't open, so it isn't told to wait for #{issue}")
+              elif any(mark in (c.get("body") or "") and (c.get("author") or {}).get("login") == "github-actions"
+                       for c in found.get("comments") or []):
+                  print(f"#{n} was told to wait for #{issue} already")
+              else:
+                  text = (f"### ⏳ Waits for #{issue} (Triage)\n#{issue}'s plan has to land first, so the fixer "
+                          f"holds this one until #{issue}'s fix is merged. If this one shouldn't wait, say so here.\n"
+                          f"{mark}\n")
+                  posted = subprocess.run(["gh", "issue", "comment", str(n), "--repo", repo, "--body", text])
+                  if posted.returncode != 0:
+                      print(f"::warning::Couldn't tell #{n} to wait for #{issue}")
+          EOF
 
       # One recommend-* label at a time, and one size-* label; a run that leaves no (or an unknown) answer keeps the
       # old label. A recommendation written means the triage posted a new or changed plan, so an approval of the old

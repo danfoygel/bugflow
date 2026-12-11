@@ -301,6 +301,9 @@ Then do steps 3–6 for each issue N in turn, finishing one (PR opened, or block
 its own branch (in the fixer's worktree, step 4) and PR off the latest main; never combine two issues in one branch or
 PR, except as a grouped fix (step 3b): small ones (`size-small`) whose latest triage comments link them with a
 **Fix with:** line, at most 5 to a PR, done as the runner would group them.
+Leave out (and unclaim) any issue that waits for another to land first, as the runner holds it: the latest triage
+comment with an **After:** line names #M (`none` names none), or a "⏳ Waits for #M (Triage)" comment came since that
+one, and #M is still open without a merged fix PR. Its plan builds on #M's change, which isn't on main yet.
 
 ## 3. Read what was agreed
 `gh issue view N --repo {{bugs_repo}} --comments`. The plan is the LATEST "🤖 Triage (Claude)" comment, as amended by
