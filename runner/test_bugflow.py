@@ -1461,6 +1461,36 @@ class StatusTests(unittest.TestCase):
         self.assertIn('label:\\"bug\\"', asked[1])   # the closed ones' search
         self.assertIn("**Bug reports: 0 open** (me/demo, label bug)", text)
 
+    def test_triage_cost(self):
+        """What triage cost a report: the markers its workflow puts on github-actions' comments, each comment's last,
+        as GraphQL or REST names the bot; anyone else's marker doesn't count. A closed issue's comes from the cache."""
+        cfg = bugflow.load(checkout())
+
+        def marked(login, cost, text="### 🤖 Triage (Claude)\nA plan."):
+            return comment(login, f"{text}\n\n<!-- bugflow-triage-cost: {cost} -->", "2026-01-01T00:00:00Z")
+
+        def issue(n, comments, created):
+            return {"number": n, "title": f"Bug {n}", "url": f"u{n}", "labels": [], "comments": comments,
+                    "createdAt": created}
+
+        triaged = issue(1, [marked("github-actions", "0.4012"), comment("me", "Why?", "2026-01-02T00:00:00Z"),
+                            marked("github-actions[bot]", "0.2", "Because <!-- bugflow-triage-cost: 9 -->"),
+                            marked("reporter", "50"), marked("me", "50")], "2026-01-02T00:00:00Z")
+        untriaged = issue(2, [marked("reporter", "50")], "2026-01-03T00:00:00Z")
+        node = dict(issue(3, None, "2026-01-01T00:00:00Z"), updatedAt="x", closedAt="2026-01-05T00:00:00Z",
+                    stateReason="COMPLETED")
+        fixed = comment("me", f"{bugflow.MARK}\n### {bugflow.FIXED}\nFixed by …\n"
+                        '<!-- bugfiler-fix {"commit":"abc1234def","mergedAt":"2026-01-04T00:00:00Z"} -->',
+                        "2026-01-05T00:00:00Z")
+        closed = bugflow.closed_entry(cfg, "me/demo-bugs", node,
+                                      {"totalCount": 2, "nodes": [marked("github-actions", "1.5"), fixed]})
+        self.assertEqual([c["body"] for c in closed["comments"]], [fixed["body"]])   # the marker's comment isn't kept
+        self.assertEqual(closed["triage"], {"cost": 1.5, "runs": 1})
+
+        found = {i["number"]: i.get("triage")
+                 for i in bugflow.status_data(cfg, [triaged, untriaged], [], [closed])["items"]}
+        self.assertEqual(found, {1: {"cost": 0.6012, "runs": 2}, 2: None, 3: {"cost": 1.5, "runs": 1}})
+
 
 class AutofixTests(unittest.TestCase):
     """A Claude desktop session with Auto-fix on the owner's own PR addresses its findings, checks and conflicts."""

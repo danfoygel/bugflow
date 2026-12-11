@@ -7,6 +7,7 @@
 # size-small or size-large, and the fixer runs a small one on a lighter model (the owner can swap the label). It
 # retitles an issue whose title no longer says what it is (vague, wrong, or the scope changed), but not one that's
 # close enough or that its owner renamed. The fixer's comments carry <!-- claude-desktop --> so they don't wake Claude here.
+# Each run's cost goes on the comment it posted, as a hidden marker, which the menubar adds to the report's cost.
 # An approval is for one plan: a triage that posts a new or changed plan takes `approved` off (with a comment saying
 # so; while the old plan's PR is open, `pr-open`, it only says the new plan waits for that PR), and reopening an issue takes off `approved` and `pr-open` (the reopen itself isn't triaged: the owner's comment
 # saying what's still wrong is). So a reopened issue waits for a 👍 on its new plan instead of being fixed again on
@@ -324,7 +325,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # When Claude started, so the cost's step below finds the comment it posted on this run.
+      - name: Note the start
+        id: start
+        run: echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
       - name: Triage with Claude
+        id: claude
         uses: anthropics/claude-code-action@v1
         env:
           GH_TOKEN: ${{ github.token }}
@@ -479,6 +486,53 @@ jobs:
             - The only changes you may make are commenting on this issue and writing `./triage-recommendation`,
               `./triage-size` and `./triage-title` (the workflow labels and retitles it afterwards).
               ${{ needs.gate.outputs.rule }}
+
+      # What the run cost (the result's total_cost_usd in the action's execution file), as a hidden marker at the end
+      # of the last comment Claude posted on it, before the labeling's own comments: the menubar adds it to the
+      # report's cost (runner/bugflow.py TRIAGE_COST, read only from github-actions' comments). A marker Claude wrote
+      # itself comes out first. A run that posted nothing (it failed early) leaves its cost unrecorded, and so does a
+      # failure here: it never fails the triage. Also after Claude's step failed (out of turns, say): that run cost too.
+      - name: Record the cost
+        if: ${{ !cancelled() && steps.claude.outputs.execution_file != '' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXECUTION: ${{ steps.claude.outputs.execution_file }}
+          SINCE: ${{ steps.start.outputs.at }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, re, subprocess, sys
+          env = os.environ
+          repo, issue = env["GITHUB_REPOSITORY"], env["ISSUE"]
+          MARKER = re.compile(r"\s*<!-- bugflow-triage-cost: [^>]*-->")
+          with open(env["EXECUTION"]) as f:
+              text = f.read()
+          try:
+              found = json.loads(text)
+              messages = found if isinstance(found, list) else [found]
+          except ValueError:
+              messages = [json.loads(line) for line in text.splitlines() if line.strip().startswith("{")]
+          costs = [m["total_cost_usd"] for m in messages if isinstance(m, dict) and m.get("type") == "result"
+                   and isinstance(m.get("total_cost_usd"), (int, float))]
+          if not costs:
+              print("::warning::The execution file has no cost, so none is recorded")
+              sys.exit()
+          out = subprocess.run(["gh", "api", "--paginate", "--slurp",
+                                f"repos/{repo}/issues/{issue}/comments?since={env['SINCE']}&per_page=100"],
+                               capture_output=True, text=True, check=True)
+          mine = sorted((c for page in json.loads(out.stdout) for c in page
+                         if (c.get("user") or {}).get("login") == "github-actions[bot]"
+                         and c.get("created_at", "") >= env["SINCE"]), key=lambda c: c["created_at"])
+          if not mine:
+              print(f"::warning::Triage posted no comment, so its cost (${costs[-1]:.2f}) isn't recorded")
+              sys.exit()
+          comment = mine[-1]
+          marked = MARKER.sub("", comment.get("body") or "").rstrip() + \
+              f"\n\n<!-- bugflow-triage-cost: {costs[-1]:.4f} -->"
+          subprocess.run(["gh", "api", "-X", "PATCH", f"repos/{repo}/issues/comments/{comment['id']}", "--input", "-"],
+                         input=json.dumps({"body": marked}), capture_output=True, text=True, check=True)
+          print(f"Recorded ${costs[-1]:.2f} on {comment['html_url']}")
+          EOF
 
       # One recommend-* label at a time, and one size-* label; a run that leaves no (or an unknown) answer keeps the
       # old label. A recommendation written means the triage posted a new or changed plan, so an approval of the old

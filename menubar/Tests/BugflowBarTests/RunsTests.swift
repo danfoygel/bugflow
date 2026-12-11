@@ -428,7 +428,7 @@ final class RunsTests: XCTestCase {
         XCTAssertEqual(cost.text, "$4.60")
         XCTAssertEqual(cost.cutShort, 1)
         XCTAssertTrue(cost.shared)
-        XCTAssertEqual(cost.help.split(separator: "\n").prefix(3), ["$4.60 on this Mac, by step:", "Fix: $3.01",
+        XCTAssertEqual(cost.help.split(separator: "\n").prefix(3), ["$4.60 in all, by step:", "Fix: $3.01",
                                                                    "Review ×2: $0.66"])
         XCTAssertTrue(cost.help.contains("Address review: $0.50\nClose out: $0.23"))
         XCTAssertTrue(cost.help.contains("1 run cut short"))
@@ -437,6 +437,30 @@ final class RunsTests: XCTestCase {
         XCTAssertEqual(ItemCost.of("app#196", in: runs.all)?.text, "$1.50")
         XCTAssertNil(ItemCost.of("#196", in: runs.all))
         XCTAssertNil(ItemCost.of("#9", in: runs.all))
+
+        // Triage's runs on GitHub: first in the tooltip, and in the total; a report with only those has a cost too.
+        let triaged = try XCTUnwrap(ItemCost.of("#129", in: runs.all, triage: TriageCost(cost: 0.43, runs: 2)))
+        XCTAssertEqual(triaged.text, "$5.03")
+        XCTAssertEqual(triaged.help.split(separator: "\n").prefix(3), ["$5.03 in all, by step:",
+                                                                      "Triage (on GitHub) ×2: $0.43", "Fix: $3.01"])
+        let onlyTriage = try XCTUnwrap(ItemCost.of("#9", in: runs.all, triage: TriageCost(cost: 0.2, runs: 1)))
+        XCTAssertEqual(onlyTriage.text, "$0.20")
+        XCTAssertEqual(onlyTriage.help.split(separator: "\n").prefix(2), ["$0.20 in all, by step:",
+                                                                         "Triage (on GitHub): $0.20"])
+    }
+
+    /// `bugflow status --json`'s triage cost, under an item's `triage`; none from a bugflow from before it said.
+    func testItemTriageDecodes() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        func item(_ triage: String) throws -> StatusItem {
+            let json = #"{"kind": "issue", "number": 3, "title": "T", "url": "u", "created": null, "pr": null, "#
+                + #""pr_url": null, "steps": [], "caption": "c", "fixed": null"# + triage + "}"
+            return try decoder.decode(StatusItem.self, from: Data(json.utf8))
+        }
+        XCTAssertEqual(try item(#", "triage": {"cost": 0.4012, "runs": 2}"#).triage, TriageCost(cost: 0.4012, runs: 2))
+        XCTAssertNil(try item("").triage)
+        XCTAssertNil(try item(#", "triage": null"#).triage)
     }
 
     func testRef() {

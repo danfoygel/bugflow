@@ -90,9 +90,9 @@ struct QueuedRun: Hashable {
     var steps: [RunStep] { RunStep.of(tier: tier, reasons: reasons) }
 }
 
-/// What a report's sessions on this Mac cost, step by step: runs.log's figures (each run's own, a resumed round's
-/// less the round before), for its row's total and that total's tooltip. Triage and approval happen on GitHub, which
-/// says nothing of their cost, so they aren't in it.
+/// What a report has cost, step by step, for its row's total and that total's tooltip: triage's runs on GitHub (the
+/// figures its workflow marks its comments with), then its sessions on this Mac (runs.log's figures: each run's own, a
+/// resumed round's less the round before). Approval costs nothing: no Claude runs for it.
 struct ItemCost: Equatable {
     struct Part: Equatable {
         let step: RunStep
@@ -100,7 +100,9 @@ struct ItemCost: Equatable {
         var cost: Double
     }
 
-    /// Each step's runs and what they cost, in the order a report goes through them (`order`).
+    /// Triage's runs on GitHub, and what they cost in all (StatusItem.triage).
+    var triage: TriageCost? = nil
+    /// Each step's runs on this Mac and what they cost, in the order a report goes through them (`order`).
     var parts: [Part] = []
     /// Runs of it cut short, with no end line and so no figure.
     var cutShort = 0
@@ -109,13 +111,13 @@ struct ItemCost: Equatable {
     /// Whether a figure is a share of a run that took several reports (before per-job sessions), split evenly.
     var shared = false
 
-    var total: Double { parts.reduce(0) { $0 + $1.cost } }
+    var total: Double { parts.reduce(triage?.cost ?? 0) { $0 + $1.cost } }
     var text: String { Self.dollars(total) }
 
-    /// The cost of one report's runs (`ref` as bin/bugflow names it: StatusItem.name), or nil when no run that
-    /// finished names it.
-    static func of(_ ref: String, in runs: [FixerRun]) -> ItemCost? {
-        var cost = ItemCost()
+    /// The cost of one report's runs (`ref` as bin/bugflow names it: StatusItem.name), with `triage` its triage's
+    /// (StatusItem.triage), or nil when it has no triage's figure and no run that finished names it.
+    static func of(_ ref: String, in runs: [FixerRun], triage: TriageCost? = nil) -> ItemCost? {
+        var cost = ItemCost(triage: triage)
         for run in runs {
             let refs = run.refs
             guard refs.contains(ref) else { continue }
@@ -134,7 +136,7 @@ struct ItemCost: Equatable {
                 }
             }
         }
-        guard !cost.parts.isEmpty else { return nil }
+        guard triage != nil || !cost.parts.isEmpty else { return nil }
         // A step `order` doesn't list yet goes last rather than trapping.
         let rank = { (step: RunStep) in order.firstIndex(of: step) ?? order.count }
         cost.parts.sort { rank($0.step) < rank($1.step) }
@@ -147,7 +149,10 @@ struct ItemCost: Equatable {
 
     /// The tooltip: the total, each step's runs and cost, then what it leaves out.
     var help: String {
-        var lines = ["\(text) on this Mac, by step:"]
+        var lines = ["\(text) in all, by step:"]
+        if let triage {
+            lines.append("Triage (on GitHub)\(triage.runs > 1 ? " ×\(triage.runs)" : ""): \(Self.dollars(triage.cost))")
+        }
         lines += parts.map { "\($0.step.name)\($0.runs > 1 ? " ×\($0.runs)" : ""): \(Self.dollars($0.cost))" }
         if going { lines.append("A run going now counts once it ends") }
         if cutShort > 0 {
@@ -155,7 +160,7 @@ struct ItemCost: Equatable {
                          : "\(cutShort) runs cut short aren't counted: they left no cost")
         }
         if shared { lines.append("A run that took several reports is split evenly among them") }
-        lines.append("Triage and approval happen on GitHub and aren't counted")
+        lines.append("Triage runs from before bugflow recorded their cost aren't counted")
         return lines.joined(separator: "\n")
     }
 

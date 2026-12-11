@@ -41,6 +41,10 @@ struct StatusItem: Codable, Hashable, Identifiable {
     let caption: String
     /// A fix that's merged and closed, still listed until the devices have it.
     let fixed: FixedCommit?
+    /// What triage's runs on GitHub cost a bug report, from the markers the triage workflow puts on its comments (runner/
+    /// bugflow.py triage_cost). Nil without any (a triage from before it recorded them, or a PR), or from a bugflow
+    /// from before it said.
+    var triage: TriageCost? = nil
 
     var id: String { "\(kind)-\(name)" }
     var name: String { ref ?? "#\(number)" }
@@ -67,6 +71,11 @@ struct StatusItem: Codable, Hashable, Identifiable {
         if let first = steps.first(where: { $0.state == .you }), prSteps.contains(first.key), let prUrl { return prUrl }
         return url
     }
+}
+
+struct TriageCost: Codable, Hashable {
+    let cost: Double
+    let runs: Int
 }
 
 /// The steps, as the strip shows them: a bug report's seven, in order. A PR has no triage or approval: its strip

@@ -501,10 +501,11 @@ the last week, and whose last turn didn't end waiting for you, while the app is 
 hasn't been active since, 30 minutes after they came, are red again, and so are conflicts once it's been idle for a day.
 The app's files are its own, not a documented format: if they change, these are simply red, as before. Each step's
 tooltip names where it stands ("Reviewing", "Reviewed", "Merge, left to bugflow", "Merge, waiting on you") and says why,
-and the line under the title says what it waits on; at its right end, a report's rows show what its fixer runs on
-this Mac have cost in all (runs.log's figures), and its tooltip breaks that down by step (fix, review, risk check,
-address review, close-out, device data). Triage and approval happen on GitHub, which reports no cost, so they aren't
-in it. A click opens the issue, or its PR when what's red is there. For an app with [updates](#apps-on-the-familys-devices),
+and the line under the title says what it waits on; at its right end, a report's rows show what it has cost in all:
+its triage runs on GitHub (each run's cost, which the triage workflow puts on the comment it posted as a hidden
+marker) and its fixer runs on this Mac (runs.log's figures). The tooltip breaks that down by step (triage, fix,
+review, risk check, address review, close-out, device data). Approval runs no Claude and costs nothing; triage runs
+from before the workflow recorded their cost aren't counted. A click opens the issue, or its PR when what's red is there. For an app with [updates](#apps-on-the-familys-devices),
 the strip ends with a light for each device that has the app, marked with the device's short name: once a fix is
 merged it stays listed, green on each device whose build has the merge commit, yellow on one the updates will get to (blinking only while it's being installed on),
 red on one only you can (not answering), and grayed out on a held one, until every device that isn't held has it. So

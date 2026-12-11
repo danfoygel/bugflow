@@ -91,6 +91,10 @@ REVIEW_MARK = "<!-- bugflow-review -->"
 # fixer has weighed its findings already, so they're the owner's, not another run's. The same string is in SKILL.md.
 SELF_MARK = "<!-- bugflow-self-review -->"
 REVIEWED = re.compile(r"\*\*Reviewed:\*\*\s*`?([0-9a-f]{7,40})")
+# What a triage run cost, as the triage workflow's "Record the cost" step marks the comment the run posted (a hidden
+# marker at its end, the same string as there): only github-actions' own comments count, as anyone can write one.
+TRIAGE_COST = re.compile(r"<!-- bugflow-triage-cost: ([0-9]+(?:\.[0-9]+)?) -->")
+ACTIONS_BOT = ("github-actions", "github-actions[bot]")   # GraphQL's login for it, and REST's
 
 # A PR that changes what's on screen shows it in screenshots (or a recording), and merges only on the owner's 👍.
 # The fixer labels it `screenshots`, or, when it can't take any, `needs-screenshots`: on hold for the owner. The
@@ -1689,6 +1693,17 @@ def closeout_tried(cfg):
         return set()
 
 
+def triage_cost(issue):
+    """What triage's runs on GitHub cost an issue (gh's comments): {cost, runs}, from the markers on the comments they
+    posted (TRIAGE_COST, each comment's last), or None without any. A closed issue the cache keeps (closed_entry) has
+    it as `triage` already, as the cache keeps only some of its comments."""
+    if "triage" in issue:
+        return issue["triage"]
+    costs = [float(found[-1]) for c in issue.get("comments") or [] if author(c) in ACTIONS_BOT
+             for found in [TRIAGE_COST.findall(body(c))] if found]
+    return {"cost": round(sum(costs), 4), "runs": len(costs)} if costs else None
+
+
 def fixed_comment(cfg, issue):
     """The fixer's "✅ Fixed" comment on a closed issue, or None."""
     for c in reversed(issue.get("comments") or []):
@@ -1752,8 +1767,8 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=()):
     """The menubar's list: each open bug report, each fixed one still waiting for the devices, each open PR that
     isn't a fix, and each of `merged` (merged_prs: the other PRs merged lately, for an app whose updates are on
     and for bugflow's own repo, which the menubar keeps listed until the devices, or the bugflow running here, have
-    them), newest first, with its steps (in STEPS order, the bug reports' first two left out of a PR's) and a
-    caption."""
+    them), newest first, with its steps (in STEPS order, the bug reports' first two left out of a PR's), a caption,
+    and for a bug report what triage cost (triage_cost)."""
     open_prs = {pr["number"]: pr for pr in prs}
     pr_of = {issue_ref(cfg, issue): pr for pr, issue in fix_prs.items()}
     pr_link = f"https://github.com/{cfg.code_repo}/pull/"
@@ -1767,7 +1782,7 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=()):
         out.append({"kind": "issue", "number": issue["number"], "ref": ref, "title": issue.get("title", ""),
                     "url": issue.get("url", ""), "created": issue.get("createdAt"), "pr": number,
                     "pr_url": pr_link + str(number) if number else None,
-                    "steps": listed, "caption": caption(listed), "fixed": None})
+                    "steps": listed, "caption": caption(listed), "fixed": None, "triage": triage_cost(issue)})
     for issue in fixed:
         fix = fixed_commit(cfg, issue)
         if not fix:
@@ -1775,7 +1790,8 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=()):
         listed = [dict(step("done"), key=key) for key in STEPS]
         out.append({"kind": "issue", "number": issue["number"], "ref": issue_ref(cfg, issue),
                     "title": issue.get("title", ""), "url": issue.get("url", ""), "created": issue.get("createdAt"),
-                    "pr": None, "pr_url": None, "steps": listed, "caption": "Fixed", "fixed": fix})
+                    "pr": None, "pr_url": None, "steps": listed, "caption": "Fixed", "fixed": fix,
+                    "triage": triage_cost(issue)})
     for pr in prs:
         if pr["number"] in fix_prs:
             continue
@@ -2110,7 +2126,8 @@ def write_cache(path, data):
 def closed_entry(cfg, repo, node, comments):
     """A closed issue as the cache keeps it: its fields, and of its comments (GraphQL's COMMENTS, or None) only those
     `items` reads: the "✅ Fixed" one; without it (GitHub closed it at the merge), the latest "Fix ready" and the
-    fixer's since it closed (fixed_pr, said_since_closed). More comments than NESTED: all of them read again with gh."""
+    fixer's since it closed (fixed_pr, said_since_closed); and what triage cost (triage_cost), as `triage`. More
+    comments than NESTED: all of them read again with gh."""
     comments = comments or {"totalCount": 0, "nodes": []}
     if comments["totalCount"] > len(comments["nodes"]):
         comments = {"nodes": gh("issue", "view", str(node["number"]), "--repo", repo, "--json", "comments")["comments"]}
@@ -2124,7 +2141,7 @@ def closed_entry(cfg, repo, node, comments):
         kept = ready + [c for c in nodes if c not in ready and closed and MARK in body(c) and author(c) == cfg.owner
                         and when(c["createdAt"]) > when(closed)]
     return dict({key: node.get(key) for key in ("number", "title", "url", "createdAt", "updatedAt", "closedAt",
-                                                "stateReason")}, comments=kept)
+                                                "stateReason")}, comments=kept, triage=triage_cost({"comments": nodes}))
 
 
 def recent(prior, now):
