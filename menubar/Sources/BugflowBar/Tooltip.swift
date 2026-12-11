@@ -15,7 +15,7 @@ final class TipWindow {
     static let warm: TimeInterval = 0.4
 
     private let panel: NSPanel
-    private let host = NSHostingView(rootView: TipLabel(text: "", width: 0))
+    private let host = NSHostingView(rootView: TipLabel(text: "", width: 0, scale: 1))
     /// While a tip shows: checks that the menu is still open and the pointer still in it, since closing the menu
     /// ends no hover.
     private var watch: Timer?
@@ -68,10 +68,13 @@ final class TipWindow {
     private func present(_ text: String) {
         // The menu can have closed while the pointer was resting.
         guard WindowAnchor.menu?.isVisible ?? true else { return }
-        // As wide as the text on one line, up to a width past which it wraps.
-        let font = NSFont.preferredFont(forTextStyle: .caption1)
+        // As wide as the text on one line, up to a width past which it wraps. The panel is a window of its own,
+        // outside the menu's environment, so it takes the text size (FontScale) as kept.
+        let scale = FontScale.current
+        let caption = NSFont.preferredFont(forTextStyle: .caption1)
+        let font = scale == 1 ? caption : NSFont.systemFont(ofSize: (caption.pointSize * scale).rounded())
         let line = (text as NSString).size(withAttributes: [.font: font]).width
-        host.rootView = TipLabel(text: text, width: min(ceil(line) + 2, 360))
+        host.rootView = TipLabel(text: text, width: min(ceil(line) + 2, 360 * scale), scale: scale)
         let size = host.fittingSize
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }?.visibleFrame
@@ -97,16 +100,18 @@ final class TipWindow {
 private struct TipLabel: View {
     let text: String
     let width: CGFloat
+    let scale: Double
 
     var body: some View {
         Text(text)
-            .font(.caption)
+            .scaledFont(.caption)
             .foregroundStyle(.primary)
             .frame(width: width, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 6).padding(.vertical, 3)
             .background(RoundedRectangle(cornerRadius: 4).fill(Color(nsColor: .windowBackgroundColor)))
             .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.secondary.opacity(0.35), lineWidth: 0.5))
+            .environment(\.fontScale, scale)
     }
 }
 

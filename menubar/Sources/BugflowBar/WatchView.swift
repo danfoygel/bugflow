@@ -70,7 +70,7 @@ struct WatchView: View {
                                 HStack(spacing: 6) {
                                     ProgressView().controlSize(.small)
                                     Text("Working · last update \(Int(context.date.timeIntervalSince(tail.lastChange)))s ago")
-                                        .font(.caption).foregroundStyle(.secondary)
+                                        .scaledFont(.caption).foregroundStyle(.secondary)
                                 }
                             }
                             .id(-1)
@@ -107,7 +107,7 @@ struct WatchView: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 status
                 if let settings {
-                    Text(settings).font(.callout).foregroundStyle(.secondary)
+                    Text(settings).scaledFont(.callout).foregroundStyle(.secondary)
                         .help("The model and effort this session runs on")
                 }
                 Spacer()
@@ -136,10 +136,10 @@ struct WatchView: View {
                         }
                     }
                 }
-                .font(.callout)
+                .scaledFont(.callout)
             }
             if let reasons = run?.reasons, target.issues.isEmpty {
-                Text(reasons.joined(separator: "; ")).font(.callout).foregroundStyle(.secondary)
+                Text(reasons.joined(separator: "; ")).scaledFont(.callout).foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
@@ -160,13 +160,13 @@ struct WatchView: View {
                       systemImage: "ladybug.fill")
                     .foregroundStyle(.orange)
             }
-            .font(.headline)
+            .scaledFont(.headline)
         } else if let latest, latest.state == .stopped {
             Label("Stopped without a result", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                .font(.headline)
+                .scaledFont(.headline)
         } else {
             Label("Finished \(Format.when(latest?.ended))", systemImage: "checkmark.circle").foregroundStyle(.green)
-                .font(.headline)
+                .scaledFont(.headline)
         }
     }
 }
@@ -174,13 +174,14 @@ struct WatchView: View {
 private struct EntryRow: View {
     let entry: StreamEntry
     @State private var expanded = false
+    @Environment(\.fontScale) private var scale
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(entry.time.map { Format.time.string(from: $0) } ?? "")
-                .font(.caption.monospacedDigit())
+                .scaledFont(.caption, digits: true)
                 .foregroundStyle(.tertiary)
-                .frame(width: 58, alignment: .trailing)
+                .frame(width: 58 * scale, alignment: .trailing)
             content
                 .padding(.leading, entry.nested ? 18 : 0)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -190,7 +191,7 @@ private struct EntryRow: View {
     @ViewBuilder private var content: some View {
         switch entry.kind {
         case .info:
-            Text(entry.title).font(.caption).foregroundStyle(.secondary)
+            Text(entry.title).scaledFont(.caption).foregroundStyle(.secondary)
         case .text:
             Text(markdown(entry.title))
                 .padding(10)
@@ -203,10 +204,10 @@ private struct EntryRow: View {
                 } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                            .font(.caption2).foregroundStyle(.secondary).frame(width: 10)
+                            .scaledFont(.caption2).foregroundStyle(.secondary).frame(width: 10)
                         Image(systemName: icon).foregroundStyle(entry.isError ? .red : .secondary)
-                        Text(entry.toolName ?? "").font(.callout.weight(.medium))
-                        Text(entry.title).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                        Text(entry.toolName ?? "").scaledFont(.callout, weight: .medium)
+                        Text(entry.title).scaledFont(.callout).foregroundStyle(.secondary).lineLimit(1)
                         if entry.kind == .tool && entry.output == nil {
                             ProgressView().controlSize(.mini)
                         }
@@ -226,7 +227,7 @@ private struct EntryRow: View {
         case .done:
             VStack(alignment: .leading, spacing: 6) {
                 Label(entry.title, systemImage: entry.isError ? "xmark.octagon" : "checkmark.seal")
-                    .font(.headline)
+                    .scaledFont(.headline)
                     .foregroundStyle(entry.isError ? .red : .green)
                 if let detail = entry.detail {
                     Text(markdown(detail))
@@ -263,7 +264,7 @@ private struct Code: View {
 
     var body: some View {
         Text(text)
-            .font(.system(.caption, design: .monospaced))
+            .scaledFont(.caption, design: .monospaced)
             .foregroundStyle(tint ?? .primary)
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
