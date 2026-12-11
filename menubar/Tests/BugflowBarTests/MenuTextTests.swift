@@ -73,6 +73,56 @@ final class MenuTextTests: XCTestCase {
         XCTAssertTrue(own.shown(fixing: [2]).needsYou)
     }
 
+    func testAGroupedFixsRowsGoInOneBox() {
+        let open: [Light] = [.done, .done, .done, .auto, .todo, .todo, .todo]
+        let items = [item(9, open), item(8, open), item(7, open), item(6, open), item(5, open),
+                     item(4, kind: "pr", [.auto, .todo, .todo, .todo])]
+        func boxes(_ items: [StatusItem], _ reasons: [String]) -> [[Int]] {
+            StatusItem.together(items, reasons: reasons).map { $0.items.map(\.number) }
+        }
+        // The session going fixes #5 with #7 and #9: one box where #9 is, #7 and #5 under it.
+        XCTAssertEqual(boxes(items, ["#5: approved, with #7, #9"]), [[9, 7, 5], [8], [6], [4]])
+        // A close-out names each merged fix: none of them goes with another.
+        XCTAssertEqual(boxes(items, ["#6: PR #60 is merged", "#8: PR #80 is merged"]),
+                       [[9], [8], [7], [6], [5], [4]])
+        XCTAssertEqual(boxes(items, []).count, 6)
+        // Pushed, they share its PR; one fixed already, or the owner's PR #4, stays out.
+        let pushed = [item(9, pr: 50, open), item(8, pr: 80, open), item(7, pr: 50, open),
+                      item(5, pr: 50, open, fixed: "abc"), item(4, pr: 4, kind: "pr", [.auto, .todo, .todo, .todo])]
+        XCTAssertEqual(boxes(pushed, []), [[9, 7], [8], [5], [4]])
+        // A code repo issue #7 isn't the bug report #7 the session names.
+        var own = item(7, open)
+        own.ref = "demo#7"
+        XCTAssertEqual(boxes([item(9, open), own, item(5, open)], ["#5: approved, with #7, #9"]), [[9, 5], [7]])
+        // Lined up, not started: the status names each one's group by its first issue.
+        func lined(_ n: Int, _ lead: String?) -> StatusItem {
+            var it = item(n, [.done, .done, .auto, .todo, .todo, .todo, .todo])
+            it.fixGroup = lead
+            return it
+        }
+        XCTAssertEqual(boxes([lined(9, "#5"), lined(8, nil), lined(7, "#7"), lined(6, "#7"), lined(5, "#5")], []),
+                       [[9, 5], [8], [7, 6]])
+    }
+
+    func testASessionOnOneIssueOfABoxIsOnTheWholeBox() {
+        let open: [Light] = [.done, .done, .done, .auto, .you, .todo, .todo]
+        let items = [item(9, pr: 50, open), item(8, open), item(7, pr: 50, open)]
+        func run(_ session: String, _ reason: String) -> FixerRun {
+            FixerRun(app: "App", session: session, started: nil, reasons: [reason],
+                     issues: Runs.issues(in: [reason]), state: .running)
+        }
+        // A review of the group's PR names its first issue only.
+        let review = run("r", "#7: review of PR #50 at abc")
+        XCTAssertEqual(StatusItem.fixing(items, running: [review]), [7, 9])
+        XCTAssertEqual(StatusItem.run(for: items[0], in: items, running: [review])?.session, "r")
+        XCTAssertNil(StatusItem.run(for: items[1], in: items, running: [review]))
+        XCTAssertFalse(repo(items).forOwner(fixing: StatusItem.fixing(items, running: [review])).contains {
+            $0.number == 9 })
+        XCTAssertEqual(StatusItem.fixing(items, running: []), [])
+        // A session on #8 alone is on #8 alone.
+        XCTAssertEqual(StatusItem.fixing(items, running: [run("f", "#8: approved")]), [8])
+    }
+
     func testStripLeavesAPRsTriageAndApprovalEmpty() {
         let slots = Step.slots(item(4, kind: "pr", [.auto, .done, .todo, .skip, .todo]))
         XCTAssertEqual(slots.map { $0?.state }, [nil, nil, nil, nil, .auto, .done, .todo, .skip, .todo])

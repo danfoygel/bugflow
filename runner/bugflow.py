@@ -1922,6 +1922,15 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=(), cloud=None):
     pr_link = f"https://github.com/{cfg.code_repo}/pull/"
     out = []
     closing, tried = closing_out(cfg), closeout_tried(cfg)
+    # The fixes the fixer will make together (fix_groups, as find_work has them, a source at a time): each of a
+    # group's issues names its first, the job's, in `fix_group` (the menubar puts them in one box). None alone.
+    lead_of = {}
+    for source in {issue.get("source") for issue in issues}:
+        waiting = [i for i in issues if i.get("source") == source and group_of[issue_ref(cfg, i)] == "fixer"]
+        ref_of = {i["number"]: issue_ref(cfg, i) for i in waiting}
+        for group in fix_groups(waiting):
+            if len(group) > 1:
+                lead_of.update((ref_of[n], ref_of[group[0]]) for n in group)
     for issue in issues:
         ref = issue_ref(cfg, issue)
         number = pr_of.get(ref)
@@ -1929,7 +1938,7 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=(), cloud=None):
         listed = [dict(steps[key], key=key) for key in STEPS if key in steps]
         out.append({"kind": "issue", "number": issue["number"], "ref": ref, "title": issue.get("title", ""),
                     "url": issue.get("url", ""), "created": issue.get("createdAt"), "pr": number,
-                    "pr_url": pr_link + str(number) if number else None,
+                    "pr_url": pr_link + str(number) if number else None, "fix_group": lead_of.get(ref),
                     "steps": listed, "caption": caption(listed), "fixed": None,
                     "cloud": plus(issue_cloud(issue), pr_cloud(number) if number else None)})
     for issue in fixed:

@@ -530,11 +530,14 @@ bugflow's own repo gets one more column, marked with a laptop: the bugflow runni
 jobs run, which the menubar app is built from too). Each change merged in the last 30 days, a fix or any other PR (yours, a bot's),
 stays listed until that checkout's HEAD has its merge commit: red until then ("not running here yet: bugflow
 update", since only [`bugflow update`](#versions) brings it there), then green and off the list.
+The issues the fixer fixes together, in one session and one PR (small fixes that go together: [the fixer](#the-fixer-on-the-mac)), share a box,
+the others pulled up under the newest, from when the fixer lines them up until the PR merges.
 With anything red, **N for you** and **Open all** next to the repo's name open each in its own browser tab. Under the list, how many changes merged in the
 last 30 days are on every device (that isn't held), and the repo's last run.
 While a fixer run is going the ladybug icon fills in, and the list shows a blinking yellow ladybug for each session
 going (device data and local reviews go beside the fixes): beside the latest step on the rows of the issues it's
-working on, or on a card of its own at the top when it's on none of them; **Watch** opens a window that follows the run's stream live (messages,
+working on (every row of a grouped fix's box, even when the session names only its first issue, as its PR's review and
+the fixer's rounds on it do; none of the box's steps shows red while it goes), or on a card of its own at the top when it's on none of them; **Watch** opens a window that follows the run's stream live (messages,
 tool calls with their commands and output, and the result). Each repo's **Runs** opens every fixer run it has had,
 newest first (or every repo's, with their total cost): when, which step of the state machine (close out,
 address review, fix, device data, review, risk check, optimize), which tier, how long, what it cost, and what it said at

@@ -1252,6 +1252,23 @@ class StatusTests(unittest.TestCase):
                                 run("bugflow / wait", conclusion="CANCELLED", started="2026-01-02T02:00:00Z")]),
                          "failing")
 
+    def test_items_name_the_fix_group(self):
+        # The approved issues the fixer will fix together (fix_groups) each name the group's first; one alone, or one
+        # fixing already, none.
+        cfg = bugflow.load(checkout())
+
+        def triage(text):
+            return comment(bugflow.TRIAGE_BOT, f"{bugflow.TRIAGE}\n**Bug** · small fix\n{text}", "2026-01-01T00:00:00Z")
+
+        def issue(n, labels, fix_with=None):
+            return {"number": n, "title": f"Bug {n}", "url": f"u{n}", "createdAt": f"2026-01-0{n}T00:00:00Z",
+                    "labels": [{"name": x} for x in ["approved", "size-small"] + labels],
+                    "comments": [triage(f"**Fix with:** {fix_with}")] if fix_with else []}
+
+        issues = [issue(1, []), issue(2, [], "#1, #4"), issue(3, []), issue(4, []), issue(5, ["fixing"], "#3")]
+        found = {i["number"]: i["fix_group"] for i in bugflow.status_data(cfg, issues, [])["items"]}
+        self.assertEqual(found, {1: "#1", 2: "#1", 3: None, 4: "#1", 5: None})
+
     def test_items_step_by_step(self):
         cfg = bugflow.load(checkout())
         fix = comment("me", f"### {bugflow.FIX_READY}\nhttps://github.com/me/demo/pull/7", "2026-01-01T00:00:00Z")
