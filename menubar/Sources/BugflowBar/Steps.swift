@@ -63,16 +63,17 @@ struct StatusItem: Codable, Hashable, Identifiable {
     }
     /// Where a click goes: the PR when what waits on the owner is there, else the issue (or the PR, for a PR).
     var link: String {
-        let prSteps: Set<String> = ["review", "checks", "screenshots", "merge"]
+        let prSteps: Set<String> = ["review", "checks", "risk", "screenshots", "merge"]
         if let first = steps.first(where: { $0.state == .you }), prSteps.contains(first.key), let prUrl { return prUrl }
         return url
     }
 }
 
-/// The steps, as the strip shows them: a bug report's seven, in order. A PR has no triage or approval: its strip
-/// leaves those two slots empty, so the columns line up.
+/// The steps, as the strip shows them: a bug report's eight, in order. A PR has no triage, approval or fix: its strip
+/// leaves those three slots empty, so the columns line up. A status from a bugflow from before the risk check had a
+/// step of its own has no "risk": its slot is left empty too.
 enum Step {
-    static let keys = ["triage", "approve", "fix", "review", "checks", "screenshots", "merge"]
+    static let keys = ["triage", "approve", "fix", "review", "checks", "risk", "screenshots", "merge"]
     /// Each step's name in each state, so a tooltip says where it stands: done ("Reviewed"), under way ("Reviewing"),
     /// left to bugflow, waiting on the owner, not reached yet, or skipped.
     static let names: [String: (done: String, going: String, noun: String)] = [
@@ -81,6 +82,7 @@ enum Step {
         "fix": ("Fixed (a PR)", "Fixing", "Fix"),
         "review": ("Reviewed", "Reviewing", "Review"),
         "checks": ("Checks passed", "Checks running", "Checks"),
+        "risk": ("Risk rated", "Rating the risk", "Risk check"),
         "screenshots": ("Screenshots 👍", "Adding screenshots", "Screenshots (your 👍)"),
         "merge": ("Merged", "Merging", "Merge"),
     ]
@@ -106,7 +108,7 @@ enum Step {
         return step.why.isEmpty || step.why == name ? name : "\(name): \(step.why)"
     }
     static let symbols = ["triage": "doc.text.magnifyingglass", "approve": "hand.thumbsup", "fix": "hammer",
-                          "review": "eye", "checks": "checklist", "screenshots": "photo",
+                          "review": "eye", "checks": "checklist", "risk": "shield", "screenshots": "photo",
                           "merge": "arrow.triangle.merge"]
 
     /// The strip's slots for an item: its step for each key, nil where it has none.
