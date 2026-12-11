@@ -1802,10 +1802,10 @@ def pr_steps(cfg, pr, issue):
     return out
 
 
-def issue_steps(cfg, issue, group, pr, closing=None, tried=(), waits=()):
+def issue_steps(cfg, issue, group, pr, closing=None, tried=(), held=None):
     """Every step of an open bug report in `group` (issue_groups'), with `pr` its open fix PR, if it has one,
     `closing` the issues of the close-out going (closing_out), if one is, `tried` those a close-out beside the
-    run's sessions left (closeout_tried), and `waits` the issues it waits for to land first (held_back's, as refs)."""
+    run's sessions left (closeout_tried), and `held` what it waits for to land first (status_held's)."""
     labels = labels_of(issue)
     broken = BROKEN in labels
     has_pr = "pr-open" in labels
@@ -1841,7 +1841,11 @@ def issue_steps(cfg, issue, group, pr, closing=None, tried=(), waits=()):
         out["fix"] = step("done", f"PR #{pr['number']}" if pr else "PR opened")
     elif "fixing" in labels:
         out["fix"] = step("auto", "The fixer is working on it", going=True)
+    elif group == "waits" and held["gone"]:
+        out["fix"] = step("you", f"Waits for {', '.join(held['gone'])}, closed without a fix: tell triage on this "
+                                 "one what to do now")
     elif group == "waits":
+        waits = held["waits"]
         out["fix"] = step("auto", f"Waits for {', '.join(waits)} to land first: the fixer starts it once "
                                   + ("that's" if len(waits) == 1 else "they're") + " merged")
     elif group == "fixer":
@@ -2018,8 +2022,8 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=(), cloud=None, hel
     them), newest first, with its steps (in STEPS order: device data only where triage asked for it, PR_STEPS for a
     PR), a caption, and what its runs in the cloud cost (`cloud`: a bug report's triage, and its fix PR's review and
     risk check; a PR's review and risk check), from their comments, or for a PR that isn't open, `cloud`
-    (status_finish's: PR number → its cloud_cost, as last seen open). `held`: the issues in the `waits` group, each
-    with those it waits for (status_held's)."""
+    (status_finish's: PR number → its cloud_cost, as last seen open). `held`: the issues in the `waits` group, with
+    what they wait for (status_held's)."""
     cloud, held = cloud or {}, held or {}
 
     def pr_cloud(number):
@@ -2033,8 +2037,6 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=(), cloud=None, hel
     closing, tried = closing_out(cfg), closeout_tried(cfg)
     # The fixes the fixer will make together (fix_groups, as find_work has them, a source at a time): each of a
     # group's issues names its first, the job's, in `fix_group` (the menubar puts them in one box). None alone.
-    # The fixes the fixer will make together (fix_groups, as find_work has them, a source at a time): each of a
-    # group's issues names its first, the job's, in `fix_group` (the menubar puts them in one box). None alone.
     lead_of = {}
     for source in {issue.get("source") for issue in issues}:
         waiting = [i for i in issues if i.get("source") == source and group_of[issue_ref(cfg, i)] == "fixer"]
@@ -2045,7 +2047,7 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=(), cloud=None, hel
     for issue in issues:
         ref = issue_ref(cfg, issue)
         number = pr_of.get(ref)
-        steps = issue_steps(cfg, issue, group_of[ref], open_prs.get(number), closing, tried, held.get(ref, ()))
+        steps = issue_steps(cfg, issue, group_of[ref], open_prs.get(number), closing, tried, held.get(ref))
         listed = [dict(steps[key], key=key) for key in STEPS if key in steps]
         out.append({"kind": "issue", "number": issue["number"], "ref": ref, "title": issue.get("title", ""),
                     "url": issue.get("url", ""), "created": issue.get("createdAt"), "pr": number,
@@ -2090,20 +2092,31 @@ def primary(cfg):
     return cfg if cfg.source == "bugs" else Config(cfg.checkout, cfg.values, cfg.notes, "bugs")
 
 
-def status_held(cfg, waiting, issues, pr_of, open_prs):
+def status_held(cfg, waiting, issues, pr_of, open_prs, closed=()):
     """The issues of `waiting` (approved, for the fixer) that wait for another to land first (held_back, as find_work
-    holds them), by issue_ref, each with the refs of those it waits for. Of `issues` (every open one), one that isn't
-    among them counts as landed (closed), and so does one whose fix PR (`pr_of`) isn't in `open_prs` any more."""
+    holds them), by issue_ref: each with the refs of those it waits for, and of those the ones closed without a fix
+    (`gone`). As find_work's lands_first: an open one of `issues` has landed once its fix PR (`pr_of`) isn't in
+    `open_prs` any more, and one that isn't open only when `closed` (fetch_status's closed issues, with stateReason)
+    has it closed as completed. Any other is held, as the runner holds it: closed without a fix, or not one the
+    status lists (no bug label, or closed before the closed list goes back, which the runner lets go at its next
+    check)."""
     held = {}
     for source in {issue.get("source") for issue in waiting}:
         mine = {i["number"]: i for i in issues if i.get("source") == source}
+        reasons = {i["number"]: i.get("stateReason") for i in closed if i.get("source") == source}
         ref_of = {n: issue_ref(cfg, i) for n, i in mine.items()}
 
+        def ref(n):
+            return ref_of.get(n) or issue_ref(cfg, {"number": n, "source": source})
+
         def landed(n):
-            return n not in mine or "pr-open" in labels_of(mine[n]) and pr_of.get(ref_of[n]) not in open_prs
+            if n in mine:
+                return "pr-open" in labels_of(mine[n]) and pr_of.get(ref_of[n]) not in open_prs
+            return reasons.get(n) == "COMPLETED"
 
         for n, after in held_back([i for i in waiting if i.get("source") == source], landed).items():
-            held[ref_of[n]] = [ref_of.get(m, f"#{m}") for m in after]
+            held[ref_of[n]] = {"waits": [ref(m) for m in after],
+                               "gone": [ref(m) for m in after if m in reasons]}
     return held
 
 
@@ -2117,7 +2130,7 @@ def status_data(cfg, issues, prs, fixed=(), merged=(), cloud=None):
     groups, fix_prs = issue_groups(cfg, issues)
     pr_of = fix_pr_of(cfg, issues)
     held = status_held(cfg, [i for i in issues if issue_ref(cfg, i) in groups["fixer"]], issues, pr_of,
-                       {pr["number"] for pr in prs})
+                       {pr["number"] for pr in prs}, fixed)
     groups["waits"] = [ref for ref in groups["fixer"] if ref in held]
     groups["fixer"] = [ref for ref in groups["fixer"] if ref not in held]
     group_of = {ref: key for key, refs in groups.items() for ref in refs}

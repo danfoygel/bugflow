@@ -1333,34 +1333,43 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(found, {1: "#1", 2: "#1", 3: None, 4: "#1", 5: None})
 
     def test_items_show_a_wait(self):
-        # An approved issue that waits for another open one is in the `waits` group, not the fixer's (the menubar's
-        # History lists the fixer's as starting at the next check), says so, and isn't in a fix group meanwhile; one
-        # that waits for an issue that isn't open (closed), or whose fix PR isn't open any more, starts as usual.
+        # An approved issue that waits for another is in the `waits` group, not the fixer's (the menubar's History
+        # lists the fixer's as starting at the next check), says so, and isn't in a fix group meanwhile. As the runner
+        # holds it (lands_first): one it waits for has landed once its fix PR isn't open any more, or when the status
+        # has it closed as completed; one closed without a fix, or that the status doesn't list, holds it.
         cfg = bugflow.load(checkout())
 
         def issue(n, labels, text=None):
             triage = comment(bugflow.TRIAGE_BOT, f"{bugflow.TRIAGE}\n**Bug** · small fix\n{text}", "2026-01-01T00:00:00Z")
-            return {"number": n, "title": f"Bug {n}", "url": f"u{n}", "createdAt": f"2026-01-0{n}T00:00:00Z",
+            return {"number": n, "title": f"Bug {n}", "url": f"u{n}", "createdAt": f"2026-01-{n:02}T00:00:00Z",
                     "labels": [{"name": x} for x in labels], "comments": [triage] if text else []}
 
         fix = comment("me", f"### {bugflow.FIX_READY}\nhttps://github.com/me/demo/pull/70", "2026-01-01T00:00:00Z")
-        issues = [issue(1, ["approved", "size-small"], "**After:** #2\n**Fix with:** #3"),
+        approved = ["approved", "size-small"]
+        issues = [issue(1, approved, "**After:** #2\n**Fix with:** #3"),
                   issue(2, ["recommend-fix"]),
-                  issue(3, ["approved", "size-small"]),
-                  issue(4, ["approved", "size-small"], "**After:** #9"),
-                  issue(5, ["approved", "size-small"], "**After:** #6, #2"),
-                  dict(issue(6, ["approved", "pr-open"]), comments=[fix])]
-        data = bugflow.status_data(cfg, issues, [])
+                  issue(3, approved),
+                  issue(4, approved, "**After:** #9"),              # not listed: closed long ago, or no bug label
+                  issue(5, approved, "**After:** #6, #2"),          # #6's PR isn't open any more
+                  dict(issue(6, ["approved", "pr-open"]), comments=[fix]),
+                  issue(7, approved, "**After:** #10"),             # closed as fixed
+                  issue(8, approved, "**After:** #11, #2")]         # closed without a fix
+        closed = [dict(issue(10, []), stateReason="COMPLETED"), dict(issue(11, []), stateReason="NOT_PLANNED")]
+        data = bugflow.status_data(cfg, issues, [], closed)
         self.assertEqual({i["number"]: i["group"] for i in data["issues"]},
-                         {1: "waits", 2: "approve", 3: "fixer", 4: "fixer", 5: "waits", 6: "pr"})
+                         {1: "waits", 2: "approve", 3: "fixer", 4: "waits", 5: "waits", 6: "pr", 7: "fixer",
+                          8: "waits"})
         found = {i["number"]: i for i in data["items"]}
         fix_step = {n: next(s for s in item["steps"] if s["key"] == "fix") for n, item in found.items()}
         self.assertEqual(fix_step[1], {"key": "fix", "state": "auto",
                                        "why": "Waits for #2 to land first: the fixer starts it once that's merged"})
         self.assertEqual(found[1]["caption"], "Waits for #2 to land first: the fixer starts it once that's merged")
         self.assertEqual((found[1]["fix_group"], found[3]["fix_group"]), (None, None))
-        self.assertEqual(fix_step[4]["why"], "The fixer starts it at its next check (a small fix)")
+        self.assertEqual(fix_step[4]["why"], "Waits for #9 to land first: the fixer starts it once that's merged")
         self.assertEqual(fix_step[5]["why"], "Waits for #2 to land first: the fixer starts it once that's merged")
+        self.assertEqual(fix_step[7]["why"], "The fixer starts it at its next check (a small fix)")
+        self.assertEqual(fix_step[8], {"key": "fix", "state": "you", "why": "Waits for #11, closed without a fix: "
+                                                                            "tell triage on this one what to do now"})
 
     def test_items_step_by_step(self):
         cfg = bugflow.load(checkout())
