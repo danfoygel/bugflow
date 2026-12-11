@@ -129,6 +129,20 @@ class PostTriageTests(unittest.TestCase):
                 self.assertEqual((code, posted), (0, None))
                 self.assertIn("::warning::Triage wrote no comment", out)
 
+    def test_the_files_agree(self):
+        # The guard is all that stops labels or the title changing with nothing said: it must check every file the
+        # later steps act on, and the clear step must take out each file Claude writes, the prompt's names.
+        text = read("triage.yml")
+        cleared = set(re.search(r"- name: Clear Claude's files\n\s+run: rm -f ([^\n]+)", text).group(1).split())
+        guarded = set(re.findall(r"\[ -e (triage-[\w.-]+) \]", step_script(text, "Post the triage")))
+        applied = set(re.findall(r"\[ -f (triage-[\w.-]+) \]", step_script(text, "Label recommendation")
+                                 + step_script(text, "Retitle")))
+        written = set(re.findall(r"`\./(triage-[\w.-]+)`", text))
+        self.assertEqual(guarded, {"triage-recommendation", "triage-size", "triage-title"})
+        self.assertEqual(applied, guarded)
+        self.assertEqual(cleared, guarded | {"triage-comment.md"})
+        self.assertEqual(written, cleared)
+
     def test_a_change_without_a_comment_fails(self):
         for name in ("triage-recommendation", "triage-size", "triage-title"):
             with self.subTest(name=name):
