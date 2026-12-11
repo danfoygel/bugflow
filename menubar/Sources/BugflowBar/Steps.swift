@@ -44,6 +44,11 @@ struct StatusItem: Codable, Hashable, Identifiable {
     let caption: String
     /// A fix that's merged and closed, still listed until the devices have it.
     let fixed: FixedCommit?
+    /// What its Claude runs in GitHub Actions cost, by step (triage, review, risk): a bug report's triage and its fix
+    /// PR's review and risk check, a PR's review and risk check, from the markers the workflows end their comments
+    /// with (runner/bugflow.py cloud_cost). Nil without any (runs from before they recorded it), or from a bugflow
+    /// from before it said.
+    var cloud: [String: CloudCost]? = nil
 
     var id: String { "\(kind)-\(name)" }
     var name: String { ref ?? "#\(number)" }
@@ -66,8 +71,9 @@ struct StatusItem: Codable, Hashable, Identifiable {
     }
     /// Where a click goes: the PR when what waits on the owner is there, else the issue (or the PR, for a PR).
     var link: String {
-        let prSteps: Set<String> = ["review", "checks", "screenshots", "merge"]
-        if let first = steps.first(where: { $0.state == .you }), prSteps.contains(first.key), let prUrl { return prUrl }
+        if let first = steps.first(where: { $0.state == .you }), Step.prKeys.contains(first.key), let prUrl {
+            return prUrl
+        }
         return url
     }
 
@@ -132,14 +138,23 @@ struct StatusItem: Codable, Hashable, Identifiable {
     }
 }
 
-/// The steps, as the strip shows them: a bug report's seven, in order. A PR has no triage or approval: its strip
-/// leaves those two slots empty, so the columns line up.
+struct CloudCost: Codable, Hashable {
+    let cost: Double
+    let runs: Int
+}
+
+/// The steps, as the strip shows them: a bug report's eight, in order. Device data is a step only for a report triage
+/// asked it for, and a PR has no triage, device data, approval or fix of its own: the strip leaves a slot empty where an
+/// item has no step, so the columns line up.
 enum Step {
-    static let keys = ["triage", "approve", "fix", "review", "checks", "screenshots", "merge"]
+    static let keys = ["triage", "device", "approve", "fix", "review", "checks", "screenshots", "merge"]
+    /// A PR's own steps (runner/bugflow.py PR_STEPS).
+    static let prKeys = ["review", "checks", "screenshots", "merge"]
     /// Each step's name in each state, so a tooltip says where it stands: done ("Reviewed"), under way ("Reviewing"),
     /// left to bugflow, waiting on the owner, not reached yet, or skipped.
     static let names: [String: (done: String, going: String, noun: String)] = [
         "triage": ("Triaged", "Triaging", "Triage"),
+        "device": ("Device data pulled", "Pulling device data", "Device data"),
         "approve": ("Approved", "Approving", "Approval"),
         "fix": ("Fixed (a PR)", "Fixing", "Fix"),
         "review": ("Reviewed", "Reviewing", "Review"),
@@ -168,8 +183,8 @@ enum Step {
         let name = name(step.key, step.state, going: step.going == true, session: step.by == "session")
         return step.why.isEmpty || step.why == name ? name : "\(name): \(step.why)"
     }
-    static let symbols = ["triage": "doc.text.magnifyingglass", "approve": "hand.thumbsup", "fix": "hammer",
-                          "review": "eye", "checks": "checklist", "screenshots": "photo",
+    static let symbols = ["triage": "doc.text.magnifyingglass", "device": "iphone", "approve": "hand.thumbsup",
+                          "fix": "hammer", "review": "eye", "checks": "checklist", "screenshots": "photo",
                           "merge": "arrow.triangle.merge"]
 
     /// The strip's slots for an item: its step for each key, nil where it has none.

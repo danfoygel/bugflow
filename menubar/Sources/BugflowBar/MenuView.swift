@@ -49,7 +49,7 @@ struct MenuView: View {
             .onPreferenceChange(HeightKey.self) { listHeight = $0 }
             footer
         }
-        .frame(width: 540)
+        .frame(width: 563)
         .background(WindowAnchor())
         // The menubar window becomes key each time it opens (and closes when it stops being key).
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
@@ -391,7 +391,7 @@ private struct ItemRow: View {
                     WatchButton(run: run, checkout: checkout, label: "Watch")
                         .controlSize(.mini)
                 }
-                // What its runs on this Mac cost in all, under the strip; the tooltip gives each step's.
+                // What its runs on GitHub and on this Mac cost in all, under the strip; the tooltip gives each step's.
                 if let cost {
                     Spacer(minLength: 4)
                     Text(cost.text)
@@ -410,9 +410,10 @@ private struct ItemRow: View {
 
     private var needsYou: Bool { item.needsYou || devices.contains { $0.light == .you } }
 
-    /// A report's runs' cost (an owner's PR has no runs of its own: runs.log's `#N` is a report's).
+    /// Its cost: its runs on GitHub, and a report's on this Mac (an owner's PR has none there: runs.log's `#N` is a
+    /// report's).
     private var cost: ItemCost? {
-        item.isPR ? nil : ItemCost.of(item.name, in: store.runs[checkout]?.all ?? [])
+        ItemCost.of(item.isPR ? nil : item.name, in: store.runs[checkout]?.all ?? [], cloud: item.cloud)
     }
 
     private func captionText(run: FixerRun?) -> String {

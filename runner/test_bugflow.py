@@ -1553,6 +1553,62 @@ class StatusTests(unittest.TestCase):
         self.assertIn('label:\\"bug\\"', asked[1])   # the closed ones' search
         self.assertIn("**Bug reports: 0 open** (me/demo, label bug)", text)
 
+    def test_cloud_cost(self):
+        """What a report's or a PR's Claude runs in GitHub Actions cost, by step: the markers the workflows end the
+        comments they post with, on github-actions' comments only, each step's run once (a copy doesn't count twice),
+        none without a run. A report's adds its fix PR's; a closed issue's comes from the cache, and a PR that isn't
+        open, from what status_finish kept of it."""
+        cfg = bugflow.load(checkout())
+
+        def marked(login, step, cost, run, text="### 🤖 Triage (Claude)\nA plan."):
+            return comment(login, f"{text}\n\n<!-- bugflow-cost: {step} {cost} run={run} -->", "2026-01-01T00:00:00Z")
+
+        def issue(n, comments, created, labels=()):
+            return {"number": n, "title": f"Bug {n}", "url": f"u{n}", "labels": [{"name": x} for x in labels],
+                    "comments": comments, "createdAt": created}
+
+        def pr(n, comments, labels=(), created="2026-01-06T00:00:00Z"):
+            return {"number": n, "title": f"PR {n}", "url": f"p{n}", "isDraft": False, "mergeable": "MERGEABLE",
+                    "labels": [{"name": x} for x in labels], "createdAt": created,
+                    "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": comments}
+
+        fix = comment("me", f"### {bugflow.FIX_READY}\nhttps://github.com/me/demo/pull/7", "2026-01-03T00:00:00Z")
+        triaged = issue(1, [marked("github-actions", "triage", "0.4012", "100-1"),
+                            comment("me", "Why?", "2026-01-02T00:00:00Z"),
+                            marked("github-actions", "triage", "0.2", "101-2"),
+                            marked("github-actions", "triage", "999", "100-1"),   # a copy of the first's run
+                            comment("github-actions", "<!-- bugflow-cost: triage 999 -->", "2026-01-03T00:00:00Z"),
+                            marked("reporter", "triage", "50", "102-1"), marked("me", "triage", "50", "103-1"), fix],
+                        "2026-01-02T00:00:00Z", ["pr-open", "approved"])
+        untriaged = issue(2, [marked("reporter", "triage", "50", "104-1")], "2026-01-03T00:00:00Z")
+        # The fix PR's review and risk check: the same run, each step once; a second review run.
+        pr7 = pr(7, [marked("github-actions", "review", "1.25", "200-1", "### 🤖 Review (Claude)"),
+                     marked("github-actions", "risk", "0.5", "200-1", "### 🛡 Risk (Claude): low"),
+                     marked("github-actions", "review", "0.75", "201-1", "### 🤖 Review (Claude)")], ["fixer"])
+        mine = pr(8, [marked("github-actions", "review", "2", "300-1", "### 🤖 Review (Claude)")])
+        node = dict(issue(3, None, "2026-01-01T00:00:00Z"), updatedAt="x", closedAt="2026-01-05T00:00:00Z",
+                    stateReason="COMPLETED")
+        fixed = comment("me", f"{bugflow.MARK}\n### {bugflow.FIXED}\nFixed by https://github.com/me/demo/pull/5\n"
+                        '<!-- bugfiler-fix {"commit":"abc1234def","mergedAt":"2026-01-04T00:00:00Z"} -->',
+                        "2026-01-05T00:00:00Z")
+        closed = bugflow.closed_entry(cfg, "me/demo-bugs", node,
+                                      {"totalCount": 2, "nodes": [marked("github-actions", "triage", "1.5", "105-1"),
+                                                                  fixed]})
+        self.assertEqual([c["body"] for c in closed["comments"]], [fixed["body"]])   # the marker's comment isn't kept
+        self.assertEqual(closed["cloud"], {"triage": {"cost": 1.5, "runs": 1}})
+        merged = {"number": 9, "title": "Merged", "url": "p9", "createdAt": "2026-01-07T00:00:00Z",
+                  "mergedAt": "2026-01-08T00:00:00Z", "mergeCommit": {"oid": "f" * 40}, "labels": []}
+        kept = {"5": {"review": {"cost": 0.3, "runs": 1}}, "9": {"review": {"cost": 0.9, "runs": 1}}}
+
+        found = {(i["kind"], i["number"]): i.get("cloud") for i in bugflow.status_data(
+            cfg, [triaged, untriaged], [pr7, mine], [closed], merged=[merged], cloud=kept)["items"]}
+        self.assertEqual(found, {
+            ("issue", 1): {"triage": {"cost": 0.6012, "runs": 2}, "review": {"cost": 2.0, "runs": 2},
+                           "risk": {"cost": 0.5, "runs": 1}},
+            ("issue", 2): None,
+            ("issue", 3): {"triage": {"cost": 1.5, "runs": 1}, "review": {"cost": 0.3, "runs": 1}},
+            ("pr", 8): {"review": {"cost": 2.0, "runs": 1}},
+            ("pr", 9): {"review": {"cost": 0.9, "runs": 1}}})
 
 class AutofixTests(unittest.TestCase):
     """A Claude desktop session with Auto-fix on the owner's own PR addresses its findings, checks and conflicts."""
@@ -1598,6 +1654,54 @@ class AutofixTests(unittest.TestCase):
             self.assertTrue(bugflow.desktop_running())
         with ps("/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper\n"):
             self.assertFalse(bugflow.desktop_running())
+
+    def test_device_data_light(self):
+        """Device data is a step only for a report triage asked it for: under way while it's labeled needs-device
+        (going while its job holds the claim), then as the fixer's latest "📱 Device data" comment left it."""
+        cfg = bugflow.load(checkout())
+        pulled = comment("me", f"{bugflow.MARK}\n### {bugflow.DEVICE_DATA}\n**From:** the phone", "2026-01-02T00:00:00Z")
+        missed = comment("me", f"{bugflow.MARK}\n### {bugflow.DEVICE_NOT_REACHED}\nAsleep", "2026-01-01T00:00:00Z")
+        quoted = comment("someone", f"{bugflow.MARK}\n### {bugflow.DEVICE_DATA}\nNot the fixer's", "2026-01-01")
+        fixed = comment("me", f"{bugflow.MARK}\n### {bugflow.FIXED}\n"
+                        '<!-- bugfiler-fix {"commit":"abc1234def","mergedAt":"2026-01-04T00:00:00Z"} -->',
+                        "2026-01-05T00:00:00Z")
+
+        def issue(n, labels, comments=()):
+            return {"number": n, "title": f"Bug {n}", "url": f"u{n}", "labels": [{"name": x} for x in labels],
+                    "comments": list(comments), "createdAt": f"2026-01-0{n}T00:00:00Z"}
+
+        issues = [issue(1, ["recommend-investigate", "needs-device"]), issue(2, [], [pulled]),
+                  issue(3, ["recommend-investigate"], [missed]), issue(4, ["recommend-fix"], [missed, pulled]),
+                  issue(5, ["recommend-fix"], [missed]), issue(6, ["recommend-fix"], [quoted])]
+        closed = [issue(7, [], [pulled, fixed]), issue(8, [], [fixed]), issue(9, [], [missed, fixed])]
+
+        def seen(n, items=None):
+            item = next(i for i in items or bugflow.status_data(cfg, issues, [], closed)["items"] if i["number"] == n)
+            device = next((s for s in item["steps"] if s["key"] == "device"), None)
+            return "".join(s["state"][0] for s in item["steps"]), device and device["why"], device and device.get("going")
+
+        self.assertEqual(seen(1), ("aa" + "t" * 6, "The fixer pulls the data from the device triage named", None))
+        self.assertEqual(seen(2), ("ad" + "t" * 6, "Pulled from the device: triage plans from it", None))
+        self.assertEqual(seen(3), ("yy" + "t" * 6, "Not reached: wake the device and add needs-device again, or "
+                                                   "answer triage's questions", None))
+        self.assertEqual(seen(4)[0], "ddy" + "t" * 5)   # pulled on the retry
+        self.assertEqual(seen(5)[:2], ("dsy" + "t" * 5, "Not reached"))   # triage planned from the owner's answers
+        # Triage never asked (a heading in someone else's comment doesn't count): no step, so the slot stays empty.
+        self.assertEqual(seen(6), ("dy" + "t" * 5, None, None))
+        self.assertEqual(seen(7)[0], "d" * 8)
+        self.assertEqual(seen(8)[0], "d" * 7)
+        self.assertEqual(seen(9)[:2], ("ds" + "d" * 6, "Not reached"))   # fixed from the owner's answers instead
+
+        # Its job going (bin/bugflow's claims/bugs-1, its process alive): under way.
+        home = tempfile.mkdtemp()
+        old = os.environ.get("BUGFLOW_HOME")
+        os.environ["BUGFLOW_HOME"] = home
+        self.addCleanup(lambda: os.environ.pop("BUGFLOW_HOME") if old is None else os.environ.update(BUGFLOW_HOME=old))
+        claim = os.path.join(home, "me--demo", "claims", "bugs-1")
+        os.makedirs(claim)
+        with open(os.path.join(claim, "pid"), "w") as f:
+            f.write(f"{os.getpid()}\n")
+        self.assertTrue(seen(1)[2])
 
     def test_steps_and_groups(self):
         cfg = bugflow.load(checkout())
@@ -1904,6 +2008,24 @@ class GraphQLStatusTests(unittest.TestCase):
         self.assertEqual(prs, [pr])
         _, prs, _ = self.fetch(prs=[dict(pr, labels=[])])
         self.assertNotIn("reactions", prs[0])   # only a fixer PR's: as gh's status read them
+
+    def test_an_open_prs_cloud_cost_is_kept(self):
+        # What an open PR's runs in the cloud cost, kept in the cache for once it's merged (its comments aren't read
+        # then), for FIXED_DAYS after it was last seen open.
+        review = comment("github-actions", "### 🤖 Review (Claude)\n\n<!-- bugflow-cost: review 1.5 run=1-1 -->", "x")
+        pr = {"number": 4, "title": "t", "url": "u", "isDraft": False, "mergeable": "MERGEABLE", "createdAt": "c",
+              "headRefOid": "abc", "labels": [], "comments": [review],
+              "commits": [{"committedDate": "2026-01-01T00:00:00Z"}], "statusCheckRollup": []}
+        old = {"review": {"cost": 0.5, "runs": 1}}
+        bugflow.write_cache(self.cache, {"cloud": {"2": {"seen": "2026-01-01", "cloud": old},
+                                                   "6": {"seen": "2026-02-20", "cloud": old}, "7": "junk"}})
+        bugflow.gh = fake_graphql(prs=[pr])
+        plan = bugflow.status_plan(self.cfg, now=self.NOW, cache=self.cache)
+        bugflow.status_finish(self.cfg, plan, bugflow.gql_many([bugflow.list_fields(*part[:3])
+                                                                for part in plan["lists"]]))
+        self.assertEqual(plan["cloud"], {"4": {"review": {"cost": 1.5, "runs": 1}}, "6": old})
+        self.assertEqual(bugflow.read_cache(self.cache)["cloud"]["4"],
+                         {"seen": "2026-03-01", "cloud": {"review": {"cost": 1.5, "runs": 1}}})
 
     def test_a_pr_missing_from_a_part_is_left_out(self):
         pr = {"number": 4, "isDraft": False, "mergeable": "MERGEABLE", "labels": [], "comments": [],

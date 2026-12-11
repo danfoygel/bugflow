@@ -90,9 +90,10 @@ struct QueuedRun: Hashable {
     var steps: [RunStep] { RunStep.of(tier: tier, reasons: reasons) }
 }
 
-/// What a report's sessions on this Mac cost, step by step: runs.log's figures (each run's own, a resumed round's
-/// less the round before), for its row's total and that total's tooltip. Triage and approval happen on GitHub, which
-/// says nothing of their cost, so they aren't in it.
+/// What a report or a PR has cost, step by step, for its row's total and that total's tooltip: its Claude runs in
+/// GitHub Actions (triage, review, risk check: the figures the workflows end their comments with), then a report's
+/// sessions on this Mac (runs.log's figures: each run's own, a resumed round's less the round before). Approval costs
+/// nothing: no Claude runs for it.
 struct ItemCost: Equatable {
     struct Part: Equatable {
         let step: RunStep
@@ -100,7 +101,24 @@ struct ItemCost: Equatable {
         var cost: Double
     }
 
-    /// Each step's runs and what they cost, in the order a report goes through them (`order`).
+    struct CloudPart: Equatable {
+        let step: String
+        let runs: Int
+        let cost: Double
+
+        var name: String {
+            switch step {
+            case "triage": return "Triage"
+            case "review": return "Review"
+            case "risk": return "Risk check"
+            default: return step.capitalized
+            }
+        }
+    }
+
+    /// Each step's runs in GitHub Actions and what they cost, in the order a report goes through them (`cloudOrder`).
+    var cloud: [CloudPart] = []
+    /// Each step's runs on this Mac and what they cost, in the order a report goes through them (`order`).
     var parts: [Part] = []
     /// Runs of it cut short, with no end line and so no figure.
     var cutShort = 0
@@ -109,14 +127,19 @@ struct ItemCost: Equatable {
     /// Whether a figure is a share of a run that took several reports (before per-job sessions), split evenly.
     var shared = false
 
-    var total: Double { parts.reduce(0) { $0 + $1.cost } }
+    var total: Double { cloud.reduce(0) { $0 + $1.cost } + parts.reduce(0) { $0 + $1.cost } }
     var text: String { Self.dollars(total) }
 
-    /// The cost of one report's runs (`ref` as bin/bugflow names it: StatusItem.name), or nil when no run that
-    /// finished names it.
-    static func of(_ ref: String, in runs: [FixerRun]) -> ItemCost? {
+    /// The cost of a report's or a PR's runs: `cloud` its runs in GitHub Actions' (StatusItem.cloud), and for a report,
+    /// `ref` as bin/bugflow names it (StatusItem.name), its runs on this Mac (a PR has none of its own: runs.log's
+    /// `#N` is a report's). Nil without a cloud figure or a run that finished.
+    static func of(_ ref: String?, in runs: [FixerRun], cloud: [String: CloudCost]? = nil) -> ItemCost? {
         var cost = ItemCost()
+        let rankCloud = { (step: String) in cloudOrder.firstIndex(of: step) ?? cloudOrder.count }
+        cost.cloud = (cloud ?? [:]).map { CloudPart(step: $0.key, runs: $0.value.runs, cost: $0.value.cost) }
+            .sorted { (rankCloud($0.step), $0.step) < (rankCloud($1.step), $1.step) }
         for run in runs {
+            guard let ref else { break }
             let refs = run.refs
             guard refs.contains(ref) else { continue }
             switch run.state {
@@ -134,7 +157,7 @@ struct ItemCost: Equatable {
                 }
             }
         }
-        guard !cost.parts.isEmpty else { return nil }
+        guard !cost.cloud.isEmpty || !cost.parts.isEmpty else { return nil }
         // A step `order` doesn't list yet goes last rather than trapping.
         let rank = { (step: RunStep) in order.firstIndex(of: step) ?? order.count }
         cost.parts.sort { rank($0.step) < rank($1.step) }
@@ -144,10 +167,13 @@ struct ItemCost: Equatable {
     /// The steps as a report goes through them: device data before triage plans, the fix, its push's review and risk
     /// check, the review's findings addressed, and the close-out once it's merged.
     static let order: [RunStep] = [.deviceData, .fix, .review, .risk, .addressReview, .closeOut, .optimize]
+    /// The cloud's steps, in the same order: triage, then a PR's review and risk check.
+    static let cloudOrder = ["triage", "review", "risk"]
 
     /// The tooltip: the total, each step's runs and cost, then what it leaves out.
     var help: String {
-        var lines = ["\(text) on this Mac, by step:"]
+        var lines = ["\(text) in all, by step:"]
+        lines += cloud.map { "\($0.name) (GitHub)\($0.runs > 1 ? " ×\($0.runs)" : ""): \(Self.dollars($0.cost))" }
         lines += parts.map { "\($0.step.name)\($0.runs > 1 ? " ×\($0.runs)" : ""): \(Self.dollars($0.cost))" }
         if going { lines.append("A run going now counts once it ends") }
         if cutShort > 0 {
@@ -155,7 +181,7 @@ struct ItemCost: Equatable {
                          : "\(cutShort) runs cut short aren't counted: they left no cost")
         }
         if shared { lines.append("A run that took several reports is split evenly among them") }
-        lines.append("Triage and approval happen on GitHub and aren't counted")
+        lines.append("Runs on GitHub from before bugflow recorded their cost aren't counted")
         return lines.joined(separator: "\n")
     }
 

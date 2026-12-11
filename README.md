@@ -502,8 +502,9 @@ launchd job go to `apps-launchd.log`.
 
 [`menubar/`](menubar) is a macOS menubar app (14 or later) over every registered repo. Each repo lists its open bug
 reports and its own PRs (ones that aren't fixes), newest first, each as a strip of the [state machine](docs/state-machine.svg)'s
-steps: triaged, approved, fixed (a PR), reviewed, checks, screenshots and merged. A PR's strip leaves the first three
-out; one of the code repo's own issues (`code_issues`) is marked `</>`. **Green** is done, **yellow** is under way, and blinks
+steps: triaged, device data, approved, fixed (a PR), reviewed, checks, screenshots and merged. Device data is a step
+only for a report triage asked it for ([above](#device-data)); the rest leave its slot empty. A PR's strip leaves the
+first four out; one of the code repo's own issues (`code_issues`) is marked `</>`. **Green** is done, **yellow** is under way, and blinks
 (triage reading it, the fixer at work, Claude reviewing, checks running), or left to bugflow, steady (the fixer starting it or a merge at the next check)
 or to your own PR's Claude session (below), **red** waits on you (approve, answer triage, close, 👍 the screenshots,
 merge your own PR or a high-risk or held fix, findings after two rounds, checks or conflicts the fixer couldn't fix),
@@ -514,10 +515,13 @@ the last week, and whose last turn didn't end waiting for you, while the app is 
 hasn't been active since, 30 minutes after they came, are red again, and so are conflicts once it's been idle for a day.
 The app's files are its own, not a documented format: if they change, these are simply red, as before. Each step's
 tooltip names where it stands ("Reviewing", "Reviewed", "Merge, left to bugflow", "Merge, waiting on you") and says why,
-and the line under the title says what it waits on; at its right end, a report's rows show what its fixer runs on
-this Mac have cost in all (runs.log's figures), and its tooltip breaks that down by step (fix, review, risk check,
-address review, close-out, device data). Triage and approval happen on GitHub, which reports no cost, so they aren't
-in it. A click opens the issue, or its PR when what's red is there. For an app with [updates](#apps-on-the-familys-devices),
+and the line under the title says what it waits on; at its right end, a row shows what it has cost in all: its Claude
+runs on GitHub (a report's triage and its fix PR's review and risk check, a PR's review and risk check: Claude writes
+each comment and the workflow posts it, ending with that run's cost as a hidden marker) and a report's fixer runs on
+this Mac (runs.log's figures). The tooltip breaks that down by step (triage, review and risk check on GitHub; fix,
+review, risk check, address review, close-out and device data on this Mac). A merged PR's figure is the one last seen
+while it was open (`status.cache`), as its comments aren't read once it's merged. Approval runs no Claude and costs
+nothing; runs on GitHub from before the workflows recorded their cost aren't counted. A click opens the issue, or its PR when what's red is there. For an app with [updates](#apps-on-the-familys-devices),
 the strip ends with a light for each device that has the app, marked with the device's short name: once a fix is
 merged it stays listed, green on each device whose build has the merge commit, yellow on one the updates will get to (blinking only while it's being installed on),
 red on one only you can (not answering), and grayed out on a held one, until every device that isn't held has it. So
