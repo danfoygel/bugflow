@@ -5,6 +5,12 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**Menubar: a device not reached stays red until the report is approved.** When the fixer couldn't reach a device
+("📱 Device data not reached") and triage then planned without the data (recommend-fix or recommend-close), the device
+light showed as skipped, a grey dash, though you could still wake the device and add `needs-device` again. It now waits
+on you ("wake the device and add needs-device again, or go on without it") until the report is approved or closed, but
+not while triage reads it again. The item's caption stays triage's verdict.
+
 **A fix just closed shows in the menubar as checking, not hidden, and the devices answer in half a second.** A fixed
 issue stays listed until every device has its merge commit, but one the devices' last answer wasn't asked about (closed
 since, or every fix at startup) was left out of the list until the next answer, with only a "Checking which devices
