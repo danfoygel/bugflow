@@ -1540,11 +1540,16 @@ PR_GROUPS = (
 #   you    waiting on the owner: an approval, an answer, a 👍, a merge, or something bugflow gave up on
 #   todo   not reached yet
 #   skip   not needed for this one (no screenshots for a change with nothing on screen, no triage for broken-main)
-# with a line saying why. A fix that's merged and closed stays in the list (`fixed`, with its merge commit) until the
-# app's devices have it: the menubar asks the app updates which do (`apps status --json --contains`). So does every
-# other PR merged into an app whose updates are on (merged_prs), since main takes it to the devices just the same.
+# with a line saying why. Device data is a step only for a report triage asked it for (needs-device, or the fixer's
+# "📱 Device data" comment since): the rest leave it out, and the menubar leaves its slot empty. A fix that's merged
+# and closed stays in the list (`fixed`, with its merge commit) until the app's devices have it: the menubar asks the
+# app updates which do (`apps status --json --contains`). So does every other PR merged into an app whose updates are
+# on (merged_prs), since main takes it to the devices just the same.
 
-STEPS = ("triage", "approve", "fix", "review", "checks", "screenshots", "merge")
+STEPS = ("triage", "device", "approve", "fix", "review", "checks", "screenshots", "merge")
+PR_STEPS = STEPS[4:]   # a PR's: no triage, device data, approval or fix of its own
+DEVICE_DATA = "📱 Device data (Claude, desktop)"
+DEVICE_NOT_REACHED = "📱 Device data not reached (Claude, desktop)"
 FIXED = "✅ Fixed (Claude, desktop)"
 FIX_MARKER = re.compile(r"<!-- bugfiler-fix (\{.*?\}) -->")
 FIXED_DAYS = 30  # how long a fixed issue can wait for the devices in the menubar
@@ -1684,11 +1689,14 @@ def issue_steps(cfg, issue, group, pr, closing=None, tried=()):
     elif group == "triage":
         out["triage"] = step("auto", "Triage reads it", going=True)
     elif group == "device":
-        out["triage"] = step("auto", "The fixer pulls device data, then triage plans again")
+        out["triage"] = step("auto", "Triage plans again once the fixer pulls the device data")
     elif group == "answer":
         out["triage"] = step("you", "Triage has questions for you: answer them in a comment")
     else:
         out["triage"] = step("done", "Triaged" + (f": a {size(labels)} fix" if "recommend-fix" in labels else ""))
+    device = device_step(cfg, issue, group)
+    if device:
+        out["device"] = device
 
     back = [c for c in issue.get("comments") or [] if MARK in body(c) and author(c) == cfg.owner]
     back = next((why for mark, why in BACK_TO_OWNER if back and mark in body(back[-1])), None)
@@ -1730,6 +1738,32 @@ def issue_steps(cfg, issue, group, pr, closing=None, tried=()):
     else:
         out.update({key: step("todo") for key in ("review", "checks", "screenshots", "merge")})
     return out
+
+
+def device_step(cfg, issue, group):
+    """An open report's device data step, or None for one triage never asked it for: under way while it's labeled
+    needs-device (going while a device data job holds its claim), else as the fixer's latest "📱 Device data" comment
+    left it. One not reached waits on the owner while triage still has questions (recommend-investigate)."""
+    if NEEDS_DEVICE in labels_of(issue):
+        going = claim_live(os.path.join(state_dir(cfg), "claims", closing_key(issue)))
+        return step("auto", "The fixer pulls the data from the device triage named", going=going)
+    said = device_said(cfg, issue)
+    if said == DEVICE_DATA:
+        return step("done", "Pulled from the device: triage plans from it")
+    if said == DEVICE_NOT_REACHED:
+        return (step("you", "Not reached: wake the device and add needs-device again, or answer triage's questions")
+                if group == "answer" else step("skip", "Not reached"))
+    return None
+
+
+def device_said(cfg, issue):
+    """The heading of the fixer's latest device data comment on `issue` (DEVICE_DATA or DEVICE_NOT_REACHED), or None."""
+    for c in reversed(issue.get("comments") or []):
+        if MARK in body(c) and author(c) == cfg.owner:
+            for heading in (DEVICE_NOT_REACHED, DEVICE_DATA):
+                if heading in body(c):
+                    return heading
+    return None
 
 
 def closing_key(issue):
@@ -1823,8 +1857,8 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=()):
     """The menubar's list: each open bug report, each fixed one still waiting for the devices, each open PR that
     isn't a fix, and each of `merged` (merged_prs: the other PRs merged lately, for an app whose updates are on
     and for bugflow's own repo, which the menubar keeps listed until the devices, or the bugflow running here, have
-    them), newest first, with its steps (in STEPS order, the bug reports' first two left out of a PR's) and a
-    caption."""
+    them), newest first, with its steps (in STEPS order: device data only where triage asked for it, PR_STEPS for a
+    PR) and a caption."""
     open_prs = {pr["number"]: pr for pr in prs}
     pr_of = fix_pr_of(cfg, issues)
     pr_link = f"https://github.com/{cfg.code_repo}/pull/"
@@ -1834,7 +1868,7 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=()):
         ref = issue_ref(cfg, issue)
         number = pr_of.get(ref)
         steps = issue_steps(cfg, issue, group_of[ref], open_prs.get(number), closing, tried)
-        listed = [dict(steps[key], key=key) for key in STEPS]
+        listed = [dict(steps[key], key=key) for key in STEPS if key in steps]
         out.append({"kind": "issue", "number": issue["number"], "ref": ref, "title": issue.get("title", ""),
                     "url": issue.get("url", ""), "created": issue.get("createdAt"), "pr": number,
                     "pr_url": pr_link + str(number) if number else None,
@@ -1843,7 +1877,7 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=()):
         fix = fixed_commit(cfg, issue)
         if not fix:
             continue
-        listed = [dict(step("done"), key=key) for key in STEPS]
+        listed = [dict(step("done"), key=key) for key in STEPS if key != "device" or device_said(cfg, issue)]
         out.append({"kind": "issue", "number": issue["number"], "ref": issue_ref(cfg, issue),
                     "title": issue.get("title", ""), "url": issue.get("url", ""), "created": issue.get("createdAt"),
                     "pr": None, "pr_url": None, "steps": listed, "caption": "Fixed", "fixed": fix})
@@ -1851,13 +1885,13 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=()):
         if pr["number"] in fix_prs:
             continue
         steps = pr_steps(cfg, pr, None)
-        listed = [dict(steps[key], key=key) for key in STEPS[3:]]
+        listed = [dict(steps[key], key=key) for key in PR_STEPS]
         out.append({"kind": "pr", "number": pr["number"], "ref": f"#{pr['number']}", "title": pr.get("title", ""),
                     "url": pr.get("url", ""), "created": pr.get("createdAt"), "pr": pr["number"],
                     "pr_url": pr.get("url", ""), "steps": listed, "caption": caption(listed), "fixed": None})
     for pr in merged:
         listed = [dict(step("skip", "Your own PR") if key == "screenshots" else step("done"), key=key)
-                  for key in STEPS[3:]]
+                  for key in PR_STEPS]
         out.append({"kind": "pr", "number": pr["number"], "ref": f"#{pr['number']}", "title": pr.get("title", ""),
                     "url": pr.get("url", ""), "created": pr.get("createdAt"), "pr": pr["number"],
                     "pr_url": pr.get("url", ""), "steps": listed, "caption": "Merged",

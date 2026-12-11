@@ -502,8 +502,9 @@ launchd job go to `apps-launchd.log`.
 
 [`menubar/`](menubar) is a macOS menubar app (14 or later) over every registered repo. Each repo lists its open bug
 reports and its own PRs (ones that aren't fixes), newest first, each as a strip of the [state machine](docs/state-machine.svg)'s
-steps: triaged, approved, fixed (a PR), reviewed, checks, screenshots and merged. A PR's strip leaves the first three
-out; one of the code repo's own issues (`code_issues`) is marked `</>`. **Green** is done, **yellow** is under way, and blinks
+steps: triaged, device data, approved, fixed (a PR), reviewed, checks, screenshots and merged. Device data is a step
+only for a report triage asked it for ([above](#device-data)); the rest leave its slot empty. A PR's strip leaves the
+first four out; one of the code repo's own issues (`code_issues`) is marked `</>`. **Green** is done, **yellow** is under way, and blinks
 (triage reading it, the fixer at work, Claude reviewing, checks running), or left to bugflow, steady (the fixer starting it or a merge at the next check)
 or to your own PR's Claude session (below), **red** waits on you (approve, answer triage, close, 👍 the screenshots,
 merge your own PR or a high-risk or held fix, findings after two rounds, checks or conflicts the fixer couldn't fix),

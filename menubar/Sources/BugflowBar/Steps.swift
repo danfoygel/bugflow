@@ -63,20 +63,25 @@ struct StatusItem: Codable, Hashable, Identifiable {
     }
     /// Where a click goes: the PR when what waits on the owner is there, else the issue (or the PR, for a PR).
     var link: String {
-        let prSteps: Set<String> = ["review", "checks", "screenshots", "merge"]
-        if let first = steps.first(where: { $0.state == .you }), prSteps.contains(first.key), let prUrl { return prUrl }
+        if let first = steps.first(where: { $0.state == .you }), Step.prKeys.contains(first.key), let prUrl {
+            return prUrl
+        }
         return url
     }
 }
 
-/// The steps, as the strip shows them: a bug report's seven, in order. A PR has no triage or approval: its strip
-/// leaves those two slots empty, so the columns line up.
+/// The steps, as the strip shows them: a bug report's eight, in order. Device data is a step only for a report triage
+/// asked it for, and a PR has no triage, device data, approval or fix of its own: the strip leaves a slot empty where an
+/// item has no step, so the columns line up.
 enum Step {
-    static let keys = ["triage", "approve", "fix", "review", "checks", "screenshots", "merge"]
+    static let keys = ["triage", "device", "approve", "fix", "review", "checks", "screenshots", "merge"]
+    /// A PR's own steps (runner/bugflow.py PR_STEPS).
+    static let prKeys = ["review", "checks", "screenshots", "merge"]
     /// Each step's name in each state, so a tooltip says where it stands: done ("Reviewed"), under way ("Reviewing"),
     /// left to bugflow, waiting on the owner, not reached yet, or skipped.
     static let names: [String: (done: String, going: String, noun: String)] = [
         "triage": ("Triaged", "Triaging", "Triage"),
+        "device": ("Device data pulled", "Pulling device data", "Device data"),
         "approve": ("Approved", "Approving", "Approval"),
         "fix": ("Fixed (a PR)", "Fixing", "Fix"),
         "review": ("Reviewed", "Reviewing", "Review"),
@@ -105,8 +110,8 @@ enum Step {
         let name = name(step.key, step.state, going: step.going == true, session: step.by == "session")
         return step.why.isEmpty || step.why == name ? name : "\(name): \(step.why)"
     }
-    static let symbols = ["triage": "doc.text.magnifyingglass", "approve": "hand.thumbsup", "fix": "hammer",
-                          "review": "eye", "checks": "checklist", "screenshots": "photo",
+    static let symbols = ["triage": "doc.text.magnifyingglass", "device": "iphone", "approve": "hand.thumbsup",
+                          "fix": "hammer", "review": "eye", "checks": "checklist", "screenshots": "photo",
                           "merge": "arrow.triangle.merge"]
 
     /// The strip's slots for an item: its step for each key, nil where it has none.

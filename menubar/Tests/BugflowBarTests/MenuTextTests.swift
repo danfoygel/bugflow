@@ -7,7 +7,7 @@ final class MenuTextTests: XCTestCase {
     }
     private func item(_ number: Int, pr: Int? = nil, kind: String = "issue", _ states: [Light],
                       fixed: String? = nil) -> StatusItem {
-        let keys = kind == "pr" ? Array(Step.keys.dropFirst(3)) : Step.keys
+        let keys = kind == "pr" ? Step.prKeys : Step.keys.filter { $0 != "device" }
         return StatusItem(kind: kind, number: number, title: "", url: "u\(number)", created: nil, pr: pr,
                           prUrl: pr.map { "p\($0)" }, steps: zip(keys, states).map { step($0, $1) }, caption: "",
                           fixed: fixed.map { FixedCommit(commit: $0, mergedAt: nil) })
@@ -70,7 +70,17 @@ final class MenuTextTests: XCTestCase {
 
     func testStripLeavesAPRsTriageAndApprovalEmpty() {
         let slots = Step.slots(item(4, kind: "pr", [.auto, .done, .skip, .todo]))
-        XCTAssertEqual(slots.map { $0?.state }, [nil, nil, nil, .auto, .done, .skip, .todo])
+        XCTAssertEqual(slots.map { $0?.state }, [nil, nil, nil, nil, .auto, .done, .skip, .todo])
+    }
+
+    func testStripLeavesDeviceDataEmptyWhereTriageNeverAskedForIt() {
+        let plain = item(5, [.done, .you, .todo, .todo, .todo, .todo, .todo])
+        XCTAssertEqual(Step.slots(plain).map { $0?.state }, [.done, nil, .you, .todo, .todo, .todo, .todo, .todo])
+        var asked = plain
+        asked.steps.insert(step("device", .auto, "The fixer pulls the data from the device triage named"), at: 1)
+        XCTAssertEqual(Step.slots(asked).map { $0?.key }, Step.keys)
+        XCTAssertEqual(Step.help(asked.steps[1]),
+                       "Device data, left to bugflow: The fixer pulls the data from the device triage named")
     }
 
     func testDevicesLightUpAsTheFixReachesThem() {
