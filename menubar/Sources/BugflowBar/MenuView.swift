@@ -266,11 +266,23 @@ struct RepoSection: View {
                        + "\(Devices.everywhere(app, running: repo.running)).")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
+                let reasons = store.runs[repo.checkout]?.running.flatMap(\.reasons) ?? []
                 VStack(alignment: .leading, spacing: 2) {
-                    ForEach(items) { item in
-                        ItemRow(item: item, devices: Devices.lights(item, app, installing: store.installingNow,
-                                                                    running: repo.running), columns: columns,
-                                checkout: repo.checkout)
+                    // Those handled together (a grouped fix) in a box: the rows' own padding keeps it off them.
+                    ForEach(StatusItem.together(items, reasons: reasons)) { box in
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(box.items) { item in
+                                ItemRow(item: item, devices: Devices.lights(item, app, installing: store.installingNow,
+                                                                            running: repo.running), columns: columns,
+                                        checkout: repo.checkout)
+                            }
+                        }
+                        .overlay {
+                            if box.items.count > 1 {
+                                RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondary.opacity(0.5))
+                                    .allowsHitTesting(false)
+                            }
+                        }
                     }
                 }
             }

@@ -281,13 +281,20 @@ final class Store: ObservableObject {
         repos.first { $0.checkout == checkout }?.allIssues.first { $0.inBugsRepo && $0.number == issue }?.title
     }
 
-    /// The bug reports (by number) the sessions going in a checkout are on: the run's, and side jobs' beside it.
-    func fixing(in checkout: String) -> [Int] { runs[checkout]?.running.flatMap(\.issues) ?? [] }
+    /// The bug reports (by number) the sessions going in a checkout are on: the run's, and side jobs' beside it, each
+    /// with the others in its box (StatusItem.fixing).
+    func fixing(in checkout: String) -> [Int] {
+        StatusItem.fixing(items(in: checkout), running: runs[checkout]?.running ?? [])
+    }
 
-    /// The latest session going now in a repo that's working on this item (a bug report it named).
+    /// The latest session going now in a repo that's working on this item: a bug report it named, or one in a box
+    /// with it (StatusItem.run).
     func run(for item: StatusItem, in checkout: String) -> FixerRun? {
-        guard item.inBugsRepo else { return nil }
-        return runs[checkout]?.running.last { $0.issues.contains(item.number) }
+        StatusItem.run(for: item, in: items(in: checkout), running: runs[checkout]?.running ?? [])
+    }
+
+    private func items(in checkout: String) -> [StatusItem] {
+        repos.first { $0.checkout == checkout }?.items ?? []
     }
 }
 
