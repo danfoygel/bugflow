@@ -112,6 +112,12 @@ REVIEW_DIR=${BUGFLOW_REVIEW_DIR:-$CACHE_DIR/reviews}
 # The optimizer's digests (optimize), one folder per go, kept OPTIMIZE_KEEP days.
 OPTIMIZE_DIR=${BUGFLOW_OPTIMIZE_DIR:-$CACHE_DIR/optimize}
 OPTIMIZE_KEEP=30
+# Every Python call bugflow makes (py, rpy, asleep and the rest), about 20 a run: isolated (-I: no PYTHON* variables,
+# no user site-packages, not the working directory on sys.path), with a bytecode cache of bugflow's own. Under -I,
+# macOS's /usr/bin/python3 ignores the PYTHONPYCACHEPREFIX its launcher sets and writes no bytecode, so each call
+# compiled the standard library it imports again: about 130 ms a call, 65 with the cache. -X options still apply
+# under -I. Ours rather than Apple's com.apple.python: the python3 on PATH may be Homebrew's, and Linux has none.
+PYTHON=(python3 -I -X "pycache_prefix=$CACHE_DIR/pycache")
 KEYCHAIN_ITEM=${BUGFLOW_KEYCHAIN_ITEM:-bugflow-claude}
 CLAUDE=${BUGFLOW_CLAUDE:-claude}   # a stand-in for tests (runner/test_run.sh)
 # Every fixer session's, and its resumes' (run_session says why): no MCP servers, and the system prompt's per-machine
@@ -162,11 +168,11 @@ stamp() { date '+%F %T'; }
 # (the clock that counts sleep less the one that doesn't), so a reader can take the sleep out of a run's time:
 # the end's figure less the start's. Nothing where those clocks aren't there (not a Mac).
 asleep() {
-    python3 -I -c 'import time; print("; asleep %d" % round(time.clock_gettime(time.CLOCK_MONOTONIC_RAW)
+    "${PYTHON[@]}" -c 'import time; print("; asleep %d" % round(time.clock_gettime(time.CLOCK_MONOTONIC_RAW)
         - time.clock_gettime(time.CLOCK_UPTIME_RAW)))' 2>/dev/null
 }
-py(){ python3 -I "$PY" "$@"; }
-rpy() { python3 -I "$REVIEW_PY" "$@"; }
+py() { "${PYTHON[@]}" "$PY" "$@"; }
+rpy() { "${PYTHON[@]}" "$REVIEW_PY" "$@"; }
 new_session() { uuidgen | tr '[:upper:]' '[:lower:]'; }
 # job_outcome <failed> <reason> <review.py command and args>: a no-Claude job (merge, ask), logged in $state's
 # reviews.log as "<stamp> <reason>: <its output>". Its warnings (stderr) go on stamped lines of their own before
@@ -396,7 +402,7 @@ worktree_ready() {
         rm -f "$stuck"
         # The owner's own Swift packages: the newest versions their requirements allow, not the ones its first build
         # resolved (a new BugFiler, say); every other package stays pinned (runner/bugflow.py's unpin_packages).
-        python3 -I "$PY" unpin-packages "$w" >/dev/null 2>&1
+        "${PYTHON[@]}" "$PY" unpin-packages "$w" >/dev/null 2>&1
         prune_leftovers
         return 0
     else
@@ -424,7 +430,7 @@ KEEP_MAX=${BUGFLOW_KEEP_MAX:-2000}
 KEEP_DAYS=30
 prune_leftovers() {
     local ref sha kept old=0 gone="" cutoff
-    cutoff=$(python3 -c "import time; print(time.strftime('%Y%m%d-%H%M%S',
+    cutoff=$("${PYTHON[@]}" -c "import time; print(time.strftime('%Y%m%d-%H%M%S',
         time.localtime(time.time() - $KEEP_DAYS * 86400)))")
     while read -r ref sha; do
         kept=${ref#refs/bugflow-left/}
@@ -504,7 +510,7 @@ keep_leftovers() {
 # `stopped` beside it. Between two steps, never inside one, so `--resume` carries on cleanly. The run starts nothing
 # more (paused), and the session is resumed first thing by the next run (resume_session), after the update.
 interrupt_hooks() {
-    python3 -I -c 'import json, shlex, sys
+    "${PYTHON[@]}" -c 'import json, shlex, sys
 lock = shlex.quote(sys.argv[1])
 stop = json.dumps({"continue": False, "stopReason": "bugflow is updating itself; it resumes this session after"})
 command = f"[ -e {lock}/interrupt ] || exit 0; touch {lock}/stopped; echo {shlex.quote(stop)}"
@@ -594,7 +600,7 @@ reviewer_flags() {
     settings=$(py fixer "$checkout" review) || return 0
     read -r model effort reviewer_budget <<<"$settings"
     mkdir -p "$dir" && chmod 700 "$dir"
-    reviewer=(--add-dir "$dir" --agents "$(python3 -c 'import json, sys
+    reviewer=(--add-dir "$dir" --agents "$("${PYTHON[@]}" -c 'import json, sys
 print(json.dumps({"bugflow-reviewer": {
     "description": "Reviews the fixer'"'"'s change before it pushes (SKILL.md step 4b): give it only the line bugflow self-review prints.",
     "prompt": sys.argv[1], "tools": ["Read", "Glob", "Grep", "Write"], "model": sys.argv[2], "effort": sys.argv[3]}}))' \
@@ -1061,7 +1067,7 @@ optimize() {
         echo "$(stamp) the optimizer couldn't start: $(tr '\n' ' ' <"$dir/inputs.err")" >>"$state/check.log"
         return 0
     fi
-    reason="$fixes fixes merged since $(python3 -c 'import sys, time
+    reason="$fixes fixes merged since $("${PYTHON[@]}" -c 'import sys, time
 print(time.strftime("%Y-%m-%d %H:%M", time.localtime(int(sys.argv[1]))))' "$since")"
     session=$(new_session)
     log="$state/runs/$(date +%Y%m%d-%H%M%S)-$session.jsonl"
@@ -2066,9 +2072,9 @@ case "$command" in
         closeout_wait ;;
     verify) [ $# -le 1 ] || die "usage: bugflow verify [<dir>]"
         dir=$(abs "${1:-.}") || exit 1
-        PATH=$CALLER_PATH python3 -I "$PY" verify "$dir" ;;
+        PATH=$CALLER_PATH "${PYTHON[@]}" "$PY" verify "$dir" ;;
     update) cmd_update "$@" ;;
     pause|resume) cmd_pause "$command" "$@" ;;
-    devices|apps) BUGFLOW_HOME="$HOME_DIR" python3 -I "$ROOT/runner/apps.py" "$command" "$@" ;;
+    devices|apps) BUGFLOW_HOME="$HOME_DIR" "${PYTHON[@]}" "$ROOT/runner/apps.py" "$command" "$@" ;;
     *) sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; [ -z "$command" ] || exit 64 ;;
 esac

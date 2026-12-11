@@ -473,7 +473,11 @@ bin/bugflow install                                     # the launchd jobs, bugf
   `release`: it may be testing a build from Xcode or another tool); and, once a device has an install from here, a
   build on it the install log doesn't know, from Xcode's Run button say. Builds from here number `CFBundleVersion` by
   commit count, and the log records it, while Xcode's keep the project's (usually 1). A build of main from here is
-  never one of those, logged or not: an install `devicectl` gave up on (the connection dropped) can land anyway. `hold` holds a device by hand.
+  never one of those, logged or not: an install `devicectl` gave up on (the connection dropped) can land anyway.
+  A branch's build can share a number with main's (a squash-merged one-commit PR's always does), so it goes by what
+  could have landed on that device: the installs `devicectl` gave up on since its last install, if any had that number
+  (main's only if each was main), else main's unless a branch's install on that device since its last install of main
+  had the number. `hold` holds a device by hand.
   `release --install` (the menubar's **Install now** on a held device, in App installs) overrides any hold at once:
   it releases the device and installs the updates' build of main on it now, building it first if need be. It
   refuses a main that didn't build or pass its tests, leaving the hold; a device the install doesn't reach after
@@ -489,8 +493,9 @@ each device when a pass last looked), and per app `<owner>--<name>/` with
 `app.json`, `checkout/`, `hold-<device>` / `release-<device>`, `waiting-<device>` (since when, for which commit of
 main and on which days the updates have waited for it to be locked), `unanswered-<device>` (since when a device due
 main hasn't said which build it has, for which commit of main, and why), `first-<device>` (when a device with no install from
-here was first met, for its reminder), `failed-<commit>`, `build.log` and `main-builds` (each build of main: its build
-number and commit). Errors from the
+here was first met, for its reminder), `failed-<commit>`, `build.log`, `main-builds` (each build of main: its build
+number and commit) and `tried-<device>` (the installs `devicectl` gave up on since the
+device's last install, as their `installs.log` lines would have been, until the device shows a build none of them is). Errors from the
 launchd job go to `apps-launchd.log`.
 
 ## The menubar app
