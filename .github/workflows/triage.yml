@@ -445,7 +445,7 @@ jobs:
 
             After posting, write that one word (`fix`, `investigate`, `close` or `device`) and nothing else to the file
             `./triage-recommendation` with Write; the workflow labels the issue from it. When you only answered a
-            question and the triage didn't change, don't write the file.
+            question and the triage didn't change, or only its **Fix with:** line changed, don't write the file.
 
             Size every plan you'd recommend fixing; the fixer runs a small one on a lighter, cheaper model:
             - `small`: the cause is clear and the change contained: a few lines in one or two files, no new types or
@@ -472,7 +472,10 @@ jobs:
             An older issue's triage can't name this one, so the link goes here. When
             ${{ needs.gate.outputs.owner_name }} says to fix one on its own, or a revised plan no longer fits the
             ones it named, post the whole triage again, under its heading, with `**Fix with:** none` (or the new
-            list): the fixer reads the line only from the latest comment with that heading.
+            list): the fixer reads the line only from the latest comment with that heading. When only that line
+            changes, the plan is as it was: keep everything else the same and write neither
+            `./triage-recommendation` nor `./triage-size`, so the approval stands (a recommendation written takes
+            `approved` off as a changed plan).
 
             ## Title
             The issue's title should say what the issue is now, for someone scanning the issue list. Reporters'
