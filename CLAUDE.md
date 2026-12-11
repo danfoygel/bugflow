@@ -17,7 +17,7 @@
 - Starting `git` is most of what these tests cost. `test_apps`' `Base` makes its repo once a run and copies it for each
   test (`demo()`): a test that needs a repo of its own should start from a copy like that, not run `git init`, a
   clone and commits in its own `setUp`.
-- `runner/test_run.sh` runs its six parts at once, each in a subshell with its own `$T` (BUGFLOW_HOME, repo and
+- `runner/test_run.sh` runs its seven parts at once, each in a subshell with its own `$T` (BUGFLOW_HOME, repo and
   stand-ins): about 40s on a Mac, the time of the slowest part, each part's time in its `ok` line. A new test goes in
   the part whose state it needs; one that starts from nothing can be a part of its own (`fixer_copy` gives it a copy
   of the fixer's repo and stand-ins). Python starting is most of what it costs: about 20 calls per `bugflow run`.

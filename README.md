@@ -167,6 +167,19 @@ A small run that finds the fix bigger than sized relabels it `size-large` and st
 large one. A fix session that ends with its issue still `fixing` (out of budget, say) leaves a "Fix stopped" comment
 and takes `approved` off, so it waits for the owner instead of retrying at every check.
 
+**Small fixes that go together** are one session and one PR. Each PR costs a review, a risk check, a close-out, often
+a merge conflict with the next one to touch the same file, and your 👍 when it changes what's on screen, so a burst
+of small changes to one screen is cheaper and quicker as one. Triage, when it sizes a plan `small`, names the open
+small fixes that change the same screen or files on a **Fix with:** line in its comment. The runner puts the approved
+ones triage linked (either way round, at most five) into one fix job under the oldest, the lead: `#141: approved, with
+#142, #144`, labeling them all `fixing`. Only approved ones go in, so your 👍 on each still decides; a large fix or
+`broken-main` always goes alone. The session makes one branch (named for the lead) and one PR, with a "Fix ready" on
+each issue linking it, and takes out any issue that doesn't fit after all (you said to fix it on its own, it needs
+your decision, or together they're too big for a small run): that one gets a "🧩 Fixed on its own" comment and goes
+back on the list. The PR's reviews, merge and 👍 go by the lead's claim, and once it merges each issue is closed out
+on its own. To keep one out, say so on it: triage answers with `**Fix with:** none`. Triage also reads the reports
+filed in the last day, which may not have a triage yet, for duplicates: of two the same, the newer is the duplicate.
+
 Sessions start with `--permission-mode auto` in the repo's main checkout, and work in the fixer's own worktree,
 `.claude/worktrees/bugflow-fixer`: one per repo, kept from run to run, each fix on a branch of its own in it (the
 fixer started by hand uses `bugflow-fixer-hand` beside it, which the runner never touches). Before each session the
