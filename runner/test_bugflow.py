@@ -1695,7 +1695,8 @@ class AutofixTests(unittest.TestCase):
         issues = [issue(1, ["recommend-investigate", "needs-device"]), issue(2, [], [pulled]),
                   issue(3, ["recommend-investigate"], [missed]), issue(4, ["recommend-fix"], [missed, pulled]),
                   issue(5, ["recommend-fix"], [missed]), issue(6, ["recommend-fix"], [quoted]),
-                  issue(10, ["recommend-close"], [missed]), issue(11, ["recommend-fix", "approved"], [missed])]
+                  issue(10, ["recommend-close"], [missed]), issue(11, ["recommend-fix", "approved"], [missed]),
+                  issue(12, [], [missed])]
         closed = [issue(7, [], [pulled, fixed]), issue(8, [], [fixed]), issue(9, [], [missed, fixed])]
 
         def seen(n, items=None):
@@ -1717,6 +1718,9 @@ class AutofixTests(unittest.TestCase):
         self.assertEqual({i["number"]: i["caption"] for i in items if i["number"] in (5, 10)},
                          {5: "Approve the plan: 👍 or /approve", 10: "Triage says close it: close it, or 👍 to fix it"})
         self.assertEqual(seen(11, items)[:2], ("dsda" + "t" * 5, "Not reached"))   # approved: going on without it
+        # Triage reading it again after the owner's answers: no verdict to go on with yet, so not the owner's.
+        self.assertEqual(seen(12, items)[:2], ("as" + "t" * 7, "Not reached"))
+        self.assertEqual(next(i["caption"] for i in items if i["number"] == 12), "Triage reads it")
         # Triage never asked (a heading in someone else's comment doesn't count): no step, so the slot stays empty.
         self.assertEqual(seen(6), ("dy" + "t" * 6, None, None))
         self.assertEqual(seen(7)[0], "d" * 9)

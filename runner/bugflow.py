@@ -1772,8 +1772,9 @@ def issue_steps(cfg, issue, group, pr, closing=None, tried=()):
 def device_step(cfg, issue, group):
     """An open report's device data step, or None for one triage never asked it for: under way while it's labeled
     needs-device (going while a device data job holds its claim), else as the fixer's latest "📱 Device data" comment
-    left it. One not reached waits on the owner until the report is approved: they can wake the device and retry, or
-    go on without the data."""
+    left it. One not reached waits on the owner while triage has questions or a verdict for them (until the report is
+    approved): they can wake the device and retry, or go on without the data. Not while triage reads it again: there's
+    nothing to go on with yet."""
     if NEEDS_DEVICE in labels_of(issue):
         going = claim_live(os.path.join(state_dir(cfg), "claims", closing_key(issue)))
         return step("auto", "The fixer pulls the data from the device triage named", going=going)
@@ -1783,7 +1784,7 @@ def device_step(cfg, issue, group):
     if said == DEVICE_NOT_REACHED:
         if group == "answer":
             return step("you", "Not reached: wake the device and add needs-device again, or answer triage's questions")
-        if group in ("approve", "close", "triage"):
+        if group in ("approve", "close"):
             return step("you", "Not reached: wake the device and add needs-device again, or go on without it")
         return step("skip", "Not reached")
     return None
