@@ -1678,7 +1678,8 @@ class AutofixTests(unittest.TestCase):
 
     def test_device_data_light(self):
         """Device data is a step only for a report triage asked it for: under way while it's labeled needs-device
-        (going while its job holds the claim), then as the fixer's latest "📱 Device data" comment left it."""
+        (going while its job holds the claim), then as the fixer's latest "📱 Device data" comment left it: one not
+        reached waits on the owner until the report is approved."""
         cfg = bugflow.load(checkout())
         pulled = comment("me", f"{bugflow.MARK}\n### {bugflow.DEVICE_DATA}\n**From:** the phone", "2026-01-02T00:00:00Z")
         missed = comment("me", f"{bugflow.MARK}\n### {bugflow.DEVICE_NOT_REACHED}\nAsleep", "2026-01-01T00:00:00Z")
@@ -1689,11 +1690,12 @@ class AutofixTests(unittest.TestCase):
 
         def issue(n, labels, comments=()):
             return {"number": n, "title": f"Bug {n}", "url": f"u{n}", "labels": [{"name": x} for x in labels],
-                    "comments": list(comments), "createdAt": f"2026-01-0{n}T00:00:00Z"}
+                    "comments": list(comments), "createdAt": f"2026-01-{n:02d}T00:00:00Z"}
 
         issues = [issue(1, ["recommend-investigate", "needs-device"]), issue(2, [], [pulled]),
                   issue(3, ["recommend-investigate"], [missed]), issue(4, ["recommend-fix"], [missed, pulled]),
-                  issue(5, ["recommend-fix"], [missed]), issue(6, ["recommend-fix"], [quoted])]
+                  issue(5, ["recommend-fix"], [missed]), issue(6, ["recommend-fix"], [quoted]),
+                  issue(10, ["recommend-close"], [missed]), issue(11, ["recommend-fix", "approved"], [missed])]
         closed = [issue(7, [], [pulled, fixed]), issue(8, [], [fixed]), issue(9, [], [missed, fixed])]
 
         def seen(n, items=None):
@@ -1706,7 +1708,15 @@ class AutofixTests(unittest.TestCase):
         self.assertEqual(seen(3), ("yy" + "t" * 7, "Not reached: wake the device and add needs-device again, or "
                                                    "answer triage's questions", None))
         self.assertEqual(seen(4)[0], "ddy" + "t" * 6)   # pulled on the retry
-        self.assertEqual(seen(5)[:2], ("dsy" + "t" * 6, "Not reached"))   # triage planned from the owner's answers
+        # Triage planned without it: the owner can still retry until they approve or close it, but the caption is
+        # triage's verdict.
+        retry = "Not reached: wake the device and add needs-device again, or go on without it"
+        self.assertEqual(seen(5)[:2], ("dyy" + "t" * 6, retry))
+        self.assertEqual(seen(10)[:2], ("dyy" + "t" * 6, retry))
+        items = bugflow.status_data(cfg, issues, [], closed)["items"]
+        self.assertEqual({i["number"]: i["caption"] for i in items if i["number"] in (5, 10)},
+                         {5: "Approve the plan: 👍 or /approve", 10: "Triage says close it: close it, or 👍 to fix it"})
+        self.assertEqual(seen(11, items)[:2], ("dsda" + "t" * 5, "Not reached"))   # approved: going on without it
         # Triage never asked (a heading in someone else's comment doesn't count): no step, so the slot stays empty.
         self.assertEqual(seen(6), ("dy" + "t" * 6, None, None))
         self.assertEqual(seen(7)[0], "d" * 9)
