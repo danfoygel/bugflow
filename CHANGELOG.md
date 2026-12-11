@@ -5,6 +5,13 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**The menubar's text gets bigger and smaller with ⌃+ and ⌃−.** In the menu and in the run, history and installs
+windows, ⌃+ (or ⌃=) makes the text bigger, ⌃− smaller and ⌃0 puts it back, in steps from 80% to 200% (⌘ works the same
+way). It's one size for the whole app, kept across launches. The strip's lights, the number column, the tooltips and the
+menu's width grow with the text, so a row still lines up. macOS doesn't scale SwiftUI's text styles itself, so the views
+take their fonts from `scaledFont`, which sizes a text style by the app's scale. `--snapshot` also draws the menu at a
+bigger size, to `menu-large.png`.
+
 **A triage with nothing to say passes again; only a silent change fails.** Since the last change, a triage whose
 Claude step finished without writing a comment failed the job, but any owner comment that isn't an approval starts a
 triage, and a "thanks" needs no answer: a red run and a failure email for nothing. It now fails only when Claude wrote
