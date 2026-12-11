@@ -320,6 +320,7 @@ struct LightView: View {
     var text: String? = nil
     var blink = false
     @State private var dim = false
+    @Environment(\.fontScale) private var scale
 
     var body: some View {
         let color = Color.light(light)
@@ -337,14 +338,14 @@ struct LightView: View {
             }
             let style = light == .todo || light == .skip ? AnyShapeStyle(.tertiary) : AnyShapeStyle(color)
             if let text {
-                Text(text).font(.system(size: 10, weight: .semibold)).foregroundStyle(style)
+                Text(text).scaledFont(size: 10, weight: .semibold).foregroundStyle(style)
             } else {
                 Image(systemName: light == .skip ? "minus" : symbol)
-                    .font(.system(size: 10.5, weight: .medium))
+                    .scaledFont(size: 10.5, weight: .medium)
                     .foregroundStyle(style)
             }
         }
-        .frame(width: width, height: 20)
+        .frame(width: width * scale, height: 20 * scale)
         .tooltip(help)
         .onAppear {
             guard light == .auto, blink else { return }
@@ -355,12 +356,12 @@ struct LightView: View {
 
 /// A fixer run going: the ladybug, yellow and blinking like the lights of a step bugflow is on.
 struct RunningBug: View {
-    var font: Font = .body
+    var style: Font.TextStyle = .body
     @State private var dim = false
 
     var body: some View {
         Image(systemName: "ladybug.fill")
-            .font(font)
+            .scaledFont(style)
             .foregroundStyle(Color.light(.auto))
             .opacity(dim ? 0.25 : 1)
             .tooltip("The fixer is running")
@@ -376,6 +377,7 @@ struct StripView: View {
     let devices: [DeviceLight]
     /// The repo's devices, when the app has any: the device columns are there for every row, so they line up.
     let columns: Int
+    @Environment(\.fontScale) private var scale
 
     var body: some View {
         HStack(spacing: 3) {
@@ -386,11 +388,11 @@ struct StripView: View {
                               blink: step.going == true)
                         .id("\(key) \(step.state) \(step.going == true)")   // a step starts (or stops) blinking
                 } else {
-                    Color.clear.frame(width: 20, height: 20)
+                    Color.clear.frame(width: 20 * scale, height: 20 * scale)
                 }
             }
             if columns > 0 {
-                Divider().frame(height: 16).padding(.horizontal, 3)
+                Divider().frame(height: 16 * scale).padding(.horizontal, 3)
                 let short = Devices.short(devices.filter { !$0.running }.map(\.name))
                 ForEach(devices) { device in
                     LightView(light: device.light, symbol: device.running ? Devices.hereSymbol : "iphone",

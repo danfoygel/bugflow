@@ -5,6 +5,7 @@ struct MenuView: View {
     /// The list's own height: the menubar window sizes itself to its content's ideal size, and a ScrollView's is
     /// next to nothing, so the list gets an explicit height (up to a cap, then it scrolls).
     @State private var listHeight: CGFloat = 0
+    @Environment(\.fontScale) private var scale
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -12,7 +13,7 @@ struct MenuView: View {
             pauses
             if let problem = store.problem {
                 Text(problem)
-                    .font(.callout)
+                    .scaledFont(.callout)
                     .foregroundStyle(.red)
                     .padding(.horizontal, 14).padding(.bottom, 8)
                     .fixedSize(horizontal: false, vertical: true)
@@ -49,7 +50,7 @@ struct MenuView: View {
             .onPreferenceChange(HeightKey.self) { listHeight = $0 }
             footer
         }
-        .frame(width: 563)
+        .frame(width: (563 * scale).rounded())
         .background(WindowAnchor())
         // The menubar window becomes key each time it opens (and closes when it stops being key).
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
@@ -59,12 +60,12 @@ struct MenuView: View {
 
     private var header: some View {
         HStack {
-            Text("bugflow").font(.headline)
+            Text("bugflow").scaledFont(.headline)
             Spacer()
             if store.refreshing {
                 ProgressView().controlSize(.small)
             } else {
-                Text("Updated \(Format.ago(store.refreshed))").font(.caption).foregroundStyle(.secondary)
+                Text("Updated \(Format.ago(store.refreshed))").scaledFont(.caption).foregroundStyle(.secondary)
             }
             Button {
                 Task { await store.refresh() }
@@ -102,7 +103,7 @@ struct MenuView: View {
             Button("Quit") { NSApp.terminate(nil) }
                 .keyboardShortcut("q")
         }
-        .font(.callout)
+        .scaledFont(.callout)
         .padding(.horizontal, 14).padding(.vertical, 8)
     }
 }
@@ -162,28 +163,28 @@ struct RunningCard: View {
                 RunningBug()
                 TimelineView(.periodic(from: .now, by: 30)) { context in
                     Text("\(run.app) fixer · running since \(Format.when(run.started)) (\(Format.elapsed(run.elapsed(now: context.date) ?? 0)))")
-                        .font(.subheadline.weight(.semibold))
+                        .scaledFont(.subheadline, weight: .semibold)
                 }
                 Spacer()
                 WatchButton(run: run, checkout: checkout)
                     .controlSize(.small)
             }
             if run.issues.isEmpty {
-                Text(run.reasons.joined(separator: "; ")).font(.callout).foregroundStyle(.secondary)
+                Text(run.reasons.joined(separator: "; ")).scaledFont(.callout).foregroundStyle(.secondary)
             }
             ForEach(run.issues, id: \.self) { number in
                 IssueLine(number: number, title: store.title(of: number, in: checkout) ?? reason(for: number))
             }
             if let now = store.activity[run.session] {
                 Label(now, systemImage: "ellipsis.circle")
-                    .font(.caption)
+                    .scaledFont(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             // A run by hand goes on through a pause.
             if store.fixerPaused != nil && store.runs[checkout]?.byLaunchd == true {
                 Label("Paused: this session finishes, and no other starts", systemImage: "pause.circle")
-                    .font(.caption)
+                    .scaledFont(.caption)
                     .foregroundStyle(.orange)
             }
         }
@@ -202,8 +203,8 @@ private struct IssueLine: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text("#\(number)").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-            Text(title).font(.callout).lineLimit(1)
+            Text("#\(number)").scaledFont(.callout, digits: true).foregroundStyle(.secondary)
+            Text(title).scaledFont(.callout).lineLimit(1)
         }
     }
 }
@@ -221,50 +222,50 @@ struct RepoSection: View {
         let checking = repo.checking(apps: store.apps)
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(repo.name).font(.subheadline.weight(.semibold))
+                Text(repo.name).scaledFont(.subheadline, weight: .semibold)
                 if repo.error == nil && !forOwner.isEmpty {
                     Text("\(forOwner.count) for you")
-                        .font(.caption.weight(.semibold))
+                        .scaledFont(.caption, weight: .semibold)
                         .foregroundStyle(Color.light(.you))
                     Button("Open all") {
                         closeMenu()
                         open(all: forOwner.map(\.link))
                     }
                         .buttonStyle(.link)
-                        .font(.caption)
+                        .scaledFont(.caption)
                         .help(forOwner.count == 1 ? "Open the item waiting for you in your browser"
                               : "Open the \(forOwner.count) items waiting for you, each in its own browser tab")
                 }
                 Spacer()
                 if let url = repo.bugsURL {
-                    Link("Issues", destination: url).font(.caption)
+                    Link("Issues", destination: url).scaledFont(.caption)
                 }
                 if let url = repo.pullsURL {
-                    Link("PRs", destination: url).font(.caption)
+                    Link("PRs", destination: url).scaledFont(.caption)
                 }
                 if !(store.runs[repo.checkout]?.all.isEmpty ?? true) {
                     Button("Runs") { showHistory(of: repo.checkout, with: openWindow) }
                         .buttonStyle(.link)
-                        .font(.caption)
+                        .scaledFont(.caption)
                         .help("Every fixer run in \(repo.name)")
                 }
                 if let app {
                     Button("Installs") { showInstalls(of: app.repo, with: openWindow) }
                         .buttonStyle(.link)
-                        .font(.caption)
+                        .scaledFont(.caption)
                         .help("Every install of \(app.name) on the devices, and where each device stands")
                 }
             }
             if let error = repo.error {
-                Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                Text(error).scaledFont(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             } else if repo.items == nil {
                 Text("This bugflow's status has no steps: update the checkout the menubar app runs (bugflow update).")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .scaledFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else if items.isEmpty {
                 Text(columns == 0 || checking > 0 ? "Nothing open."
                      : "Nothing open: every \(repo.listsMerges ? "change" : "fix") is merged and "
                        + "\(Devices.everywhere(app, running: repo.running)).")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .scaledFont(.callout).foregroundStyle(.secondary)
             } else {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(items) { item in
@@ -277,13 +278,13 @@ struct RepoSection: View {
             if let done = repo.fixedAndInstalled(apps: store.apps), done > 0 {
                 Label("\(done) \(repo.listsMerges ? "merged" : "fixed") in the last 30 days and "
                       + Devices.everywhere(app, running: repo.running), systemImage: "checkmark.circle")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .scaledFont(.caption).foregroundStyle(.secondary)
             }
             if checking > 0 {
                 let what = repo.listsMerges ? (checking == 1 ? "merged change" : "merged changes")
                     : (checking == 1 ? "fix" : "fixes")
                 Label("Checking which devices have \(checking) \(what)…", systemImage: "hourglass")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .scaledFont(.caption).foregroundStyle(.secondary)
             }
             if let app {
                 AppLine(app: app, paused: store.installsPaused != nil)
@@ -336,6 +337,7 @@ private struct ItemRow: View {
     let columns: Int
     let checkout: String
     @State private var hovering = false
+    @Environment(\.fontScale) private var scale
 
     var body: some View {
         let run = store.run(for: item, in: checkout)
@@ -347,18 +349,18 @@ private struct ItemRow: View {
                     // A PR, or one of the code repo's own issues (code_issues), is marked as such; its tooltip
                     // names it in full.
                     if item.isPR {
-                        Image(systemName: "arrow.triangle.pull").font(.caption2).foregroundStyle(.secondary)
+                        Image(systemName: "arrow.triangle.pull").scaledFont(.caption2).foregroundStyle(.secondary)
                     } else if !item.inBugsRepo {
                         Image(systemName: "chevron.left.forwardslash.chevron.right")
-                            .font(.caption2).foregroundStyle(.secondary)
+                            .scaledFont(.caption2).foregroundStyle(.secondary)
                     }
-                    Text("#\(item.number)").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                    Text("#\(item.number)").scaledFont(.callout, digits: true).foregroundStyle(.secondary)
                         .fixedSize()
                 }
-                .frame(width: 58, alignment: .leading)
+                .frame(width: 58 * scale, alignment: .leading)
                 .tooltip(item.isPR ? "PR #\(item.number)" : item.inBugsRepo ? item.name
                       : "\(item.name): one of the code repo's own issues")
-                Text(item.title).font(.callout).lineLimit(1).truncationMode(.tail)
+                Text(item.title).scaledFont(.callout).lineLimit(1).truncationMode(.tail)
                     .tooltip(item.link)
                 Spacer(minLength: 4)
                 StripView(item: item, devices: devices, columns: columns)
@@ -369,10 +371,10 @@ private struct ItemRow: View {
             .accessibilityAction { open(item.link) }
             HStack(spacing: 6) {
                 if run != nil {
-                    RunningBug(font: .caption)
+                    RunningBug(style: .caption)
                 }
                 Text(captionText(run: run))
-                    .font(.caption)
+                    .scaledFont(.caption)
                     .foregroundStyle(needsYou ? AnyShapeStyle(Color.light(.you)) : AnyShapeStyle(.secondary))
                     .lineLimit(1)
                 if let run {
@@ -383,7 +385,7 @@ private struct ItemRow: View {
                 if let cost {
                     Spacer(minLength: 4)
                     Text(cost.text)
-                        .font(.caption.monospacedDigit())
+                        .scaledFont(.caption, digits: true)
                         .foregroundStyle(.secondary)
                         .fixedSize()
                         .tooltip(cost.help)
@@ -420,10 +422,10 @@ private struct AppLine: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: "iphone")
-                .font(.caption)
+                .scaledFont(.caption)
                 .foregroundStyle(app.error != nil ? .red : app.needsAttention ? .orange : .secondary)
             (Text(app.summary) + (paused && app.updates && app.error == nil ? Text(" · updates paused").foregroundColor(.orange) : Text("")))
-                .font(.caption)
+                .scaledFont(.caption)
                 .foregroundStyle(app.error != nil ? .red : .secondary)
                 .lineLimit(2)
             Spacer(minLength: 0)
@@ -441,9 +443,9 @@ private struct LastRun: View {
         if let run = runs.latest, run.state != .running {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: run.state == .stopped ? "exclamationmark.triangle" : "clock")
-                    .font(.caption)
+                    .scaledFont(.caption)
                     .foregroundStyle(run.state == .stopped || (run.exitCode ?? 0) != 0 ? .orange : .secondary)
-                Text(line(run)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Text(line(run)).scaledFont(.caption).foregroundStyle(.secondary).lineLimit(2)
                     .tooltip(run.summaryText ?? "")
                 Spacer(minLength: 0)
                 HStack(spacing: 4) {

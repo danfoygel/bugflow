@@ -1,9 +1,10 @@
 import AppKit
 import SwiftUI
 
-/// `BugflowBar --snapshot <dir>`: draws the menu (and as it shows the fixer, app updates and optimizer paused), the latest
-/// run's watch window, the run history, the app installs and the status item, with real data, to <dir>/menu.png,
-/// <dir>/menu-paused.png, <dir>/menubar.png, <dir>/watch.png, <dir>/history.png and <dir>/installs.png, then quits. For checking the layout without clicking the menubar.
+/// `BugflowBar --snapshot <dir>`: draws the menu (and as it shows the fixer, app updates and optimizer paused, and at a
+/// bigger text size), the latest run's watch window, the run history, the app installs and the status item, with real
+/// data, to <dir>/menu.png, <dir>/menu-paused.png, <dir>/menu-large.png, <dir>/menubar.png, <dir>/watch.png,
+/// <dir>/history.png and <dir>/installs.png, then quits. For checking the layout without clicking the menubar.
 @MainActor
 enum Snapshot {
     static var directory: String? {
@@ -18,7 +19,7 @@ enum Snapshot {
         store.pollRuns()
         for dark in [false, true] {
             // At the size it asks for, as the menubar window shows it.
-            await save(MenuView().environmentObject(store), size: nil,
+            await save(MenuView().environmentObject(store).fontScaled(), size: nil,
                        to: dir + (dark ? "/menu-dark.png" : "/menu.png"), dark: dark)
         }
         // Paused, without pausing anything: the menu as it shows a pause.
@@ -26,20 +27,23 @@ enum Snapshot {
         store.fixerPaused = fixer ?? Date()
         store.installsPaused = installs ?? Date()
         store.optimizerPaused = optimizer ?? Date()
-        await save(MenuView().environmentObject(store), size: nil, to: dir + "/menu-paused.png")
+        await save(MenuView().environmentObject(store).fontScaled(), size: nil, to: dir + "/menu-paused.png")
         (store.fixerPaused, store.installsPaused, store.optimizerPaused) = (fixer, installs, optimizer)
+        // Bigger text (⌃+ three times), whatever size is kept.
+        await save(MenuView().environmentObject(store).scaledFont(.body).environment(\.fontScale, 1.35), size: nil,
+                   to: dir + "/menu-large.png")
         let run = store.running.first ?? store.repos.compactMap { store.runs[$0.checkout]?.latest }.first
         if let run,
            let checkout = store.repos.first(where: { store.runs[$0.checkout]?.latest?.id == run.id })?.checkout,
            let target = WatchTarget(run: run, checkout: checkout) {
-            await save(WatchView(target: target).environmentObject(store), size: CGSize(width: 760, height: 900),
-                       to: dir + "/watch.png", settle: 3)
+            await save(WatchView(target: target).environmentObject(store).fontScaled(),
+                       size: CGSize(width: 760, height: 900), to: dir + "/watch.png", settle: 3)
         }
         UserDefaults.standard.set("", forKey: "historyRepo")
-        await save(HistoryView().environmentObject(store), size: CGSize(width: 900, height: 560),
+        await save(HistoryView().environmentObject(store).fontScaled(), size: CGSize(width: 900, height: 560),
                    to: dir + "/history.png")
         UserDefaults.standard.set(store.apps.first?.repo ?? "", forKey: "installsApp")
-        await save(InstallsView().environmentObject(store), size: CGSize(width: 820, height: 560),
+        await save(InstallsView().environmentObject(store).fontScaled(), size: CGSize(width: 820, height: 560),
                    to: dir + "/installs.png")
         captureStatusItem(to: dir + "/menubar.png")
         await captureLiveMenu(to: dir + "/menu-live.png")
