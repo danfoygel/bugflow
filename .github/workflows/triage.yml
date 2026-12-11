@@ -514,17 +514,21 @@ jobs:
             - The only changes you may make are commenting on this issue and writing `./triage-recommendation`,
               `./triage-size` and `./triage-title` (the workflow labels and retitles it afterwards).
               ${{ needs.gate.outputs.rule }}
+            - A `<!-- bugflow-triage-cost: … -->` line at the end of a triage comment is the workflow's record of
+              what that run cost: not part of the plan. Never write or copy one, and never edit a comment once
+              posted.
 
-      # What the run cost (the result's total_cost_usd in the action's execution file), as a hidden marker at the end
-      # of the last comment Claude posted on it, before the labeling's own comments, naming this run (its id and
-      # attempt): the menubar adds it to the report's cost (runner/bugflow.py TRIAGE_COST, read only from
-      # github-actions' comments, each run once). The edit adds the marker and nothing else: the rest of the body (the
-      # plan) stays as it was, and it's skipped if the body changed since it was read.
+      # What the run cost (the result's total_cost_usd in the action's execution file), as a hidden marker naming this
+      # run (its id and attempt) at the end of the last comment Claude posted on it (the last with triage's heading,
+      # if any has it, over another workflow's posting with the same token), before the labeling's own comments: the
+      # menubar adds it to the report's cost (runner/bugflow.py TRIAGE_COST, read only from github-actions' comments,
+      # each run once). The edit adds the marker and nothing else: the rest of the body (the plan) stays as it was, and
+      # it's skipped if the body changed since it was read.
       # A comment whose marker names another run of this repo, one no earlier comment names and that was going when
       # the comment was posted, was marked by that run's step: the jobs of two runs on one issue at once (the owner's
       # comments seconds apart) each mark a comment of their own, if not always their own one, and the total stays
       # right. Any other marker is Claude's own (it can edit its comment, and read markers in this thread and
-      # others), and comes out.
+      # others), and comes out, from every comment of this run.
       # A run that posted nothing (it failed early) leaves its cost unrecorded, and so does a failure here: it never
       # fails the triage. Also after Claude's step failed (out of turns, say): that run cost too.
       - name: Record the cost
@@ -590,16 +594,26 @@ jobs:
           if not mine:
               print(f"::warning::Triage posted no comment, so its cost (${costs[-1]:.2f}) isn't recorded")
               sys.exit()
-          comment = mine[-1]
-          marked = MARKER.sub("", comment.get("body") or "").rstrip() + \
-              f"\n\n<!-- bugflow-triage-cost: {costs[-1]:.4f} run={run} -->"
-          now = json.loads(gh(f"repos/{repo}/issues/comments/{comment['id']}", check=True).stdout)
-          if (now.get("body"), now.get("updated_at")) != (comment.get("body"), comment.get("updated_at")):
-              print(f"::warning::{comment['html_url']} changed while its cost was being recorded, so it's left as it is")
-              sys.exit()
-          gh("-X", "PATCH", f"repos/{repo}/issues/comments/{comment['id']}", "--input", "-",
-             input=json.dumps({"body": marked}), check=True)
-          print(f"Recorded ${costs[-1]:.2f} on {comment['html_url']}")
+          # Triage's own comment, its heading's, over another workflow's posting with the same token.
+          comment = ([c for c in mine if "### 🤖 Triage (Claude)" in (c.get("body") or "")] or mine)[-1]
+
+          def edit(c, body):
+              """`c`'s body made `body`, unless it changed since it was read (another run's step, say)."""
+              now = json.loads(gh(f"repos/{repo}/issues/comments/{c['id']}", check=True).stdout)
+              if (now.get("body"), now.get("updated_at")) != (c.get("body"), c.get("updated_at")):
+                  print(f"::warning::{c['html_url']} changed since it was read, so it's left as it is")
+                  return False
+              gh("-X", "PATCH", f"repos/{repo}/issues/comments/{c['id']}", "--input", "-",
+                 input=json.dumps({"body": body}), check=True)
+              return True
+
+          # A marker Claude put in another comment of this run comes out too, or the runner would count it.
+          for c in mine:
+              if c is not comment and MARKER.search(c.get("body") or ""):
+                  edit(c, MARKER.sub("", c["body"]).rstrip())
+          if edit(comment, MARKER.sub("", comment.get("body") or "").rstrip()
+                  + f"\n\n<!-- bugflow-triage-cost: {costs[-1]:.4f} run={run} -->"):
+              print(f"Recorded ${costs[-1]:.2f} on {comment['html_url']}")
           EOF
 
       # One recommend-* label at a time, and one size-* label; a run that leaves no (or an unknown) answer keeps the
