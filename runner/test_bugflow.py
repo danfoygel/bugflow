@@ -1537,28 +1537,32 @@ class StatusTests(unittest.TestCase):
         self.assertIn("**Bug reports: 0 open** (me/demo, label bug)", text)
 
     def test_triage_cost(self):
-        """What triage cost a report: the markers its workflow puts on github-actions' comments, each comment's last,
-        anyone else's marker doesn't count. A closed issue's comes from the cache."""
+        """What triage cost a report: the markers its workflow puts on github-actions' comments, each comment's last
+        and each run once (a marker Claude copied names an earlier comment's run); anyone else's marker doesn't count,
+        nor one without a run. A closed issue's comes from the cache."""
         cfg = bugflow.load(checkout())
 
-        def marked(login, cost, text="### 🤖 Triage (Claude)\nA plan."):
-            return comment(login, f"{text}\n\n<!-- bugflow-triage-cost: {cost} -->", "2026-01-01T00:00:00Z")
+        def marked(login, cost, run, text="### 🤖 Triage (Claude)\nA plan."):
+            return comment(login, f"{text}\n\n<!-- bugflow-triage-cost: {cost} run={run} -->", "2026-01-01T00:00:00Z")
 
         def issue(n, comments, created):
             return {"number": n, "title": f"Bug {n}", "url": f"u{n}", "labels": [], "comments": comments,
                     "createdAt": created}
 
-        triaged = issue(1, [marked("github-actions", "0.4012"), comment("me", "Why?", "2026-01-02T00:00:00Z"),
-                            marked("github-actions", "0.2", "Because <!-- bugflow-triage-cost: 9 -->"),
-                            marked("reporter", "50"), marked("me", "50")], "2026-01-02T00:00:00Z")
-        untriaged = issue(2, [marked("reporter", "50")], "2026-01-03T00:00:00Z")
+        triaged = issue(1, [marked("github-actions", "0.4012", "100-1"),
+                            comment("me", "Why?", "2026-01-02T00:00:00Z"),
+                            marked("github-actions", "0.2", "101-2", "Because <!-- bugflow-triage-cost: 9 run=7-1 -->"),
+                            marked("github-actions", "999", "100-1"),   # a copy of the first's run
+                            comment("github-actions", "<!-- bugflow-triage-cost: 999 -->", "2026-01-03T00:00:00Z"),
+                            marked("reporter", "50", "102-1"), marked("me", "50", "103-1")], "2026-01-02T00:00:00Z")
+        untriaged = issue(2, [marked("reporter", "50", "104-1")], "2026-01-03T00:00:00Z")
         node = dict(issue(3, None, "2026-01-01T00:00:00Z"), updatedAt="x", closedAt="2026-01-05T00:00:00Z",
                     stateReason="COMPLETED")
         fixed = comment("me", f"{bugflow.MARK}\n### {bugflow.FIXED}\nFixed by …\n"
                         '<!-- bugfiler-fix {"commit":"abc1234def","mergedAt":"2026-01-04T00:00:00Z"} -->',
                         "2026-01-05T00:00:00Z")
         closed = bugflow.closed_entry(cfg, "me/demo-bugs", node,
-                                      {"totalCount": 2, "nodes": [marked("github-actions", "1.5"), fixed]})
+                                      {"totalCount": 2, "nodes": [marked("github-actions", "1.5", "105-1"), fixed]})
         self.assertEqual([c["body"] for c in closed["comments"]], [fixed["body"]])   # the marker's comment isn't kept
         self.assertEqual(closed["triage"], {"cost": 1.5, "runs": 1})
 

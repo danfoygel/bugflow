@@ -99,8 +99,9 @@ REVIEW_MARK = "<!-- bugflow-review -->"
 SELF_MARK = "<!-- bugflow-self-review -->"
 REVIEWED = re.compile(r"\*\*Reviewed:\*\*\s*`?([0-9a-f]{7,40})")
 # What a triage run cost, as the triage workflow's "Record the cost" step marks the comment the run posted (a hidden
-# marker at its end, the same string as there): only TRIAGE_BOT's comments count, as anyone can write one.
-TRIAGE_COST = re.compile(r"<!-- bugflow-triage-cost: ([0-9]+(?:\.[0-9]+)?) -->")
+# marker at its end, naming the run, the same string as there): only TRIAGE_BOT's comments count, as anyone can write
+# one, and each run once, as a marker Claude copied from an earlier comment names that comment's run.
+TRIAGE_COST = re.compile(r"<!-- bugflow-triage-cost: ([0-9]+(?:\.[0-9]+)?) run=([0-9]+-[0-9]+) -->")
 
 # A PR that changes what's on screen shows it in screenshots (or a recording), and merges only on the owner's 👍.
 # The fixer labels it `screenshots`, or, when it can't take any, `needs-screenshots`: on hold for the owner. The
@@ -1764,14 +1765,17 @@ def closeout_tried(cfg):
 
 
 def triage_cost(issue):
-    """What triage's runs on GitHub cost an issue (gh's comments): {cost, runs}, from the markers on the comments they
-    posted (TRIAGE_COST, each comment's last), or None without any. A closed issue the cache keeps (closed_entry) has
-    it as `triage` already, as the cache keeps only some of its comments."""
+    """What triage's runs on GitHub cost an issue (gh's comments, oldest first): {cost, runs}, from the markers on the
+    comments they posted (TRIAGE_COST, each comment's last, each run's first), or None without any. A closed issue the
+    cache keeps (closed_entry) has it as `triage` already, as the cache keeps only some of its comments."""
     if "triage" in issue:
         return issue["triage"]
-    costs = [float(found[-1]) for c in issue.get("comments") or [] if author(c) == TRIAGE_BOT
-             for found in [TRIAGE_COST.findall(body(c))] if found]
-    return {"cost": round(sum(costs), 4), "runs": len(costs)} if costs else None
+    costs = {}
+    for c in issue.get("comments") or []:
+        found = TRIAGE_COST.findall(body(c)) if author(c) == TRIAGE_BOT else []
+        if found:
+            costs.setdefault(found[-1][1], float(found[-1][0]))
+    return {"cost": round(sum(costs.values()), 4), "runs": len(costs)} if costs else None
 
 
 def fixed_comment(cfg, issue):
