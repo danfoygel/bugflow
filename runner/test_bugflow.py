@@ -1538,7 +1538,7 @@ class StatusTests(unittest.TestCase):
 
     def test_triage_cost(self):
         """What triage cost a report: the markers its workflow puts on github-actions' comments, each comment's last,
-        as GraphQL or REST names the bot; anyone else's marker doesn't count. A closed issue's comes from the cache."""
+        anyone else's marker doesn't count. A closed issue's comes from the cache."""
         cfg = bugflow.load(checkout())
 
         def marked(login, cost, text="### 🤖 Triage (Claude)\nA plan."):
@@ -1549,7 +1549,7 @@ class StatusTests(unittest.TestCase):
                     "createdAt": created}
 
         triaged = issue(1, [marked("github-actions", "0.4012"), comment("me", "Why?", "2026-01-02T00:00:00Z"),
-                            marked("github-actions[bot]", "0.2", "Because <!-- bugflow-triage-cost: 9 -->"),
+                            marked("github-actions", "0.2", "Because <!-- bugflow-triage-cost: 9 -->"),
                             marked("reporter", "50"), marked("me", "50")], "2026-01-02T00:00:00Z")
         untriaged = issue(2, [marked("reporter", "50")], "2026-01-03T00:00:00Z")
         node = dict(issue(3, None, "2026-01-01T00:00:00Z"), updatedAt="x", closedAt="2026-01-05T00:00:00Z",

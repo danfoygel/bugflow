@@ -99,9 +99,8 @@ REVIEW_MARK = "<!-- bugflow-review -->"
 SELF_MARK = "<!-- bugflow-self-review -->"
 REVIEWED = re.compile(r"\*\*Reviewed:\*\*\s*`?([0-9a-f]{7,40})")
 # What a triage run cost, as the triage workflow's "Record the cost" step marks the comment the run posted (a hidden
-# marker at its end, the same string as there): only github-actions' own comments count, as anyone can write one.
+# marker at its end, the same string as there): only TRIAGE_BOT's comments count, as anyone can write one.
 TRIAGE_COST = re.compile(r"<!-- bugflow-triage-cost: ([0-9]+(?:\.[0-9]+)?) -->")
-ACTIONS_BOT = ("github-actions", "github-actions[bot]")   # GraphQL's login for it, and REST's
 
 # A PR that changes what's on screen shows it in screenshots (or a recording), and merges only on the owner's 👍.
 # The fixer labels it `screenshots`, or, when it can't take any, `needs-screenshots`: on hold for the owner. The
@@ -1770,7 +1769,7 @@ def triage_cost(issue):
     it as `triage` already, as the cache keeps only some of its comments."""
     if "triage" in issue:
         return issue["triage"]
-    costs = [float(found[-1]) for c in issue.get("comments") or [] if author(c) in ACTIONS_BOT
+    costs = [float(found[-1]) for c in issue.get("comments") or [] if author(c) == TRIAGE_BOT
              for found in [TRIAGE_COST.findall(body(c))] if found]
     return {"cost": round(sum(costs), 4), "runs": len(costs)} if costs else None
 
