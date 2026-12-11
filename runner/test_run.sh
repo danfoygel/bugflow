@@ -116,6 +116,10 @@ fail() { echo "FAIL: $*"; exit 1; }
 logged() { sed -E 's/; asleep [0-9]+\)/)/' "$state/runs.log"; }
 # next_in <min> <max>: the next `run --wake` is that many seconds from now.
 next_in() { local d=$(($(cat "$T/home/runner.next") - $(date +%s))); [ "$d" -ge "$1" ] && [ "$d" -le "$2" ]; }
+# next_from <since> <seconds>: the next `run --wake` is that many seconds after a moment between <since> and now. For a
+# wake set as a run starts (run --wake's WAKE_IDLE) and checked once it's done, which on a busy machine (CI, with the
+# other parts going) can be many seconds later.
+next_from() { local n; n=$(cat "$T/home/runner.next"); [ "$n" -ge $(($1 + $2)) ] && [ "$n" -le $(($(date +%s) + $2)) ]; }
 
 # fixer_copy <dir>: another $T, for a part of the fixer's runs below: its repo, and the stand-ins recording there.
 fixer_copy() {
@@ -394,6 +398,7 @@ sleep 1; [ -s "$T/claude-args" ] && fail "ran before the next wake was due"
 # Then each registered repo in the background, still running after `run` exits.
 echo 0 >"$T/home/runner.next"
 ends=$(grep -c ' end ' "$state/runs.log")
+since=$(date +%s)
 "$ROOT/bin/bugflow" run --wake || fail "background run"
 for _ in $(seq 50); do [ "$(grep -c ' end ' "$state/runs.log")" -ge $((ends + 3)) ] && break; sleep 0.2; done
 [ "$(grep -c ' end ' "$state/runs.log")" -ge $((ends + 3)) ] || fail "background run didn't finish"
@@ -403,7 +408,7 @@ for _ in $(seq 25); do [ -d "$state/run.lock" ] || [ -n "$(ls -A "$state/claims"
 [ -n "$(ls -A "$state/claims")" ] && fail "background claims left behind"
 # The very jobs the last run had (they didn't clear): five minutes, not one, so a job that keeps coming back doesn't
 # start a session every minute.
-next_in 290 300 || fail "the next wake isn't five minutes after a run with the same jobs again"
+next_from "$since" 300 || fail "the next wake isn't five minutes after a run with the same jobs again"
 # Paused (bugflow pause, the menubar's Pause fixer): launchd's runs don't go, and don't move the next wake.
 "$ROOT/bin/bugflow" pause fixer >/dev/null || fail "pause fixer"
 [ -e "$T/home/fixer.paused" ] || fail "fixer.paused"
@@ -624,8 +629,9 @@ grep -qx 'issue edit 5 --repo me/demo-bugs --remove-label fixing --remove-label 
 # Nothing to do: no run, and the next wake five minutes on.
 printf '#!/bin/bash\necho "[]"\n' >"$T/bin/gh"
 echo 0 >"$T/home/runner.next"
+since=$(date +%s)
 "$ROOT/bin/bugflow" run --wake "$T/repo"; [ -s "$T/claude-args" ] && fail "ran with nothing to do"
-next_in 290 300 || fail "the next wake isn't five minutes after a run with nothing to do"
+next_from "$since" 300 || fail "the next wake isn't five minutes after a run with nothing to do"
 # Forced: one housekeeping session.
 "$ROOT/bin/bugflow" run --force "$T/repo" || fail "forced run"
 logged | grep -q 'start .* (housekeeping: sonnet, low): forced test run' || fail "forced housekeeping"
