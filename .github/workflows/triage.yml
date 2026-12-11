@@ -326,9 +326,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # Only what Claude writes on this run gets posted (Post the triage).
-      - name: Clear the comment
-        run: rm -f triage-comment.md
+      # Only what Claude writes on this run gets posted and applied (Post the triage, Label recommendation, Retitle).
+      - name: Clear Claude's files
+        run: rm -f triage-comment.md triage-recommendation triage-size triage-title
 
       - name: Triage with Claude
         id: claude
@@ -522,8 +522,9 @@ jobs:
       # the menubar adds to the report's cost. Claude can't post (no `gh issue comment`), and a marker in what it wrote
       # comes out, so the only markers are the workflow's. Also after Claude's step failed (out of turns, say) if it
       # got as far as writing its comment, as it would have posted it then; without a cost, it's posted without one.
-      # Claude finishing without writing one fails the job (every triage run answers with a comment), so the labels
-      # aren't changed with nothing said and the failure shows.
+      # Claude finishing without one, but with a recommendation, size or title written, fails the job, so the labels
+      # and title aren't changed with nothing said and the failure shows. With none of those either (an owner's
+      # "thanks" that needs no answer, say), nothing changes, and it's only a warning.
       - name: Post the triage
         if: ${{ !cancelled() && steps.claude.outcome != 'skipped' }}
         env:
@@ -533,8 +534,8 @@ jobs:
           RUN: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           if [ ! -s triage-comment.md ]; then
-            if [ "$OUTCOME" = success ]; then
-              echo "::error::Triage finished without writing its comment (./triage-comment.md)"
+            if [ "$OUTCOME" = success ] && { [ -e triage-recommendation ] || [ -e triage-size ] || [ -e triage-title ]; }; then
+              echo "::error::Triage wrote a recommendation, size or title but no comment (./triage-comment.md), so none is applied"
               exit 1
             fi
             echo "::warning::Triage wrote no comment"
