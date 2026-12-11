@@ -1254,6 +1254,7 @@ nothing beside it; step 1b's item 3 note for each PR above still with findings; 
         fi
         fixer_worktree || { dequeue; continue; }
         # Claimed now, so a run started by hand skips it: a grouped fix's every issue (the claim is its lead's).
+        reason=$(regroup "$reason")
         label_fixing "$issue" "$reason"
         last_status=""
         local with what
@@ -1381,6 +1382,22 @@ dequeue() {
 # #K"; <repo>#M in the code repo's pass): their numbers, a line each. None for a fix of one issue.
 companions() {
     sed -n 's/^[^;]*: approved, with \([^;]*\).*$/\1/p' <<<"$1" | grep -oE '#[0-9]+' | tr -d '#'
+}
+
+# A grouped fix's reasons with only the companions still the fixer's to take, asked again just before it starts: an
+# earlier session of the run can take an hour, and meanwhile the owner may unapprove one, or a run by hand take it.
+# Each must be open, approved, and neither fixing nor pr-open; one GitHub can't answer for is left out (the next run
+# fixes it).
+regroup() {
+    local reason=$1 lead=${1%%: approved*} n found kept=""
+    [ -n "$(companions "$reason")" ] || { printf '%s\n' "$reason"; return; }
+    while read -r n; do
+        found=$(gh issue view "$n" --repo "$bugs" --json state,labels --jq '.state, .labels[].name' </dev/null \
+            2>/dev/null) || continue
+        [ "$(head -1 <<<"$found")" = OPEN ] && grep -qx approved <<<"$found" \
+            && ! grep -qxE 'fixing|pr-open' <<<"$found" && kept+="${kept:+, }$refp#$n"
+    done < <(companions "$reason")
+    printf '%s\n' "$lead: approved${kept:+, with $kept}"
 }
 
 # fixing on each issue of a fix job (fix_issues <issue> <reasons>: the issue, then its companions), or taken off them.

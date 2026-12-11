@@ -326,8 +326,8 @@ body. The PR never merges by itself: no person approved this work, so it's label
 review looks good.
 
 ## 3b. A grouped fix
-The first issue the prompt names is the lead: the branch is named for it (step 4), and the runner tracks the PR by
-it. Read every issue's thread (step 3), each with its own plan and {{owner_name}}'s comments on it. Make one change
+The first issue the prompt names is the lead, always the oldest (lowest number) of them: the branch is named for it
+(step 4), and the runner tracks the PR by it (by hand, group them the same way). Read every issue's thread (step 3), each with its own plan and {{owner_name}}'s comments on it. Make one change
 that carries out every plan, verify it once, and open one PR for all of them (step 5).
 Take an issue out of the group, and fix the rest without it, when:
 - {{owner_name}} said on it (or on the lead) to fix it on its own;

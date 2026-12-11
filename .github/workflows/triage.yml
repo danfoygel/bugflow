@@ -471,7 +471,8 @@ jobs:
             the two plainly go together; a vague likeness (the same app area, the same kind of change) isn't enough.
             An older issue's triage can't name this one, so the link goes here. When
             ${{ needs.gate.outputs.owner_name }} says to fix one on its own, or a revised plan no longer fits the
-            ones it named, post `**Fix with:** none` (or the new list) with the change.
+            ones it named, post the whole triage again, under its heading, with `**Fix with:** none` (or the new
+            list): the fixer reads the line only from the latest comment with that heading.
 
             ## Title
             The issue's title should say what the issue is now, for someone scanning the issue list. Reporters'

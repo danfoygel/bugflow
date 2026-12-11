@@ -1210,18 +1210,17 @@ def labels_of(issue):
 
 
 def fix_with(issue):
-    """The issue numbers triage says to fix together with this one: its latest comment that is a triage or has a
-    **Fix with:** line decides (a later one that changed the plan without the line, or says none, leaves it on its
-    own). Triage's comments only: anyone else's could pull an issue into another's fix."""
+    """The issue numbers triage says to fix together with this one: the **Fix with:** line of its latest triage
+    comment (none there, or "none": on its own). Only a triage, the Triage workflow's comment with its heading: anyone
+    else's, or another workflow's posting with the same token, could pull an issue into another's fix."""
     for comment in reversed(issue.get("comments") or []):
-        if author(comment) != TRIAGE_BOT:
-            continue
         text = body(comment)
+        if author(comment) != TRIAGE_BOT or TRIAGE not in text:
+            continue
         line = FIX_WITH.search(text)
-        if line:
-            return {int(n) for n in re.findall(r"(?<![\w/])#(\d+)\b", line.group(1))} - {issue["number"]}
-        if TRIAGE in text:
+        if not line:
             return set()
+        return {int(n) for n in re.findall(r"(?<![\w/])#(\d+)\b", line.group(1))} - {issue["number"]}
     return set()
 
 

@@ -1029,9 +1029,12 @@ class WorkTests(unittest.TestCase):
             {"number": 16, "labels": small, "comments": [comment("me", "**Fix with:** #5", "2026-01-02T00:00:00Z")]},
             {"number": 17, "labels": small, "comments": [triage("**Fix with:** #5"),
                                                          triage("**Plan:** changed", "2026-01-02T00:00:00Z")]},
-            # A reply that only changes the grouping, with no heading, still counts; "none" ungroups.
-            {"number": 18, "labels": small, "comments": [triage("**Plan:** x"), comment(
-                bugflow.TRIAGE_BOT, "Fixing these on their own.\n\n**Fix with:** none", "2026-01-02T00:00:00Z")]},
+            # A later triage saying "none" ungroups.
+            {"number": 18, "labels": small, "comments": [triage("**Fix with:** #5"),
+                                                         triage("**Fix with:** none", "2026-01-02T00:00:00Z")]},
+            # The same token's comment without triage's heading (another workflow's) doesn't count.
+            {"number": 19, "labels": small, "comments": [triage("**Plan:** x"), comment(
+                bugflow.TRIAGE_BOT, "Pulled twice already.\n**Fix with:** #5", "2026-01-02T00:00:00Z")]},
         ]
         jobs = bugflow.find_work(self.cfg)[0]
         self.assertEqual([(j["kind"], j["issue"], j["tier"], j["reason"]) for j in jobs], [
@@ -1043,6 +1046,7 @@ class WorkTests(unittest.TestCase):
             ("fix", 16, "small", "#16: approved"),
             ("fix", 17, "small", "#17: approved"),
             ("fix", 18, "small", "#18: approved"),
+            ("fix", 19, "small", "#19: approved"),
         ])
         # At most GROUP_MAX to a group, the rest in groups of their own.
         self.answers[("approved",)] = [{"number": n, "labels": small, "comments": [triage(f"**Fix with:** #{n - 1}")]}

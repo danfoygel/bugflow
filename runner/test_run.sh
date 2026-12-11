@@ -342,8 +342,9 @@ rm -f "$T/home/fixer.paused"
 echo "fixer: ok, ${SECONDS}s"
 ) >"$T/fixer.out" 2>&1 & part fixer
 
-# A grouped fix: two small issues triage linked (**Fix with:**), in one session under the older one's claim, both
-# labeled fixing; the one still labeled fixing after it (#7) given back, its comment naming the lead's branch.
+# A grouped fix: small issues triage linked (**Fix with:**), in one session under the oldest one's claim, all labeled
+# fixing but one taken meanwhile (#9, asked again as it starts); the one still labeled fixing after it (#7) given
+# back, its comment naming the lead's branch.
 (
 T="$T/grouped" && state="$T/home/me--demo"
 export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_OPTIMIZE_DIR="$T/optimize"
@@ -351,14 +352,17 @@ cat >"$T/bin/gh" <<SH
 #!/bin/bash
 echo "\$*" >>"$T/gh-calls"
 case "\$*" in
-  *"--label approved"*) echo '[{"number": 7, "labels": [{"name": "size-small"}], "comments": [{"author": {"login": "github-actions"}, "body": "### 🤖 Triage (Claude)\\n**Fix with:** #5"}]}, {"number": 5, "labels": [{"name": "size-small"}], "comments": []}]' ;;
+  *"--label approved"*) echo '[{"number": 9, "labels": [{"name": "size-small"}], "comments": [{"author": {"login": "github-actions"}, "body": "### 🤖 Triage (Claude)\\n**Fix with:** #5"}]}, {"number": 7, "labels": [{"name": "size-small"}], "comments": [{"author": {"login": "github-actions"}, "body": "### 🤖 Triage (Claude)\\n**Fix with:** #5"}]}, {"number": 5, "labels": [{"name": "size-small"}], "comments": []}]' ;;
+  # Asked again as the fix starts: #9 has a PR by then (a run by hand took it), #7 is still the fixer's.
+  "issue view 7 --repo me/demo-bugs --json state,labels "*) printf 'OPEN\\napproved\\n' ;;
+  "issue view 9 --repo me/demo-bugs --json state,labels "*) printf 'OPEN\\napproved\\npr-open\\n' ;;
   "issue view 5 "*) printf 'approved\\npr-open\\n' ;;
   "issue view 7 "*) printf 'approved\\nfixing\\n' ;;
   *) echo '[]' ;;
 esac
 SH
 "$ROOT/bin/bugflow" register "$T/repo" >/dev/null || fail "register (grouped)"
-[ "$("$ROOT/bin/bugflow" check "$T/repo" | tail -n +2)" = '#5: approved, with #7' ] || fail "grouped check"
+[ "$("$ROOT/bin/bugflow" check "$T/repo" | tail -n +2)" = '#5: approved, with #7, #9' ] || fail "grouped check"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "grouped run"
 [ "$(grep -c ' start ' "$state/runs.log")" = 1 ] || fail "one session for the group: $(cat "$state/runs.log")"
 grep -qE 'start .* \(small: haiku, medium[^)]*\): #5: approved, with #7$' "$state/runs.log" || fail "grouped start line"
@@ -366,6 +370,8 @@ grep -q 'Your job this run: fix #5 together with #7 (steps 3 to 6 for them as on
     || fail "grouped job"
 grep -qx 'issue edit 5 --repo me/demo-bugs --add-label fixing' "$T/gh-calls" || fail "claimed #5"
 grep -qx 'issue edit 7 --repo me/demo-bugs --add-label fixing' "$T/gh-calls" || fail "claimed #7 with it"
+grep -q '^issue edit 9 ' "$T/gh-calls" && fail "claimed #9, taken meanwhile"
+grep -q 'together with #7, #9' "$T/claude-args" && fail "#9 still in the job"
 grep -q '^issue comment 5' "$T/gh-calls" && fail "commented on the finished lead"
 grep -qx 'issue edit 7 --repo me/demo-bugs --remove-label fixing --remove-label approved' "$T/gh-calls" \
     || fail "#7 not given back"
