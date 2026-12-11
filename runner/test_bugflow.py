@@ -1252,6 +1252,23 @@ class StatusTests(unittest.TestCase):
                                 run("bugflow / wait", conclusion="CANCELLED", started="2026-01-02T02:00:00Z")]),
                          "failing")
 
+    def test_items_name_the_fix_group(self):
+        # The approved issues the fixer will fix together (fix_groups) each name the group's first; one alone, or one
+        # fixing already, none.
+        cfg = bugflow.load(checkout())
+
+        def triage(text):
+            return comment(bugflow.TRIAGE_BOT, f"{bugflow.TRIAGE}\n**Bug** · small fix\n{text}", "2026-01-01T00:00:00Z")
+
+        def issue(n, labels, fix_with=None):
+            return {"number": n, "title": f"Bug {n}", "url": f"u{n}", "createdAt": f"2026-01-0{n}T00:00:00Z",
+                    "labels": [{"name": x} for x in ["approved", "size-small"] + labels],
+                    "comments": [triage(f"**Fix with:** {fix_with}")] if fix_with else []}
+
+        issues = [issue(1, []), issue(2, [], "#1, #4"), issue(3, []), issue(4, []), issue(5, ["fixing"], "#3")]
+        found = {i["number"]: i["fix_group"] for i in bugflow.status_data(cfg, issues, [])["items"]}
+        self.assertEqual(found, {1: "#1", 2: "#1", 3: None, 4: "#1", 5: None})
+
     def test_items_step_by_step(self):
         cfg = bugflow.load(checkout())
         fix = comment("me", f"### {bugflow.FIX_READY}\nhttps://github.com/me/demo/pull/7", "2026-01-01T00:00:00Z")
@@ -1270,12 +1287,13 @@ class StatusTests(unittest.TestCase):
                   issue(9, ["pr-open", "approved"], [fix | {"body": fix["body"].replace("/7", "/70")}])]
         summary = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** yes",
                           "2026-01-03T00:00:00Z")
+        rating = comment("github-actions", f"{bugflow.RISK} low\n- wording only", "2026-01-03T00:00:01Z")
         pr7 = {"number": 7, "title": "Fix 6", "url": "p7", "isDraft": False, "mergeable": "MERGEABLE",
                "labels": [{"name": n} for n in ("fixer", "risk-low", "screenshots")], "createdAt": "2026-01-06T01:00:00Z",
-               "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": [summary]}
+               "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": [summary, rating]}
         mine = {"number": 10, "title": "Mine", "url": "p10", "isDraft": False, "mergeable": "MERGEABLE", "labels": [],
                 "createdAt": "2026-01-07T00:00:00Z", "commits": [{"committedDate": "2026-01-02T00:00:00Z"}],
-                "comments": [summary]}
+                "comments": [summary, rating]}
         closed = [issue(11, [], [fixed], "2025-12-01T00:00:00Z"), issue(12, [], [], "2025-12-02T00:00:00Z")]
         found = bugflow.status_data(cfg, issues, [pr7, mine], closed)["items"]
 
@@ -1291,18 +1309,18 @@ class StatusTests(unittest.TestCase):
         self.assertEqual([(i["kind"], i["number"]) for i in found],
                          [("issue", 9), ("issue", 8), ("pr", 10), ("issue", 6), ("issue", 5), ("issue", 4),
                           ("issue", 3), ("issue", 2), ("issue", 1), ("issue", 11)])
-        self.assertEqual(states(1), ("a------", "Triage reads it"))
+        self.assertEqual(states(1), ("a-------", "Triage reads it"))
         # A step under way says so (the menubar's "Triaging"); one only left to bugflow doesn't.
         self.assertEqual(bugflow.step("auto", "Triage reads it", going=True)["going"], True)
         self.assertNotIn("going", bugflow.step("auto", "The fixer merges main in"))
         self.assertTrue(next(i for i in found if i["number"] == 1)["steps"][0].get("going"))
-        self.assertEqual(states(2), ("dy-----", "Approve the plan: 👍 or /approve"))
-        self.assertEqual(states(3), ("y------", "Triage has questions for you: answer them in a comment"))
-        self.assertEqual(states(4), ("dda----", "The fixer is working on it"))
-        self.assertEqual(states(5), ("dy-----", "Fix blocked: answer its questions, then 👍"))
-        self.assertEqual(states(6), ("dddddy-", "👍 to merge: check its screenshots"))
-        self.assertEqual(states(8), ("ssa----", "The fixer starts it at its next check (a large fix)"))
-        self.assertEqual(states(9)[0], "dddddda")  # its PR isn't open: the fixer closes it out
+        self.assertEqual(states(2), ("dy------", "Approve the plan: 👍 or /approve"))
+        self.assertEqual(states(3), ("y-------", "Triage has questions for you: answer them in a comment"))
+        self.assertEqual(states(4), ("dda-----", "The fixer is working on it"))
+        self.assertEqual(states(5), ("dy------", "Fix blocked: answer its questions, then 👍"))
+        self.assertEqual(states(6), ("ddddddy-", "👍 to merge: check its screenshots"))
+        self.assertEqual(states(8), ("ssa-----", "The fixer starts it at its next check (a large fix)"))
+        self.assertEqual(states(9)[0], "ddddddda")  # its PR isn't open: the fixer closes it out
 
         def merge_step(n, items=None):
             item = next(i for i in items or found if i["number"] == n and i["kind"] == "issue")
@@ -1339,9 +1357,9 @@ class StatusTests(unittest.TestCase):
         step = merge_step(9, bugflow.status_data(cfg, issues, [pr7, mine], closed)["items"])
         self.assertEqual(step["why"], "Its PR is merged or closed: a check failed beside another session, so the "
                                       "fixer's next run closes out the issue first, with nothing beside it")
-        self.assertEqual(states(10, "pr"), ("ddsy", "Ready: merge it"))
+        self.assertEqual(states(10, "pr"), ("dddsy", "Ready: merge it"))
         item = next(i for i in found if i["number"] == 11)
-        self.assertEqual((states(11)[0], item["fixed"]), ("ddddddd", {"commit": "abc1234def",
+        self.assertEqual((states(11)[0], item["fixed"]), ("dddddddd", {"commit": "abc1234def",
                                                                       "merged_at": "2026-01-04T00:00:00Z"}))
         self.assertEqual(next(i for i in found if i["number"] == 6)["pr_url"], "https://github.com/me/demo/pull/7")
 
@@ -1375,53 +1393,67 @@ class StatusTests(unittest.TestCase):
 
         # A 👍 on it (a reaction counts) leaves it to bugflow; a high rating doesn't.
         liked = dict(pr7, reactions=[{"user": {"login": "me"}, "content": "+1", "created_at": "2026-01-03T00:00:01Z"}])
-        self.assertEqual(states_of(liked), ("dddddda", "bugflow merges it at its next check"))
-        high = dict(liked, labels=[{"name": n} for n in ("fixer", "risk-high", "screenshots")])
-        self.assertEqual(states_of(high)[1], "High risk: merge it yourself")
+        self.assertEqual(states_of(liked), ("ddddddda", "bugflow merges it at its next check"))
+        risky = comment("github-actions", f"{bugflow.RISK} high\n- deletes data", "2026-01-03T00:00:01Z")
+        high = dict(liked, labels=[{"name": n} for n in ("fixer", "risk-high", "screenshots")],
+                    comments=[summary, risky])
+        self.assertEqual(states_of(high), ("dddddydy", "High risk: read why on the PR, then merge it yourself"))
+        # The rating, not the label: a risk-low label without a rating since the latest review is still being rated.
+        self.assertEqual(states_of(dict(liked, comments=[summary])),
+                         ("dddddad-", "Claude rates its risk"))
+        self.assertTrue(next(i for i in bugflow.status_data(cfg, issues, [dict(liked, comments=[summary])], closed)
+                             ["items"] if i["number"] == 6)["steps"][5].get("going"))
+        # One from before the latest review is the last push's.
+        early = dict(rating, createdAt="2026-01-02T12:00:00Z")
+        self.assertEqual(states_of(dict(liked, comments=[early, summary]))[0], "dddddad-")
         # Checks running, then failing: the fixer's to fix first.
         running = dict(pr7, statusCheckRollup=[{"__typename": "CheckRun", "workflowName": "CI", "name": "test",
                                                 "status": "IN_PROGRESS", "startedAt": "2026-01-02T01:00:00Z"}])
-        self.assertEqual(states_of(running), ("dddda--", "Checks running"))
+        self.assertEqual(states_of(running), ("ddddad--", "Checks running"))
         failing = dict(pr7, statusCheckRollup=[{"__typename": "CheckRun", "workflowName": "CI", "name": "test",
                                                 "status": "COMPLETED", "conclusion": "FAILURE",
                                                 "startedAt": "2026-01-02T01:00:00Z"}])
-        self.assertEqual(states_of(failing), ("dddda--", "The fixer fixes the failing checks"))
+        self.assertEqual(states_of(failing), ("ddddad--", "The fixer fixes the failing checks"))
         # Not reviewed since its last push; then findings, the fixer's for two rounds.
         pushed = dict(pr7, commits=[{"committedDate": "2026-01-04T00:00:00Z"}])
-        self.assertEqual(states_of(pushed), ("dddad--", "Claude reviews the latest push"))
+        self.assertEqual(states_of(pushed), ("dddad---", "Claude reviews the latest push"))
         # Conflicting too: GitHub starts no review on it, so the review isn't reached until main is merged in, by the
         # fixer, or, once it gives up (or on the owner's own PR), by the owner.
         conflicting = dict(pushed, mergeable="CONFLICTING")
-        self.assertEqual(states_of(conflicting), ("ddd-d-a", "The fixer merges main in"))
+        self.assertEqual(states_of(conflicting), ("ddd-d--a", "The fixer merges main in"))
         left = comment("me", f"{bugflow.MARK}\n### ⚠️ {bugflow.CONFLICTS_LEFT}", "2026-01-05T00:00:00Z")
         self.assertEqual(states_of(dict(conflicting, comments=[summary, left])),
-                         ("ddd-d-y", "Conflicts with main"))
+                         ("ddd-d--y", "Conflicts with main"))
         theirs = dict(conflicting, number=10, title="Mine", url="p10", labels=[])  # the owner's own
 
         def own(pr):
             return states(10, "pr", bugflow.status_data(cfg, issues, [pr], closed)["items"])
 
-        self.assertEqual(own(theirs), ("-dsy", "Conflicts with main"))
-        self.assertEqual(own(dict(theirs, mergeable="MERGEABLE")), ("ads-", "Claude reviews the latest push"))
+        self.assertEqual(own(theirs), ("-d-sy", "Conflicts with main"))
+        self.assertEqual(own(dict(theirs, mergeable="MERGEABLE")), ("ad-s-", "Claude reviews the latest push"))
+        # The owner's own is rated too: a high rating is theirs to read, beside the merge that's theirs anyway.
+        reviewed = dict(theirs, mergeable="MERGEABLE", commits=pr7["commits"])
+        self.assertEqual(own(dict(reviewed, comments=[summary, risky])), ("ddysy", "High risk: read why on the PR"))
+        self.assertEqual(own(dict(reviewed, comments=[summary, rating])), ("dddsy", "Ready: merge it"))
         bad = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes", "2026-01-03T00:00:00Z")
         self.assertEqual(states_of(dict(pr7, comments=[bad]))[1],
                          "The fixer addresses the review's findings (round 1)")
         nothing = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** no",
                           "2026-01-03T00:00:00Z")
-        plain = dict(pr7, comments=[nothing], labels=[{"name": "fixer"}, {"name": "risk-low"}])
-        self.assertEqual(states_of(plain), ("dddddsa", "bugflow merges it at its next check"))
+        plain = dict(pr7, comments=[nothing, rating], labels=[{"name": "fixer"}, {"name": "risk-low"}])
+        self.assertEqual(states_of(plain), ("ddddddsa", "bugflow merges it at its next check"))
         held = dict(pr7, labels=[{"name": n} for n in ("fixer", "risk-low", "needs-screenshots")])
         self.assertEqual(states_of(held)[1],
                          "On hold, no screenshots: reply on the PR, or 👍 to merge without")
         # A 👍 reaction counts there too, and on one whose review doesn't say whether it's on screen.
         self.assertEqual(states_of(dict(held, reactions=liked["reactions"])),
-                         ("dddddda", "bugflow merges it at its next check"))
+                         ("ddddddda", "bugflow merges it at its next check"))
         unsaid = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge", "2026-01-03T00:00:00Z")
-        unsure = dict(plain, comments=[unsaid])
+        unsure = dict(plain, comments=[unsaid, rating])
         self.assertEqual(states_of(unsure),
-                         ("dddddy-", "👍 to merge: the review didn't say whether it changes the screen"))
+                         ("ddddddy-", "👍 to merge: the review didn't say whether it changes the screen"))
         self.assertEqual(states_of(dict(unsure, reactions=liked["reactions"])),
-                         ("dddddda", "bugflow merges it at its next check"))
+                         ("ddddddda", "bugflow merges it at its next check"))
 
     def test_status_json_keeps_going_past_a_bad_repo(self):
         good, bad = checkout(), tempfile.mkdtemp()
@@ -1471,7 +1503,7 @@ class StatusTests(unittest.TestCase):
         # Its other merged PRs are listed (the fixer's is its issue's), each by its merge commit, newest first.
         self.assertEqual([(i["kind"], i["number"], i["caption"], i["fixed"]["commit"]) for i in data[0]["items"]],
                          [("pr", 21, "Merged", ahead), ("pr", 20, "Merged", running), ("pr", 22, "Merged", "f" * 40)])
-        self.assertEqual([s["state"] for s in data[0]["items"][0]["steps"]], ["done", "done", "skip", "done"])
+        self.assertEqual([s["state"] for s in data[0]["items"][0]["steps"]], ["done", "done", "done", "skip", "done"])
         # The running checkout has its HEAD's and older; not one ahead of it, nor one it never fetched.
         self.assertEqual(data[0]["running"], {"checkout": here, "commit": running, "contains": [running]})
         # Another repo: no column, and no merged PRs asked for.
@@ -1663,17 +1695,17 @@ class AutofixTests(unittest.TestCase):
             device = next((s for s in item["steps"] if s["key"] == "device"), None)
             return "".join(s["state"][0] for s in item["steps"]), device and device["why"], device and device.get("going")
 
-        self.assertEqual(seen(1), ("aa" + "t" * 6, "The fixer pulls the data from the device triage named", None))
-        self.assertEqual(seen(2), ("ad" + "t" * 6, "Pulled from the device: triage plans from it", None))
-        self.assertEqual(seen(3), ("yy" + "t" * 6, "Not reached: wake the device and add needs-device again, or "
+        self.assertEqual(seen(1), ("aa" + "t" * 7, "The fixer pulls the data from the device triage named", None))
+        self.assertEqual(seen(2), ("ad" + "t" * 7, "Pulled from the device: triage plans from it", None))
+        self.assertEqual(seen(3), ("yy" + "t" * 7, "Not reached: wake the device and add needs-device again, or "
                                                    "answer triage's questions", None))
-        self.assertEqual(seen(4)[0], "ddy" + "t" * 5)   # pulled on the retry
-        self.assertEqual(seen(5)[:2], ("dsy" + "t" * 5, "Not reached"))   # triage planned from the owner's answers
+        self.assertEqual(seen(4)[0], "ddy" + "t" * 6)   # pulled on the retry
+        self.assertEqual(seen(5)[:2], ("dsy" + "t" * 6, "Not reached"))   # triage planned from the owner's answers
         # Triage never asked (a heading in someone else's comment doesn't count): no step, so the slot stays empty.
-        self.assertEqual(seen(6), ("dy" + "t" * 5, None, None))
-        self.assertEqual(seen(7)[0], "d" * 8)
-        self.assertEqual(seen(8)[0], "d" * 7)
-        self.assertEqual(seen(9)[:2], ("ds" + "d" * 6, "Not reached"))   # fixed from the owner's answers instead
+        self.assertEqual(seen(6), ("dy" + "t" * 6, None, None))
+        self.assertEqual(seen(7)[0], "d" * 9)
+        self.assertEqual(seen(8)[0], "d" * 8)
+        self.assertEqual(seen(9)[:2], ("ds" + "d" * 7, "Not reached"))   # fixed from the owner's answers instead
 
         # Its job going (bin/bugflow's claims/bugs-1, its process alive): under way.
         home = tempfile.mkdtemp()
@@ -1691,7 +1723,7 @@ class AutofixTests(unittest.TestCase):
         findings = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes", "2026-01-03T00:00:00Z")
         pr = {"number": 10, "title": "Mine", "url": "p10", "isDraft": False, "mergeable": "MERGEABLE", "labels": [],
               "createdAt": "2026-01-01T00:00:00Z", "commits": [{"committedDate": "2026-01-02T00:00:00Z"}],
-              "comments": [findings]}
+              "comments": [findings, comment("github-actions", f"{bugflow.RISK} low", "2026-01-03T00:00:01Z")]}
         working = {"session": "local_a", "title": "Mine", "active": "2026-01-04T00:00:00Z", "blocked": False}
 
         def seen(pr):
@@ -1700,18 +1732,18 @@ class AutofixTests(unittest.TestCase):
             return ("".join(s["state"][0] for s in item["steps"]), item["caption"],
                     data["prs"][0]["group"], data["prs"][0]["note"])
 
-        self.assertEqual(seen(pr), ("ydst", "Review findings to fix", "findings", ""))
+        self.assertEqual(seen(pr), ("yddst", "Review findings to fix", "findings", ""))
         self.assertEqual(seen(dict(pr, autofix=working)),
-                         ("adst", "Its Claude session's Auto-fix addresses the review's findings", "autofix",
+                         ("addst", "Its Claude session's Auto-fix addresses the review's findings", "autofix",
                           "review findings"))
         review = bugflow.status_data(cfg, [], [dict(pr, autofix=working)])["items"][0]["steps"][0]
         self.assertEqual((review["key"], review.get("by")), ("review", "session"))   # the session's, not bugflow's
         self.assertNotIn("by", bugflow.status_data(cfg, [], [pr])["items"][0]["steps"][0])
         self.assertEqual(seen(dict(pr, autofix=dict(working, blocked=True)))[:3],
-                         ("ydst", "Review findings to fix: its Claude session is waiting for you", "findings"))
+                         ("yddst", "Review findings to fix: its Claude session is waiting for you", "findings"))
         # Not active since the findings came, and they're long past the grace: stalled.
         self.assertEqual(seen(dict(pr, autofix=dict(working, active="2026-01-02T00:00:00Z")))[:3],
-                         ("ydst", "Review findings to fix: its Claude session seems idle", "findings"))
+                         ("yddst", "Review findings to fix: its Claude session seems idle", "findings"))
         # Within the grace, it may not have woken yet.
         just = (datetime.now(timezone.utc) - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
         fresh = dict(pr, comments=[dict(findings, createdAt=just)], autofix=dict(working, active="2026-01-02T00:00:00Z"))
@@ -1730,13 +1762,13 @@ class AutofixTests(unittest.TestCase):
         self.assertEqual(seen(idle)[1:3], ("Failing checks: its Claude session seems idle", "failing"))
         # Failing checks it's on, but findings it isn't: the owner's, in the status as in the menubar.
         stalled = dict(failing, autofix=dict(working, active="2026-01-02T03:00:00Z"))
-        self.assertEqual(seen(stalled)[:3], ("yast", "Review findings to fix: its Claude session seems idle",
+        self.assertEqual(seen(stalled)[:3], ("yadst", "Review findings to fix: its Claude session seems idle",
                                              "failing"))
         conflicting = dict(pr, mergeable="CONFLICTING", commits=[{"committedDate": "2026-01-04T00:00:00Z"}])
-        self.assertEqual(seen(conflicting), ("tdsy", "Conflicts with main", "conflicts", ""))
+        self.assertEqual(seen(conflicting), ("tdtsy", "Conflicts with main", "conflicts", ""))
         recent = (datetime.now(timezone.utc) - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.assertEqual(seen(dict(conflicting, autofix=dict(working, active=recent))),
-                         ("tdsa", "Its Claude session's Auto-fix merges main in", "autofix", "conflicts with main"))
+                         ("tdtsa", "Its Claude session's Auto-fix merges main in", "autofix", "conflicts with main"))
         # GitHub doesn't say when the conflicts came: a session idle for over a day isn't merging main in.
         self.assertEqual(seen(dict(conflicting, autofix=working))[1:3],
                          ("Conflicts with main: its Claude session seems idle", "conflicts"))

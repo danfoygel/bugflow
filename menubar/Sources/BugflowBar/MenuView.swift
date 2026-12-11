@@ -50,7 +50,7 @@ struct MenuView: View {
             .onPreferenceChange(HeightKey.self) { listHeight = $0 }
             footer
         }
-        .frame(width: (563 * scale).rounded())
+        .frame(width: (586 * scale).rounded())
         .background(WindowAnchor())
         // The menubar window becomes key each time it opens (and closes when it stops being key).
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
@@ -267,11 +267,23 @@ struct RepoSection: View {
                        + "\(Devices.everywhere(app, running: repo.running)).")
                     .scaledFont(.callout).foregroundStyle(.secondary)
             } else {
+                let reasons = store.runs[repo.checkout]?.running.flatMap(\.reasons) ?? []
                 VStack(alignment: .leading, spacing: 2) {
-                    ForEach(items) { item in
-                        ItemRow(item: item, devices: Devices.lights(item, app, installing: store.installingNow,
-                                                                    running: repo.running), columns: columns,
-                                checkout: repo.checkout)
+                    // Those handled together (a grouped fix) in a box: the rows' own padding keeps it off them.
+                    ForEach(StatusItem.together(items, reasons: reasons)) { box in
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(box.items) { item in
+                                ItemRow(item: item, devices: Devices.lights(item, app, installing: store.installingNow,
+                                                                            running: repo.running), columns: columns,
+                                        checkout: repo.checkout)
+                            }
+                        }
+                        .overlay {
+                            if box.items.count > 1 {
+                                RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondary.opacity(0.5))
+                                    .allowsHitTesting(false)
+                            }
+                        }
                     }
                 }
             }

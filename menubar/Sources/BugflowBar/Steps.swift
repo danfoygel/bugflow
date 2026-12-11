@@ -37,6 +37,9 @@ struct StatusItem: Codable, Hashable, Identifiable {
     let created: String?
     let pr: Int?
     let prUrl: String?
+    /// For an approved bug report the fixer will fix with others (runner/bugflow.py fix_groups), not started yet:
+    /// how the status names the group's first issue. Nil alone, and from a bugflow from before it said.
+    var fixGroup: String? = nil
     var steps: [StatusStep]
     let caption: String
     /// A fix that's merged and closed, still listed until the devices have it.
@@ -73,6 +76,66 @@ struct StatusItem: Codable, Hashable, Identifiable {
         }
         return url
     }
+
+    /// The menu's rows as boxes: the bug reports handled together in one, each other item alone. Handled together:
+    /// a grouped fix (runner/bugflow.py fix_groups), from when the fixer lines it up (their `fixGroup`), while a
+    /// session going now fixes them as one (one of `reasons`, the sessions' going now, is `#N: approved, with #M,
+    /// #K`), and once it's pushed, while they share its PR. A box goes where its first item is in `items`, the others
+    /// pulled up under it in their order.
+    static func together(_ items: [StatusItem], reasons: [String]) -> [Box] {
+        var root = Array(items.indices)
+        func find(_ i: Int) -> Int { root[i] == i ? i : find(root[i]) }
+        func join(_ a: Int, _ b: Int) {
+            let (a, b) = (find(a), find(b))
+            root[max(a, b)] = min(a, b)
+        }
+        let open = items.indices.filter { !items[$0].isPR && items[$0].fixed == nil }
+        // Each reason on its own: a close-out's session names every merged fix, none of them with another.
+        for reason in reasons {
+            let numbers = Runs.issues(in: [reason])
+            let fixing = open.filter { items[$0].inBugsRepo && numbers.contains(items[$0].number) }
+            for i in fixing.dropFirst() { join(fixing[0], i) }
+        }
+        var byPR: [String: Int] = [:], byGroup: [String: Int] = [:]
+        for i in open {
+            if let pr = items[i].prUrl {
+                if let first = byPR[pr] { join(first, i) } else { byPR[pr] = i }
+            }
+            if let lead = items[i].fixGroup {
+                if let first = byGroup[lead] { join(first, i) } else { byGroup[lead] = i }
+            }
+        }
+        var boxes: [Int: [StatusItem]] = [:], order: [Int] = []
+        for i in items.indices {
+            let r = find(i)
+            if boxes[r] == nil { order.append(r) }
+            boxes[r, default: []].append(items[i])
+        }
+        return order.map { Box(items: boxes[$0]!) }
+    }
+
+    struct Box: Identifiable {
+        let items: [StatusItem]
+        var id: String { items[0].id }
+    }
+
+    /// The bug reports (by number) the sessions going now are on: those they name, and every other in a box with
+    /// one (together). A grouped fix's later sessions (its PR's review, the fixer's rounds on its findings) name only
+    /// its first issue, and are on all of them.
+    static func fixing(_ items: [StatusItem], running: [FixerRun]) -> [Int] {
+        let named = Set(running.flatMap(\.issues))
+        let boxes = together(items, reasons: running.flatMap(\.reasons))
+        let more = boxes.filter { $0.items.contains { $0.inBugsRepo && named.contains($0.number) } }
+            .flatMap { $0.items.filter(\.inBugsRepo).map(\.number) }
+        return named.union(more).sorted()
+    }
+
+    /// The latest session going now that's on this item: one that names it (a bug report), or another in its box.
+    static func run(for item: StatusItem, in items: [StatusItem], running: [FixerRun]) -> FixerRun? {
+        let box = together(items, reasons: running.flatMap(\.reasons)).first { $0.items.contains { $0.id == item.id } }
+        let mates = (box?.items ?? [item]).filter(\.inBugsRepo).map(\.number)
+        return running.last { run in run.issues.contains { mates.contains($0) } }
+    }
 }
 
 struct CloudCost: Codable, Hashable {
@@ -80,13 +143,14 @@ struct CloudCost: Codable, Hashable {
     let runs: Int
 }
 
-/// The steps, as the strip shows them: a bug report's eight, in order. Device data is a step only for a report triage
+/// The steps, as the strip shows them: a bug report's nine, in order. Device data is a step only for a report triage
 /// asked it for, and a PR has no triage, device data, approval or fix of its own: the strip leaves a slot empty where an
-/// item has no step, so the columns line up.
+/// item has no step, so the columns line up. A status from a bugflow from before the risk check had a step of its own
+/// has no "risk": its slot is left empty too.
 enum Step {
-    static let keys = ["triage", "device", "approve", "fix", "review", "checks", "screenshots", "merge"]
+    static let keys = ["triage", "device", "approve", "fix", "review", "checks", "risk", "screenshots", "merge"]
     /// A PR's own steps (runner/bugflow.py PR_STEPS).
-    static let prKeys = ["review", "checks", "screenshots", "merge"]
+    static let prKeys = ["review", "checks", "risk", "screenshots", "merge"]
     /// Each step's name in each state, so a tooltip says where it stands: done ("Reviewed"), under way ("Reviewing"),
     /// left to bugflow, waiting on the owner, not reached yet, or skipped.
     static let names: [String: (done: String, going: String, noun: String)] = [
@@ -96,6 +160,7 @@ enum Step {
         "fix": ("Fixed (a PR)", "Fixing", "Fix"),
         "review": ("Reviewed", "Reviewing", "Review"),
         "checks": ("Checks passed", "Checks running", "Checks"),
+        "risk": ("Risk rated", "Rating the risk", "Risk check"),
         "screenshots": ("Screenshots 👍", "Adding screenshots", "Screenshots (your 👍)"),
         "merge": ("Merged", "Merging", "Merge"),
     ]
@@ -121,7 +186,8 @@ enum Step {
         return step.why.isEmpty || step.why == name ? name : "\(name): \(step.why)"
     }
     static let symbols = ["triage": "doc.text.magnifyingglass", "device": "iphone", "approve": "hand.thumbsup",
-                          "fix": "hammer", "review": "eye", "checks": "checklist", "screenshots": "photo",
+                          "fix": "hammer", "review": "eye", "checks": "checklist", "risk": "shield",
+                          "screenshots": "photo",
                           "merge": "arrow.triangle.merge"]
 
     /// The strip's slots for an item: its step for each key, nil where it has none.
