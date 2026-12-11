@@ -41,10 +41,11 @@ struct StatusItem: Codable, Hashable, Identifiable {
     let caption: String
     /// A fix that's merged and closed, still listed until the devices have it.
     let fixed: FixedCommit?
-    /// What triage's runs on GitHub cost a bug report, from the markers the triage workflow puts on its comments (runner/
-    /// bugflow.py triage_cost). Nil without any (a triage from before it recorded them, or a PR), or from a bugflow
+    /// What its Claude runs in GitHub Actions cost, by step (triage, review, risk): a bug report's triage and its fix
+    /// PR's review and risk check, a PR's review and risk check, from the markers the workflows end their comments
+    /// with (runner/bugflow.py cloud_cost). Nil without any (runs from before they recorded it), or from a bugflow
     /// from before it said.
-    var triage: TriageCost? = nil
+    var cloud: [String: CloudCost]? = nil
 
     var id: String { "\(kind)-\(name)" }
     var name: String { ref ?? "#\(number)" }
@@ -73,7 +74,7 @@ struct StatusItem: Codable, Hashable, Identifiable {
     }
 }
 
-struct TriageCost: Codable, Hashable {
+struct CloudCost: Codable, Hashable {
     let cost: Double
     let runs: Int
 }

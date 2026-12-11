@@ -98,10 +98,12 @@ REVIEW_MARK = "<!-- bugflow-review -->"
 # fixer has weighed its findings already, so they're the owner's, not another run's. The same string is in SKILL.md.
 SELF_MARK = "<!-- bugflow-self-review -->"
 REVIEWED = re.compile(r"\*\*Reviewed:\*\*\s*`?([0-9a-f]{7,40})")
-# What a triage run cost, as the triage workflow's "Record the cost" step marks the comment the run posted (a hidden
-# marker at its end, naming the run, the same string as there): only TRIAGE_BOT's comments count, as anyone can write
-# one, and each run once, as a marker Claude copied from an earlier comment names that comment's run.
-TRIAGE_COST = re.compile(r"<!-- bugflow-triage-cost: ([0-9]+(?:\.[0-9]+)?) run=([0-9]+-[0-9]+) -->")
+# What a Claude run in GitHub Actions cost, as the hidden marker the workflow ends the comment it posts for the run
+# with (triage.yml's "Post the triage", review.yml's "Post the review" and "Decide the risk": the same string as there):
+# its step (triage, review or risk), its cost and its run (id and attempt). Claude writes those comments, but the
+# workflows post them, taking out any marker in what it wrote; only TRIAGE_BOT's comments count, as anyone else can
+# write one, and each step's run once.
+CLOUD_COST = re.compile(r"<!-- bugflow-cost: (triage|review|risk) ([0-9]+(?:\.[0-9]+)?) run=([0-9]+-[0-9]+) -->")
 
 # A PR that changes what's on screen shows it in screenshots (or a recording), and merges only on the owner's 👍.
 # The fixer labels it `screenshots`, or, when it can't take any, `needs-screenshots`: on hold for the owner. The
@@ -1764,18 +1766,33 @@ def closeout_tried(cfg):
         return set()
 
 
-def triage_cost(issue):
-    """What triage's runs on GitHub cost an issue (gh's comments, oldest first): {cost, runs}, from the markers on the
-    comments they posted (TRIAGE_COST, each comment's last, each run's first), or None without any. A closed issue the
-    cache keeps (closed_entry) has it as `triage` already, as the cache keeps only some of its comments."""
-    if "triage" in issue:
-        return issue["triage"]
-    costs = {}
-    for c in issue.get("comments") or []:
-        found = TRIAGE_COST.findall(body(c)) if author(c) == TRIAGE_BOT else []
-        if found:
-            costs.setdefault(found[-1][1], float(found[-1][0]))
-    return {"cost": round(sum(costs.values()), 4), "runs": len(costs)} if costs else None
+def cloud_cost(comments):
+    """What the Claude runs in GitHub Actions that posted among `comments` (gh's) cost, by step: {step: {cost, runs}}
+    (CLOUD_COST), or None without any."""
+    seen, out = set(), {}
+    for c in comments or []:
+        for step, cost, run in CLOUD_COST.findall(body(c)) if author(c) == TRIAGE_BOT else []:
+            if (step, run) not in seen:
+                seen.add((step, run))
+                part = out.setdefault(step, {"cost": 0.0, "runs": 0})
+                part["cost"], part["runs"] = round(part["cost"] + float(cost), 4), part["runs"] + 1
+    return out or None
+
+
+def plus(*costs):
+    """cloud_cost's figures (or None) added up, by step; None without any."""
+    out = {}
+    for cost in costs:
+        for step, part in (cost or {}).items():
+            mine = out.setdefault(step, {"cost": 0.0, "runs": 0})
+            mine["cost"], mine["runs"] = round(mine["cost"] + part["cost"], 4), mine["runs"] + part["runs"]
+    return out or None
+
+
+def issue_cloud(issue):
+    """What an issue's own comments say its runs in the cloud cost (its triage's: cloud_cost). A closed issue the
+    cache keeps (closed_entry) has it as `cloud` already, as the cache keeps only some of its comments."""
+    return issue["cloud"] if "cloud" in issue else cloud_cost(issue.get("comments"))
 
 
 def fixed_comment(cfg, issue):
@@ -1837,12 +1854,20 @@ def fixed_commit(cfg, issue):
     return None
 
 
-def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=()):
+def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=(), cloud=None):
     """The menubar's list: each open bug report, each fixed one still waiting for the devices, each open PR that
     isn't a fix, and each of `merged` (merged_prs: the other PRs merged lately, for an app whose updates are on
     and for bugflow's own repo, which the menubar keeps listed until the devices, or the bugflow running here, have
     them), newest first, with its steps (in STEPS order, the bug reports' first two left out of a PR's), a caption,
-    and for a bug report what triage cost (triage_cost)."""
+    and what its runs in the cloud cost (`cloud`: a bug report's triage, and its fix PR's review and risk check; a
+    PR's review and risk check), from their comments, or for a PR that isn't open, `cloud` (status_finish's: PR
+    number → its cloud_cost, as last seen open)."""
+    cloud = cloud or {}
+
+    def pr_cloud(number):
+        pr = open_prs.get(number)
+        return cloud_cost(pr["comments"]) if pr else cloud.get(str(number))
+
     open_prs = {pr["number"]: pr for pr in prs}
     pr_of = fix_pr_of(cfg, issues)
     pr_link = f"https://github.com/{cfg.code_repo}/pull/"
@@ -1856,7 +1881,8 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=()):
         out.append({"kind": "issue", "number": issue["number"], "ref": ref, "title": issue.get("title", ""),
                     "url": issue.get("url", ""), "created": issue.get("createdAt"), "pr": number,
                     "pr_url": pr_link + str(number) if number else None,
-                    "steps": listed, "caption": caption(listed), "fixed": None, "triage": triage_cost(issue)})
+                    "steps": listed, "caption": caption(listed), "fixed": None,
+                    "cloud": plus(issue_cloud(issue), pr_cloud(number) if number else None)})
     for issue in fixed:
         fix = fixed_commit(cfg, issue)
         if not fix:
@@ -1865,7 +1891,7 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=()):
         out.append({"kind": "issue", "number": issue["number"], "ref": issue_ref(cfg, issue),
                     "title": issue.get("title", ""), "url": issue.get("url", ""), "created": issue.get("createdAt"),
                     "pr": None, "pr_url": None, "steps": listed, "caption": "Fixed", "fixed": fix,
-                    "triage": triage_cost(issue)})
+                    "cloud": plus(issue_cloud(issue), cloud.get(str(fixed_pr(cfg, issue))))})
     for pr in prs:
         if pr["number"] in fix_prs:
             continue
@@ -1873,14 +1899,16 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=()):
         listed = [dict(steps[key], key=key) for key in STEPS[3:]]
         out.append({"kind": "pr", "number": pr["number"], "ref": f"#{pr['number']}", "title": pr.get("title", ""),
                     "url": pr.get("url", ""), "created": pr.get("createdAt"), "pr": pr["number"],
-                    "pr_url": pr.get("url", ""), "steps": listed, "caption": caption(listed), "fixed": None})
+                    "pr_url": pr.get("url", ""), "steps": listed, "caption": caption(listed), "fixed": None,
+                    "cloud": cloud_cost(pr["comments"])})
     for pr in merged:
         listed = [dict(step("skip", "Your own PR") if key == "screenshots" else step("done"), key=key)
                   for key in STEPS[3:]]
         out.append({"kind": "pr", "number": pr["number"], "ref": f"#{pr['number']}", "title": pr.get("title", ""),
                     "url": pr.get("url", ""), "created": pr.get("createdAt"), "pr": pr["number"],
                     "pr_url": pr.get("url", ""), "steps": listed, "caption": "Merged",
-                    "fixed": {"commit": pr["mergeCommit"]["oid"], "merged_at": pr.get("mergedAt")}})
+                    "fixed": {"commit": pr["mergeCommit"]["oid"], "merged_at": pr.get("mergedAt")},
+                    "cloud": cloud.get(str(pr["number"]))})
     return sorted(out, key=lambda item: item["created"] or "", reverse=True)
 
 
@@ -1889,11 +1917,12 @@ def primary(cfg):
     return cfg if cfg.source == "bugs" else Config(cfg.checkout, cfg.values, cfg.notes, "bugs")
 
 
-def status_data(cfg, issues, prs, fixed=(), merged=()):
+def status_data(cfg, issues, prs, fixed=(), merged=(), cloud=None):
     """The status as data (`status --json`): `issues` from gh issue list (number,title,url,labels,comments,
     createdAt; a code repo issue tagged `source` "code", as fetch_status does), `prs` from gh pr view
     (number,title,url,isDraft,mergeable,commits,comments,labels,statusCheckRollup,headRefOid,createdAt), `fixed` the
-    issues closed lately (fetch_status) and `merged` the other PRs merged lately (merged_prs), for `items`."""
+    issues closed lately (fetch_status), `merged` the other PRs merged lately (merged_prs) and `cloud` what the PRs
+    that aren't open cost in the cloud (status_finish's), for `items`."""
     cfg = primary(cfg)
     groups, fix_prs = issue_groups(cfg, issues)
     group_of = {ref: key for key, refs in groups.items() for ref in refs}
@@ -1922,7 +1951,7 @@ def status_data(cfg, issues, prs, fixed=(), merged=()):
         "issue_groups": described(ISSUE_GROUPS), "pr_groups": described(PR_GROUPS),
         "issues": out_issues,
         "prs": out_prs,
-        "items": items(cfg, issues, prs, fixed, group_of, fix_prs, merged),
+        "items": items(cfg, issues, prs, fixed, group_of, fix_prs, merged, cloud),
     }
 
 
@@ -2200,8 +2229,8 @@ def write_cache(path, data):
 def closed_entry(cfg, repo, node, comments):
     """A closed issue as the cache keeps it: its fields, and of its comments (GraphQL's COMMENTS, or None) only those
     `items` reads: the "✅ Fixed" one; without it (GitHub closed it at the merge), the latest "Fix ready" and the
-    fixer's since it closed (fixed_pr, said_since_closed); and what triage cost (triage_cost), as `triage`. More
-    comments than NESTED: all of them read again with gh."""
+    fixer's since it closed (fixed_pr, said_since_closed); and what its runs in the cloud cost (cloud_cost), as
+    `cloud`. More comments than NESTED: all of them read again with gh."""
     comments = comments or {"totalCount": 0, "nodes": []}
     if comments["totalCount"] > len(comments["nodes"]):
         comments = {"nodes": gh("issue", "view", str(node["number"]), "--repo", repo, "--json", "comments")["comments"]}
@@ -2215,7 +2244,7 @@ def closed_entry(cfg, repo, node, comments):
         kept = ready + [c for c in nodes if c not in ready and closed and MARK in body(c) and author(c) == cfg.owner
                         and when(c["createdAt"]) > when(closed)]
     return dict({key: node.get(key) for key in ("number", "title", "url", "createdAt", "updatedAt", "closedAt",
-                                                "stateReason")}, comments=kept, triage=triage_cost({"comments": nodes}))
+                                                "stateReason")}, comments=kept, cloud=cloud_cost(nodes))
 
 
 def recent(prior, now):
@@ -2355,8 +2384,19 @@ def status_finish(cfg, plan, firsts):
         if (merge and (merge.get("mergedAt") or "")[:10] >= since
                 and (fixed_comment(cfg, issue) or closed_at_merge(issue, merge.get("mergedAt")))):
             issue["fixMerge"] = dict(merge)
+    # What each open PR's runs in the cloud cost (its comments' markers), kept for FIXED_DAYS after it was last seen
+    # open: a merged one's comments aren't read, and its fix or itself stays listed that long (plan["cloud"], for
+    # status_data).
+    seen = dict(saved.get("cloud") or {}) if cache else {}
+    for pr in prs:
+        cost = cloud_cost(pr["comments"])
+        if cost:
+            seen[str(pr["number"])] = {"seen": now.strftime("%Y-%m-%d"), "cloud": cost}
+    seen = {n: entry for n, entry in seen.items() if isinstance(entry, dict) and str(entry.get("seen")) >= since}
+    plan["cloud"] = {n: entry.get("cloud") for n, entry in seen.items()}
     if cache:
-        write_cache(cache, {"closed": closed, "merged": {str(n): merges[str(n)] for n in wanted if str(n) in merges}})
+        write_cache(cache, {"closed": closed, "merged": {str(n): merges[str(n)] for n in wanted if str(n) in merges},
+                            "cloud": seen})
     return issues, prs, fixed
 
 
@@ -2479,7 +2519,8 @@ def status_json(checkouts, home):
             mine = len(plan["lists"])
             merged = merged_prs(gql_list(*lists[mine], first=pages[mine])) if len(lists) > mine else ()
             issues, prs, fixed = status_finish(cfg, plan, pages[:mine])
-            entry.update(status_data(cfg, issues, with_autofix(cfg, prs, sessions), fixed, merged=merged))
+            entry.update(status_data(cfg, issues, with_autofix(cfg, prs, sessions), fixed, merged=merged,
+                                     cloud=plan.get("cloud")))
             if is_own:
                 entry["running"] = running_state(here, [i["fixed"]["commit"] for i in entry["items"] if i["fixed"]])
         except ConfigError as error:
