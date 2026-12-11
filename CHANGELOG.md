@@ -5,6 +5,12 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**A PR that conflicts with main says so in the menubar, whatever else it waits on.** An item's line under its strip
+takes the first step waiting on the owner, so a fix PR rated high risk read "High risk: read why on the PR, then merge it
+yourself" while it also conflicted with main, and only the merge step's tooltip said so. Now the line leads with
+"Conflicts with main · " when its PR conflicts (unless the line is the merge step's own), and a high rating no longer
+says "then merge it yourself" while it conflicts: once main is merged in, that push is reviewed and rated again.
+
 **The menubar's text gets bigger and smaller with ⌃+ and ⌃−.** In the menu and in the run, history and installs
 windows, ⌃+ (or ⌃=) makes the text bigger, ⌃− smaller and ⌃0 puts it back, in steps from 80% to 200% (⌘ works the same
 way). It's one size for the whole app, kept across launches. The strip's lights, the number column, the tooltips and the
