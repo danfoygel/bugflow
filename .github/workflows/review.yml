@@ -419,22 +419,29 @@ jobs:
       # Claude's summary, posted with what the review cost at its end (Write the cost reader). Claude can't post it
       # (no `gh pr comment`), and a marker in what it wrote comes out, so the only markers are the workflow's. Also
       # after Claude's step failed (out of turns, say) if it got as far as writing the summary, as it would have
-      # posted it then; without a cost, it's posted without one.
+      # posted it then; without a cost, it's posted without one. Claude finishing without writing one fails the job,
+      # so it shows (Set the verdict still says the review didn't finish).
       - name: Post the review
         if: ${{ !cancelled() && steps.review.outcome != 'skipped' }}
         env:
           GH_TOKEN: ${{ github.token }}
           SUMMARY: ${{ runner.temp }}/review-summary.md
           EXECUTION: ${{ steps.review.outputs.execution_file }}
+          OUTCOME: ${{ steps.review.outcome }}
           RUN: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           if [ ! -s "$SUMMARY" ]; then
+            if [ "$OUTCOME" = success ]; then
+              echo "::error::The review finished without writing its summary ($SUMMARY)"
+              exit 1
+            fi
             echo "::warning::The review wrote no summary"
             exit 0
           fi
           marker=$(python3 "$RUNNER_TEMP/cost-marker.py" review) || marker=""
           [ -n "$marker" ] || echo "::warning::No cost in the execution file, so the summary is posted without one"
-          body=$(sed -E 's/<!-- bugflow-cost:[^>]*-->//g' "$SUMMARY")
+          # Again until none is left: taking one out can join the text around it into another.
+          body=$(perl -0777 -pe '1 while s/<!-- bugflow-cost:[^>\n]*-->//g' "$SUMMARY")
           { printf '%s\n' "$body"; [ -z "$marker" ] || printf '\n%s\n' "$marker"; } \
             | gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file - >/dev/null
 
@@ -554,7 +561,7 @@ jobs:
           # What the risk check cost, as the review's summary ends with it (Write the cost reader); Claude's answer
           # can't hold a marker of its own.
           marker=$(python3 "$RUNNER_TEMP/cost-marker.py" risk) || marker=""
-          reasons=$(sed -E 's/<!-- bugflow-cost:[^>]*-->//g' <<<"$reasons")
+          reasons=$(perl -0777 -pe '1 while s/<!-- bugflow-cost:[^>\n]*-->//g' <<<"$reasons")
           { printf '### 🛡 Risk (Claude): %s\n%s\n\n%s\n**Checked:** `%s`\n' "$risk" "$reasons" "$next" "$sha"
             [ -z "$marker" ] || printf '\n%s\n' "$marker"; } \
             | gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file - >/dev/null

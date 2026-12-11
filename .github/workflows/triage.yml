@@ -400,7 +400,7 @@ jobs:
 
             Otherwise, when the cause or the plan hinges on something only a device holds and the report doesn't
             show it (which app, record or setting it was; what a phone stored, synced or logged), don't guess and
-            don't ask ${{ needs.gate.outputs.owner_name }} to go and look: hand it to the fixer. Post the triage with
+            don't ask ${{ needs.gate.outputs.owner_name }} to go and look: hand it to the fixer. Write the triage with
             verdict **Needs device data**, recommend investigate, and a **Device data:** section in place of
             **Plan:** and **Questions:**: which device, what to pull, and the questions the data must answer (1–3
             bullets). Then write `device` to `./triage-recommendation` (not `investigate`), and no size. The fixer
@@ -415,8 +415,8 @@ jobs:
             ## Respond
             - On a new issue, one just labeled as a bug report, a re-triage
               (${{ needs.gate.outputs.owner_name }}, or the fixer after posting device data, removed its
-              `recommend-*` label) or a manual run: post a triage.
-            - On a comment from ${{ needs.gate.outputs.owner_name }}: read the whole thread, answer, and post
+              `recommend-*` label) or a manual run: write a triage.
+            - On a comment from ${{ needs.gate.outputs.owner_name }}: read the whole thread, answer, and write
               only what changed in the plan. If it only asked a question, just answer it.
 
             Write your comment to `./triage-comment.md` with Write: the workflow posts it on the issue once you're
@@ -478,7 +478,7 @@ jobs:
             the two plainly go together; a vague likeness (the same app area, the same kind of change) isn't enough.
             An older issue's triage can't name this one, so the link goes here. When
             ${{ needs.gate.outputs.owner_name }} says to fix one on its own, or a revised plan no longer fits the
-            ones it named, post the whole triage again, under its heading, with `**Fix with:** none` (or the new
+            ones it named, write the whole triage again, under its heading, with `**Fix with:** none` (or the new
             list): the fixer reads the line only from the latest comment with that heading. When only that line
             changes, the plan is as it was: keep everything else the same and write neither
             `./triage-recommendation` nor `./triage-size`, so the approval stands (a recommendation written takes
@@ -522,14 +522,21 @@ jobs:
       # the menubar adds to the report's cost. Claude can't post (no `gh issue comment`), and a marker in what it wrote
       # comes out, so the only markers are the workflow's. Also after Claude's step failed (out of turns, say) if it
       # got as far as writing its comment, as it would have posted it then; without a cost, it's posted without one.
+      # Claude finishing without writing one fails the job (every triage run answers with a comment), so the labels
+      # aren't changed with nothing said and the failure shows.
       - name: Post the triage
         if: ${{ !cancelled() && steps.claude.outcome != 'skipped' }}
         env:
           GH_TOKEN: ${{ github.token }}
           EXECUTION: ${{ steps.claude.outputs.execution_file }}
+          OUTCOME: ${{ steps.claude.outcome }}
           RUN: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           if [ ! -s triage-comment.md ]; then
+            if [ "$OUTCOME" = success ]; then
+              echo "::error::Triage finished without writing its comment (./triage-comment.md)"
+              exit 1
+            fi
             echo "::warning::Triage wrote no comment"
             exit 0
           fi
@@ -552,7 +559,8 @@ jobs:
           EOF
           ) || marker=""
           [ -n "$marker" ] || echo "::warning::No cost in the execution file, so the triage is posted without one"
-          body=$(sed -E 's/<!-- bugflow-cost:[^>]*-->//g' triage-comment.md)
+          # Again until none is left: taking one out can join the text around it into another.
+          body=$(perl -0777 -pe '1 while s/<!-- bugflow-cost:[^>\n]*-->//g' triage-comment.md)
           { printf '%s\n' "$body"; [ -z "$marker" ] || printf '\n%s\n' "$marker"; } \
             | gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file - >/dev/null
 
