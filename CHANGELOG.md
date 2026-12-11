@@ -5,6 +5,52 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**A PR that conflicts with main says so in the menubar, whatever else it waits on.** An item's line under its strip
+takes the first step waiting on the owner, so a fix PR rated high risk read "High risk: read why on the PR, then merge it
+yourself" while it also conflicted with main, and only the merge step's tooltip said so. Now the line leads with
+"Conflicts with main · " when its PR conflicts (unless the line is the merge step's own), and a high rating no longer
+says "then merge it yourself" while it conflicts: once main is merged in, that push is reviewed and rated again.
+
+**The menubar's text gets bigger and smaller with ⌃+ and ⌃−.** In the menu and in the run, history and installs
+windows, ⌃+ (or ⌃=) makes the text bigger, ⌃− smaller and ⌃0 puts it back, in steps from 80% to 200% (⌘ works the same
+way). It's one size for the whole app, kept across launches. The strip's lights, the number column, the tooltips and the
+menu's width grow with the text, so a row still lines up. macOS doesn't scale SwiftUI's text styles itself, so the views
+take their fonts from `scaledFont`, which sizes a text style by the app's scale. `--snapshot` also draws the menu at a
+bigger size, to `menu-large.png`.
+
+**A triage with nothing to say passes again; only a silent change fails.** Since the last change, a triage whose
+Claude step finished without writing a comment failed the job, but any owner comment that isn't an approval starts a
+triage, and a "thanks" needs no answer: a red run and a failure email for nothing. It now fails only when Claude wrote
+a recommendation, size or title but no comment, which would change the labels or title with nothing said; with
+nothing written, it's a warning, as before. Each run starts by clearing all of Claude's files, not only the comment,
+so a leftover can't count as this run's. `runner/test_workflows.py` runs the cost-marker strip and the triage's
+posting step from the workflows' own text.
+
+**The fixer's close-out closes an issue with a command gh has.** The skill told it to close a fixed issue with
+`gh issue close … --body-file <file>`, but `gh issue close` only takes `--comment`, so every close-out's first close
+failed and the fixer worked around it its own way. One worked around it by taking `pr-open` and `approved` off, as for
+a fix it won't close, then putting them back: in between, the menubar showed the merged fix as waiting for approval
+again. The close-out now posts its "✅ Fixed" comment with `gh issue comment --body-file`, then closes the issue with
+`gh issue close --reason completed`. A command of the close that fails is retried, never a reason to take the labels
+off.
+
+**The menubar draws a box around the bug reports fixed together.** A grouped fix's issues each showed as a row of
+their own, so the session fixing them looked like several at once, and once its PR was open, a session on it showed
+on the lead's row alone. The rows of one grouped fix now share a box, from when the fixer lines it up to its merge:
+the status names each approved issue's group by its first issue (`fix_group`, from the same `fix_groups` the jobs
+use), a session going now fixes `#N: approved, with #M`, or the issues share one fix PR. The box goes where its newest
+issue is, the others pulled up under it. A session on any issue of a box is on all of it: each row shows it with its
+Watch button, and nothing in the box waits on the owner while it goes.
+
+**The risk check has a slot of its own in the menubar's strip.** It was folded into the merge step, whose yellow
+"Waiting for its risk check" looked like a merge under way. Between checks and screenshots, a shield is now dashed
+until the PR's latest push is reviewed, blinks yellow while Claude rates it, and turns green for low risk or red for
+high, with the reasons on the PR. It goes by the latest risk comment after the latest review, as the merge itself
+does, not by the `risk-low` / `risk-high` label, which still says the last push's rating until the new one comes.
+Merge is then grey until a fix is rated low. The owner's own PRs get the slot too: their rating acts on nothing, but
+a high one is red so it gets read. A menubar from before this leaves the new step out, and a new menubar with an
+older bugflow leaves the slot empty. The menu is 23 points wider for the new column.
+
 **A cost marker hidden inside another no longer survives, and a missing triage or review fails.** The triage and
 review workflows take any `bugflow-cost` marker out of what Claude wrote before posting it with their own, but in one
 pass, so a marker inside a marker (taking out the inner one leaves the outer one whole) got through and was counted.

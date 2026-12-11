@@ -84,10 +84,12 @@ struct BugflowBar: App {
         MenuBarExtra {
             MenuView()
                 .environmentObject(store)
+                .fontScaled()
         } label: {
             MenuLabel()
                 .environmentObject(store)
                 .task {
+                    FontScale.install()
                     if let dir = Snapshot.directory {
                         await Snapshot.run(store: store, to: dir)
                     } else {
@@ -101,6 +103,7 @@ struct BugflowBar: App {
             if let target {
                 WatchView(target: target)
                     .environmentObject(store)
+                    .fontScaled()
             }
         }
         .defaultSize(width: 760, height: 720)
@@ -108,12 +111,14 @@ struct BugflowBar: App {
         Window("Fixer runs", id: "history") {
             HistoryView()
                 .environmentObject(store)
+                .fontScaled()
         }
         .defaultSize(width: 900, height: 560)
 
         Window("App installs", id: "installs") {
             InstallsView()
                 .environmentObject(store)
+                .fontScaled()
         }
         .defaultSize(width: 820, height: 560)
     }

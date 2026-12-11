@@ -131,7 +131,7 @@ struct HistoryView: View {
             }
             .labelsHidden()
             .fixedSize()
-            Text(totals(rows)).font(.callout).foregroundStyle(.secondary)
+            Text(totals(rows)).scaledFont(.callout).foregroundStyle(.secondary)
             Spacer()
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
@@ -239,14 +239,14 @@ private struct QueuedDetail: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(([queued.app] + queued.steps.map(\.name) + [queued.state == .linedUp ? "queued" : "next check"])
-                    .joined(separator: " · ")).font(.headline)
-                if let tier = queued.tier { Text(tier).font(.callout).foregroundStyle(.secondary) }
+                    .joined(separator: " · ")).scaledFont(.headline)
+                if let tier = queued.tier { Text(tier).scaledFont(.callout).foregroundStyle(.secondary) }
                 Spacer()
             }
             Text("For: " + queued.reasons.joined(separator: "; "))
-                .font(.callout).foregroundStyle(.secondary)
+                .scaledFont(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(when).font(.callout).foregroundStyle(.secondary)
+            Text(when).scaledFont(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .textSelection(.enabled)
@@ -294,20 +294,20 @@ private struct Detail: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(([run.app] + run.steps.map(\.name) + [Format.span(run.started, run.ended)])
-                    .joined(separator: " · ")).font(.headline)
+                    .joined(separator: " · ")).scaledFont(.headline)
                 if let settings = [run.model, run.effort].compactMap({ $0 }).nonEmpty {
-                    Text(settings.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary)
+                    Text(settings.joined(separator: " · ")).scaledFont(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
                 RunActions(run: run, checkout: checkout)
                     .controlSize(.small)
             }
             Text("Started for: " + run.reasons.joined(separator: "; "))
-                .font(.callout).foregroundStyle(.secondary)
+                .scaledFont(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let text = run.summaryText {
                 ScrollView {
-                    Text(text).font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(text).scaledFont(.callout).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(maxHeight: 120)
             }

@@ -20,13 +20,13 @@ struct InstallsView: View {
         VStack(spacing: 0) {
             header(rows)
             if let problem = store.appsProblem {
-                Text(problem).font(.callout).foregroundStyle(.red)
+                Text(problem).scaledFont(.callout).foregroundStyle(.red)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16).padding(.bottom, 8)
             }
             if let problem = store.installProblem {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(problem).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                    Text(problem).scaledFont(.callout).foregroundStyle(.red).textSelection(.enabled)
                     Spacer()
                     Button {
                         store.installProblem = nil
@@ -65,7 +65,7 @@ struct InstallsView: View {
                     TableColumn("Build") { row in Text(row.install.version ?? "–").monospacedDigit() }
                         .width(min: 40, ideal: 50, max: 60)
                     TableColumn("Commit") { row in
-                        Text(row.install.short).font(.body.monospaced()).foregroundStyle(.secondary)
+                        Text(row.install.short).scaledFont(.body, design: .monospaced).foregroundStyle(.secondary)
                             .help(row.install.commit.hasSuffix("-dirty") ? "With uncommitted changes" : row.install.commit)
                     }
                     .width(min: 60, ideal: 70, max: 90)
@@ -98,7 +98,7 @@ struct InstallsView: View {
             }
             .labelsHidden()
             .fixedSize()
-            Text(totals(rows)).font(.callout).foregroundStyle(.secondary)
+            Text(totals(rows)).scaledFont(.callout).foregroundStyle(.secondary)
             Spacer()
             Button {
                 Task { await store.refreshApps() }
@@ -140,13 +140,13 @@ private struct DeviceList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                if named { Text(app.name).font(.subheadline.weight(.semibold)) }
-                Text(app.summary).font(.callout).foregroundStyle(app.error != nil ? .red : .secondary)
+                if named { Text(app.name).scaledFont(.subheadline, weight: .semibold) }
+                Text(app.summary).scaledFont(.callout).foregroundStyle(app.error != nil ? .red : .secondary)
                     .help(named ? app.details : "")
                 Spacer()
                 if let main = app.main, let commit = app.commit {
                     Text("\(main) at \(String(commit.prefix(7)))")
-                        .font(.caption.monospaced()).foregroundStyle(.secondary)
+                        .scaledFont(.caption, design: .monospaced).foregroundStyle(.secondary)
                         .help("origin/\(main) as the updates last fetched it")
                 }
             }
@@ -156,17 +156,17 @@ private struct DeviceList: View {
                     ForEach(app.devices) { device in
                         GridRow {
                             DeviceIcon(device: device)
-                            Text(device.name).font(.callout)
+                            Text(device.name).scaledFont(.callout)
                             Text(device.installed == nil ? "not looked at yet" : app.stateText(device))
-                                .font(.callout)
+                                .scaledFont(.callout)
                                 .foregroundStyle(device.behind || device.unanswered ? .orange
                                                  : device.installed == true ? .primary : .secondary)
                             Text(device.version.map { "build \($0)" } ?? "")
-                                .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-                            Text(device.why).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                .scaledFont(.callout, digits: true).foregroundStyle(.secondary)
+                            Text(device.why).scaledFont(.caption).foregroundStyle(.secondary).lineLimit(1)
                                 .help(device.why)
                             Text(device.seen.map { "seen \(Format.when(Date(timeIntervalSince1970: $0)))" } ?? "")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .scaledFont(.caption).foregroundStyle(.secondary)
                                 .help("When the updates last saw it on the network")
                             InstallMainButton(app: app, device: device)
                         }
@@ -202,7 +202,7 @@ private struct InstallMainButton: View {
         if store.installing.contains(Store.key(app, device)) {
             HStack(spacing: 4) {
                 ProgressView().controlSize(.small)
-                Text("Installing…").font(.caption).foregroundStyle(.secondary)
+                Text("Installing…").scaledFont(.caption).foregroundStyle(.secondary)
             }
             .help("Building \(main)\(commit) if need be, then installing it on \(device.name)")
         } else {

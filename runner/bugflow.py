@@ -77,6 +77,7 @@ ADDRESSED = "🛠 Review addressed (Claude, desktop)"
 STILL_FINDINGS = "Review still has findings (Claude, desktop)"
 MERGED_MAIN = "🛠 Merged main (Claude, desktop)"
 CONFLICTS_LEFT = "Conflicts not resolved (Claude, desktop)"
+CONFLICTS = "Conflicts with main"  # what the menubar says of a PR that does
 CHECKS_FIXED = "🛠 Checks fixed (Claude, desktop)"
 CHECKS_LEFT = "Checks not fixed (Claude, desktop)"
 CHECKS_ROUNDS = 3  # "Checks fixed" comments on a PR before its failing checks are the owner's
@@ -1576,13 +1577,16 @@ def step(state, why="", going=False, by=None):
     return {"state": state, "why": why, **({"going": True} if going else {}), **({"by": by} if by else {})}
 
 
-def caption(steps):
-    """What an item waits on, in a line: its first step waiting on the owner, else its first step in progress."""
+def caption(steps, conflicting=False):
+    """What an item waits on, in a line: its first step waiting on the owner, else its first step in progress. With
+    `conflicting` (its PR conflicts with main), led by that, unless the line is already the merge step's (which says
+    who merges main in): a line from an earlier step (a high risk rating, say) would hide it."""
     for state in ("you", "auto"):
-        found = [s["why"] for s in steps if s["state"] == state and s["why"]]
+        found = [s for s in steps if s["state"] == state and s["why"]]
         if found:
-            return found[0]
-    return ""
+            lead = CONFLICTS + " · " if conflicting and found[0].get("key") != "merge" else ""
+            return lead + found[0]["why"]
+    return CONFLICTS if conflicting else ""
 
 
 def pr_steps(cfg, pr, issue):
@@ -1650,7 +1654,9 @@ def pr_steps(cfg, pr, issue):
     elif low:
         out["risk"] = step("done", "Low risk")
     else:
-        out["risk"] = step("you", "High risk: read why on the PR" + (", then merge it yourself" if fixer else ""))
+        # Not merged while it conflicts with main: once main is merged in, that push is reviewed and rated again.
+        out["risk"] = step("you", "High risk: read why on the PR" + (", then merge it yourself"
+                                                                      if fixer and not conflicting else ""))
 
     summary = summaries[-1] if summaries else None
     wait = thumbs_wait(labels, summary) if fixer else None
@@ -1679,7 +1685,7 @@ def pr_steps(cfg, pr, issue):
         elif autofix(pr, conflicts_since()):
             out["merge"] = step("auto", "Its Claude session's Auto-fix merges main in", by="session")
         else:
-            out["merge"] = step("you", "Conflicts with main" + left_by_autofix(pr))
+            out["merge"] = step("you", CONFLICTS + left_by_autofix(pr))
     elif not good or checks != "" or pr.get("isDraft"):
         out["merge"] = step("todo", "Once it's reviewed and its checks pass")
     elif not fixer:
@@ -1939,7 +1945,8 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=(), cloud=None):
         out.append({"kind": "issue", "number": issue["number"], "ref": ref, "title": issue.get("title", ""),
                     "url": issue.get("url", ""), "created": issue.get("createdAt"), "pr": number,
                     "pr_url": pr_link + str(number) if number else None, "fix_group": lead_of.get(ref),
-                    "steps": listed, "caption": caption(listed), "fixed": None,
+                    "steps": listed, "fixed": None,
+                    "caption": caption(listed, open_prs.get(number, {}).get("mergeable") == "CONFLICTING"),
                     "cloud": plus(issue_cloud(issue), pr_cloud(number) if number else None)})
     for issue in fixed:
         fix = fixed_commit(cfg, issue)
@@ -1959,7 +1966,8 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=(), cloud=None):
         listed = [dict(steps[key], key=key) for key in PR_STEPS]
         out.append({"kind": "pr", "number": pr["number"], "ref": f"#{pr['number']}", "title": pr.get("title", ""),
                     "url": pr.get("url", ""), "created": pr.get("createdAt"), "pr": pr["number"],
-                    "pr_url": pr.get("url", ""), "steps": listed, "caption": caption(listed), "fixed": None,
+                    "pr_url": pr.get("url", ""), "steps": listed, "fixed": None,
+                    "caption": caption(listed, pr.get("mergeable") == "CONFLICTING"),
                     "cloud": cloud_cost(pr["comments"])})
     for pr in merged:
         listed = [dict(step("skip", "Your own PR") if key == "screenshots" else step("done"), key=key)

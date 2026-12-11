@@ -1398,6 +1398,10 @@ class StatusTests(unittest.TestCase):
         high = dict(liked, labels=[{"name": n} for n in ("fixer", "risk-high", "screenshots")],
                     comments=[summary, risky])
         self.assertEqual(states_of(high), ("dddddydy", "High risk: read why on the PR, then merge it yourself"))
+        # Conflicting too: the caption says so (not only the merge step), and the rating is redone once the fixer
+        # merges main in, so it isn't the owner's to merge yet.
+        self.assertEqual(states_of(dict(high, mergeable="CONFLICTING")),
+                         ("dddddyda", "Conflicts with main · High risk: read why on the PR"))
         # The rating, not the label: a risk-low label without a rating since the latest review is still being rated.
         self.assertEqual(states_of(dict(liked, comments=[summary])),
                          ("dddddad-", "Claude rates its risk"))
@@ -1434,6 +1438,8 @@ class StatusTests(unittest.TestCase):
         # The owner's own is rated too: a high rating is theirs to read, beside the merge that's theirs anyway.
         reviewed = dict(theirs, mergeable="MERGEABLE", commits=pr7["commits"])
         self.assertEqual(own(dict(reviewed, comments=[summary, risky])), ("ddysy", "High risk: read why on the PR"))
+        self.assertEqual(own(dict(reviewed, comments=[summary, risky], mergeable="CONFLICTING")),
+                         ("ddysy", "Conflicts with main · High risk: read why on the PR"))
         self.assertEqual(own(dict(reviewed, comments=[summary, rating])), ("dddsy", "Ready: merge it"))
         bad = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes", "2026-01-03T00:00:00Z")
         self.assertEqual(states_of(dict(pr7, comments=[bad]))[1],
