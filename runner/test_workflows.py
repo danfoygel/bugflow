@@ -253,6 +253,19 @@ class GateTests(unittest.TestCase):
             with self.subTest(body=body, login=login, pr=pr):
                 self.assertEqual(evaluate(gate, self.comment(body, login, pr)), runs)
 
+    def test_triage_skips_exactly_the_runners_approvals(self):
+        # The workflow's `if:` and the runner's approval (bugflow.approval) on the same comments, so the two can't
+        # drift apart: a comment the runner takes starts no run here, and one it doesn't take is answered here. (One
+        # with a space before its 👍 starts a run whose first step sees the approval and leaves.)
+        gate = job_if(read("triage.yml"), "triage")
+        owner = type("Cfg", (), {"owner": "danfoygel"})()
+        for body in ("👍", "👍🏽 but make it blue", ":+1:", ":thumbsup: ship it", "looks right /approve", "/approved",
+                     "make it blue", "is it 👍 on iPad too?", "👎", "+1", "approve it"):
+            with self.subTest(body=body):
+                event = self.comment(body)
+                approves = bugflow.approval(owner, {"author": {"login": "danfoygel"}, "body": body})
+                self.assertEqual(evaluate(gate, event), not approves)
+
     def test_triage_still_takes_issue_events(self):
         gate = job_if(read("triage.yml"), "triage")
         opened = {"github": {"event_name": "issues", "event": {"action": "opened"}}}
