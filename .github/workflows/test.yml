@@ -38,7 +38,7 @@ jobs:
       - name: Lint
         run: |
           bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7
-          shellcheck bin/bugflow runner/test_run.sh runner/test_apps.sh
+          shellcheck bin/bugflow runner/test_run.sh runner/test_apps.sh runner/actions-runner.sh
           ./actionlint -shellcheck= .github/workflows/*.yml templates/*.yml
       - name: Shell changes
         # Did this change the shell scripts (or this workflow)? Then they run again on macOS, for its bash 3.2.

@@ -30,6 +30,11 @@
 #
 # Secrets: CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`); CODE_REPO_TOKEN, a token that can read the code repo, only
 # if the code repo is private and another repository.
+#
+# Runner: GitHub's (ubuntu-latest), unless the calling repository is private and has the variable BUGFLOW_RUNS_ON,
+# the label of a self-hosted runner to run every job on instead: a Mac's, so the jobs use none of the account's
+# included Actions minutes (README's "Running the workflows on your Mac"). A public repository ignores it: anyone can
+# open an issue or comment there, and its runs are free anyway.
 
 name: bugflow triage
 
@@ -78,7 +83,7 @@ jobs:
        github.event.comment.user.login == github.repository_owner &&
        !contains(github.event.comment.body, '<!-- claude-desktop -->') &&
        !contains(github.event.comment.body, '<!-- bugfiler-from '))
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.private && vars.BUGFLOW_RUNS_ON || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -243,7 +248,7 @@ jobs:
   approve:
     needs: gate
     if: needs.gate.outputs.approve == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.private && vars.BUGFLOW_RUNS_ON || 'ubuntu-latest' }}
     permissions:
       issues: write
     steps:
@@ -268,7 +273,7 @@ jobs:
   reopen:
     needs: gate
     if: needs.gate.outputs.reopen == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.private && vars.BUGFLOW_RUNS_ON || 'ubuntu-latest' }}
     permissions:
       issues: write
     steps:
@@ -283,7 +288,7 @@ jobs:
   triage:
     needs: gate
     if: needs.gate.outputs.triage == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.private && vars.BUGFLOW_RUNS_ON || 'ubuntu-latest' }}
     timeout-minutes: 30
     permissions:
       contents: read

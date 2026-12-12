@@ -8,7 +8,7 @@
   "verify": [
     { "run": "python3 runner/tests.py", "parallel": true },
     { "run": "runner/test_run.sh", "parallel": true },
-    { "run": "shellcheck bin/bugflow runner/test_run.sh", "parallel": true },
+    { "run": "shellcheck bin/bugflow runner/test_run.sh runner/actions-runner.sh", "parallel": true },
     { "run": "actionlint -shellcheck= .github/workflows/*.yml templates/*.yml", "parallel": true },
     "swift test --package-path menubar   # when menubar/ changes"
   ],

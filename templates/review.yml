@@ -4,6 +4,9 @@
 # beside .github/bugflow.json and .github/bugflow.md.
 #
 # Secret in this repository: CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`).
+#
+# Variable, only for a private repository: BUGFLOW_RUNS_ON, a self-hosted runner's label, runs its jobs on that runner
+# (a Mac's) instead of GitHub's (bugflow's README, "Running the workflows on your Mac").
 
 name: Review
 

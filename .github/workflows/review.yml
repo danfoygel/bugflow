@@ -29,6 +29,11 @@
 # comments are public, so they must hold nothing from the private bug reports.
 #
 # Secrets: CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`).
+#
+# Runner: GitHub's (ubuntu-latest), unless the calling repository is private and has the variable BUGFLOW_RUNS_ON,
+# the label of a self-hosted runner to run every job on instead: a Mac's, so the jobs use none of the account's
+# included Actions minutes (README's "Running the workflows on your Mac"). A public repository ignores it: anyone can
+# open an issue or comment there, and its runs are free anyway.
 
 name: bugflow review
 
@@ -51,7 +56,7 @@ jobs:
       github.event_name == 'pull_request' && !github.event.pull_request.draft &&
       github.event.pull_request.user.login == github.repository_owner &&
       github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.private && vars.BUGFLOW_RUNS_ON || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -100,7 +105,7 @@ jobs:
       !github.event.pull_request.draft &&
       github.event.pull_request.user.login == github.repository_owner &&
       github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.private && vars.BUGFLOW_RUNS_ON || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       pull-requests: read
@@ -155,7 +160,7 @@ jobs:
     concurrency:
       group: review-${{ github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: false
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.private && vars.BUGFLOW_RUNS_ON || 'ubuntu-latest' }}
     timeout-minutes: 30
     permissions:
       contents: read

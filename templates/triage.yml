@@ -6,6 +6,9 @@
 #
 # Secrets in this repository: CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`); CODE_REPO_TOKEN only if the code repo is
 # private and another repository (a fine-grained token with read access to its contents).
+#
+# Variable, only for a private repository: BUGFLOW_RUNS_ON, a self-hosted runner's label, runs its jobs on that runner
+# (a Mac's) instead of GitHub's (bugflow's README, "Running the workflows on your Mac").
 
 name: Triage
 

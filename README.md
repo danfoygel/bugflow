@@ -102,6 +102,35 @@ Then, in the app's checkout, "set up bugflow for this repo" (the `bugflow-setup`
    the bug repository if the code repo is private and a repository of its own.
 5. The fixer: `bin/bugflow register <checkout>`, and once per Mac `bin/bugflow install`.
 
+### Running the workflows on your Mac
+
+GitHub runs Actions in public repositories for free, but in a private one each job is billed by the minute, rounded
+up, against the account's included minutes. Triage and review run a job for most events on an issue or PR, most of
+them a few seconds long and billed a minute each, so a busy private bug repository can use up a month's minutes in
+days. A self-hosted runner on the Mac costs nothing: set the repository variable `BUGFLOW_RUNS_ON` to its label and
+every triage and review job of that repository runs there (`gh variable set BUGFLOW_RUNS_ON --body bugflow -R
+<owner>/<repo>`; delete it to go back to GitHub's runners). A public repository ignores the variable: anyone can open
+an issue there, and its runs are free.
+
+[`runner/actions-runner.sh <owner>/<repo>...`](runner/actions-runner.sh) sets all of this up, asking for your
+password where it needs it, and sets the variable once each runner is online:
+
+- **Its own macOS account.** Triage reads bug reports, and with BugFiler those are anyone's words, so a Claude session
+  there can be talked into reading files and quoting them in its comment. On GitHub's runners it sees nothing but the
+  job; on the Mac it sees whatever its account can. So the runner runs as a standard account of its own (not yours,
+  not an admin), and your home folder is closed to other accounts (`chmod 700 ~`: by default it, `~/Dev` and most
+  dotfolders are readable by every account). Its own home also keeps the Claude Code that claude-code-action installs,
+  and the `~/.claude/settings.json` it writes, away from yours.
+- **One runner per repository.** A personal account's runners belong to a repository, so each private repository with
+  the variable gets a runner of its own (a folder each, under the runner account's home), labeled `bugflow`. A runner
+  runs one job at a time: events queue behind a running triage.
+- **Always on, as a LaunchDaemon** with the runner account as its `UserName`, so it runs without that account logged
+  in (the runner's own `svc.sh` makes a LaunchAgent, which only runs while it is). Its `PATH` needs `gh`, `jq`, `git`
+  and `python3` (the Mac's 3.9 runs the workflows' scripts).
+- **Only while the Mac is awake.** A job waits for the runner (GitHub drops it after 24 hours), so triage happens
+  when the Mac wakes rather than when the report comes in. The fixer has the same hours, so approvals don't wait any
+  longer for a fix.
+
 ## Shipping a change: `shipit`
 
 When you've worked out a change with Claude in a session, in any repo with the plugin installed, "ship it" (or
