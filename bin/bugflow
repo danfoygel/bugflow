@@ -1172,7 +1172,7 @@ run_source() {
     # its PR. The side jobs (the close-out of every merged or closed fix, device data for each issue that needs it,
     # and with review.local the review of a push no review has looked at: localreview) start at once beside them
     # (side_jobs).
-    local kind issue tier reason housekeeping="" others="" tried key closekeys="" retry=""
+    local kind issue tier reason housekeeping="" others="" tried key closekeys="" retry="" outcome
     # This source's close jobs (their keys), and whether a close-out beside the run left any (a check failed there).
     tried=$(closeout_tried)
     while IFS=$'\t' read -r kind issue tier reason; do
@@ -1194,6 +1194,14 @@ run_source() {
     fi
     while IFS=$'\t' read -r kind issue tier reason; do
         case $kind in
+            # The owner's 👍 (or /approve) on a plan: labeled approved and said so on the issue, no Claude. Its fix is
+            # the next check's, a minute later (this check's jobs were read before the label went on).
+            approve)
+                paused && continue   # the next run after the resume approves it
+                claim "$issue" || continue
+                outcome=$(py approve "$checkout" "$issue" 2>&1 </dev/null) || outcome="couldn't approve: $outcome"
+                echo "$(stamp) $outcome" >>"$state/check.log"
+                unclaim ;;
             close) [ -n "$closeout_claim" ] && housekeeping+="$reason"$'\n' ;;
             # A low-risk fix that looks good, whose checks were still running at its review: merged now they've
             # passed, before any session (no Claude, nothing queued).

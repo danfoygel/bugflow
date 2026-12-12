@@ -11,7 +11,9 @@ name: Triage
 
 on:
   issues:
-    # labeled: an issue given bugflow.json's bug_label is triaged then. reopened: its approval is withdrawn.
+    # labeled: an issue given bugflow.json's bug_label is triaged then. Without a bug_label, take it out: no label
+    # triages an issue then, and in a private repository each one (a label it's filed with) is a billed run.
+    # reopened: its approval is withdrawn.
     types: [opened, reopened, labeled, unlabeled]
   issue_comment:
     types: [created]

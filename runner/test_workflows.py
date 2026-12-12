@@ -149,7 +149,7 @@ class PostTriageTests(unittest.TestCase):
         # The guard is all that stops labels or the title changing with nothing said: it must check every file the
         # later steps act on, and the clear step must take out each file Claude writes, the prompt's names.
         text = read("triage.yml")
-        cleared = set(re.search(r"- name: Clear Claude's files\n\s+run: rm -f ([^\n]+)", text).group(1).split())
+        cleared = set(re.search(r"- name: Clear Claude's files\n(?:\s+if: [^\n]+\n)?\s+run: rm -f ([^\n]+)", text).group(1).split())
         guarded = set(re.findall(r"\[ -e (triage-[\w.-]+) \]", step_script(text, "Post the triage")))
         applied = set(re.findall(r"\[ -f (triage-[\w.-]+) \]", step_script(text, "Label recommendation")
                                  + step_script(text, "Retitle")))
@@ -183,14 +183,18 @@ def job_if(text, job):
 
 
 def evaluate(expression, context):
-    """A GitHub Actions expression, for the few parts the jobs' `if:`s use: context paths (null when missing), string
-    literals, ==, !=, !, &&, || and parentheses, and contains, startsWith (both ignore case, as GitHub's do), fromJSON
-    and cancelled. Anything else is an error, not a guess."""
+    """A GitHub Actions expression, for the few parts the jobs' `if:`s use: context paths (null when missing; `.*.`
+    takes the rest of the path from each item of a list), string literals, ==, !=, !, &&, || and parentheses, and
+    contains, startsWith (both ignore case, as GitHub's do), fromJSON and cancelled. Anything else is an error, not a
+    guess."""
     def lookup(path):
-        value = context
-        for key in path.split("."):
-            value = value.get(key) if isinstance(value, dict) else None
-        return value
+        def walk(value, keys):
+            for i, key in enumerate(keys):
+                if key == "*":
+                    return [walk(item, keys[i + 1:]) for item in value] if isinstance(value, list) else []
+                value = value.get(key) if isinstance(value, dict) else None
+            return value
+        return walk(context, path.split("."))
 
     def text(value):
         return "" if value is None else str(value)
@@ -203,7 +207,7 @@ def evaluate(expression, context):
     functions = {"contains": contains, "startsWith": lambda a, b: text(a).lower().startswith(text(b).lower()),
                  "fromJSON": json.loads, "cancelled": lambda: False}
     out = []
-    for token in re.findall(r"'(?:[^']|'')*'|[A-Za-z_][\w.-]*|==|!=|&&|\|\||!|\(|\)|,|\S", expression):
+    for token in re.findall(r"'(?:[^']|'')*'|[A-Za-z_][\w.*-]*|==|!=|&&|\|\||!|\(|\)|,|\S", expression):
         if token.startswith("'"):
             out.append(repr(token[1:-1].replace("''", "'")))
         elif token in functions:
@@ -229,10 +233,15 @@ class GateTests(unittest.TestCase):
                            "event": {"issue": issue, "comment": {"user": {"login": login}, "body": body}}}}
 
     def test_triage_takes_the_owners_comments_only(self):
-        gate = job_if(read("triage.yml"), "gate")
+        gate = job_if(read("triage.yml"), "triage")
         for body, login, pr, runs in [
-            ("👍", "danfoygel", False, True),
+            # An approval is the runner's (bugflow.pending_approval): no run starts for it.
+            ("👍", "danfoygel", False, False),
+            ("👍🏽 but make it blue", "danfoygel", False, False),
+            (":+1:", "danfoygel", False, False),
+            ("looks right /approve", "danfoygel", False, False),
             ("make it blue", "danfoygel", False, True),
+            ("is it 👍 on iPad too?", "danfoygel", False, True),
             ("👍", "someone", False, False),
             ("👍", "danfoygel", True, False),
             ("<!-- claude-desktop -->\n### 🛠 Fix ready (Claude, desktop)", "danfoygel", False, False),
@@ -245,11 +254,53 @@ class GateTests(unittest.TestCase):
                 self.assertEqual(evaluate(gate, self.comment(body, login, pr)), runs)
 
     def test_triage_still_takes_issue_events(self):
-        gate = job_if(read("triage.yml"), "gate")
+        gate = job_if(read("triage.yml"), "triage")
         opened = {"github": {"event_name": "issues", "event": {"action": "opened"}}}
         self.assertTrue(evaluate(gate, opened))
         ours = {"github": {"event_name": "issues", "event": {"action": "labeled", "label": {"name": "approved"}}}}
         self.assertFalse(evaluate(gate, ours))
+
+    def test_a_recommendation_taken_off_triages_again_unless_approved(self):
+        gate = job_if(read("triage.yml"), "triage")
+
+        def unlabeled(*labels):
+            return {"github": {"event_name": "issues", "event": {
+                "action": "unlabeled", "label": {"name": "recommend-close"},
+                "issue": {"labels": [{"name": name} for name in labels]}}}}
+        self.assertTrue(evaluate(gate, unlabeled("bug")))
+        # The runner's approval: approved goes on, then recommend-close comes off.
+        self.assertFalse(evaluate(gate, unlabeled("bug", "approved", "recommend-fix")))
+
+    def pr_event(self, branch, labels=(), action="synchronize", local=""):
+        return {"vars": {"BUGFLOW_REVIEW_LOCAL": local},
+                "github": {"event_name": "pull_request", "head_ref": branch, "repository": "me/demo",
+                           "repository_owner": "danfoygel", "event": {"action": action, "pull_request": {
+                               "draft": False, "user": {"login": "danfoygel"}, "head": {"repo": {"full_name": "me/demo"}},
+                               "labels": [{"name": name} for name in labels]}}}}
+
+    def test_review_local_by_variable_skips_the_fixers_prs_with_no_job(self):
+        text = read("review.yml")
+        where, wait, review = (job_if(text, job) for job in ("where", "wait", "review"))
+        ran = {"where": {"outputs": {}, "result": "skipped"}, "wait": {"result": "skipped", "outputs": {}}}
+        for branch, labels, action, runs in [
+            ("claude/bug-12-crash", ["fixer"], "synchronize", False),
+            ("claude/bug-12-crash", [], "opened", False),           # before its fixer label is on
+            ("claude/issue-7-audit", [], "opened", False),
+            ("claude/bug-fix-login-1a2b", [], "opened", True),      # the owner's own session's branch
+            ("claude/shipit-thing", [], "synchronize", True),
+        ]:
+            with self.subTest(branch=branch, labels=labels):
+                event = self.pr_event(branch, labels, action, local="true")
+                self.assertFalse(evaluate(where, event))
+                self.assertEqual(evaluate(review, event | {"needs": ran}), runs)
+                # A push to the owner's own PR still waits for more before its review.
+                self.assertEqual(evaluate(wait, event | {"needs": {"where": ran["where"]}}),
+                                 runs and action == "synchronize")
+        # Without the variable, `where` decides, as before; with it `false`, every PR is reviewed here.
+        self.assertTrue(evaluate(where, self.pr_event("claude/bug-12-crash", ["fixer"])))
+        off = self.pr_event("claude/bug-12-crash", ["fixer"], local="false")
+        self.assertFalse(evaluate(where, off))
+        self.assertTrue(evaluate(review, off | {"needs": ran}))
 
     def test_review_takes_the_owners_review_comments_only(self):
         review = job_if(read("review.yml"), "review")

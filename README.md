@@ -11,7 +11,7 @@ cloud, or bugflow's runner on the Mac (✦ where a Claude session does it).
 
 | Part | Where | What |
 |---|---|---|
-| [`triage.yml`](.github/workflows/triage.yml) | reusable workflow, called from the bug repository (or the code repo) | Claude reads the report and the code, posts a plan, labels `recommend-fix` / `-investigate` / `-close` and sizes it `size-small` / `size-large`, retitling the issue when its title no longer fits (not when it's close enough, or someone with write access renamed it); a 👍 or `/approve` from the owner labels it `approved` and `recommend-fix` (never one in a comment BugFiler posted for an app's reporter, [which is theirs](#the-fixer-on-the-mac)). When the answer is on a device, it [hands the report to the fixer](#device-data) for the data first (`needs-device`) |
+| [`triage.yml`](.github/workflows/triage.yml) | reusable workflow, called from the bug repository (or the code repo) | Claude reads the report and the code, posts a plan, labels `recommend-fix` / `-investigate` / `-close` and sizes it `size-small` / `size-large`, retitling the issue when its title no longer fits (not when it's close enough, or someone with write access renamed it); a 👍 or `/approve` from the owner approves it: the runner on the Mac labels it `approved` and `recommend-fix` at its next check, with no Action run for it (never one in a comment BugFiler posted for an app's reporter, [which is theirs](#the-fixer-on-the-mac)). When the answer is on a device, it [hands the report to the fixer](#device-data) for the data first (`needs-device`) |
 | [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs and, separately, rates its risk (`risk-low` / `risk-high`, in a comment that says, for a high one, what the impact is, why, and how to verify and mitigate it); the fixer's PRs are merged by bugflow's runner when low risk, the review looks good and the other checks have passed (never one that changes `.github/` or deletes or skips a test), or, when they change what's on screen, [on your 👍](#screenshots-and-your-); your own never do (or, with `review.local`, the fixer's PRs are [reviewed on the Mac](#local-review-of-the-fixers-prs)) |
 | [`bin/bugflow`](bin/bugflow) | this Mac, from launchd | checks GitHub for work (no tokens spent) and starts Claude headless with the fixer's instructions, a session per job on its tier's model: the ones that write code one at a time per repo, the rest beside them |
 | [`fix-approved-bugs`](plugin/skills/fix-approved-bugs/SKILL.md) | the plugin's skill, and the fixer's instructions | close out merged fixes, address reviews, pull device data for triage, implement approved plans in worktrees |
@@ -100,7 +100,37 @@ Then, in the app's checkout, "set up bugflow for this repo" (the `bugflow-setup`
    code repo as `.github/workflows/claude-review.yml`.
 4. Secrets: `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) in both; `CODE_REPO_TOKEN` (read access to the code) in
    the bug repository if the code repo is private and a repository of its own.
+   For a private repository, [fewer Actions minutes](#github-actions-minutes): the repository variable
+   `BUGFLOW_REVIEW_LOCAL` in the code repo, and no `labeled` in a bug repository's triage without `bug_label`.
 5. The fixer: `bin/bugflow register <checkout>`, and once per Mac `bin/bugflow install`.
+
+### GitHub Actions minutes
+
+GitHub runs Actions in a public repository for free, but in a private one each job is billed by the minute, rounded
+up, against the account's included minutes, so a job that runs five seconds costs a minute. Most of what triage and
+review do for an event is that short: deciding there's nothing to do. So they keep it to as few jobs as they can:
+
+- **Triage is one job** an event: its first step says what the event asks for, and the rest do it. Events that ask for
+  nothing start no job at all where the workflow's `if:` can tell: the fixer's comments, BugFiler's, bugflow's own
+  labels, and approvals.
+- **Approvals are the Mac's.** A 👍 or `/approve` starts no run: the runner finds it at its next check (an issue you
+  commented on in the last 30 days, not yet approved), labels the issue `approved` and `recommend-fix`, and says so
+  on it ("👍 Approved"), and the fixer starts on it at the check after, a minute later. Only the fixer acts on an
+  approval, and only while the Mac is awake, so it waits no longer than before. An approval counts once, and only
+  for the latest plan: a triage comment posted after your 👍 needs a 👍 of its own, which `bugflow status` and the
+  menubar show as still waiting on you.
+- **`labeled` only with `bug_label`.** A label given to an issue triages it only when it's `bug_label`, which the
+  workflow's `if:` can't read from `bugflow.json`. Without one, take `labeled` out of the bug repository's
+  `templates/triage.yml` types: each label an issue is filed with (BugFiler's `bug`, say) would otherwise be a job.
+- **`BUGFLOW_REVIEW_LOCAL`**, a repository variable in the code repo, says what `review.local` says (`true` or
+  `false`), so the Review workflow needn't run a job to read it: with it set, a push to the fixer's PR (its `fixer`
+  label, or its `claude/bug-<n>-…` or `claude/issue-<n>-…` branch as it opens) starts no job, and your own PRs go
+  straight to their review. Keep it in step with `bugflow.json`: `true` while `review.local` is off leaves the
+  fixer's PRs unreviewed (the menubar shows them waiting for a review).
+
+  ```bash
+  gh variable set BUGFLOW_REVIEW_LOCAL --body true -R <owner>/<code repo>
+  ```
 
 ## Shipping a change: `shipit`
 
@@ -333,6 +363,8 @@ of the fixer for each round. Now a round is a few minutes inside the session tha
   label) but still reviews your own PRs,
   and any PR you comment `/review` on. Nothing reviews the fixer's PRs while the Mac is off, but nothing fixes them
   then either.
+  With the repository variable `BUGFLOW_REVIEW_LOCAL` it doesn't run `where` at all ([GitHub Actions
+  minutes](#github-actions-minutes)).
 - Each review's outcome is in `reviews.log`; the runner's sessions are runs of their own (tiers `risk`, and `review`
   when it reviews) in `runs.log`, shown in the menubar app's Fixer runs as rows of their own, though they can't be
   opened in the desktop app. The fixer's reviewer is part of the fixer's run.

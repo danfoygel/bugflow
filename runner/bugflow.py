@@ -6,8 +6,10 @@
   bugflow.py check <checkout>            is there work for the fixer? One reason per line; exit 0 work, 1 none, 2
                                          GitHub unreadable. Warnings (things only the owner can sort out) go to stderr
   bugflow.py jobs <checkout>             the same check as the runner's jobs, one per line, tab-separated: kind
-                                         (merge, ask, close, notify, review, localreview, device or fix), issue
-                                         number, tier and reason
+                                         (approve, merge, ask, close, notify, review, localreview, device or fix),
+                                         issue number, tier and reason
+  bugflow.py approve <checkout> <issue>  the owner's approval of the issue's plan (pending_approval): labeled
+                                         approved and said so on it, through `gh`; a line saying what it did
   bugflow.py fixer <checkout> <tier>     a tier's (small, large, housekeeping) settings: "model effort budget_usd";
                                          the tier `review` is the local review's (review.model and so on), and
                                          `optimize` the optimizer's
@@ -141,6 +143,16 @@ ON_SCREEN = re.compile(r"^[ \t]*(?:[-*][ \t]+)?\*\*On screen:?\*\*:?[ \t]*(\w*)"
 # have made it (may_thumb: its stream shows a tool call that could post one, or there's no stream to tell). A fixer
 # session started by hand isn't in runs.log: the owner is there for it, and its instructions say never to 👍.
 THUMBS_UP = re.compile(r"^\s*(\U0001F44D[\U0001F3FB-\U0001F3FF]?|:\+1:|:thumbsup:)\s*$")
+# The owner's approval of an issue's plan: a comment of theirs that starts with a 👍 (any skin tone, :+1: or
+# :thumbsup:) or contains /approve. Anything after the 👍 ("👍 but change X") is part of the plan the fixer reads. The
+# runner takes it (find_work's approve job): the Triage workflow starts no run for it, and the fixer only works while
+# this Mac is awake anyway. The same tests are in the Triage workflow's `if:`.
+APPROVES = re.compile(r"\s*(\U0001F44D|:\+1:|:thumbsup:)")
+# On the runner's "Approved" comment, the approval it acted on: no approval before it counts again.
+APPROVED_MARK = "<!-- bugflow-approved -->"
+APPROVED = "### 👍 Approved (Claude, desktop)"
+# Issues whose comments approve() looks through: those the owner commented on in this many days.
+APPROVAL_DAYS = 30
 SESSION_MARGIN = timedelta(seconds=60)
 # The runner says so on the PR when every 👍 since its review fell in such a session (review.py ask), once per 👍 and
 # only once none is going: a 👍 given then would count.
@@ -531,6 +543,31 @@ def from_owner(cfg, item):
     BugFiler's (by_owner) or a bare /review."""
     text = body(item)
     return by_owner(cfg.owner, item) and MARK not in text and REVIEW_MARK not in text and text.strip() != "/review"
+
+
+def approval(cfg, item):
+    """Whether a comment is the owner's approval of the issue's plan (APPROVES)."""
+    text = body(item)
+    return from_owner(cfg, item) and ("/approve" in text or bool(APPROVES.match(text)))
+
+
+def pending_approval(cfg, issue):
+    """The owner's comment approving the issue's plan that nothing has answered yet (the runner labels it approved at
+    its next check), or None. Their latest approval, unless something came after it that answers it or moves the plan
+    on: the runner's "Approved" (APPROVED_MARK), or any comment of the Triage workflow's (TRIAGE_BOT: a plan, new or
+    changed, which needs its own approval; the "Approved" it posted before the runner took approvals; a reopen's
+    withdrawal). So an approval acted on once never counts again, and one that came before the plan it would approve
+    never counts: the owner sees no "Approved" for it, and gives another 👍. An issue that's approved, being fixed or
+    has its PR is the fixer's already."""
+    if labels_of(issue) & {"approved", "fixing", "pr-open"}:
+        return None
+    pending = None
+    for comment in issue.get("comments") or []:
+        if author(comment) == TRIAGE_BOT or APPROVED_MARK in body(comment):
+            pending = None
+        elif approval(cfg, comment):
+            pending = comment
+    return pending
 
 
 def feedback(cfg, item):
@@ -1152,7 +1189,7 @@ def open_pr_work(cfg, issue, number):
 
 def find_work(cfg):
     """(jobs, warnings): each job a dict of kind, issue, tier and reason, in the order the runner takes them (each
-    kind together: close in one close-out beside the run, notify in one housekeeping run, then each review, then each
+    kind together: approve first, with no session, then close in one close-out beside the run, notify in one housekeeping run, then each review, then each
     issue that needs device data, then each fix, oldest first). Raises RuntimeError when GitHub can't be read. The menubar's Fixer runs names
     each session's step from its tier and these reasons' wording (RunStep, in menubar's Runs.swift)."""
     jobs, warnings = [], []
@@ -1160,6 +1197,15 @@ def find_work(cfg):
     def job(kind, issue, tier, reason):
         jobs.append({"kind": kind, "issue": issue, "tier": tier, "reason": reason})
 
+    # The owner's approvals no one has acted on (pending_approval), among the open issues they've commented on lately
+    # that the fixer doesn't have yet: each labeled approved now, so the fixer takes it at the check after.
+    lately = (datetime.now(timezone.utc) - timedelta(days=APPROVAL_DAYS)).strftime("%Y-%m-%d")
+    label = ["--label", cfg.bug_label] if cfg.bug_label else []
+    for issue in sorted(gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", *label, "--search",
+                           f"commenter:{cfg.owner} updated:>={lately} -label:approved -label:fixing -label:pr-open",
+                           "--json", "number,labels,comments", "--limit", "50") or [], key=lambda i: i["number"]):
+        if pending_approval(cfg, issue):
+            job("approve", issue["number"], "none", f"{cfg.ref(issue['number'])}: {cfg.owner_name} approved it")
     # Oldest first, so a grouped fix's PR (one PR for several issues, each with its "Fix ready") is its lead's: one
     # review, merge or ask for the PR, under the lead's claim, and a close-out for each of its issues.
     states = {}
@@ -1249,12 +1295,53 @@ def find_work(cfg):
                         "(triage's **After:**), so none is fixed: tell triage on one of them which goes first")
     for issue in fixing:
         warnings.append(f"{cfg.ref(issue['number'])} is labeled fixing (fine while a run is going; stuck otherwise)")
-    order = ("merge", "ask", "close", "notify", "review", "localreview", "device", "fix")
+    order = ("approve", "merge", "ask", "close", "notify", "review", "localreview", "device", "fix")
     return sorted(jobs, key=lambda j: order.index(j["kind"])), warnings
 
 
 def labels_of(issue):
     return {label["name"] for label in issue.get("labels") or []}
+
+
+def gh_write(*args, input=None):
+    """A gh call that changes something on GitHub: never asked again (it may have gone through), a RuntimeError when
+    it fails."""
+    out = subprocess.run(["gh", *args], capture_output=True, text=True, input=input, timeout=60)
+    if out.returncode != 0:
+        raise RuntimeError(f"gh {' '.join(args[:2])}: {out.stderr.strip()[:200]}")
+    return out.stdout
+
+
+def approve(cfg, n):
+    """The runner's approve job: the owner's approval of issue n's plan (pending_approval), read again here, labels it
+    approved, as the Triage workflow's approve job did. Its recommendation becomes recommend-fix, whatever triage said:
+    a 👍 on a recommend-close answer with "👍 remove it" turns it into a fix without another triage. Not while it's
+    needs-device: the fixer takes recommend-investigate off after pulling the data, which runs triage again. The
+    labels go first, the "Approved" comment (APPROVED_MARK, MARK so triage ignores it) after: an approval whose labels
+    didn't go on is still waiting at the next check. Removing a recommend-* label (once `approved` is on: the Triage
+    workflow ignores that removal on an approved issue) and the comment start no triage. A line saying what it did."""
+    ref = cfg.ref(n)
+    issue = gh("issue", "view", str(n), "--repo", cfg.bugs_repo, "--json", "state,labels,comments")
+    if issue.get("state") != "OPEN":
+        return f"{ref}: closed, so not approved"
+    comment = pending_approval(cfg, issue)
+    if not comment:
+        return f"{ref}: no approval waiting (approved already, or a newer plan came after it)"
+    labels = labels_of(issue)
+    add, remove = ["approved"], []
+    if NEEDS_DEVICE not in labels:
+        add.append("recommend-fix")
+        remove = [label for label in ("recommend-investigate", "recommend-close") if label in labels]
+    gh_write("issue", "edit", str(n), "--repo", cfg.bugs_repo, *itertools.chain(*(["--add-label", a] for a in add)))
+    if remove:
+        gh_write("issue", "edit", str(n), "--repo", cfg.bugs_repo,
+                 *itertools.chain(*(["--remove-label", r] for r in remove)))
+    link = comment.get("url") or "that comment"
+    gh_write("issue", "comment", str(n), "--repo", cfg.bugs_repo, "--body-file", "-",
+             input=f"{MARK}\n{APPROVED_MARK}\n{APPROVED}\nApproved by {link}, with any notes in that comment as part of "
+                   "the plan. The bug fixer starts on it at its next check, within a few minutes while its Mac is "
+                   "awake, and links the PR here.\n")
+    return f"{ref}: approved ({', '.join(add)}" + (f"; took off {', '.join(remove)}" if remove else "") + ")"
 
 
 def lands_first(cfg, n, landed):
@@ -1853,6 +1940,8 @@ def issue_steps(cfg, issue, group, pr, closing=None, tried=(), held=None):
         out["approve"] = step("skip", "Filed approved")
     elif "approved" in labels or has_pr:
         out["approve"] = step("done", "Approved")
+    elif pending_approval(cfg, issue):
+        out["approve"] = step("auto", "Approved: the fixer labels it at its next check")
     elif group == "approve":
         out["approve"] = step("you", back or "Approve the plan: 👍 or /approve")
     elif group == "close":
@@ -3695,7 +3784,7 @@ def main(argv):
         # What says which repo's #N to act on (the jobs, the fixer's instructions, the values that name the issues'
         # repo): with two sources, the caller must say which (bin/bugflow's passes export it), never left to default
         # to the bug repository's.
-        if (command in ("check", "jobs", "render") or command == "config" and len(argv) > 3
+        if (command in ("check", "jobs", "render", "approve") or command == "config" and len(argv) > 3
                 and argv[3] in SOURCE_KEYS) and len(cfg.sources) > 1 and not os.environ.get("BUGFLOW_SOURCE"):
             raise ConfigError(f"bugflow.json has {' and '.join(cfg.sources)} sources: set BUGFLOW_SOURCE to say "
                               f"which one {command} is for")
@@ -3739,6 +3828,9 @@ def main(argv):
                 return 64
             settings = cfg.fixer(argv[3])
             print(settings["model"], settings["effort"], settings["budget_usd"])
+            return 0
+        if command == "approve":
+            print(approve(cfg, int(argv[3])))
             return 0
         if command in ("check", "jobs"):
             jobs, warnings = find_work(cfg)

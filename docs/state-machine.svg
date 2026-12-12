@@ -111,7 +111,7 @@
 
 <!-- triaged ⇄ approved -->
 <path class="ly" d="M560 395 V488" marker-end="url(#ay)"/>
-<text text-anchor="end"><tspan class="y" x="548" y="442">you 👍 or /approve</tspan><tspan class="c" x="548" y="457">→ approve job: approved</tspan><tspan class="c" x="548" y="472">+ recommend-fix</tspan></text>
+<text text-anchor="end"><tspan class="y" x="548" y="442">you 👍 or /approve</tspan><tspan class="m" x="548" y="457">→ runner: approved</tspan><tspan class="m" x="548" y="472">+ recommend-fix</tspan></text>
 <path class="lc" d="M640 490 V397" marker-end="url(#ac)"/>
 <text><tspan x="652" y="442"><tspan class="y">you comment →</tspan><tspan class="c"> ✦ a changed</tspan></tspan><tspan class="c" x="652" y="457">plan takes approved off</tspan></text>
 
