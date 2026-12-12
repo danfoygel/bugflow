@@ -577,12 +577,13 @@ sim_keep() {
 # going in the repo (a repo's Devices notes may use it). No Python or git, so every `bugflow run` does it, launchd's
 # each minute too, even paused or not due. Nothing when it's shut down already.
 sims_idle() {
-    local used state app now
+    local used state app now t
     now=$(date +%s)
     for used in "$HOME_DIR"/*/sim.used; do
-        [ -e "$used" ] || continue
+        # Gone meanwhile (another run's sims_idle took it): skipped, not an arithmetic error that ends the run.
+        t=$(date -r "$used" +%s 2>/dev/null) || continue
         state=${used%/sim.used}
-        [ $((now - $(date -r "$used" +%s))) -ge $SIM_IDLE ] || continue
+        [ $((now - t)) -ge $SIM_IDLE ] || continue
         run_going "$state/run.lock" && continue
         [ "$(side_count)" -eq 0 ] || continue
         app=$(cat "$used")
