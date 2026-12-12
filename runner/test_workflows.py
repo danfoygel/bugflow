@@ -270,6 +270,8 @@ class GateTests(unittest.TestCase):
         self.assertTrue(evaluate(gate, unlabeled("bug")))
         # The runner's approval: approved goes on, then recommend-close comes off.
         self.assertFalse(evaluate(gate, unlabeled("bug", "approved", "recommend-fix")))
+        # The fixer's device data on an approved issue: recommend-investigate off, none left, so triage plans from it.
+        self.assertTrue(evaluate(gate, unlabeled("bug", "approved")))
 
     def pr_event(self, branch, labels=(), action="synchronize", local=""):
         return {"vars": {"BUGFLOW_REVIEW_LOCAL": local},

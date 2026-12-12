@@ -16,8 +16,8 @@
 # so; while the old plan's PR is open, `pr-open`, it only says the new plan waits for that PR), and reopening an issue takes off `approved` and `pr-open` (the reopen itself isn't triaged: the owner's comment
 # saying what's still wrong is). So a reopened issue waits for a 👍 on its new plan instead of being fixed again on
 # the old approval. The reopen handling needs `reopened` in the caller's issue types (templates/triage.yml).
-# Removing an issue's recommend-* label re-runs triage, unless it's approved (the fixer's approval swaps it for
-# recommend-fix; the workflow's own label changes start no runs anyway: GITHUB_TOKEN events don't).
+# Removing an issue's recommend-* label re-runs triage, but for the fixer's approval swapping it for recommend-fix
+# (approved and recommend-fix on); the workflow's own label changes start no runs anyway: GITHUB_TOKEN events don't.
 # When the answer is on a device (which app or record it was, what a phone stored), triage can't see it: with a
 # "Devices" section in the code repo's .github/bugflow.md, it hands the issue to the fixer instead, labeled
 # `recommend-investigate` and `needs-device`. The fixer pulls the data on the owner's Mac, comments what it found and
@@ -61,8 +61,9 @@ jobs:
   # One job, as each is billed by the minute, rounded up, in a private repository: the gate's step says what an event
   # asks for (a triage, a reopen's reset, or nothing), and the steps after it do that. Only for the events that can ask
   # for one, which the `if:` picks out at no cost: a manual run, an issue opened, reopened, given a label (not one of
-  # bugflow's own, which the fixer and the owner change) or losing its recommend-* label (not once it's approved: the
-  # runner swaps it for recommend-fix as it approves), and the owner's own comments on an issue (not the fixer's, not
+  # bugflow's own, which the fixer and the owner change) or losing its recommend-* label (not the runner's own swap as it
+  # approves, which leaves approved and recommend-fix on; the fixer's taking recommend-investigate off an approved
+  # issue with its device data does triage again), and the owner's own comments on an issue (not the fixer's, not
   # on a PR, and not an approval: a comment that starts with a 👍, :+1: or :thumbsup:, or contains /approve, which the
   # runner on the owner's Mac takes, labeling it approved, as only the fixer there acts on it). Nor BugFiler's (an
   # app's in-app bug reporter): it posts with the owner's token, but its comments end with
@@ -75,7 +76,8 @@ jobs:
       (github.event_name == 'issues' && (
         github.event.action == 'opened' || github.event.action == 'reopened' ||
         (github.event.action == 'unlabeled' && startsWith(github.event.label.name, 'recommend-') &&
-         !contains(github.event.issue.labels.*.name, 'approved')) ||
+         !(contains(github.event.issue.labels.*.name, 'approved') &&
+           contains(github.event.issue.labels.*.name, 'recommend-fix'))) ||
         (github.event.action == 'labeled' && !startsWith(github.event.label.name, 'recommend-') &&
          !startsWith(github.event.label.name, 'size-') &&
          !contains(fromJSON('["approved", "fixing", "pr-open", "needs-device", "broken-main"]'), github.event.label.name)))) ||

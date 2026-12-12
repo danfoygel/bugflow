@@ -1318,8 +1318,8 @@ def approve(cfg, n):
     a 👍 on a recommend-close answer with "👍 remove it" turns it into a fix without another triage. Not while it's
     needs-device: the fixer takes recommend-investigate off after pulling the data, which runs triage again. The
     labels go first, the "Approved" comment (APPROVED_MARK, MARK so triage ignores it) after: an approval whose labels
-    didn't go on is still waiting at the next check. Removing a recommend-* label (once `approved` is on: the Triage
-    workflow ignores that removal on an approved issue) and the comment start no triage. A line saying what it did."""
+    didn't go on is still waiting at the next check. Removing a recommend-* label (once `approved` and recommend-fix are
+    on: the Triage workflow ignores that removal then) and the comment start no triage. A line saying what it did."""
     ref = cfg.ref(n)
     issue = gh("issue", "view", str(n), "--repo", cfg.bugs_repo, "--json", "state,labels,comments")
     if issue.get("state") != "OPEN":

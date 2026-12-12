@@ -625,7 +625,7 @@ the menu (and `menu-paused.png`, as it shows a pause, without pausing anything, 
 
 | Bug repository (or the code repo) | | Code repo | |
 |---|---|---|---|
-| `recommend-fix` / `-investigate` / `-close` | triage's recommendation (an approval makes it `recommend-fix`); removing it re-runs triage | `fixer` | opened by the fixer |
+| `recommend-fix` / `-investigate` / `-close` | triage's recommendation (an approval makes it `recommend-fix`); removing it re-runs triage (not the runner's own swap as it approves) | `fixer` | opened by the fixer |
 | `approved` | the owner approved the plan; a changed plan or a reopen takes it off | `risk-low` / `risk-high` | the risk check's rating (every reviewed PR; only the fixer's act on it) |
 | `fixing` | a fixer run has claimed it | `hold` | never merge automatically |
 | `pr-open` | its fix PR is open | `screenshots` | the fixer put screenshots of the fix in its body |
