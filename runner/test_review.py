@@ -824,13 +824,32 @@ class SelfReviewTests(unittest.TestCase):
             review.git(self.work, "rev-parse", "--verify", "no-such-ref")
 
     def test_before_the_pr(self):
+        import time
         cfg = bugflow.load(self.work)
         task = review.self_review(cfg, self.work, self.root)
         d = os.path.join(self.root, f"self-{self.sha()}")
         prompt = os.path.join(d, "review.prompt")
         self.assertEqual(task, review.REVIEWER_TASK.format(prompt=prompt))
         text = review.read(prompt)
-        self.assertIn(f"`{self.work}` is a checkout of the PR's head", text)
+        # A checkout of its own: the fixer verifies and takes its shots in the worktree meanwhile.
+        head = os.path.join(d, "head")
+        self.assertIn(f"`{head}` is a checkout of the PR's head", text)
+        self.assertEqual(review.read(os.path.join(head, "app.py")), "x = 1\n")
+        self.assertEqual(review.git(head, "rev-parse", "HEAD").strip(), self.sha())
+        with open(os.path.join(self.work, "app.py"), "w") as f:
+            f.write("x = 'shot'  # BUGFLOW-SHOT\n")
+        self.assertEqual(review.read(os.path.join(head, "app.py")), "x = 1\n")
+        # Prepared again for the same commit: a fresh checkout, not a failure on the one there.
+        self.run("checkout", "--", "app.py")
+        review.self_review(cfg, self.work, self.root)
+        self.assertTrue(os.path.isfile(os.path.join(head, "app.py")))
+        # A day on, its checkout goes; the review's answer stays.
+        old = time.time() - 2 * 86400
+        os.utime(d, (old, old))
+        review.tidy(self.work, self.root)
+        self.assertFalse(os.path.exists(head))
+        self.assertTrue(os.path.isdir(os.path.join(d, "review")))
+        self.assertNotIn(head, review.git(self.work, "worktree", "list"))
         self.assertIn("not opened yet", text)
         self.assertIn(os.path.join(d, "review") + "/summary.md", text)
         self.assertIn("## Fix the thing", review.read(os.path.join(d, "in", "pr.md")))
@@ -899,6 +918,28 @@ class ReviewerWroteTests(unittest.TestCase):
     def test_the_reviewers_answer(self):
         self.stream(self.agent(), *self.write("summary.md", self.summary))
         self.assertTrue(review.reviewer_wrote(self.log, self.own))
+
+    def test_a_reviewer_in_the_background(self):
+        """Step 4b starts it with run_in_background: its Agent call's result comes at once, the fixer's own calls
+        (verify) go on beside the subagent's, and task events come between; the subagent's Write still carries the
+        Agent call's id as its parent_tool_use_id, as a real run's stream had it."""
+        agent = self.agent()
+        agent["message"]["content"][0]["input"]["run_in_background"] = True
+        own = lambda kind, part: {"type": kind, "parent_tool_use_id": None, "message": {"content": [part]}}  # noqa: E731
+        self.stream(
+            agent,
+            own("user", {"type": "tool_result", "tool_use_id": "a1",
+                         "content": [{"type": "text", "text": "Async agent launched successfully."}]}),
+            {"type": "system", "subtype": "task_started", "task_id": "t1", "tool_use_id": "a1"},
+            own("assistant", {"type": "tool_use", "id": "v1", "name": "Bash", "input": {"command": "bugflow verify w"}}),
+            {"type": "system", "subtype": "task_progress", "task_id": "t1", "tool_use_id": "a1"},
+            self.call("summary.md", self.summary),
+            own("user", {"type": "tool_result", "tool_use_id": "v1", "content": "verify: passed"}),
+            self.result("summary.md"),
+            {"type": "system", "subtype": "task_notification", "task_id": "t1", "tool_use_id": "a1",
+             "status": "completed"},
+        )
+        self.assertIsNone(review.not_the_reviewers(self.log, self.own))
 
     def test_not_the_reviewers(self):
         cases = [
