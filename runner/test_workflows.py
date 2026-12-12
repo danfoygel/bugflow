@@ -155,5 +155,105 @@ class PostTriageTests(unittest.TestCase):
         self.assertEqual(self.run_step("failure")[0], 0)   # Claude's step failed: as before, only a warning
 
 
+class NoteWaitingTests(unittest.TestCase):
+    """triage.yml's "Note the waiting issues": a **Before:** line in the triage posts a "⏳ Waits for" comment on each
+    open issue it names, once, which the runner's waits_for reads as a wait on this issue."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.work = os.path.join(self.dir, "work")
+        os.makedirs(os.path.join(self.dir, "bin"))
+        os.makedirs(self.work)
+        self.log = os.path.join(self.dir, "log")
+        self.answers = os.path.join(self.dir, "answers")
+        os.makedirs(self.answers)
+        # `gh issue view N …` prints answers/N (failing without one); `gh issue comment N … --body B` logs N and B.
+        gh = os.path.join(self.dir, "bin", "gh")
+        with open(gh, "w") as f:
+            f.write(f'''#!/bin/bash
+if [ "$2" = view ]; then cat "{self.answers}/$3" 2>/dev/null || exit 1; exit 0; fi
+python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$@" >> "{self.log}"
+''')
+        os.chmod(gh, os.stat(gh).st_mode | stat.S_IEXEC)
+        self.script = os.path.join(self.dir, "step.sh")
+        with open(self.script, "w") as f:
+            f.write(step_script(read("triage.yml"), "Note the waiting issues"))
+
+    def answer(self, n, state="OPEN", comments=()):
+        with open(os.path.join(self.answers, str(n)), "w") as f:
+            json.dump({"state": state, "comments": list(comments)}, f)
+
+    def run_step(self, comment):
+        with open(os.path.join(self.work, "triage-comment.md"), "w") as f:
+            f.write(comment)
+        env = dict(os.environ, PATH=os.path.join(self.dir, "bin") + os.pathsep + os.environ["PATH"],
+                   GITHUB_REPOSITORY="me/bugs", ISSUE="155")
+        done = subprocess.run(["bash", "-e", self.script], cwd=self.work, env=env, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        posted = []
+        if os.path.exists(self.log):
+            with open(self.log) as f:
+                posted = [json.loads(line) for line in f]
+            os.remove(self.log)
+        return done.stdout, posted
+
+    def test_posts_a_notice_the_runner_reads(self):
+        self.answer(154)
+        out, posted = self.run_step(f"{bugflow.TRIAGE}\n**Plan:**\n- a setting\n**Before:** #154, #155\n")
+        self.assertEqual([args[:5] for args in posted], [["issue", "comment", "154", "--repo", "me/bugs"]])
+        notice = posted[0][posted[0].index("--body") + 1]
+        self.assertTrue(notice.startswith(bugflow.WAITS + " #155 (Triage)\n"), notice)
+        issue = {"number": 154, "comments": [{"author": {"login": bugflow.TRIAGE_BOT}, "body": notice}]}
+        self.assertEqual(bugflow.waits_for(issue), {155})
+
+    def test_once_and_only_on_open_issues(self):
+        told = {"author": {"login": "github-actions"}, "body": "x <!-- bugflow-after: 155 -->"}
+        self.answer(150, comments=[told])
+        self.answer(151, state="CLOSED")
+        # Only the workflow's own notice counts as told: a reporter's copy of the marker doesn't stop one.
+        self.answer(152, comments=[dict(told, author={"login": "someone"})])
+        out, posted = self.run_step(f"{bugflow.TRIAGE}\n**Before:** #150, #151, #152\n")
+        self.assertEqual([args[2] for args in posted], ["152"])
+        self.assertIn("#150 was told to wait for #155 already", out)
+        self.assertIn("#151 isn't open", out)
+        self.assertIn("::warning::Couldn't read #153", self.run_step(f"{bugflow.TRIAGE}\n**Before:** #153\n")[0])
+
+    def test_at_most_three(self):
+        # Triage reads reporters' text: a triage talked into naming many issues holds no more than MOST of them.
+        for n in range(140, 146):
+            self.answer(n)
+        out, posted = self.run_step(f"{bugflow.TRIAGE}\n**Before:** #143, #140, #143, #141, #142, #144, #145\n")
+        self.assertEqual([args[2] for args in posted], ["143", "140", "141"])
+        self.assertIn("::warning::The triage names 6 issues", out)
+
+    def test_never_one_this_one_waits_for(self):
+        # #155 waits for #150 (its triage's **After:**) and #151 (#151's notice on it): telling either to wait for
+        # #155 would hold both for good. A notice from before the latest **After:** line no longer counts (#152).
+        for n in (150, 151, 152, 153):
+            self.answer(n)
+        bot = {"login": bugflow.TRIAGE_BOT}
+        comments = [
+            {"author": bot, "body": f"{bugflow.WAITS} #152 (Triage)\nx\n<!-- bugflow-after: 152 -->"},
+            {"author": bot, "body": f"{bugflow.TRIAGE}\n**After:** #150"},
+            {"author": bot, "body": f"{bugflow.WAITS} #151 (Triage)\nx\n<!-- bugflow-after: 151 -->"},
+            {"author": {"login": "someone"}, "body": f"{bugflow.WAITS} #153 (Triage)\n<!-- bugflow-after: 153 -->"},
+            {"author": bot, "body": f"{bugflow.TRIAGE}\n**Plan:** changed"}]
+        self.answer(155, comments=comments)
+        # The step's copy of the runner's reading: the same answer on the same comments, so they can't drift apart.
+        self.assertEqual(bugflow.waits_for({"number": 155, "comments": comments}), {150, 151})
+        out, posted = self.run_step(f"{bugflow.TRIAGE}\n**Before:** #150, #151, #152\n")
+        self.assertEqual([args[2] for args in posted], ["152"])
+        self.assertIn("::warning::#155 waits for #150 itself", out)
+        self.assertIn("::warning::#155 waits for #151 itself", out)
+
+    def test_nothing_without_the_line(self):
+        self.answer(154)
+        for text in (f"{bugflow.TRIAGE}\n**After:** #154\n", f"{bugflow.TRIAGE}\n**Before:** none\n",
+                     f"{bugflow.TRIAGE}\nLand this before #154.\n", ""):
+            with self.subTest(text=text):
+                self.assertEqual(self.run_step(text)[1], [])
+
+
 if __name__ == "__main__":
     unittest.main()
