@@ -1202,6 +1202,9 @@ def find_work(cfg):
             if closed_at_merge(issue, merged.get(number)):
                 n = issue["number"]
                 job("close", n, "housekeeping", f"{cfg.ref(n)}: PR #{number} is merged, and GitHub closed it at the merge")
+                # Not landed till this close-out's "✅ Fixed" (lands_first), but not closed without a fix either: what
+                # waits for it is held without a warning, and goes at the next check.
+                landed[n] = False
     for issue in sorted(gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", NEEDS_DEVICE,
                            "--json", "number", "--limit", "50"), key=lambda i: i["number"]):
         n = issue["number"]
@@ -1245,12 +1248,12 @@ def lands_first(cfg, n, landed):
     pr-open issues' PRs, the approved and fixing issues); any other is looked up once a check. One closed without that
     comment (by hand, as a duplicate, or not planned, whatever its reason says), or that can't be read, is None there:
     not landed, as the other's plan was written on top of its change, so the owner (through triage) says what now.
-    One GitHub closed at its PR's merge gets its "✅ Fixed" from the close-out at the same check: it lands at the
-    next."""
+    One GitHub closed at its PR's merge (find_work's close-out for it sets it False first) gets its "✅ Fixed" from
+    that close-out: it lands at the next check."""
     if n not in landed:
         try:
             found = gh("issue", "view", str(n), "--repo", cfg.bugs_repo, "--json", "state,comments")
-        except (RuntimeError, subprocess.TimeoutExpired):
+        except (RuntimeError, subprocess.TimeoutExpired, ValueError):
             found = {"state": "UNREAD"}   # held this check, with find_work's warning; the rest of the check goes on
         if found.get("state") == "OPEN":
             landed[n] = False
@@ -2102,7 +2105,8 @@ def status_held(cfg, waiting, issues, pr_of, open_prs, closed=()):
     (`pr_of`) that isn't in `open_prs` any more, and one that isn't open only when `closed` (fetch_status's closed
     issues) has it with the fixer's "✅ Fixed". Any other is held, as the runner holds it: closed otherwise, or not
     one the status lists (no bug label, or closed before the closed list goes back, which the runner lets go at its
-    next check)."""
+    next check). One GitHub closed at its PR's merge (`fixMerge`, no "✅ Fixed" yet) waits for its close-out, and
+    isn't `gone`."""
     held = {}
     for source in {issue.get("source") for issue in waiting}:
         mine = {i["number"]: i for i in issues if i.get("source") == source}
@@ -2119,7 +2123,8 @@ def status_held(cfg, waiting, issues, pr_of, open_prs, closed=()):
             return n in gone and bool(fixed_comment(cfg, gone[n]))
 
         for n, after in held_back([i for i in waiting if i.get("source") == source], landed).items():
-            held[ref_of[n]] = {"waits": [ref(m) for m in after], "gone": [ref(m) for m in after if m in gone]}
+            held[ref_of[n]] = {"waits": [ref(m) for m in after],
+                               "gone": [ref(m) for m in after if m in gone and not gone[m].get("fixMerge")]}
     return held
 
 

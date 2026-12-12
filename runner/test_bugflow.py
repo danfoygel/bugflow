@@ -1109,7 +1109,15 @@ class WorkTests(unittest.TestCase):
             {"number": 34, "labels": [], "comments": [triage("**After:** #43")]},
             # Another repo's issue, or a link's anchor, isn't one of this repo's to wait for.
             {"number": 35, "labels": [], "comments": [triage("**After:** other/repo#3, https://example.com/a#3")]}]
+        # #45 GitHub closed at its PR's merge: its close-out goes now, and what waits for it is held till the next
+        # check, but without a warning (it isn't closed without a fix).
+        ready = self.answers[("pr-open",)][0]["comments"][0]   # its "Fix ready", for PR #7
+        self.answers[("closed", "pr-open")] = [{"number": 45, "comments": [ready], "stateReason": "COMPLETED",
+                                                "closedAt": "2026-01-03T00:00:01Z"}]
+        self.answers[("pr", "list", "merged")] = [{"number": 7, "mergedAt": "2026-01-03T00:00:00Z"}]
+        self.answers[("approved",)].append({"number": 37, "labels": [], "comments": [triage("**After:** #45")]})
         jobs, warnings = bugflow.find_work(self.cfg)
+        self.assertIn(("close", 45), [(j["kind"], j["issue"]) for j in jobs])
         self.assertEqual([j["issue"] for j in jobs if j["kind"] == "fix"], [22, 24, 27, 29, 30, 31, 35])
         for n, m in ((25, 42), (36, 44)):
             self.assertIn(f"#{n} waits for #{m} to land first, but it was closed without the fixer's fix (or couldn't "
@@ -1381,14 +1389,16 @@ class StatusTests(unittest.TestCase):
                   issue(8, approved, "**After:** #11, #2"),         # closed without a fix
                   issue(9, approved, "**After:** #12"),             # closed "completed" by hand: no "✅ Fixed"
                   issue(13, approved, "**After:** #14"),            # pr-open, but no PR to tell by
-                  issue(14, ["approved", "pr-open"])]
+                  issue(14, ["approved", "pr-open"]),
+                  issue(16, approved, "**After:** #15")]            # GitHub closed it at its PR's merge
         done = comment("me", f"{bugflow.MARK}\n### {bugflow.FIXED}\nFixed by …", "2026-01-02T00:00:00Z")
         closed = [dict(issue(10, []), stateReason="COMPLETED", comments=[done]),
-                  dict(issue(11, []), stateReason="NOT_PLANNED"), dict(issue(12, []), stateReason="COMPLETED")]
+                  dict(issue(11, []), stateReason="NOT_PLANNED"), dict(issue(12, []), stateReason="COMPLETED"),
+                  dict(issue(15, []), stateReason="COMPLETED", fixMerge={"commit": "abc", "mergedAt": "x"})]
         data = bugflow.status_data(cfg, issues, [], closed)
         self.assertEqual({i["number"]: i["group"] for i in data["issues"]},
                          {1: "waits", 2: "approve", 3: "fixer", 4: "waits", 5: "waits", 6: "pr", 7: "fixer",
-                          8: "waits", 9: "waits", 13: "waits", 14: "pr"})
+                          8: "waits", 9: "waits", 13: "waits", 14: "pr", 16: "waits"})
         found = {i["number"]: i for i in data["items"]}
         fix_step = {n: next(s for s in item["steps"] if s["key"] == "fix") for n, item in found.items()}
         self.assertEqual(fix_step[1], {"key": "fix", "state": "auto",
@@ -1398,6 +1408,8 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(fix_step[4]["why"], "Waits for #9 to land first: the fixer starts it once that's merged")
         self.assertEqual(fix_step[5]["why"], "Waits for #2 to land first: the fixer starts it once that's merged")
         self.assertEqual(fix_step[7]["why"], "The fixer starts it at its next check (a small fix)")
+        self.assertEqual(fix_step[16], {"key": "fix", "state": "auto",
+                                        "why": "Waits for #15 to land first: the fixer starts it once that's merged"})
         for n, m in ((8, 11), (9, 12)):
             self.assertEqual(fix_step[n], {"key": "fix", "state": "you", "why": f"Waits for #{m}, closed without the "
                                            "fixer's fix: tell triage on this one whether it still waits"})
