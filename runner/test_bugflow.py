@@ -1306,6 +1306,18 @@ class ApprovalTests(unittest.TestCase):
         self.assertIn("-label:approved -label:fixing -label:pr-open sort:updated-desc", search[search.index("--search") + 1])
         self.assertNotIn("--label", search)   # no bug_label: every issue is a report
 
+    def test_a_search_github_wont_answer_holds_up_only_the_approvals(self):
+        def fake(*args):
+            if any(str(a).startswith("commenter:") for a in args):
+                raise RuntimeError("gh issue list: API rate limit exceeded")
+            if "--label" in args and "approved" in args:
+                return [{"number": 3, "labels": [], "comments": []}]
+            return []
+        bugflow.gh = fake
+        jobs, warnings = bugflow.find_work(self.cfg)
+        self.assertEqual([(j["kind"], j["issue"]) for j in jobs], [("fix", 3)])
+        self.assertIn("couldn't look for approvals: gh issue list: API rate limit exceeded", warnings)
+
     def test_approve_labels_then_says_so(self):
         yes = comment("me", "👍 and the dark mode one", "2026-01-02T00:00:00Z") | {"url": "https://x/5#c1"}
         bugflow.gh = lambda *args: {"state": "OPEN", "labels": [{"name": "recommend-close"}, {"name": "size-small"}],
