@@ -1271,6 +1271,11 @@ class ApprovalTests(unittest.TestCase):
         old = comment("github-actions", "Approved, with any notes in that comment as part of the plan.",
                       "2026-01-02T00:01:00Z")
         self.assertIsNone(self.pending(TRIAGED, yes, old))
+        # Taken off later, by hand or by reopening the issue after its fix (the fixer's comments between): that
+        # approval is spent, and only a new one counts.
+        fixed = comment("me", f"{bugflow.MARK}\n### 🛠 Fix ready (Claude, desktop)", "2026-01-02T01:00:00Z")
+        self.assertIsNone(self.pending(TRIAGED, yes, mine))
+        self.assertIsNone(self.pending(TRIAGED, yes, mine, fixed))
         # A plan posted after it needs its own approval.
         self.assertIsNone(self.pending(TRIAGED, yes, TRIAGED | {"createdAt": "2026-01-03T00:00:00Z"}))
         # Another after the runner's "Approved" (a fix stopped, and the owner approves again) counts.

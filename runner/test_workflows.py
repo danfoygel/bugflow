@@ -286,8 +286,6 @@ class GateTests(unittest.TestCase):
         ran = {"where": {"outputs": {}, "result": "skipped"}, "wait": {"result": "skipped", "outputs": {}}}
         for branch, labels, action, runs in [
             ("claude/bug-12-crash", ["fixer"], "synchronize", False),
-            ("claude/bug-12-crash", [], "opened", False),           # before its fixer label is on
-            ("claude/issue-7-audit", [], "opened", False),
             ("claude/bug-fix-login-1a2b", [], "opened", True),      # the owner's own session's branch
             ("claude/shipit-thing", [], "synchronize", True),
         ]:
@@ -298,6 +296,17 @@ class GateTests(unittest.TestCase):
                 # A push to the owner's own PR still waits for more before its review.
                 self.assertEqual(evaluate(wait, event | {"needs": {"where": ran["where"]}}),
                                  runs and action == "synchronize")
+        # On one of the fixer's branches with no fixer label (yet, as the fixer's PR opens; or the owner's PR on a
+        # branch named like it), `where` waits for the label: the fixer's is reviewed on the Mac, the owner's here.
+        for branch in ("claude/bug-12-crash", "claude/issue-7-audit"):
+            for action in ("opened", "synchronize"):
+                with self.subTest(branch=branch, action=action):
+                    event = self.pr_event(branch, [], action, local="true")
+                    self.assertTrue(evaluate(where, event))
+                    for local, runs in (("true", False), ("false", True)):
+                        answered = {"where": {"outputs": {"local": local}, "result": "success"},
+                                    "wait": {"result": "skipped", "outputs": {}}}
+                        self.assertEqual(evaluate(review, event | {"needs": answered}), runs)
         # Without the variable, `where` decides, as before; with it `false`, every PR is reviewed here.
         self.assertTrue(evaluate(where, self.pr_event("claude/bug-12-crash", ["fixer"])))
         off = self.pr_event("claude/bug-12-crash", ["fixer"], local="false")

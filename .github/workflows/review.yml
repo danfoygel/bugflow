@@ -46,14 +46,21 @@ on:
 jobs:
   # Whether this PR is reviewed on the owner's Mac (see above). A call that fails counts as no: reviewed twice beats
   # never. Each job is billed by the minute, rounded up, in a private repository, so with the repository variable
-  # BUGFLOW_REVIEW_LOCAL set (`true` when bugflow.json has review.local on main, `false` when not) this job doesn't
-  # run: the `if:`s here and on `review` tell the fixer's PR by its `fixer` label, or, on the push that opens it
-  # before the label is on, by its branch (claude/bug-<n>-…, or claude/issue-<n>-… for a code repo issue). A
-  # variable that says local while bugflow.json doesn't leaves the fixer's PRs unreviewed: the menubar shows them
-  # waiting for a review.
+  # BUGFLOW_REVIEW_LOCAL set (`true` when bugflow.json has review.local on main, `false` when not) this job runs
+  # only for a PR on one of the fixer's branches (claude/bug-<n>-…, or claude/issue-<n>-… for a code repo issue)
+  # without its `fixer` label yet, as it opens, to wait for the label: the `if:`s on `wait` and `review` skip a PR
+  # with the label, and review any other, an owner's PR on a branch named like the fixer's included. A variable that
+  # says local while bugflow.json doesn't leaves the fixer's PRs unreviewed: the menubar shows them waiting for one.
   where:
     if: >-
-      vars.BUGFLOW_REVIEW_LOCAL == '' &&
+      (vars.BUGFLOW_REVIEW_LOCAL == '' ||
+       (vars.BUGFLOW_REVIEW_LOCAL == 'true' && !contains(github.event.pull_request.labels.*.name, 'fixer') &&
+        (startsWith(github.head_ref, 'claude/bug-1') || startsWith(github.head_ref, 'claude/bug-2') || startsWith(github.head_ref, 'claude/bug-3') ||
+         startsWith(github.head_ref, 'claude/bug-4') || startsWith(github.head_ref, 'claude/bug-5') || startsWith(github.head_ref, 'claude/bug-6') ||
+         startsWith(github.head_ref, 'claude/bug-7') || startsWith(github.head_ref, 'claude/bug-8') || startsWith(github.head_ref, 'claude/bug-9') ||
+         startsWith(github.head_ref, 'claude/issue-1') || startsWith(github.head_ref, 'claude/issue-2') || startsWith(github.head_ref, 'claude/issue-3') ||
+         startsWith(github.head_ref, 'claude/issue-4') || startsWith(github.head_ref, 'claude/issue-5') || startsWith(github.head_ref, 'claude/issue-6') ||
+         startsWith(github.head_ref, 'claude/issue-7') || startsWith(github.head_ref, 'claude/issue-8') || startsWith(github.head_ref, 'claude/issue-9')))) &&
       github.event_name == 'pull_request' && !github.event.pull_request.draft &&
       github.event.pull_request.user.login == github.repository_owner &&
       github.event.pull_request.head.repo.full_name == github.repository
@@ -104,13 +111,7 @@ jobs:
     if: >-
       !cancelled() && needs.where.outputs.local != 'true' &&
       !(vars.BUGFLOW_REVIEW_LOCAL == 'true' && github.event_name == 'pull_request' &&
-        (contains(github.event.pull_request.labels.*.name, 'fixer') ||
-         startsWith(github.head_ref, 'claude/bug-1') || startsWith(github.head_ref, 'claude/bug-2') || startsWith(github.head_ref, 'claude/bug-3') ||
-         startsWith(github.head_ref, 'claude/bug-4') || startsWith(github.head_ref, 'claude/bug-5') || startsWith(github.head_ref, 'claude/bug-6') ||
-         startsWith(github.head_ref, 'claude/bug-7') || startsWith(github.head_ref, 'claude/bug-8') || startsWith(github.head_ref, 'claude/bug-9') ||
-         startsWith(github.head_ref, 'claude/issue-1') || startsWith(github.head_ref, 'claude/issue-2') || startsWith(github.head_ref, 'claude/issue-3') ||
-         startsWith(github.head_ref, 'claude/issue-4') || startsWith(github.head_ref, 'claude/issue-5') || startsWith(github.head_ref, 'claude/issue-6') ||
-         startsWith(github.head_ref, 'claude/issue-7') || startsWith(github.head_ref, 'claude/issue-8') || startsWith(github.head_ref, 'claude/issue-9'))) &&
+        contains(github.event.pull_request.labels.*.name, 'fixer')) &&
       github.event_name == 'pull_request' && github.event.action == 'synchronize' &&
       !github.event.pull_request.draft &&
       github.event.pull_request.user.login == github.repository_owner &&
@@ -155,13 +156,7 @@ jobs:
     if: >-
       !cancelled() && needs.where.outputs.local != 'true' &&
       !(vars.BUGFLOW_REVIEW_LOCAL == 'true' && github.event_name == 'pull_request' &&
-        (contains(github.event.pull_request.labels.*.name, 'fixer') ||
-         startsWith(github.head_ref, 'claude/bug-1') || startsWith(github.head_ref, 'claude/bug-2') || startsWith(github.head_ref, 'claude/bug-3') ||
-         startsWith(github.head_ref, 'claude/bug-4') || startsWith(github.head_ref, 'claude/bug-5') || startsWith(github.head_ref, 'claude/bug-6') ||
-         startsWith(github.head_ref, 'claude/bug-7') || startsWith(github.head_ref, 'claude/bug-8') || startsWith(github.head_ref, 'claude/bug-9') ||
-         startsWith(github.head_ref, 'claude/issue-1') || startsWith(github.head_ref, 'claude/issue-2') || startsWith(github.head_ref, 'claude/issue-3') ||
-         startsWith(github.head_ref, 'claude/issue-4') || startsWith(github.head_ref, 'claude/issue-5') || startsWith(github.head_ref, 'claude/issue-6') ||
-         startsWith(github.head_ref, 'claude/issue-7') || startsWith(github.head_ref, 'claude/issue-8') || startsWith(github.head_ref, 'claude/issue-9'))) &&
+        contains(github.event.pull_request.labels.*.name, 'fixer')) &&
       (needs.wait.result == 'skipped' || (needs.wait.result == 'success' && needs.wait.outputs.superseded != 'true')) &&
       ((github.event_name == 'pull_request' &&
        !github.event.pull_request.draft &&

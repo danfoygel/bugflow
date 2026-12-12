@@ -124,8 +124,9 @@ review do for an event is that short: deciding there's nothing to do. So they ke
   `templates/triage.yml` types: each label an issue is filed with (BugFiler's `bug`, say) would otherwise be a job.
 - **`BUGFLOW_REVIEW_LOCAL`**, a repository variable in the code repo, says what `review.local` says (`true` or
   `false`), so the Review workflow needn't run a job to read it: with it set, a push to the fixer's PR (its `fixer`
-  label, or its `claude/bug-<n>-…` or `claude/issue-<n>-…` branch as it opens) starts no job, and your own PRs go
-  straight to their review. Keep it in step with `bugflow.json`: `true` while `review.local` is off leaves the
+  label) starts no job, and your own PRs go straight to their review. The one `where` left is for a PR on one of
+  the fixer's `claude/bug-<n>-…` or `claude/issue-<n>-…` branches without the label, as it opens, waiting a moment
+  for the label: one of yours on a branch named like that is still reviewed. Keep it in step with `bugflow.json`: `true` while `review.local` is off leaves the
   fixer's PRs unreviewed (the menubar shows them waiting for a review).
 
   ```bash
