@@ -25,20 +25,10 @@ struct HistoryView: View {
         return queued + runs
     }
 
-    /// A repo's sessions still to come, next first: the run going now's queue, then the approved issues it didn't
-    /// find (approved since it checked, or with no run going), which the next check starts.
+    /// A repo's sessions still to come, next first (RepoRuns.queue).
     private func queue(_ status: RepoStatus) -> [QueuedRun] {
-        let runs = store.runs[status.checkout] ?? RepoRuns()
-        // GitHub's side can be a few minutes old: an issue a run has started on since isn't waiting any more.
-        let since = store.refreshed ?? .distantFuture
-        let taken = Set(runs.queued.flatMap(\.issues)
-                        + runs.all.filter { $0.state == .running || ($0.started ?? .distantPast) >= since }.flatMap(\.issues))
-        let waiting = status.allIssues
-            .filter { $0.group == "fixer" && !($0.inBugsRepo && taken.contains($0.number)) }
-            .sorted { ($0.inBugsRepo ? 0 : 1, $0.number) < ($1.inBugsRepo ? 0 : 1, $1.number) }
-            .map { QueuedRun(app: status.name, tier: $0.size ?? "large", reasons: ["\($0.name): approved"],
-                             issues: $0.inBugsRepo ? [$0.number] : [], state: .nextCheck) }
-        return runs.queued + waiting
+        (store.runs[status.checkout] ?? RepoRuns())
+            .queue(app: status.name, issues: status.allIssues, since: store.refreshed ?? .distantFuture)
     }
 
     var body: some View {

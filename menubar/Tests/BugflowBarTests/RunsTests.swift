@@ -490,6 +490,33 @@ final class RunsTests: XCTestCase {
         XCTAssertNil(try item(#", "cloud": null"#).cloud)
     }
 
+    func testRefs() {
+        XCTAssertEqual(Runs.refs(in: ["#2: PR #28 is merged", "app#9: approved", "17 fixes merged since 2026-12-05"]),
+                       ["#2", "app#9"])
+        XCTAssertEqual(Runs.refs(in: ["#12: approved, with #14, #15"]), ["#12", "#14", "#15"])
+        XCTAssertEqual(Runs.refs(in: ["app#12: approved, with app#14"]), ["app#12", "app#14"])
+    }
+
+    /// An approved issue the run going now has lined up, or has started on, is listed once, as that; one it didn't
+    /// find waits for the next check. A code repo issue (`app#N`) as much as a bug repo one (`#N`), each by its ref:
+    /// the code repo's #9 is not the bug repo's.
+    func testQueueWithWaiting() throws {
+        try FileManager.default.createDirectory(atPath: stateDir + "/run.lock", withIntermediateDirectories: true)
+        try "\(getpid())\n".write(toFile: stateDir + "/run.lock/pid", atomically: true, encoding: .utf8)
+        try "small\tapp#9: approved\nsmall\t#12: approved, with #14\n"
+            .write(toFile: stateDir + "/run.lock/queue", atomically: true, encoding: .utf8)
+        let runs = try read(["2026-12-01 21:37:00 start 57541f6c (large: opus, high): app#11: approved"])
+        func issue(_ number: Int, _ ref: String? = nil) -> StatusIssue {
+            StatusIssue(number: number, title: "", url: "u\(ref ?? "")\(number)", group: "fixer", pr: nil,
+                        size: "small", ref: ref)
+        }
+        let issues = [issue(9, "app#9"), issue(11, "app#11"), issue(12), issue(14), issue(9), issue(20, "app#20")]
+        let queue = runs.queue(app: "App", issues: issues, since: .distantFuture)
+        XCTAssertEqual(queue.map(\.reasons), [["app#9: approved"], ["#12: approved, with #14"], ["#9: approved"],
+                                              ["app#20: approved"]])
+        XCTAssertEqual(queue.map(\.state), [.linedUp, .linedUp, .nextCheck, .nextCheck])
+    }
+
     func testRef() {
         XCTAssertEqual(Runs.ref(of: "#76: PR #166 is merged"), "#76")
         XCTAssertEqual(Runs.ref(of: "app#196: approved"), "app#196")
