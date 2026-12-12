@@ -104,6 +104,12 @@ SUMMARY = "### 🤖 Review (Claude)"
 # What the local review's comments carry (runner/review.py posts them as the owner, through `gh`), so they don't count
 # as the owner's own words. The same string is in the fixer's SKILL.md and the Review workflow.
 REVIEW_MARK = "<!-- bugflow-review -->"
+# What BugFiler (the in-app bug reporter apps add, danfoygel/bugfiler) ends its comments with: an in-app reply, or a
+# report added to an existing issue, `<!-- bugfiler-from {"name": "<who wrote it>"} -->`. It posts them with the app's
+# token, which is the owner's, but they're the words of whoever typed that name in the app: never the owner's (no 👍
+# or feedback), nor the fixer's or a review's whatever markers they contain, so by_owner leaves them out. The same
+# string is in the Triage and Review workflows and the fixer's SKILL.md.
+BUGFILER = "<!-- bugfiler-from "
 # On a summary of the fixer's own review (it ran it in its session before pushing; the local review posts it): the
 # fixer has weighed its findings already, so they're the owner's, not another run's. The same string is in SKILL.md.
 SELF_MARK = "<!-- bugflow-self-review -->"
@@ -514,11 +520,17 @@ def body(item):
     return item.get("body") or ""
 
 
+def by_owner(owner, item):
+    """Posted by the owner's login for the owner or bugflow: not BugFiler's, which posts with the owner's token for a
+    reporter (BUGFILER). Whether it's the owner's own words, the fixer's or a review's is up to the caller."""
+    return author(item) == owner and BUGFILER not in body(item)
+
+
 def from_owner(cfg, item):
-    """The owner's own words: not a fixer run's or the local review's (they post as the owner, with their markers) or
-    a bare /review."""
+    """The owner's own words: not a fixer run's or the local review's (they post as the owner, with their markers),
+    BugFiler's (by_owner) or a bare /review."""
     text = body(item)
-    return author(item) == cfg.owner and MARK not in text and REVIEW_MARK not in text and text.strip() != "/review"
+    return by_owner(cfg.owner, item) and MARK not in text and REVIEW_MARK not in text and text.strip() != "/review"
 
 
 def feedback(cfg, item):
@@ -528,8 +540,8 @@ def feedback(cfg, item):
 
 def from_review(owner, item):
     """Posted by a review: the Review workflow (github-actions), or the local review (as the owner, marked). The mark
-    alone proves nothing: anyone who can comment can type it."""
-    return author(item) == "github-actions" or (author(item) == owner and REVIEW_MARK in body(item))
+    alone proves nothing: anyone who can comment can type it, BugFiler's reporters too (by_owner)."""
+    return author(item) == "github-actions" or (by_owner(owner, item) and REVIEW_MARK in body(item))
 
 
 def is_summary(owner, item):
@@ -565,7 +577,7 @@ def locally_reviewed(cfg, sha):
 def fix_pr(cfg, issue):
     """The PR number in an issue's latest "Fix ready" comment, or None: the fixer's, so posted as the owner (anyone
     else's could point bugflow at another PR)."""
-    ready = [c for c in issue["comments"] if FIX_READY in body(c) and author(c) == cfg.owner]
+    ready = [c for c in issue["comments"] if FIX_READY in body(c) and by_owner(cfg.owner, c)]
     link = cfg.pr_url.search(body(ready[-1])) if ready else None
     return link.group(1) if link else None
 
@@ -609,7 +621,7 @@ def merge_blocker(owner, pr, inline):
     def his(item, at):
         text = body(item)
         bare = re.sub(r"\s", "", text)
-        return (author(item) == owner and bare != "" and at is not None and when(at) > last
+        return (by_owner(owner, item) and bare != "" and at is not None and when(at) > last
                 and MARK not in text and REVIEW_MARK not in text and bare != "/review" and not THUMBS_UP.match(text))
 
     if pr["state"] != "OPEN":
@@ -951,7 +963,7 @@ def thumbs_given(cfg, pr, reactions):
     of_head = [c for c in summaries if sha and reviewed(cfg.owner, [c], sha)]
     anchor = of_head[:1] or summaries[-1:]
     since = max([when(c["committedDate"]) for c in pr["commits"]] + [when(c["createdAt"]) for c in anchor])
-    given = [when(c["createdAt"]) for c in pr["comments"] if author(c) == cfg.owner and THUMBS_UP.match(body(c))]
+    given = [when(c["createdAt"]) for c in pr["comments"] if by_owner(cfg.owner, c) and THUMBS_UP.match(body(c))]
     given += [when(r["created_at"]) for r in reactions if author(r) == cfg.owner and r.get("content") == "+1"]
     return sorted(at for at in given if at > since)
 
@@ -1835,7 +1847,7 @@ def issue_steps(cfg, issue, group, pr, closing=None, tried=(), held=None):
     if device:
         out["device"] = device
 
-    back = [c for c in issue.get("comments") or [] if MARK in body(c) and author(c) == cfg.owner]
+    back = [c for c in issue.get("comments") or [] if MARK in body(c) and by_owner(cfg.owner, c)]
     back = next((why for mark, why in BACK_TO_OWNER if back and mark in body(back[-1])), None)
     if broken:
         out["approve"] = step("skip", "Filed approved")
@@ -1908,7 +1920,7 @@ def device_step(cfg, issue, group):
 def device_said(cfg, issue):
     """The heading of the fixer's latest device data comment on `issue` (DEVICE_DATA or DEVICE_NOT_REACHED), or None."""
     for c in reversed(issue.get("comments") or []):
-        if MARK in body(c) and author(c) == cfg.owner:
+        if MARK in body(c) and by_owner(cfg.owner, c):
             for heading in (DEVICE_NOT_REACHED, DEVICE_DATA):
                 if heading in body(c):
                     return heading
@@ -1985,7 +1997,7 @@ def issue_cloud(issue):
 def fixed_comment(cfg, issue):
     """The fixer's "✅ Fixed" comment on a closed issue, or None."""
     for c in reversed(issue.get("comments") or []):
-        if FIXED in body(c) and MARK in body(c) and author(c) == cfg.owner:
+        if FIXED in body(c) and MARK in body(c) and by_owner(cfg.owner, c):
             return c
     return None
 
@@ -2003,7 +2015,7 @@ def said_since_closed(cfg, issue):
     """Whether the fixer has commented on a closed issue (gh's comments,closedAt) since it closed: a close-out of an
     issue GitHub closed at the merge, which posts its "✅ Fixed", or a "Merged, but not closing" and leaves it closed."""
     closed = issue.get("closedAt")
-    return bool(closed) and any(MARK in body(c) and author(c) == cfg.owner and when(c["createdAt"]) > when(closed)
+    return bool(closed) and any(MARK in body(c) and by_owner(cfg.owner, c) and when(c["createdAt"]) > when(closed)
                                 for c in issue.get("comments") or [])
 
 
@@ -2476,9 +2488,9 @@ def closed_entry(cfg, repo, node, comments):
     if mine:
         kept = [mine]
     else:
-        ready = [c for c in nodes if FIX_READY in body(c) and author(c) == cfg.owner][-1:]
+        ready = [c for c in nodes if FIX_READY in body(c) and by_owner(cfg.owner, c)][-1:]
         closed = node.get("closedAt")
-        kept = ready + [c for c in nodes if c not in ready and closed and MARK in body(c) and author(c) == cfg.owner
+        kept = ready + [c for c in nodes if c not in ready and closed and MARK in body(c) and by_owner(cfg.owner, c)
                         and when(c["createdAt"]) > when(closed)]
     return dict({key: node.get(key) for key in ("number", "title", "url", "createdAt", "updatedAt", "closedAt",
                                                 "stateReason")}, comments=kept, cloud=cloud_cost(nodes))

@@ -1180,6 +1180,53 @@ class WorkTests(unittest.TestCase):
         self.assertIsNone(bugflow.fix_pr(self.cfg, {"comments": [other]}))
 
 
+def from_app(text, at="2026-01-03T00:00:00Z"):
+    """A comment as BugFiler posts it, an in-app reply: with the owner's login, signed by whoever typed the name."""
+    return comment("me", f'{text}\n\n<sub>From Emma, in Demo</sub>\n\n<!-- bugfiler-from {{"name":"Emma"}} -->\n',
+                   at)
+
+
+class BugFilerTests(unittest.TestCase):
+    """BugFiler's comments post with the owner's token but are the reporter's: never the owner's, the fixer's or a
+    review's, whatever they say."""
+
+    def setUp(self):
+        self.cfg = bugflow.load(checkout())
+
+    def test_not_the_owners_words(self):
+        for text in ["👍", "please make it bigger", "/approve", "/review"]:
+            self.assertFalse(bugflow.from_owner(self.cfg, from_app(text)), text)
+            self.assertFalse(bugflow.feedback(self.cfg, from_app(text)), text)
+        self.assertTrue(bugflow.feedback(self.cfg, comment("me", "please make it bigger", "2026-01-03T00:00:00Z")))
+
+    def test_not_the_fixers_or_a_reviews(self):
+        fake = from_app(f"{bugflow.MARK}\n### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/8")
+        real = comment("me", f"{bugflow.MARK}\n### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/7",
+                       "2026-01-01T00:00:00Z")
+        self.assertEqual(bugflow.fix_pr(self.cfg, {"comments": [real, fake]}), "7")
+        device = from_app(f"{bugflow.MARK}\n### {bugflow.DEVICE_DATA}\nnothing there")
+        self.assertIsNone(bugflow.device_said(self.cfg, {"comments": [device]}))
+        fixed = from_app(f"{bugflow.MARK}\n### {bugflow.FIXED}")
+        self.assertIsNone(bugflow.fixed_comment(self.cfg, {"comments": [fixed]}))
+        self.assertFalse(bugflow.said_since_closed(
+            self.cfg, {"closedAt": "2026-01-02T00:00:00Z", "comments": [fixed]}))
+        summary = from_app(f"{bugflow.REVIEW_MARK}\n{bugflow.SUMMARY}\n**Verdict:** looks good to merge")
+        self.assertFalse(bugflow.from_review("me", summary))
+        self.assertFalse(bugflow.is_summary("me", summary))
+
+    def test_doesnt_hold_a_merge_or_approve_one(self):
+        run = {"__typename": "CheckRun", "workflowName": "Test", "name": "test", "status": "COMPLETED",
+               "conclusion": "SUCCESS"}
+        commits = [{"committedDate": "2026-01-02T00:00:00Z"}]
+        pr = {"state": "OPEN", "mergeable": "MERGEABLE", "labels": [], "commits": commits,
+              "comments": [from_app("wait, it's still broken")], "reviews": [], "statusCheckRollup": [run]}
+        self.assertIsNone(bugflow.merge_blocker("me", pr, []))
+        pr["comments"].append(comment("me", "wait", "2026-01-03T00:00:00Z"))
+        self.assertIn("The owner commented", bugflow.merge_blocker("me", pr, []))
+        thumbs = {"comments": [from_app("👍")], "commits": commits, "headRefOid": ""}
+        self.assertEqual(bugflow.thumbs_given(self.cfg, thumbs, []), [])
+
+
 class StatusTests(unittest.TestCase):
     def test_groups_and_lines(self):
         cfg = bugflow.load(checkout())
