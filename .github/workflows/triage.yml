@@ -363,7 +363,7 @@ jobs:
             --max-turns 80
             --permission-mode default
             --allowedTools "Read(/${{ github.workspace }}/**),Glob(/${{ github.workspace }}/**),Grep(/${{ github.workspace }}/**),Edit(/${{ github.workspace }}/triage-*),Bash(gh issue view:*),Bash(gh issue list:*),Bash(gh pr list:*),Bash(gh pr view:*),Bash(git -C code log:*),Bash(git -C code show:*)"
-            --disallowedTools "Bash(git *--output*),Bash(git *--no-index*),Bash(git diff *),Bash(git -C * diff *)"
+            --disallowedTools "Bash(git *--output*),Bash(git *--no-index*),Bash(git diff *),Bash(git * diff *)"
           prompt: |
             You triage bug reports for ${{ needs.gate.outputs.app }}. ${{ needs.gate.outputs.where }}
 

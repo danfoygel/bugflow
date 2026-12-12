@@ -360,7 +360,7 @@ jobs:
             --permission-mode default
             --add-dir ${{ runner.temp }}
             --allowedTools "Read(/${{ github.workspace }}/**),Read(/${{ runner.temp }}/**),Glob(/${{ github.workspace }}/**),Glob(/${{ runner.temp }}/**),Grep(/${{ github.workspace }}/**),Grep(/${{ runner.temp }}/**),Edit(/${{ runner.temp }}/**),mcp__github_inline_comment__create_inline_comment,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(git log:*),Bash(git show:*),Bash(git diff-tree:*),Bash(git merge-base:*)"
-            --disallowedTools "Bash(git *--output*),Bash(git *--no-index*),Bash(git diff *),Bash(git -C * diff *)"
+            --disallowedTools "Bash(git *--output*),Bash(git *--no-index*),Bash(git diff *),Bash(git * diff *)"
           prompt: |
             You review pull requests for ${{ steps.config.outputs.app }}. Your review is the second pair of eyes
             before ${{ steps.config.outputs.owner_name }} (or, for the bug fixer's low-risk fixes, an automatic
@@ -486,7 +486,7 @@ jobs:
             --permission-mode default
             --add-dir ${{ runner.temp }}
             --allowedTools "Read(/${{ github.workspace }}/**),Read(/${{ runner.temp }}/**),Glob(/${{ github.workspace }}/**),Glob(/${{ runner.temp }}/**),Grep(/${{ github.workspace }}/**),Grep(/${{ runner.temp }}/**),Edit(/${{ runner.temp }}/**),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(git log:*),Bash(git show:*),Bash(git diff-tree:*)"
-            --disallowedTools "Bash(git *--output*),Bash(git *--no-index*),Bash(git diff *),Bash(git -C * diff *)"
+            --disallowedTools "Bash(git *--output*),Bash(git *--no-index*),Bash(git diff *),Bash(git * diff *)"
           prompt: |
             You rate the risk of a pull request for ${{ steps.config.outputs.app }}: how bad would it be if this
             change were wrong? It has had a code review; your question is different. A low rating lets a fix from

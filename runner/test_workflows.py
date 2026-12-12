@@ -335,7 +335,7 @@ class ToolScopeTests(unittest.TestCase):
                 # outright, and git diff-tree, which takes only commits, gives the diffs instead.
                 self.assertEqual([rule for rule in allowed if re.match(r"Bash\(git diff(?!-tree:)", rule)], [])
                 # Claude Code runs read-only commands like git diff unasked, so leaving it out isn't enough.
-                for rule in ("Bash(git *--no-index*)", "Bash(git diff *)", "Bash(git -C * diff *)"):
+                for rule in ("Bash(git *--no-index*)", "Bash(git diff *)", "Bash(git * diff *)"):
                     self.assertIn(rule, denied)
 
 
