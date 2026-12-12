@@ -298,6 +298,23 @@ struct RepoRuns: Equatable {
     var lastFinished: FixerRun? { all.last { $0.state == .finished } }
     /// Every session going now, oldest first: the run's, and side jobs' beside it.
     var running: [FixerRun] { all.filter { $0.state == .running } }
+
+    /// The sessions still to come, next first: the run going now's queue, then the fixer's approved issues it didn't
+    /// find (approved since it checked, or with no run going), which the next check starts. An issue counts as found
+    /// by its ref, as the runner's reasons name it, so a code repo issue (`<name>#N`) is listed once, not again as
+    /// waiting. GitHub's side can be a few minutes old (`since`: when it was read): an issue a run has started on
+    /// since isn't waiting any more.
+    func queue(app: String, issues: [StatusIssue], since: Date) -> [QueuedRun] {
+        let taken = Runs.refs(in: queued.flatMap(\.reasons)
+                              + all.filter { $0.state == .running || ($0.started ?? .distantPast) >= since }
+                                  .flatMap(\.reasons))
+        let waiting = issues
+            .filter { $0.group == "fixer" && !taken.contains($0.name) }
+            .sorted { ($0.inBugsRepo ? 0 : 1, $0.number) < ($1.inBugsRepo ? 0 : 1, $1.number) }
+            .map { QueuedRun(app: app, tier: $0.size ?? "large", reasons: ["\($0.name): approved"],
+                             issues: $0.inBugsRepo ? [$0.number] : [], state: .nextCheck) }
+        return queued + waiting
+    }
     /// The latest of them.
     var current: FixerRun? { all.last { $0.state == .running } }
     /// A session's run in that round, or its latest when the round is nil.
@@ -408,6 +425,18 @@ enum Runs {
             return QueuedRun(app: app, tier: tier.isEmpty ? nil : tier, reasons: reasons, issues: issues(in: reasons),
                              state: .linedUp)
         }
+    }
+
+    /// The reports reasons are about, as the status names them (StatusIssue.name): each reason's ref, and a grouped
+    /// fix's others (`<ref>: approved, with <ref>, <ref>`). Unlike issues(in:), a code repo issue's too (`<name>#N`).
+    static func refs(in reasons: [String]) -> Set<String> {
+        Set(reasons.flatMap { reason -> [String] in
+            guard let lead = ref(of: reason) else { return [] }
+            guard let with = reason.range(of: ": approved, with ") else { return [lead] }
+            return [lead] + reason[with.upperBound...].split(separator: ",").compactMap {
+                ref(of: $0.trimmingCharacters(in: .whitespaces) + ":")
+            }
+        })
     }
 
     static func reasonList(_ text: String) -> [String] {
