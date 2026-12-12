@@ -353,11 +353,15 @@ jobs:
           # access can start, and the gate lets a bot's run triage only an issue that bot opened; every other event
           # still needs a person.
           allowed_bots: ${{ github.event_name == 'workflow_dispatch' && 'github-actions' || '' }}
+          # Files: read in the job's checkout only, write only its answers (triage-*): anyone can write a report, and
+          # one can try to talk Claude into reading the runner's secrets or writing elsewhere. No `git grep` (its
+          # --open-files-in-pager runs any command: Grep does the search) and no git --output (writes any file).
           claude_args: |
             --model ${{ inputs.model }}
             --max-turns 80
             --permission-mode default
-            --allowedTools "Read,Glob,Grep,Write,Bash(gh issue view:*),Bash(gh issue list:*),Bash(gh pr list:*),Bash(gh pr view:*),Bash(git -C code log:*),Bash(git -C code show:*),Bash(git -C code grep:*)"
+            --allowedTools "Read(/${{ github.workspace }}/**),Glob(/${{ github.workspace }}/**),Grep(/${{ github.workspace }}/**),Edit(/${{ github.workspace }}/triage-*),Bash(gh issue view:*),Bash(gh issue list:*),Bash(gh pr list:*),Bash(gh pr view:*),Bash(git -C code log:*),Bash(git -C code show:*)"
+            --disallowedTools "Bash(git *--output*)"
           prompt: |
             You triage bug reports for ${{ needs.gate.outputs.app }}. ${{ needs.gate.outputs.where }}
 
@@ -373,7 +377,7 @@ jobs:
               fetch URLs, so read them there. Older issues may link to `reports/<id>/N.jpg` in `./` (this repo).
               If an image the issue links to is in neither place, say so in the triage.
             - `./code` is ${{ env.CODE_REPO }} at the latest main. Read `code/CLAUDE.md` first if there is one
-              (layout, gotchas). Use `git -C code log/show/grep` for history.
+              (layout, gotchas). Use `git -C code log/show` for history, Grep to search.
             - You can't build or run anything here. Reason from the code and the report.
 
             ## Notes for this app

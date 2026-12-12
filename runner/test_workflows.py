@@ -260,6 +260,89 @@ class GateTests(unittest.TestCase):
         self.assertFalse(evaluate(review, self.comment("/review", login="someone", pr=True) | {"needs": needs}))
 
 
+class ToolScopeTests(unittest.TestCase):
+    """What Claude may reach in the Triage and Review workflows. A bug report or a PR can be written by anyone (through
+    BugFiler, say) and try to talk Claude into reading the runner's secrets or writing elsewhere, so files are reached
+    only through path-scoped rules, and git's ways around them are refused."""
+
+    BARE = {"Read", "Glob", "Grep", "Write", "Edit", "MultiEdit"}
+
+    def steps(self):
+        """(workflow, allowed rules, denied rules) for each Claude step."""
+        found = []
+        for name in ("triage.yml", "review.yml"):
+            for args in re.findall(r"claude_args: \|\n((?:            .*\n)+)", read(name)):
+                allowed = re.findall(r'--allowedTools "([^"]*)"', args)
+                denied = re.findall(r'--disallowedTools "([^"]*)"', args)
+                self.assertEqual(len(allowed), 1, name)
+                found.append((name, allowed[0].split(","), denied[0].split(",") if denied else []))
+        return found
+
+    def test_every_claude_step_is_checked(self):
+        self.assertEqual([name for name, _, _ in self.steps()], ["triage.yml", "review.yml", "review.yml"])
+
+    def test_no_file_tool_without_a_path(self):
+        for name, allowed, _ in self.steps():
+            with self.subTest(name=name):
+                self.assertEqual([rule for rule in allowed if rule.strip() in self.BARE], [])
+                for rule in allowed:
+                    tool = rule.split("(", 1)[0]
+                    if tool in self.BARE:
+                        self.assertRegex(rule, r"^\w+\(/\$\{\{ (github\.workspace|runner\.temp) \}\}/")
+                # Write reaches files through Edit's rules alone.
+                self.assertEqual([rule for rule in allowed if rule.startswith("Write")], [])
+
+    def test_triage_writes_only_its_answers(self):
+        (_, allowed, _), = [step for step in self.steps() if step[0] == "triage.yml"]
+        self.assertEqual([rule for rule in allowed if rule.startswith("Edit")], ["Edit(/${{ github.workspace }}/triage-*)"])
+
+    def test_no_git_grep(self):
+        # --open-files-in-pager=<command> runs any command; Grep does the search.
+        for name, allowed, _ in self.steps():
+            with self.subTest(name=name):
+                self.assertEqual([rule for rule in allowed if "grep" in rule and rule.startswith("Bash")], [])
+
+    def test_gits_ways_around_the_paths_are_refused(self):
+        for name, _, denied in self.steps():
+            with self.subTest(name=name):
+                # --output=<file> writes any file.
+                self.assertIn("Bash(git *--output*)", denied)
+        # git diff --no-index prints any file; only review allows git diff.
+        for name, allowed, denied in self.steps():
+            if any(rule.startswith("Bash(git diff") for rule in allowed):
+                self.assertIn("Bash(git *--no-index*)", denied)
+
+
+class RiskFailsClosedTests(unittest.TestCase):
+    """review.yml's "Decide the risk": an answer Claude didn't write (its Write refused, say) rates the PR high."""
+
+    def test_no_answer_is_high(self):
+        work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, work, True)
+        os.makedirs(os.path.join(work, "bin"))
+        calls = os.path.join(work, "calls")
+        gh = os.path.join(work, "bin", "gh")
+        with open(gh, "w") as f:
+            f.write(f'#!/bin/bash\necho "$*" >> {calls}\ncat >> {calls}\n')
+        os.chmod(gh, os.stat(gh).st_mode | stat.S_IEXEC)
+        script = os.path.join(work, "step.sh")
+        with open(script, "w") as f:
+            f.write(step_script(read("review.yml"), "Decide the risk"))
+        env = dict(os.environ, PATH=os.path.join(work, "bin") + os.pathsep + os.environ["PATH"],
+                   GITHUB_REPOSITORY="me/app", GITHUB_OUTPUT=os.path.join(work, "out"), RUNNER_TEMP=work, PR="7",
+                   FIXER="true", ANSWER=os.path.join(work, "risk.md"), CONFIGURED="true", OWNER_NAME="Me",
+                   EXECUTION="", RUN="1-1")
+        done = subprocess.run(["bash", "-e", script], cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with open(os.path.join(work, "out")) as f:
+            self.assertEqual(f.read(), "risk=high\n")
+        with open(calls) as f:
+            posted = f.read()
+        self.assertIn("--add-label risk-high --remove-label risk-low", posted)
+        self.assertIn("didn't give a clear answer", posted)
+
+
 class NoteWaitingTests(unittest.TestCase):
     """triage.yml's "Note the waiting issues": a **Before:** line in the triage posts a "⏳ Waits for" comment on each
     open issue it names, once, which the runner's waits_for reads as a wait on this issue."""
