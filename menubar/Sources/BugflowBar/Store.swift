@@ -14,6 +14,9 @@ final class Store: ObservableObject {
     /// and what the updates last saw on each device), on GitHub's schedule.
     @Published private(set) var apps: [AppStatus] = []
     @Published private(set) var appsProblem: String?
+    /// A run ended while a refresh was asking GitHub: that refresh may have read the run's issue before its last
+    /// labels and comments and its PR after it (a fix PR listed alone, as the owner's), so it reads again when done.
+    private var refreshAgain = false
     private var refreshingApps = false
     /// Asked for while a refresh was running: it reads again when done, so what it read before doesn't stand.
     private var refreshAppsAgain = false
@@ -68,15 +71,27 @@ final class Store: ObservableObject {
         Task { await refresh() }
     }
 
-    /// Asks GitHub (`bugflow status --json`) and, unless `apps` is false, the app updates (in the background).
-    func refresh(apps: Bool = true) async {
-        guard !refreshing else { return }
+    /// Asks GitHub (`bugflow status --json`) and, unless `apps` is false, the app updates (in the background). Asked
+    /// while a refresh is running, it leaves it to that one; with `again` (a run just ended), that one reads again when
+    /// it's done, since what it's reading may be from before the run's last changes.
+    func refresh(apps: Bool = true, again: Bool = false) async {
+        guard !refreshing else {
+            if again { refreshAgain = true }
+            return
+        }
         guard let bin = Setup.bugflowBin else {
             problem = "Can't find bin/bugflow: run `bin/bugflow install`, or rebuild the app with menubar/build.sh."
             return
         }
         refreshing = true
         defer { refreshing = false }
+        repeat {
+            refreshAgain = false
+            await readStatus(bin, apps: apps)
+        } while refreshAgain
+    }
+
+    private func readStatus(_ bin: String, apps: Bool) async {
         // Alongside the status, since the devices are local and don't need GitHub (so a failed status doesn't stop them
         // either); and again after it, when it lists other fixes than the ones they were asked about, so they say which
         // devices have each fix that's merged. Not alongside the first: no fix is listed yet, so its answer would cover
@@ -257,7 +272,7 @@ final class Store: ObservableObject {
         let wasRunning = Set(running.map(\.session))
         let stillRunning = Set(found.values.flatMap(\.running).map(\.session))
         if !wasRunning.subtracting(stillRunning).isEmpty {
-            Task { await refresh() }
+            Task { await refresh(again: true) }
         }
         if found != runs { runs = found }
         if doing != activity { activity = doing }
