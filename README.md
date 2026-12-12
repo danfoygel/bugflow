@@ -516,13 +516,15 @@ the last week, and whose last turn didn't end waiting for you, while the app is 
 hasn't been active since, 30 minutes after they came, are red again, and so are conflicts once it's been idle for a day.
 The app's files are its own, not a documented format: if they change, these are simply red, as before. Each step's
 tooltip names where it stands ("Reviewing", "Reviewed", "Merge, left to bugflow", "Merge, waiting on you") and says why,
-and the line under the title says what it waits on; at its right end, a row shows what it has cost in all: its Claude
-runs on GitHub (a report's triage and its fix PR's review and risk check, a PR's review and risk check: Claude writes
-each comment and the workflow posts it, ending with that run's cost as a hidden marker) and a report's fixer runs on
-this Mac (runs.log's figures). The tooltip breaks that down by step (triage, review and risk check on GitHub; fix,
-review, risk check, address review, close-out and device data on this Mac). A merged PR's figure is the one last seen
-while it was open (`status.cache`), as its comments aren't read once it's merged. Approval runs no Claude and costs
-nothing; runs on GitHub from before the workflows recorded their cost aren't counted. A click opens the issue, or its PR when what's red is there. For an app with [updates](#apps-on-the-familys-devices),
+and the line under the title says what it waits on; at its right end, a row shows what it has cost in all and how long
+its runs took ("$19.10 · 1h 12m"): its Claude runs on GitHub (a report's triage and its fix PR's review and risk check,
+a PR's review and risk check: Claude writes each comment and the workflow posts it, ending with that run's cost and
+time as hidden markers) and a report's fixer runs on this Mac (runs.log's figures, and each run's time awake, start to
+end). The time is each run's added up, so a review and its risk check side by side both count. The tooltip breaks
+both down by step (triage, review and risk check on GitHub; fix, review, risk check, address review, close-out and
+device data on this Mac). A merged PR's figure is the one last seen while it was open (`status.cache`), as its
+comments aren't read once it's merged. Approval runs no Claude and costs nothing; runs on GitHub from before the
+workflows recorded their cost, or their time, aren't counted in it. A click opens the issue, or its PR when what's red is there. For an app with [updates](#apps-on-the-familys-devices),
 the strip ends with a light for each device that has the app, marked with the device's short name: once a fix is
 merged it stays listed, green on each device whose build has the merge commit, yellow on one the updates will get to (blinking only while it's being installed on),
 red on one only you can (not answering), and grayed out on a held one, until every device that isn't held has it. So

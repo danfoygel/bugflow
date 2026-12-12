@@ -395,8 +395,8 @@ final class RunsTests: XCTestCase {
         XCTAssertNil(Runs.prompt(logPath: stateDir + "/runs/1-xyz.jsonl", session: "xyz", projectsDir: projects))
     }
 
-    /// A report's cost: each step's finished runs, a resumed round's own part, a code repo issue's runs by its ref,
-    /// an old multi-report session split evenly, and runs cut short only noted.
+    /// A report's cost and time: each step's finished runs, a resumed round's own part, a code repo issue's runs by
+    /// its ref, an old multi-report session split evenly, and runs cut short only noted.
     func testItemCost() throws {
         let runs = try read([
             "2026-11-30 08:48:28 start aaaa: #7: approved;#8: approved",
@@ -425,13 +425,22 @@ final class RunsTests: XCTestCase {
         for (part, expected) in zip(cost.parts, [3.01, 0.66, 0.2, 0.5, 0.23]) {
             XCTAssertEqual(part.cost, expected, accuracy: 0.001)
         }
+        // Each run's time start to end: the fix 754s, the reviews 68s and 50s, the risk check 68s, the round that
+        // addressed the review 120s, and half of the close-out's 83s (it took two reports); the one cut short none.
+        for (part, expected) in zip(cost.parts, [754, 118, 68, 120, 41.5]) {
+            XCTAssertEqual(part.seconds, expected, accuracy: 0.001)
+        }
+        XCTAssertEqual(cost.seconds, 1101.5, accuracy: 0.001)
         XCTAssertEqual(cost.text, "$4.60")
+        XCTAssertEqual(cost.timeText, "18m")
+        XCTAssertEqual(cost.label, "$4.60 · 18m")
         XCTAssertEqual(cost.cutShort, 1)
         XCTAssertTrue(cost.shared)
-        XCTAssertEqual(cost.help.split(separator: "\n").prefix(3), ["$4.60 in all, by step:", "Fix: $3.01",
-                                                                   "Review ×2: $0.66"])
-        XCTAssertTrue(cost.help.contains("Address review: $0.50\nClose out: $0.23"))
+        XCTAssertEqual(cost.help.split(separator: "\n").prefix(3), ["$4.60 and 18m in all, by step:", "Fix: $3.01 · 12m",
+                                                                   "Review ×2: $0.66 · 1m"])
+        XCTAssertTrue(cost.help.contains("Address review: $0.50 · 2m\nClose out: $0.23 · 41s"))
         XCTAssertTrue(cost.help.contains("1 run cut short"))
+        XCTAssertTrue(cost.help.contains("runs side by side each count"))
 
         XCTAssertEqual(ItemCost.of("#7", in: runs.all)?.text, "$1.00")
         XCTAssertEqual(ItemCost.of("app#196", in: runs.all)?.text, "$1.50")
@@ -439,19 +448,28 @@ final class RunsTests: XCTestCase {
         XCTAssertNil(ItemCost.of("#9", in: runs.all))
 
         // Runs on GitHub, each step's, in the order a report goes through them, first in the tooltip and in the
-        // total; a report with only those has a cost too, and so does a PR, which has no runs on this Mac.
-        let cloud = ["risk": CloudCost(cost: 0.2, runs: 1), "triage": CloudCost(cost: 0.43, runs: 2),
+        // totals (a step whose runs recorded no time adds none); a report with only those has a cost too, and so does
+        // a PR, which has no runs on this Mac.
+        let cloud = ["risk": CloudCost(cost: 0.2, runs: 1, secs: 40), "triage": CloudCost(cost: 0.43, runs: 2, secs: 158.5),
                      "review": CloudCost(cost: 1.0, runs: 2)]
         let withCloud = try XCTUnwrap(ItemCost.of("#129", in: runs.all, cloud: cloud))
         XCTAssertEqual(withCloud.cloud.map(\.step), ["triage", "review", "risk"])
         XCTAssertEqual(withCloud.text, "$6.23")
+        XCTAssertEqual(withCloud.seconds, 1300, accuracy: 0.001)
+        XCTAssertEqual(withCloud.label, "$6.23 · 21m")
         XCTAssertEqual(withCloud.help.split(separator: "\n").prefix(5),
-                       ["$6.23 in all, by step:", "Triage (GitHub) ×2: $0.43", "Review (GitHub) ×2: $1.00",
-                        "Risk check (GitHub): $0.20", "Fix: $3.01"])
+                       ["$6.23 and 21m in all, by step:", "Triage (GitHub) ×2: $0.43 · 2m", "Review (GitHub) ×2: $1.00",
+                        "Risk check (GitHub): $0.20 · 40s", "Fix: $3.01 · 12m"])
         let onlyTriage = try XCTUnwrap(ItemCost.of("#9", in: runs.all, cloud: ["triage": CloudCost(cost: 0.2, runs: 1)]))
         XCTAssertEqual(onlyTriage.text, "$0.20")
-        let pr = try XCTUnwrap(ItemCost.of(nil, in: runs.all, cloud: ["review": CloudCost(cost: 0.5, runs: 1)]))
+        // No time recorded: the cost alone, as before.
+        XCTAssertNil(onlyTriage.timeText)
+        XCTAssertEqual(onlyTriage.label, "$0.20")
+        XCTAssertEqual(onlyTriage.help.split(separator: "\n").first, "$0.20 in all, by step:")
+        XCTAssertFalse(onlyTriage.help.contains("side by side"))
+        let pr = try XCTUnwrap(ItemCost.of(nil, in: runs.all, cloud: ["review": CloudCost(cost: 0.5, runs: 1, secs: 75)]))
         XCTAssertEqual(pr.text, "$0.50")
+        XCTAssertEqual(pr.label, "$0.50 · 1m")
         XCTAssertTrue(pr.parts.isEmpty)
         XCTAssertNil(ItemCost.of(nil, in: runs.all))
         XCTAssertNil(ItemCost.of("#9", in: runs.all, cloud: [:]))
@@ -466,8 +484,8 @@ final class RunsTests: XCTestCase {
                 + #""pr_url": null, "steps": [], "caption": "c", "fixed": null"# + cloud + "}"
             return try decoder.decode(StatusItem.self, from: Data(json.utf8))
         }
-        XCTAssertEqual(try item(#", "cloud": {"triage": {"cost": 0.4012, "runs": 2}, "risk": {"cost": 0.1, "runs": 1}}"#).cloud,
-                       ["triage": CloudCost(cost: 0.4012, runs: 2), "risk": CloudCost(cost: 0.1, runs: 1)])
+        XCTAssertEqual(try item(#", "cloud": {"triage": {"cost": 0.4012, "runs": 2, "secs": 95}, "risk": {"cost": 0.1, "runs": 1}}"#).cloud,
+                       ["triage": CloudCost(cost: 0.4012, runs: 2, secs: 95), "risk": CloudCost(cost: 0.1, runs: 1)])
         XCTAssertNil(try item("").cloud)
         XCTAssertNil(try item(#", "cloud": null"#).cloud)
     }

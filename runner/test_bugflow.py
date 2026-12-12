@@ -1578,11 +1578,14 @@ class StatusTests(unittest.TestCase):
         """What a report's or a PR's Claude runs in GitHub Actions cost, by step: the markers the workflows end the
         comments they post with, on github-actions' comments only, each step's run once (a copy doesn't count twice),
         none without a run. A report's adds its fix PR's; a closed issue's comes from the cache, and a PR that isn't
-        open, from what status_finish kept of it."""
+        open, from what status_finish kept of it. How long they took (`secs`) is the time markers' beside them, from
+        github-actions only, for the runs that have one: none from before the workflows wrote it."""
         cfg = bugflow.load(checkout())
 
-        def marked(login, step, cost, run, text="### 🤖 Triage (Claude)\nA plan."):
-            return comment(login, f"{text}\n\n<!-- bugflow-cost: {step} {cost} run={run} -->", "2026-01-01T00:00:00Z")
+        def marked(login, step, cost, run, text="### 🤖 Triage (Claude)\nA plan.", secs=None):
+            time = "" if secs is None else f"\n<!-- bugflow-time: {step} {secs} run={run} -->"
+            return comment(login, f"{text}\n\n<!-- bugflow-cost: {step} {cost} run={run} -->{time}",
+                           "2026-01-01T00:00:00Z")
 
         def issue(n, comments, created, labels=()):
             return {"number": n, "title": f"Bug {n}", "url": f"u{n}", "labels": [{"name": x} for x in labels],
@@ -1594,18 +1597,19 @@ class StatusTests(unittest.TestCase):
                     "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": comments}
 
         fix = comment("me", f"### {bugflow.FIX_READY}\nhttps://github.com/me/demo/pull/7", "2026-01-03T00:00:00Z")
-        triaged = issue(1, [marked("github-actions", "triage", "0.4012", "100-1"),
+        triaged = issue(1, [marked("github-actions", "triage", "0.4012", "100-1", secs=60),
                             comment("me", "Why?", "2026-01-02T00:00:00Z"),
-                            marked("github-actions", "triage", "0.2", "101-2"),
-                            marked("github-actions", "triage", "999", "100-1"),   # a copy of the first's run
+                            marked("github-actions", "triage", "0.2", "101-2"),   # from before the time marker
+                            marked("github-actions", "triage", "999", "100-1", secs=999),   # a copy of the first's run
                             comment("github-actions", "<!-- bugflow-cost: triage 999 -->", "2026-01-03T00:00:00Z"),
+                            comment("reporter", "<!-- bugflow-time: triage 5000 run=101-2 -->", "2026-01-03T00:00:00Z"),
                             marked("reporter", "triage", "50", "102-1"), marked("me", "triage", "50", "103-1"), fix],
                         "2026-01-02T00:00:00Z", ["pr-open", "approved"])
         untriaged = issue(2, [marked("reporter", "triage", "50", "104-1")], "2026-01-03T00:00:00Z")
         # The fix PR's review and risk check: the same run, each step once; a second review run.
-        pr7 = pr(7, [marked("github-actions", "review", "1.25", "200-1", "### 🤖 Review (Claude)"),
-                     marked("github-actions", "risk", "0.5", "200-1", "### 🛡 Risk (Claude): low"),
-                     marked("github-actions", "review", "0.75", "201-1", "### 🤖 Review (Claude)")], ["fixer"])
+        pr7 = pr(7, [marked("github-actions", "review", "1.25", "200-1", "### 🤖 Review (Claude)", 300),
+                     marked("github-actions", "risk", "0.5", "200-1", "### 🛡 Risk (Claude): low", 40),
+                     marked("github-actions", "review", "0.75", "201-1", "### 🤖 Review (Claude)", 200)], ["fixer"])
         mine = pr(8, [marked("github-actions", "review", "2", "300-1", "### 🤖 Review (Claude)")])
         node = dict(issue(3, None, "2026-01-01T00:00:00Z"), updatedAt="x", closedAt="2026-01-05T00:00:00Z",
                     stateReason="COMPLETED")
@@ -1613,21 +1617,22 @@ class StatusTests(unittest.TestCase):
                         '<!-- bugfiler-fix {"commit":"abc1234def","mergedAt":"2026-01-04T00:00:00Z"} -->',
                         "2026-01-05T00:00:00Z")
         closed = bugflow.closed_entry(cfg, "me/demo-bugs", node,
-                                      {"totalCount": 2, "nodes": [marked("github-actions", "triage", "1.5", "105-1"),
-                                                                  fixed]})
+                                      {"totalCount": 2, "nodes": [marked("github-actions", "triage", "1.5", "105-1",
+                                                                         secs=90), fixed]})
         self.assertEqual([c["body"] for c in closed["comments"]], [fixed["body"]])   # the marker's comment isn't kept
-        self.assertEqual(closed["cloud"], {"triage": {"cost": 1.5, "runs": 1}})
+        self.assertEqual(closed["cloud"], {"triage": {"cost": 1.5, "runs": 1, "secs": 90}})
         merged = {"number": 9, "title": "Merged", "url": "p9", "createdAt": "2026-01-07T00:00:00Z",
                   "mergedAt": "2026-01-08T00:00:00Z", "mergeCommit": {"oid": "f" * 40}, "labels": []}
-        kept = {"5": {"review": {"cost": 0.3, "runs": 1}}, "9": {"review": {"cost": 0.9, "runs": 1}}}
+        kept = {"5": {"review": {"cost": 0.3, "runs": 1, "secs": 30}}, "9": {"review": {"cost": 0.9, "runs": 1}}}
 
         found = {(i["kind"], i["number"]): i.get("cloud") for i in bugflow.status_data(
             cfg, [triaged, untriaged], [pr7, mine], [closed], merged=[merged], cloud=kept)["items"]}
         self.assertEqual(found, {
-            ("issue", 1): {"triage": {"cost": 0.6012, "runs": 2}, "review": {"cost": 2.0, "runs": 2},
-                           "risk": {"cost": 0.5, "runs": 1}},
+            ("issue", 1): {"triage": {"cost": 0.6012, "runs": 2, "secs": 60},
+                           "review": {"cost": 2.0, "runs": 2, "secs": 500}, "risk": {"cost": 0.5, "runs": 1, "secs": 40}},
             ("issue", 2): None,
-            ("issue", 3): {"triage": {"cost": 1.5, "runs": 1}, "review": {"cost": 0.3, "runs": 1}},
+            ("issue", 3): {"triage": {"cost": 1.5, "runs": 1, "secs": 90},
+                           "review": {"cost": 0.3, "runs": 1, "secs": 30}},
             ("pr", 8): {"review": {"cost": 2.0, "runs": 1}},
             ("pr", 9): {"review": {"cost": 0.9, "runs": 1}}})
 

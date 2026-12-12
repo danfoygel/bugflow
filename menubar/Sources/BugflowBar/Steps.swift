@@ -141,6 +141,9 @@ struct StatusItem: Codable, Hashable, Identifiable {
 struct CloudCost: Codable, Hashable {
     let cost: Double
     let runs: Int
+    /// How long those runs took, in seconds: the ones with a time marker (runner/bugflow.py CLOUD_TIME). Nil when none
+    /// has one (runs from before the workflows wrote it), or from a bugflow from before it said.
+    var secs: Double? = nil
 }
 
 /// The steps, as the strip shows them: a bug report's nine, in order. Device data is a step only for a report triage
