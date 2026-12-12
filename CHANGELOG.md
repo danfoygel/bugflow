@@ -5,6 +5,12 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**A phone that drops each connection as it opens shows "connection dropped", not devicectl's raw error.** A phone
+on the network with its tunnel up can still drop every connection to it as soon as it opens (devicectl's "The device
+disconnected immediately after connecting", CoreDeviceError 4000). The updates didn't recognise that error, so
+`apps status` and the menubar showed devicectl's own line, cut off mid-word. It now reads "connection dropped", as
+other dropped connections do.
+
 **A comment BugFiler posts for an app's reporter is theirs, not the owner's.** BugFiler, the in-app bug reporter, posts
 in-app replies and reports added to an existing issue with the app's token, which is the owner's, so bugflow read them
 as the owner's: an in-app reply woke triage, and one starting with 👍 or containing `/approve` approved the plan,
