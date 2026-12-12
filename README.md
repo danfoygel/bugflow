@@ -115,12 +115,18 @@ an issue there, and its runs are free.
 [`runner/actions-runner.sh <owner>/<repo>...`](runner/actions-runner.sh) sets all of this up, asking for your
 password where it needs it, and sets the variable once each runner is online:
 
-- **Its own macOS account.** Triage reads bug reports, and with BugFiler those are anyone's words, so a Claude session
-  there can be talked into reading files and quoting them in its comment. On GitHub's runners it sees nothing but the
-  job; on the Mac it sees whatever its account can. So the runner runs as a standard account of its own (not yours,
-  not an admin), and your home folder is closed to other accounts (`chmod 700 ~`: by default it, `~/Dev` and most
-  dotfolders are readable by every account). Its own home also keeps the Claude Code that claude-code-action installs,
-  and the `~/.claude/settings.json` it writes, away from yours.
+- **Kept to the job.** Triage reads bug reports, and with BugFiler those are anyone's words, so a Claude session
+  there can be talked into reading files and quoting them in its comment, or into changing files. On GitHub's runners
+  it sees nothing but the job, and the machine is thrown away after it; on the Mac the rest of the machine stays. So
+  Claude's tools in triage and review reach only the job's own files: Read, Glob and Grep in its checkout (and review's
+  temp folder), writes only to its answers, and no `git grep` (its `--open-files-in-pager` runs a command) or git
+  `--output` (writes any file).
+- **Its own macOS account,** standard, not yours and not an admin, in case anything gets past that: your home folder
+  is closed to other accounts (`chmod 700 ~`: by default it, `~/Dev` and most dotfolders are readable by every
+  account). Its home also keeps the Claude Code that claude-code-action installs, and the `~/.claude/settings.json`
+  it writes, away from yours. The repositories' runners share that account, so they can reach each other's files:
+  give them one only when the repositories trust each other (a bug repository and its code repo do), or set
+  `BUGFLOW_RUNNER_ACCOUNT` for an account of their own.
 - **One runner per repository.** A personal account's runners belong to a repository, so each private repository with
   the variable gets a runner of its own (a folder each, under the runner account's home), labeled `bugflow`. A runner
   runs one job at a time: events queue behind a running triage.

@@ -209,7 +209,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" fetch origin main
 
       # From main, not the PR: the same parsing as runner/bugflow.py's load() and sections().
@@ -353,12 +353,16 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
+          # Files: read in the checkout and the job's temp folder only, write only there, as on a self-hosted runner the
+          # rest of the machine outlasts the job. No `git grep` (its --open-files-in-pager runs a command: Grep does
+          # the search) and no git --output (writes any file).
           claude_args: |
             --model ${{ inputs.model }}
             --max-turns 80
             --permission-mode default
             --add-dir ${{ runner.temp }}
-            --allowedTools "Read,Glob,Grep,Edit(/${{ runner.temp }}/**),mcp__github_inline_comment__create_inline_comment,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(git grep:*),Bash(git merge-base:*)"
+            --allowedTools "Read(/${{ github.workspace }}/**),Read(/${{ runner.temp }}/**),Glob(/${{ github.workspace }}/**),Glob(/${{ runner.temp }}/**),Grep(/${{ github.workspace }}/**),Grep(/${{ runner.temp }}/**),Edit(/${{ runner.temp }}/**),mcp__github_inline_comment__create_inline_comment,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(git merge-base:*)"
+            --disallowedTools "Bash(git *--output*)"
           prompt: |
             You review pull requests for ${{ steps.config.outputs.app }}. Your review is the second pair of eyes
             before ${{ steps.config.outputs.owner_name }} (or, for the bug fixer's low-risk fixes, an automatic
@@ -471,12 +475,16 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
+          # Files: read in the checkout and the job's temp folder only, write only there, as on a self-hosted runner the
+          # rest of the machine outlasts the job. No `git grep` (its --open-files-in-pager runs a command: Grep does
+          # the search) and no git --output (writes any file).
           claude_args: |
             --model ${{ inputs.model }}
             --max-turns 80
             --permission-mode default
             --add-dir ${{ runner.temp }}
-            --allowedTools "Read,Glob,Grep,Edit(/${{ runner.temp }}/**),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(git grep:*)"
+            --allowedTools "Read(/${{ github.workspace }}/**),Read(/${{ runner.temp }}/**),Glob(/${{ github.workspace }}/**),Glob(/${{ runner.temp }}/**),Grep(/${{ github.workspace }}/**),Grep(/${{ runner.temp }}/**),Edit(/${{ runner.temp }}/**),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(git log:*),Bash(git show:*),Bash(git diff:*)"
+            --disallowedTools "Bash(git *--output*)"
           prompt: |
             You rate the risk of a pull request for ${{ steps.config.outputs.app }}: how bad would it be if this
             change were wrong? It has had a code review; your question is different. A low rating lets a fix from
