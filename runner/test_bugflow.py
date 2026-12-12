@@ -564,6 +564,9 @@ class WorkTests(unittest.TestCase):
         for key, answer in self.answers.items():
             if all(part in args for part in key):
                 return answer
+        # The issues the owner commented on lately, for approvals: none unless a test says (APPROVALS).
+        if any(str(arg).startswith("commenter:") for arg in args):
+            return []
         raise AssertionError(f"unexpected gh {args}")
 
     def pr(self, comments=(), inline=(), state="OPEN", mergeable="MERGEABLE", head="abc1234def", checks=()):
@@ -1225,6 +1228,124 @@ class BugFilerTests(unittest.TestCase):
         self.assertIn("The owner commented", bugflow.merge_blocker("me", pr, []))
         thumbs = {"comments": [from_app("👍")], "commits": commits, "headRefOid": ""}
         self.assertEqual(bugflow.thumbs_given(self.cfg, thumbs, []), [])
+
+
+APPROVALS = ("issue", "list", "open", "number,labels,comments")
+TRIAGED = comment("github-actions", f"{bugflow.TRIAGE} · small fix\n**Plan:** make it blue", "2026-01-01T00:00:00Z")
+
+
+class ApprovalTests(unittest.TestCase):
+    """The owner's 👍 (or /approve) on a plan, which the runner takes: pending_approval, find_work's approve job and
+    approve(), which labels the issue and says so."""
+
+    def setUp(self):
+        self.cfg = bugflow.load(checkout())
+        self.real_gh, self.real_write = bugflow.gh, bugflow.gh_write
+        self.addCleanup(setattr, bugflow, "gh", self.real_gh)
+        self.addCleanup(setattr, bugflow, "gh_write", self.real_write)
+        self.written = []
+        bugflow.gh_write = lambda *args, input=None: self.written.append((args, input)) or ""
+
+    def pending(self, *comments, labels=()):
+        issue = {"number": 5, "labels": [{"name": n} for n in labels], "comments": list(comments)}
+        return bugflow.pending_approval(self.cfg, issue)
+
+    def test_the_owners_thumbs_up_or_approve_after_the_plan(self):
+        for text in ("👍", "👍🏾 but make it red", "  :+1:", ":thumbsup:", "fine by me /approve"):
+            with self.subTest(text=text):
+                yes = comment("me", text, "2026-01-02T00:00:00Z")
+                self.assertIs(self.pending(TRIAGED, yes), yes)
+
+    def test_not_an_approval(self):
+        for who, text in [("me", "make it blue"), ("me", "is 👍 the right icon?"), ("someone", "👍"),
+                          ("me", f"{bugflow.MARK}\n👍"), ("me", f"👍{bugflow.BUGFILER}{{\"name\": \"Emma\"}} -->"),
+                          ("me", f"{bugflow.REVIEW_MARK}\n👍")]:
+            with self.subTest(who=who, text=text):
+                self.assertIsNone(self.pending(TRIAGED, comment(who, text, "2026-01-02T00:00:00Z")))
+
+    def test_answered_or_overtaken(self):
+        yes = comment("me", "👍", "2026-01-02T00:00:00Z")
+        # Acted on: the runner's "Approved", or the workflow's from before the runner took approvals.
+        mine = comment("me", f"{bugflow.MARK}\n{bugflow.APPROVED_MARK}\n{bugflow.APPROVED}", "2026-01-02T00:01:00Z")
+        self.assertIsNone(self.pending(TRIAGED, yes, mine))
+        old = comment("github-actions", "Approved, with any notes in that comment as part of the plan.",
+                      "2026-01-02T00:01:00Z")
+        self.assertIsNone(self.pending(TRIAGED, yes, old))
+        # Taken off later, by hand or by reopening the issue after its fix (the fixer's comments between): that
+        # approval is spent, and only a new one counts.
+        fixed = comment("me", f"{bugflow.MARK}\n### 🛠 Fix ready (Claude, desktop)", "2026-01-02T01:00:00Z")
+        self.assertIsNone(self.pending(TRIAGED, yes, mine))
+        self.assertIsNone(self.pending(TRIAGED, yes, mine, fixed))
+        # Another issue's triage saying it waits for this one changes no plan here: the approval still stands.
+        waits = comment("github-actions", f"{bugflow.WAITS} #9 (Triage)\nx\n<!-- bugflow-after: 9 -->",
+                        "2026-01-02T00:00:30Z")
+        self.assertIs(self.pending(TRIAGED, yes, waits), yes)
+        # A plan posted after it needs its own approval.
+        self.assertIsNone(self.pending(TRIAGED, yes, TRIAGED | {"createdAt": "2026-01-03T00:00:00Z"}))
+        # Another after the runner's "Approved" (a fix stopped, and the owner approves again) counts.
+        again = comment("me", "👍", "2026-01-04T00:00:00Z")
+        self.assertIs(self.pending(TRIAGED, yes, mine, again), again)
+        # The fixer has it already.
+        for label in ("approved", "fixing", "pr-open"):
+            self.assertIsNone(self.pending(TRIAGED, yes, labels=[label]))
+
+    def test_find_work_lines_up_an_approve_job_first(self):
+        yes = comment("me", "👍", "2026-01-02T00:00:00Z")
+        asked = []
+
+        def fake(*args):
+            asked.append(args)
+            if all(part in args for part in APPROVALS) and any(str(a).startswith("commenter:me ") for a in args):
+                return [{"number": 8, "labels": [{"name": "recommend-fix"}], "comments": [TRIAGED, yes]},
+                        {"number": 4, "labels": [], "comments": [TRIAGED]}]
+            return []
+        bugflow.gh = fake
+        jobs, _ = bugflow.find_work(self.cfg)
+        self.assertEqual(jobs, [{"kind": "approve", "issue": 8, "tier": "none", "reason": "#8: Sam approved it"}])
+        search = next(a for a in asked if "--search" in a and str(a[a.index("--search") + 1]).startswith("commenter:"))
+        self.assertIn("-label:approved -label:fixing -label:pr-open sort:updated-desc", search[search.index("--search") + 1])
+        self.assertNotIn("--label", search)   # no bug_label: every issue is a report
+
+    def test_a_search_github_wont_answer_holds_up_only_the_approvals(self):
+        def fake(*args):
+            if any(str(a).startswith("commenter:") for a in args):
+                raise RuntimeError("gh issue list: API rate limit exceeded")
+            if "--label" in args and "approved" in args:
+                return [{"number": 3, "labels": [], "comments": []}]
+            return []
+        bugflow.gh = fake
+        jobs, warnings = bugflow.find_work(self.cfg)
+        self.assertEqual([(j["kind"], j["issue"]) for j in jobs], [("fix", 3)])
+        self.assertIn("couldn't look for approvals: gh issue list: API rate limit exceeded", warnings)
+
+    def test_approve_labels_then_says_so(self):
+        yes = comment("me", "👍 and the dark mode one", "2026-01-02T00:00:00Z") | {"url": "https://x/5#c1"}
+        bugflow.gh = lambda *args: {"state": "OPEN", "labels": [{"name": "recommend-close"}, {"name": "size-small"}],
+                                    "comments": [TRIAGED, yes]}
+        self.assertEqual(bugflow.approve(self.cfg, 5), "#5: approved (approved, recommend-fix; took off recommend-close)")
+        (add, _), (remove, _), (said, text) = self.written
+        self.assertEqual(add, ("issue", "edit", "5", "--repo", "me/demo-bugs", "--add-label", "approved",
+                               "--add-label", "recommend-fix"))
+        self.assertEqual(remove, ("issue", "edit", "5", "--repo", "me/demo-bugs", "--remove-label", "recommend-close"))
+        self.assertEqual(said[:2], ("issue", "comment"))
+        self.assertTrue(text.startswith(f"{bugflow.MARK}\n{bugflow.APPROVED_MARK}\n") and "https://x/5#c1" in text)
+        # Its own comment ends the approval.
+        self.assertIsNone(self.pending(TRIAGED, yes, comment("me", text, "2026-01-02T00:01:00Z")))
+
+    def test_approve_while_it_needs_device_data_keeps_the_recommendation(self):
+        yes = comment("me", "👍", "2026-01-02T00:00:00Z")
+        bugflow.gh = lambda *args: {"state": "OPEN", "comments": [TRIAGED, yes],
+                                    "labels": [{"name": "recommend-investigate"}, {"name": bugflow.NEEDS_DEVICE}]}
+        self.assertEqual(bugflow.approve(self.cfg, 5), "#5: approved (approved)")
+        self.assertEqual(len(self.written), 2)   # the label, and the comment
+
+    def test_approve_changes_nothing_once_its_gone(self):
+        for issue in ({"state": "CLOSED", "labels": [], "comments": []},
+                      {"state": "OPEN", "labels": [{"name": "approved"}], "comments": []},
+                      {"state": "OPEN", "labels": [], "comments": [TRIAGED]}):
+            bugflow.gh = lambda *args, issue=issue: issue
+            bugflow.approve(self.cfg, 5)
+        self.assertEqual(self.written, [])
 
 
 class StatusTests(unittest.TestCase):

@@ -849,6 +849,28 @@ rm -f "$state/optimize.checked"; : >"$T/gh-calls"; starts=$(grep -c ' start ' "$
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run the optimizer just ran in"
 grep -q '(optimize: ' <(tail -n +$((starts + 1)) <(grep ' start ' "$state/runs.log")) && fail "the optimizer ran twice in a day"
 grep -q '^pr list .*--label fixer' "$T/gh-calls" && fail "counted the merged fixes within the day"
+# The owner's 👍 on a plan: labeled approved and said so with no session; the fix is the next check's.
+cat >"$T/bin/gh" <<SH
+#!/bin/bash
+echo "\$*" >>"$T/gh-calls"
+plan='{"author": {"login": "github-actions"}, "body": "### 🤖 Triage (Claude) · small fix", "createdAt": "2026-01-01T00:00:00Z"}'
+yes='{"author": {"login": "me"}, "body": "👍 and the dark one", "createdAt": "2026-01-02T00:00:00Z", "url": "https://github.com/me/demo-bugs/issues/8#issuecomment-1"}'
+case "\$*" in
+  "issue list "*"commenter:me "*) echo "[{\"number\": 8, \"labels\": [{\"name\": \"recommend-close\"}], \"comments\": [\$plan, \$yes]}]" ;;
+  "issue view 8 "*) echo "{\"state\": \"OPEN\", \"labels\": [{\"name\": \"recommend-close\"}], \"comments\": [\$plan, \$yes]}" ;;
+  "issue comment "*) cat >>"$T/approved-comment" ;;
+  *) echo '[]' ;;
+esac
+SH
+: >"$T/gh-calls"; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with an approval"
+grep -qx 'issue edit 8 --repo me/demo-bugs --add-label approved --add-label recommend-fix' "$T/gh-calls" \
+    || fail "approval labels: $(grep '^issue edit' "$T/gh-calls")"
+grep -qx 'issue edit 8 --repo me/demo-bugs --remove-label recommend-close' "$T/gh-calls" || fail "approval's recommendation"
+grep -q 'issuecomment-1' "$T/approved-comment" || fail "approval comment: $(cat "$T/approved-comment")"
+grep -q '<!-- bugflow-approved -->' "$T/approved-comment" || fail "approval comment's mark"
+grep -q '#8: approved (approved, recommend-fix; took off recommend-close)' "$state/check.log" || fail "check.log approval"
+[ -s "$T/claude-args" ] && fail "a session for an approval"
 # Turned off in bugflow.json: never.
 python3 -c 'import json, sys; c = json.load(open(sys.argv[1])); c["optimize"] = False; json.dump(c, open(sys.argv[1], "w"))' \
     "$T/repo/.github/bugflow.json"

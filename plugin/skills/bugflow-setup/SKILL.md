@@ -61,6 +61,7 @@ If `bugs_repo` doesn't exist, ask, then `gh repo create <bugs_repo> --private --
 Labels in both repos: `BUGFLOW/bin/bugflow labels <checkout>`.
 Copy `BUGFLOW/templates/triage.yml` to the bug repository's `.github/workflows/triage.yml` with `code-repo` set
 (through a temporary clone in the scratchpad, or `gh api -X PUT repos/<bugs_repo>/contents/.github/workflows/triage.yml`).
+Without `bug_label`, take `labeled` out of its issue types (the template's comment says why).
 Bugs in the code repo: no new repository; copy it to the code repo's `.github/workflows/claude-triage.yml` instead,
 without the `code-repo` line, and commit it with step 7's PR. Tell the owner that a 👍 on any bug report (any issue,
 without `bug_label`) approves it for the fixer.
@@ -74,7 +75,9 @@ If the app files reports with BugFiler, its README covers the in-app side and it
 Copy `BUGFLOW/templates/review.yml` to `.github/workflows/claude-review.yml`. If the repo should only merge reviewed
 work, suggest a ruleset on main requiring the "Claude review" status (Settings › Rules); don't change rules yourself.
 Mention `review.local` in `bugflow.json` (the fixer's PRs reviewed on this Mac, faster: see the README's "Local
-review of the fixer's PRs"); leave it `false` unless the owner wants it.
+review of the fixer's PRs"); leave it `false` unless the owner wants it. For a private code repo, set the repository
+variable to match, so the Review workflow needn't run a job to read it (README, "GitHub Actions minutes"):
+`gh variable set BUGFLOW_REVIEW_LOCAL --body <true or false> -R <code_repo>`.
 
 ## 5. The secrets (the owner's step)
 Tell the owner to run, in a terminal:
@@ -100,8 +103,8 @@ fine-grained token with read access to its contents as `CODE_REPO_TOKEN` in the 
 ## 7. Commit and check
 Commit the config and the review workflow (and the triage workflow, for bugs in the code repo) on a branch and open a
 PR (its own review is the first test: it runs without app notes until the config reaches main). Once merged, file a
-test issue in the bug repository: triage should comment within a few minutes, and a 👍 reply should label it
-`approved`, after which the fixer picks it up. Close the test issue (and its PR) when done. For bugs in the code repo,
+test issue in the bug repository: triage should comment within a few minutes, and a 👍 reply should be labeled
+`approved` by the fixer's next check (a few minutes, while this Mac is awake), after which the fixer picks it up. Close the test issue (and its PR) when done. For bugs in the code repo,
 the test issue goes there (with `bug_label`, if set), once the PR is merged: triage reads the config from main.
 
 ## Checking an existing setup
