@@ -5,6 +5,12 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**Fixer runs lists a code repo issue the run has lined up once, not twice.** With bugflow.json's code_issues, an
+approved issue of the code repo (`<name>#N`) the run going now had queued, or had started on, also showed as waiting
+for the next check: the menubar matched what the run had taken by bug repo number only. The two rows had the same ID,
+so the table drew both as the queued one, and selecting either selected both. It now matches each issue by its ref,
+as the runner's reasons name it.
+
 **A fix PR no longer shows in the menubar as a row of its own for minutes after the fixer opens it.** When a fixer
 run ends, the menubar asks GitHub again. If it was already asking, it dropped that request, and what the earlier one
 read could be from mid-run: the new PR, but not yet the `pr-open` label and "Fix ready" comment on its issue. The PR
