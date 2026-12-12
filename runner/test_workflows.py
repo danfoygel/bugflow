@@ -145,6 +145,27 @@ class PostTriageTests(unittest.TestCase):
                 self.assertEqual((code, posted), (0, None))
                 self.assertIn("::warning::Triage wrote no comment", out)
 
+    def test_a_refused_write_fails(self):
+        # Claude Code refused Claude's write (its tool rules not matching ./triage-*, say): an error, not a warning.
+        execution = os.path.join(self.dir, "refused.json")
+        denied = {"tool_name": "Write", "tool_use_id": "t1",
+                  "tool_input": {"file_path": "/home/runner/work/bugs/bugs/triage-comment.md", "content": "x"}}
+        with open(execution, "w") as f:
+            json.dump([{"type": "system"}, {"type": "result", "total_cost_usd": 0.1, "permission_denials": [denied]}], f)
+        for outcome in ("success", "failure"):
+            with self.subTest(outcome=outcome):
+                code, out, posted = self.run_step(outcome, execution)
+                self.assertEqual((code, posted), (1, None))
+                self.assertIn("::error::Claude Code refused Claude's write to /home/runner/work/bugs/bugs/triage-comment.md",
+                              out)
+        # Only a write: a refused Bash command alone leaves it a warning.
+        denied |= {"tool_name": "Bash", "tool_input": {"command": "git diff /dev/null x"}}
+        with open(execution, "w") as f:
+            json.dump([{"type": "result", "total_cost_usd": 0.1, "permission_denials": [denied]}], f)
+        code, out, _ = self.run_step("success", execution)
+        self.assertEqual(code, 0)
+        self.assertIn("::warning::Triage wrote no comment", out)
+
     def test_the_files_agree(self):
         # The guard is all that stops labels or the title changing with nothing said: it must check every file the
         # later steps act on, and the clear step must take out each file Claude writes, the prompt's names.

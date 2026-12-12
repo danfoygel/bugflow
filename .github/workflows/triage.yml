@@ -580,6 +580,31 @@ jobs:
               echo "::error::Triage wrote a recommendation, size or title but no comment (./triage-comment.md), so none is applied"
               exit 1
             fi
+            # A write Claude Code refused (Claude's tool rules not matching ./triage-*, say) is an error: as only a
+            # warning, triage would stop answering in every repo with each run green.
+            refused=$(python3 - <<'EOF'
+          import json, os
+          try:
+              with open(os.environ["EXECUTION"]) as f:
+                  text = f.read()
+              try:
+                  found = json.loads(text)
+                  messages = found if isinstance(found, list) else [found]
+              except ValueError:
+                  messages = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
+          except (OSError, ValueError):
+              messages = []
+          for m in messages:
+              if isinstance(m, dict) and m.get("type") == "result":
+                  for denied in m.get("permission_denials") or []:
+                      if isinstance(denied, dict) and denied.get("tool_name") in ("Write", "Edit", "MultiEdit"):
+                          print((denied.get("tool_input") or {}).get("file_path", "?"))
+          EOF
+            ) || refused=""
+            if [ -n "$refused" ]; then
+              echo "::error::Claude Code refused Claude's write to $(tr '\n' ' ' <<<"$refused")so triage wrote no comment"
+              exit 1
+            fi
             echo "::warning::Triage wrote no comment"
             exit 0
           fi

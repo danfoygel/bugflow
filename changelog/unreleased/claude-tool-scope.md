@@ -6,3 +6,6 @@ folder. `git grep` is gone from both (its `--open-files-in-pager` runs any comma
 `--output` (writes any file) is refused, and so is `git diff`: given a path outside the repo it turns into
 `git diff --no-index` by itself and prints any file. Review reads its diffs with `git diff-tree`, which takes only
 commits.
+
+A triage run that wrote no comment because Claude Code refused Claude's write now fails, rather than only warning,
+so tool rules that stop matching its answer files show as a red run, not as triage going quiet in every repo.
