@@ -5,6 +5,28 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**Triage and review use far fewer GitHub Actions minutes in a private repository.** GitHub bills each job there by
+the minute, rounded up, and most of triage's and review's jobs ran a few seconds only to decide there was nothing to
+do, so a busy bug repository used up a month's included minutes in days. Triage is now one job an event instead of
+a gate job plus a job for its work. An approval (a 👍 or `/approve`) starts no run: the runner on the Mac finds it
+at its next check, labels the issue `approved` and `recommend-fix` and says so on it ("👍 Approved"), and the fixer
+starts it at the check after; only the fixer acts on an approval, and only while the Mac is awake. With the
+repository variable `BUGFLOW_REVIEW_LOCAL` set to match `review.local`, the Review workflow skips its `where` job,
+and a push to the fixer's PR starts no job when its review is the Mac's. Without `bug_label`, the triage template's
+`labeled` event can go, since no label triages an issue then. The README's "GitHub Actions minutes" has the details.
+
+**Claude in Triage and Review reaches only the job's own files.** Anyone can write a bug report (through BugFiler,
+say) or a PR, and either can try to talk Claude into reading the runner's files or writing elsewhere; the job holds
+the Claude and GitHub tokens. Read, Glob, Grep and Write had no path limit. Read, Glob and Grep now reach only the
+checkout (and, in review, the job's temp folder), and Write only triage's answer files (`triage-*`) or review's temp
+folder. `git grep` is gone from both (its `--open-files-in-pager` runs any command: Grep does the search), git's
+`--output` (writes any file) is refused, and so is `git diff`: given a path outside the repo it turns into
+`git diff --no-index` by itself and prints any file. Review reads its diffs with `git diff-tree`, which takes only
+commits.
+
+A triage run that wrote no comment because Claude Code refused Claude's write now fails, rather than only warning,
+so tool rules that stop matching its answer files show as a red run, not as triage going quiet in every repo.
+
 **Fix runs no longer wait for the self-review and the simulator's boot one after the other.** A small fix spent most of
 its time in three steps that ran in turn: verify's build, booting the simulator for the screenshots, and the pre-push
 review. The fixer now commits the fix and starts its reviewer in the background before verify, and the review reads
