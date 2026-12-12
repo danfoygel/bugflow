@@ -944,27 +944,40 @@ case " \$* " in
     echo '{"type": "result", "total_cost_usd": 0.1, "result": "Addressed the review."}' ;;
   *)
     # A fix session that pushes after its own review (step 4b): the reviewer subagent's Write of the answer is in its
-    # stream, as Claude Code logs it (or, with self-forged, the answer is the session's own, with no reviewer).
+    # stream, as Claude Code logs it for one started in the background (or, with self-forged, the answer is the
+    # session's own, with no reviewer; with self-stale, the review is of the commit before the one pushed).
     if [ -e "$L/self-during" ]; then
       w="$L/push"; rm -rf "\$w"
       git clone -q "$L/origin.git" "\$w" 2>/dev/null && git -C "\$w" fetch -q origin refs/pull/9/head \\
         && git -C "\$w" checkout -q FETCH_HEAD && echo six >>"\$w/app.txt" && git -C "\$w" commit -qam six \\
         && git -C "\$w" push -q origin HEAD:refs/pull/9/head && git -C "\$w" rev-parse HEAD >"$L/head"
-      python3 - "$L/work/me--demo/self-\$(cat "$L/head")" "\$([ -e "$L/self-forged" ] && echo forged)" <<'PY'
+      reviewed=\$(cat "$L/head"); [ -e "$L/self-stale" ] && reviewed=\$(git -C "\$w" rev-parse HEAD~1)
+      python3 - "$L/work/me--demo/self-\$reviewed" "\$([ -e "$L/self-forged" ] && echo forged)" <<'PY'
 import json, os, sys
 d, forged = sys.argv[1], sys.argv[2]
 os.makedirs(d + "/review", exist_ok=True)
 summary = "### 🤖 Review (Claude)\n**Verdict:** looks good to merge\n**Findings:** None.\n**On screen:** no\n"
 open(d + "/review/summary.md", "w").write(summary)
 agent = {"type": "tool_use", "id": "toolu_a", "name": "Agent", "input": {"subagent_type": "bugflow-reviewer",
+         "run_in_background": True,
          "prompt": f"Review the change as {d}/review.prompt says: read it first, and follow it exactly."}}
 write = {"type": "tool_use", "id": "toolu_w", "name": "Write",
          "input": {"file_path": d + "/review/summary.md", "content": summary}}
 print(json.dumps({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [agent]}}))
+# Started in the background: the Agent call's result comes at once, and the fixer goes on (verify) as it reads.
+print(json.dumps({"type": "user", "parent_tool_use_id": None, "message": {"content": [
+    {"type": "tool_result", "tool_use_id": "toolu_a", "content": [{"type": "text", "text": "Async agent launched"}]}]}}))
+print(json.dumps({"type": "system", "subtype": "task_started", "task_id": "t1", "tool_use_id": "toolu_a"}))
+print(json.dumps({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [
+    {"type": "tool_use", "id": "toolu_v", "name": "Bash", "input": {"command": "bugflow verify w"}}]}}))
 done = {"type": "tool_result", "tool_use_id": "toolu_w", "content": "File created successfully"}
 if not forged:
     print(json.dumps({"type": "assistant", "parent_tool_use_id": "toolu_a", "message": {"content": [write]}}))
     print(json.dumps({"type": "user", "parent_tool_use_id": "toolu_a", "message": {"content": [done]}}))
+print(json.dumps({"type": "user", "parent_tool_use_id": None, "message": {"content": [
+    {"type": "tool_result", "tool_use_id": "toolu_v", "content": "verify: passed"}]}}))
+print(json.dumps({"type": "system", "subtype": "task_notification", "task_id": "t1", "tool_use_id": "toolu_a",
+                  "status": "completed"}))
 PY
     fi
     # The owner pausing the fixer as a fix session pushes.
@@ -1108,7 +1121,17 @@ logged | grep -q " start .* (review: claude-opus-5-5, high): #5: review of PR #9
     || fail "a review the fixer wrote itself was taken"
 grep -q "${fifth:0:7}: the fixer's own review isn't taken: the session's stream has no successful Write of summary.md" \
     "$state/reviews.log" || fail "reviews.log doesn't say why the fixer's own review wasn't taken"
-rm "$L/self-during" "$L/self-forged"
+rm "$L/self-forged"
+# A review of the commit before the one pushed (a commit after the review ended, or while it ran) isn't the push's:
+# the runner reviews it.
+touch "$L/self-stale"
+"$ROOT/bin/bugflow" run "$L/repo" || fail "run (a review of the commit before the push)"
+sixth=$(cat "$L/head")
+logged | grep -q " start .* (review: claude-opus-5-5, high): #5: review of PR #9 at ${sixth:0:7}" \
+    || fail "a review of the commit before the push was taken for it"
+[ -d "$L/work/me--demo/self-$(git -C "$L/origin.git" rev-parse "$sixth~1")/review" ] \
+    || fail "the stale review wasn't where the test meant it"
+rm "$L/self-during" "$L/self-stale"
 # `bugflow self-review` prepares that review for the fixer, in its worktree: the prompt, for the branch's head.
 git -C "$fw" switch -qc claude/bug-8-y origin/main && echo five >"$fw/app.txt" && git -C "$fw" commit -qam five
 task=$("$ROOT/bin/bugflow" self-review "$fw") || fail "self-review"

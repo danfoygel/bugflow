@@ -919,6 +919,28 @@ class ReviewerWroteTests(unittest.TestCase):
         self.stream(self.agent(), *self.write("summary.md", self.summary))
         self.assertTrue(review.reviewer_wrote(self.log, self.own))
 
+    def test_a_reviewer_in_the_background(self):
+        """Step 4b starts it with run_in_background: its Agent call's result comes at once, the fixer's own calls
+        (verify) go on beside the subagent's, and task events come between; the subagent's Write still carries the
+        Agent call's id as its parent_tool_use_id, as a real run's stream had it."""
+        agent = self.agent()
+        agent["message"]["content"][0]["input"]["run_in_background"] = True
+        own = lambda kind, part: {"type": kind, "parent_tool_use_id": None, "message": {"content": [part]}}  # noqa: E731
+        self.stream(
+            agent,
+            own("user", {"type": "tool_result", "tool_use_id": "a1",
+                         "content": [{"type": "text", "text": "Async agent launched successfully."}]}),
+            {"type": "system", "subtype": "task_started", "task_id": "t1", "tool_use_id": "a1"},
+            own("assistant", {"type": "tool_use", "id": "v1", "name": "Bash", "input": {"command": "bugflow verify w"}}),
+            {"type": "system", "subtype": "task_progress", "task_id": "t1", "tool_use_id": "a1"},
+            self.call("summary.md", self.summary),
+            own("user", {"type": "tool_result", "tool_use_id": "v1", "content": "verify: passed"}),
+            self.result("summary.md"),
+            {"type": "system", "subtype": "task_notification", "task_id": "t1", "tool_use_id": "a1",
+             "status": "completed"},
+        )
+        self.assertIsNone(review.not_the_reviewers(self.log, self.own))
+
     def test_not_the_reviewers(self):
         cases = [
             ("no log", None),
