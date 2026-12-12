@@ -571,9 +571,8 @@ updates and [the optimizer](#the-optimizer) (`bugflow pause`): a session or inst
 starts until you click **Resume** (each says, in orange, that it's paused; so does each app's line). Running the fixer
 or installing by hand still works; a run by hand doesn't start a paused optimizer. Pause installs shows only with an
 app that gets the updates, and Pause optimizer only with a repo the optimizer is on for (or while either is paused).
-⌃+ (or ⌃=) makes the text bigger in the menu and every window, ⌃− smaller and ⌃0 puts it back, from 80% to 200%, and
-⌘ works the same; the lights and the menu's width grow with it, and the size is kept across launches (the `fontScale`
-default).
+⌘+ (or ⌘=) makes the text bigger in the menu and every window, ⌘− smaller and ⌘0 puts it back, from 80% to 200%;
+the lights and the menu's width grow with it, and the size is kept across launches (the `fontScale` default).
 
 ```bash
 menubar/build.sh --install   # builds Bugflow.app into ~/Applications and opens it ("Open at login" is in its menu)

@@ -29,7 +29,7 @@ enum Snapshot {
         store.optimizerPaused = optimizer ?? Date()
         await save(MenuView().environmentObject(store).fontScaled(), size: nil, to: dir + "/menu-paused.png")
         (store.fixerPaused, store.installsPaused, store.optimizerPaused) = (fixer, installs, optimizer)
-        // Bigger text (⌃+ three times), whatever size is kept.
+        // Bigger text (⌘+ three times), whatever size is kept.
         await save(MenuView().environmentObject(store).scaledFont(.body).environment(\.fontScale, 1.35), size: nil,
                    to: dir + "/menu-large.png")
         let run = store.running.first ?? store.repos.compactMap { store.runs[$0.checkout]?.latest }.first
