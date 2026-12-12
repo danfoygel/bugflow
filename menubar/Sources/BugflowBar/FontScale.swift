@@ -1,12 +1,12 @@
 import AppKit
 import SwiftUI
 
-/// The app's text size: ⌃+ makes it bigger, ⌃− smaller and ⌃0 puts it back (⌘ works as well as ⌃), in every window,
+/// The app's text size: ⌘+ makes it bigger, ⌘− smaller and ⌘0 puts it back, as in other Mac apps, in every window,
 /// kept across launches. SwiftUI's Dynamic Type doesn't change fonts on macOS, so the views take their fonts from
 /// `scaledFont`, which sizes a text style's font by the scale, rather than from `font`.
 enum FontScale {
     static let key = "fontScale"
-    /// The sizes ⌃+ and ⌃− step through, as a factor on the system's.
+    /// The sizes ⌘+ and ⌘− step through, as a factor on the system's.
     static let steps: [Double] = [0.8, 0.9, 1, 1.1, 1.2, 1.35, 1.5, 1.75, 2]
 
     /// The scale as kept, within the steps' range (1 when nothing's kept).
@@ -19,11 +19,10 @@ enum FontScale {
     static func bigger(_ scale: Double) -> Double { steps.first { $0 > scale + 0.001 } ?? steps[steps.count - 1] }
     static func smaller(_ scale: Double) -> Double { steps.last { $0 < scale - 0.001 } ?? steps[0] }
 
-    /// The scale a key press makes of `scale`, or nil when the press isn't one of ⌃+ (⌃=), ⌃− and ⌃0 (or ⌘'s).
+    /// The scale a key press makes of `scale`, or nil when the press isn't one of ⌘+ (⌘=), ⌘− and ⌘0.
     static func change(_ scale: Double, characters: String?, modifiers: NSEvent.ModifierFlags) -> Double? {
-        // Shift is let through: ⌃+ is ⌃⇧= on most keyboards.
-        let held = modifiers.intersection([.control, .command, .option])
-        guard held == .control || held == .command else { return nil }
+        // Shift is let through: ⌘+ is ⌘⇧= on most keyboards.
+        guard modifiers.intersection([.control, .command, .option]) == .command else { return nil }
         switch characters {
         case "=", "+": return bigger(scale)
         case "-", "_": return smaller(scale)
@@ -138,7 +137,7 @@ extension View {
         modifier(ScaledSize(size: size, weight: weight))
     }
 
-    /// Puts a window's views at the app's text size, following ⌃+ and ⌃− as they're pressed.
+    /// Puts a window's views at the app's text size, following ⌘+ and ⌘− as they're pressed.
     func fontScaled() -> some View {
         modifier(FontScaled())
     }

@@ -22,21 +22,20 @@ final class FontScaleTests: XCTestCase {
         XCTAssertEqual(FontScale.clamp(1.35), 1.35)
     }
 
-    func testControlPlusMinusAndZeroChangeIt() {
+    func testCommandPlusMinusAndZeroChangeIt() {
         func press(_ characters: String, _ modifiers: NSEvent.ModifierFlags, at scale: Double = 1.2) -> Double? {
             FontScale.change(scale, characters: characters, modifiers: modifiers)
         }
-        XCTAssertEqual(press("=", .control), 1.35)
-        XCTAssertEqual(press("+", [.control, .shift]), 1.35)
-        XCTAssertEqual(press("-", .control), 1.1)
-        XCTAssertEqual(press("0", .control), 1)
-        // ⌘ as well, as other Mac apps have it.
         XCTAssertEqual(press("=", .command), 1.35)
+        XCTAssertEqual(press("+", [.command, .shift]), 1.35)
+        XCTAssertEqual(press("-", .command), 1.1)
         XCTAssertEqual(press("-", [.command, .numericPad]), 1.1)
-        // Not without ⌃ or ⌘, nor with both or with ⌥, nor another key.
+        XCTAssertEqual(press("0", .command), 1)
+        // Not without ⌘, nor with ⌃ instead or as well, nor with ⌥, nor another key.
         XCTAssertNil(press("=", []))
+        XCTAssertNil(press("=", .control))
         XCTAssertNil(press("-", [.control, .command]))
-        XCTAssertNil(press("-", [.control, .option]))
+        XCTAssertNil(press("-", [.command, .option]))
         XCTAssertNil(press("q", .command))
     }
 
