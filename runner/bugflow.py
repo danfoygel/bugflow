@@ -1198,11 +1198,13 @@ def find_work(cfg):
         jobs.append({"kind": kind, "issue": issue, "tier": tier, "reason": reason})
 
     # The owner's approvals no one has acted on (pending_approval), among the open issues they've commented on lately
-    # that the fixer doesn't have yet: each labeled approved now, so the fixer takes it at the check after.
+    # that the fixer doesn't have yet: each labeled approved now, so the fixer takes it at the check after. The latest
+    # updated first: a new 👍 updates its issue, so past 50 such issues it's the old ones that are left out.
     lately = (datetime.now(timezone.utc) - timedelta(days=APPROVAL_DAYS)).strftime("%Y-%m-%d")
     label = ["--label", cfg.bug_label] if cfg.bug_label else []
     for issue in sorted(gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", *label, "--search",
-                           f"commenter:{cfg.owner} updated:>={lately} -label:approved -label:fixing -label:pr-open",
+                           f"commenter:{cfg.owner} updated:>={lately} -label:approved -label:fixing -label:pr-open "
+                           "sort:updated-desc",
                            "--json", "number,labels,comments", "--limit", "50") or [], key=lambda i: i["number"]):
         if pending_approval(cfg, issue):
             job("approve", issue["number"], "none", f"{cfg.ref(issue['number'])}: {cfg.owner_name} approved it")

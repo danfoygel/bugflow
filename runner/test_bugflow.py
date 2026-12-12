@@ -1303,7 +1303,7 @@ class ApprovalTests(unittest.TestCase):
         jobs, _ = bugflow.find_work(self.cfg)
         self.assertEqual(jobs, [{"kind": "approve", "issue": 8, "tier": "none", "reason": "#8: Sam approved it"}])
         search = next(a for a in asked if "--search" in a and str(a[a.index("--search") + 1]).startswith("commenter:"))
-        self.assertIn("-label:approved -label:fixing -label:pr-open", search[search.index("--search") + 1])
+        self.assertIn("-label:approved -label:fixing -label:pr-open sort:updated-desc", search[search.index("--search") + 1])
         self.assertNotIn("--label", search)   # no bug_label: every issue is a report
 
     def test_approve_labels_then_says_so(self):
