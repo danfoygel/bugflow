@@ -1276,6 +1276,10 @@ class ApprovalTests(unittest.TestCase):
         fixed = comment("me", f"{bugflow.MARK}\n### 🛠 Fix ready (Claude, desktop)", "2026-01-02T01:00:00Z")
         self.assertIsNone(self.pending(TRIAGED, yes, mine))
         self.assertIsNone(self.pending(TRIAGED, yes, mine, fixed))
+        # Another issue's triage saying it waits for this one changes no plan here: the approval still stands.
+        waits = comment("github-actions", f"{bugflow.WAITS} #9 (Triage)\nx\n<!-- bugflow-after: 9 -->",
+                        "2026-01-02T00:00:30Z")
+        self.assertIs(self.pending(TRIAGED, yes, waits), yes)
         # A plan posted after it needs its own approval.
         self.assertIsNone(self.pending(TRIAGED, yes, TRIAGED | {"createdAt": "2026-01-03T00:00:00Z"}))
         # Another after the runner's "Approved" (a fix stopped, and the owner approves again) counts.

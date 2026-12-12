@@ -556,14 +556,14 @@ def pending_approval(cfg, issue):
     its next check), or None. Their latest approval, unless something came after it that answers it or moves the plan
     on: the runner's "Approved" (APPROVED_MARK), or any comment of the Triage workflow's (TRIAGE_BOT: a plan, new or
     changed, which needs its own approval; the "Approved" it posted before the runner took approvals; a reopen's
-    withdrawal). So an approval acted on once never counts again, and one that came before the plan it would approve
+    withdrawal) but another issue's triage telling this one it waits for it (WAITS), which changes no plan here. So an approval acted on once never counts again, and one that came before the plan it would approve
     never counts: the owner sees no "Approved" for it, and gives another 👍. An issue that's approved, being fixed or
     has its PR is the fixer's already."""
     if labels_of(issue) & {"approved", "fixing", "pr-open"}:
         return None
     pending = None
     for comment in issue.get("comments") or []:
-        if author(comment) == TRIAGE_BOT or APPROVED_MARK in body(comment):
+        if (author(comment) == TRIAGE_BOT and not body(comment).startswith(WAITS)) or APPROVED_MARK in body(comment):
             pending = None
         elif approval(cfg, comment):
             pending = comment
