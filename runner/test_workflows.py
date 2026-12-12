@@ -145,6 +145,27 @@ class PostTriageTests(unittest.TestCase):
                 self.assertEqual((code, posted), (0, None))
                 self.assertIn("::warning::Triage wrote no comment", out)
 
+    def test_a_refused_write_fails(self):
+        # Claude Code refused Claude's write (its tool rules not matching ./triage-*, say): an error, not a warning.
+        execution = os.path.join(self.dir, "refused.json")
+        denied = {"tool_name": "Write", "tool_use_id": "t1",
+                  "tool_input": {"file_path": "/home/runner/work/bugs/bugs/triage-comment.md", "content": "x"}}
+        with open(execution, "w") as f:
+            json.dump([{"type": "system"}, {"type": "result", "total_cost_usd": 0.1, "permission_denials": [denied]}], f)
+        for outcome in ("success", "failure"):
+            with self.subTest(outcome=outcome):
+                code, out, posted = self.run_step(outcome, execution)
+                self.assertEqual((code, posted), (1, None))
+                self.assertIn("::error::Claude Code refused Claude's write to /home/runner/work/bugs/bugs/triage-comment.md",
+                              out)
+        # Only a write: a refused Bash command alone leaves it a warning.
+        denied |= {"tool_name": "Bash", "tool_input": {"command": "git diff /dev/null x"}}
+        with open(execution, "w") as f:
+            json.dump([{"type": "result", "total_cost_usd": 0.1, "permission_denials": [denied]}], f)
+        code, out, _ = self.run_step("success", execution)
+        self.assertEqual(code, 0)
+        self.assertIn("::warning::Triage wrote no comment", out)
+
     def test_the_files_agree(self):
         # The guard is all that stops labels or the title changing with nothing said: it must check every file the
         # later steps act on, and the clear step must take out each file Claude writes, the prompt's names.
@@ -258,6 +279,94 @@ class GateTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(evaluate(review, self.comment(body, pr=True) | {"needs": needs}), runs)
         self.assertFalse(evaluate(review, self.comment("/review", login="someone", pr=True) | {"needs": needs}))
+
+
+class ToolScopeTests(unittest.TestCase):
+    """What Claude may reach in the Triage and Review workflows. A bug report or a PR can be written by anyone (through
+    BugFiler, say) and try to talk Claude into reading the runner's secrets or writing elsewhere, so files are reached
+    only through path-scoped rules, and git's ways around them are refused."""
+
+    BARE = {"Read", "Glob", "Grep", "Write", "Edit", "MultiEdit"}
+
+    def steps(self):
+        """(workflow, allowed rules, denied rules) for each Claude step."""
+        found = []
+        for name in ("triage.yml", "review.yml"):
+            for args in re.findall(r"claude_args: \|\n((?:            .*\n)+)", read(name)):
+                allowed = re.findall(r'--allowedTools "([^"]*)"', args)
+                denied = re.findall(r'--disallowedTools "([^"]*)"', args)
+                self.assertEqual(len(allowed), 1, name)
+                found.append((name, allowed[0].split(","), denied[0].split(",") if denied else []))
+        return found
+
+    def test_every_claude_step_is_checked(self):
+        self.assertEqual([name for name, _, _ in self.steps()], ["triage.yml", "review.yml", "review.yml"])
+
+    def test_no_file_tool_without_a_path(self):
+        for name, allowed, _ in self.steps():
+            with self.subTest(name=name):
+                self.assertEqual([rule for rule in allowed if rule.strip() in self.BARE], [])
+                for rule in allowed:
+                    tool = rule.split("(", 1)[0]
+                    if tool in self.BARE:
+                        self.assertRegex(rule, r"^\w+\(/\$\{\{ (github\.workspace|runner\.temp) \}\}/")
+                # Write reaches files through Edit's rules alone.
+                self.assertEqual([rule for rule in allowed if rule.startswith("Write")], [])
+
+    def test_triage_writes_only_its_answers(self):
+        (_, allowed, _), = [step for step in self.steps() if step[0] == "triage.yml"]
+        self.assertEqual([rule for rule in allowed if rule.startswith("Edit")], ["Edit(/${{ github.workspace }}/triage-*)"])
+
+    def test_no_git_grep(self):
+        # --open-files-in-pager=<command> runs any command; Grep does the search.
+        for name, allowed, _ in self.steps():
+            with self.subTest(name=name):
+                self.assertEqual([rule for rule in allowed if "grep" in rule and rule.startswith("Bash")], [])
+
+    def test_gits_ways_around_the_paths_are_refused(self):
+        for name, _, denied in self.steps():
+            with self.subTest(name=name):
+                # --output=<file> writes any file.
+                self.assertIn("Bash(git *--output*)", denied)
+        for name, allowed, denied in self.steps():
+            with self.subTest(name=name):
+                # Given two paths, one outside the repo (`git diff /dev/null ~/.zshrc`), git diff turns into
+                # `git diff --no-index` by itself and prints the file, past the --no-index rule: git diff is refused
+                # outright, and git diff-tree, which takes only commits, gives the diffs instead.
+                self.assertEqual([rule for rule in allowed if re.match(r"Bash\(git diff(?!-tree:)", rule)], [])
+                # Claude Code runs read-only commands like git diff unasked, so leaving it out isn't enough.
+                for rule in ("Bash(git *--no-index*)", "Bash(git diff *)", "Bash(git * diff *)"):
+                    self.assertIn(rule, denied)
+
+
+class RiskFailsClosedTests(unittest.TestCase):
+    """review.yml's "Decide the risk": an answer Claude didn't write (its Write refused, say) rates the PR high."""
+
+    def test_no_answer_is_high(self):
+        work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, work, True)
+        os.makedirs(os.path.join(work, "bin"))
+        calls = os.path.join(work, "calls")
+        gh = os.path.join(work, "bin", "gh")
+        with open(gh, "w") as f:
+            f.write(f'#!/bin/bash\necho "$*" >> {calls}\ncat >> {calls}\n')
+        os.chmod(gh, os.stat(gh).st_mode | stat.S_IEXEC)
+        script = os.path.join(work, "step.sh")
+        with open(script, "w") as f:
+            f.write(step_script(read("review.yml"), "Decide the risk"))
+        env = dict(os.environ, PATH=os.path.join(work, "bin") + os.pathsep + os.environ["PATH"],
+                   GITHUB_REPOSITORY="me/app", GITHUB_OUTPUT=os.path.join(work, "out"), RUNNER_TEMP=work, PR="7",
+                   FIXER="true", ANSWER=os.path.join(work, "risk.md"), CONFIGURED="true", OWNER_NAME="Me",
+                   EXECUTION="", RUN="1-1")
+        done = subprocess.run(["bash", "-e", script], cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with open(os.path.join(work, "out")) as f:
+            self.assertEqual(f.read(), "risk=high\n")
+        with open(calls) as f:
+            posted = f.read()
+        self.assertIn("--add-label risk-high --remove-label risk-low", posted)
+        self.assertIn("didn't give a clear answer", posted)
 
 
 class NoteWaitingTests(unittest.TestCase):
