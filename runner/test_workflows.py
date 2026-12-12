@@ -307,10 +307,15 @@ class ToolScopeTests(unittest.TestCase):
             with self.subTest(name=name):
                 # --output=<file> writes any file.
                 self.assertIn("Bash(git *--output*)", denied)
-        # git diff --no-index prints any file; only review allows git diff.
         for name, allowed, denied in self.steps():
-            if any(rule.startswith("Bash(git diff") for rule in allowed):
-                self.assertIn("Bash(git *--no-index*)", denied)
+            with self.subTest(name=name):
+                # Given two paths, one outside the repo (`git diff /dev/null ~/.zshrc`), git diff turns into
+                # `git diff --no-index` by itself and prints the file, past the --no-index rule: git diff is refused
+                # outright, and git diff-tree, which takes only commits, gives the diffs instead.
+                self.assertEqual([rule for rule in allowed if re.match(r"Bash\(git diff(?!-tree:)", rule)], [])
+                # Claude Code runs read-only commands like git diff unasked, so leaving it out isn't enough.
+                for rule in ("Bash(git *--no-index*)", "Bash(git diff *)", "Bash(git -C * diff *)"):
+                    self.assertIn(rule, denied)
 
 
 class RiskFailsClosedTests(unittest.TestCase):

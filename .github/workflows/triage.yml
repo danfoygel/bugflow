@@ -355,13 +355,15 @@ jobs:
           allowed_bots: ${{ github.event_name == 'workflow_dispatch' && 'github-actions' || '' }}
           # Files: read in the job's checkout only, write only its answers (triage-*): anyone can write a report, and
           # one can try to talk Claude into reading the runner's secrets or writing elsewhere. No `git grep` (its
-          # --open-files-in-pager runs any command: Grep does the search) and no git --output (writes any file).
+          # --open-files-in-pager runs any command: Grep does the search), no git --output (writes any file) and no
+          # `git diff`, which Claude Code runs unasked as read-only: given a path outside the repo it turns into
+          # `git diff --no-index` and prints any file.
           claude_args: |
             --model ${{ inputs.model }}
             --max-turns 80
             --permission-mode default
             --allowedTools "Read(/${{ github.workspace }}/**),Glob(/${{ github.workspace }}/**),Grep(/${{ github.workspace }}/**),Edit(/${{ github.workspace }}/triage-*),Bash(gh issue view:*),Bash(gh issue list:*),Bash(gh pr list:*),Bash(gh pr view:*),Bash(git -C code log:*),Bash(git -C code show:*)"
-            --disallowedTools "Bash(git *--output*)"
+            --disallowedTools "Bash(git *--output*),Bash(git *--no-index*),Bash(git diff *),Bash(git -C * diff *)"
           prompt: |
             You triage bug reports for ${{ needs.gate.outputs.app }}. ${{ needs.gate.outputs.where }}
 

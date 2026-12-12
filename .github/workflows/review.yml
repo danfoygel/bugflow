@@ -350,15 +350,17 @@ jobs:
           github_token: ${{ github.token }}
           # Files: read in the checkout and the job's temp folder only, write only in the temp folder: the PR's text and
           # code can try to talk Claude into reading the runner's secrets or writing elsewhere. No `git grep` (its
-          # --open-files-in-pager runs any command: Grep does the search), no git --output (writes any file) and no
-          # `git diff --no-index` (prints any file, around the Read limit).
+          # --open-files-in-pager runs any command: Grep does the search), no git --output (writes any file), and
+          # `git diff-tree`, not `git diff`: given two paths, one outside the repo, `git diff` turns into
+          # `git diff --no-index` by itself and prints any file, around the Read limit. diff-tree takes only commits.
+          # git diff is denied, not just left out: Claude Code runs read-only commands like it unasked.
           claude_args: |
             --model ${{ inputs.model }}
             --max-turns 80
             --permission-mode default
             --add-dir ${{ runner.temp }}
-            --allowedTools "Read(/${{ github.workspace }}/**),Read(/${{ runner.temp }}/**),Glob(/${{ github.workspace }}/**),Glob(/${{ runner.temp }}/**),Grep(/${{ github.workspace }}/**),Grep(/${{ runner.temp }}/**),Edit(/${{ runner.temp }}/**),mcp__github_inline_comment__create_inline_comment,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(git merge-base:*)"
-            --disallowedTools "Bash(git *--output*),Bash(git *--no-index*)"
+            --allowedTools "Read(/${{ github.workspace }}/**),Read(/${{ runner.temp }}/**),Glob(/${{ github.workspace }}/**),Glob(/${{ runner.temp }}/**),Grep(/${{ github.workspace }}/**),Grep(/${{ runner.temp }}/**),Edit(/${{ runner.temp }}/**),mcp__github_inline_comment__create_inline_comment,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(git log:*),Bash(git show:*),Bash(git diff-tree:*),Bash(git merge-base:*)"
+            --disallowedTools "Bash(git *--output*),Bash(git *--no-index*),Bash(git diff *),Bash(git -C * diff *)"
           prompt: |
             You review pull requests for ${{ steps.config.outputs.app }}. Your review is the second pair of eyes
             before ${{ steps.config.outputs.owner_name }} (or, for the bug fixer's low-risk fixes, an automatic
@@ -372,7 +374,8 @@ jobs:
             Comment that asked for this review (if any): ${{ github.event.comment.html_url }}
 
             ## Read
-            1. `gh pr view ${{ env.PR }} --comments`, and the diff with `git diff origin/main...HEAD`. The checkout
+            1. `gh pr view ${{ env.PR }} --comments`, and the diff with `git diff-tree -p --merge-base origin/main
+               HEAD` (`git diff` isn't allowed: use diff-tree for every diff). The checkout
                is the commit you're reviewing, and you can read any file around it. Not `gh pr diff`: it shows the
                PR's live head, which a push during your review moves past the commit your verdict is recorded on.
             2. Read `CLAUDE.md` if there is one (layout, conventions, gotchas), and any design docs it points to for
@@ -380,7 +383,7 @@ jobs:
             3. On a push (`synchronize`) or a `/review` comment, this is a re-review. Read
                `${{ runner.temp }}/earlier-review.md`: the commit the last summary reviewed, and every earlier inline
                comment with its replies (`gh pr view --comments` doesn't show those). Focus on the request, if
-               any, and on the commits since that one (`git log <sha>..HEAD`, `git diff <sha>..HEAD`; if it's
+               any, and on the commits since that one (`git log <sha>..HEAD`, `git diff-tree -p <sha> HEAD`; if it's
                unknown, the whole diff). Say in the summary which earlier findings are now fixed, and never post
                an inline comment that repeats one already made.
 
@@ -473,15 +476,17 @@ jobs:
           github_token: ${{ github.token }}
           # Files: read in the checkout and the job's temp folder only, write only in the temp folder: the PR's text and
           # code can try to talk Claude into reading the runner's secrets or writing elsewhere. No `git grep` (its
-          # --open-files-in-pager runs any command: Grep does the search), no git --output (writes any file) and no
-          # `git diff --no-index` (prints any file, around the Read limit).
+          # --open-files-in-pager runs any command: Grep does the search), no git --output (writes any file), and
+          # `git diff-tree`, not `git diff`: given two paths, one outside the repo, `git diff` turns into
+          # `git diff --no-index` by itself and prints any file, around the Read limit. diff-tree takes only commits.
+          # git diff is denied, not just left out: Claude Code runs read-only commands like it unasked.
           claude_args: |
             --model ${{ inputs.model }}
             --max-turns 80
             --permission-mode default
             --add-dir ${{ runner.temp }}
-            --allowedTools "Read(/${{ github.workspace }}/**),Read(/${{ runner.temp }}/**),Glob(/${{ github.workspace }}/**),Glob(/${{ runner.temp }}/**),Grep(/${{ github.workspace }}/**),Grep(/${{ runner.temp }}/**),Edit(/${{ runner.temp }}/**),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(git log:*),Bash(git show:*),Bash(git diff:*)"
-            --disallowedTools "Bash(git *--output*),Bash(git *--no-index*)"
+            --allowedTools "Read(/${{ github.workspace }}/**),Read(/${{ runner.temp }}/**),Glob(/${{ github.workspace }}/**),Glob(/${{ runner.temp }}/**),Grep(/${{ github.workspace }}/**),Grep(/${{ runner.temp }}/**),Edit(/${{ runner.temp }}/**),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(git log:*),Bash(git show:*),Bash(git diff-tree:*)"
+            --disallowedTools "Bash(git *--output*),Bash(git *--no-index*),Bash(git diff *),Bash(git -C * diff *)"
           prompt: |
             You rate the risk of a pull request for ${{ steps.config.outputs.app }}: how bad would it be if this
             change were wrong? It has had a code review; your question is different. A low rating lets a fix from
@@ -492,8 +497,8 @@ jobs:
             ${{ steps.config.outputs.about }}
 
             PR: #${{ env.PR }} in ${{ github.repository }}. The checkout is the commit you're rating: read the diff
-            with `git diff origin/main...HEAD` (not `gh pr diff`, which shows the PR's live head and can be a newer
-            push) and any code around it. `CLAUDE.md`, if
+            with `git diff-tree -p --merge-base origin/main HEAD` (`git diff` isn't allowed; not `gh pr diff`, which
+            shows the PR's live head and can be a newer push) and any code around it. `CLAUDE.md`, if
             there is one, describes the app and its hazards.
 
             **What's high.** A mistake in the change could plausibly raise a security concern (authentication,
