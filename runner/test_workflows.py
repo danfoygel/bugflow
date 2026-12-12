@@ -213,11 +213,35 @@ python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$@" >> "{self.lo
         self.answer(151, state="CLOSED")
         # Only the workflow's own notice counts as told: a reporter's copy of the marker doesn't stop one.
         self.answer(152, comments=[dict(told, author={"login": "someone"})])
-        out, posted = self.run_step(f"{bugflow.TRIAGE}\n**Before:** #150, #151, #152, #153\n")
+        out, posted = self.run_step(f"{bugflow.TRIAGE}\n**Before:** #150, #151, #152\n")
         self.assertEqual([args[2] for args in posted], ["152"])
         self.assertIn("#150 was told to wait for #155 already", out)
         self.assertIn("#151 isn't open", out)
-        self.assertIn("::warning::Couldn't read #153", out)
+        self.assertIn("::warning::Couldn't read #153", self.run_step(f"{bugflow.TRIAGE}\n**Before:** #153\n")[0])
+
+    def test_at_most_three(self):
+        # Triage reads reporters' text: a triage talked into naming many issues holds no more than MOST of them.
+        for n in range(140, 146):
+            self.answer(n)
+        out, posted = self.run_step(f"{bugflow.TRIAGE}\n**Before:** #143, #140, #143, #141, #142, #144, #145\n")
+        self.assertEqual([args[2] for args in posted], ["143", "140", "141"])
+        self.assertIn("::warning::The triage names 6 issues", out)
+
+    def test_never_one_this_one_waits_for(self):
+        # #155 waits for #150 (its triage's **After:**) and #151 (#151's notice on it): telling either to wait for
+        # #155 would hold both for good. A notice from before the latest **After:** line no longer counts (#152).
+        for n in (150, 151, 152, 153):
+            self.answer(n)
+        bot = {"login": "github-actions"}
+        self.answer(155, comments=[
+            {"author": bot, "body": "### ⏳ Waits for #152 (Triage)\nx\n<!-- bugflow-after: 152 -->"},
+            {"author": bot, "body": f"{bugflow.TRIAGE}\n**After:** #150"},
+            {"author": bot, "body": "### ⏳ Waits for #151 (Triage)\nx\n<!-- bugflow-after: 151 -->"},
+            {"author": bot, "body": f"{bugflow.TRIAGE}\n**Plan:** changed"}])
+        out, posted = self.run_step(f"{bugflow.TRIAGE}\n**Before:** #150, #151, #152\n")
+        self.assertEqual([args[2] for args in posted], ["152"])
+        self.assertIn("::warning::#155 waits for #150 itself", out)
+        self.assertIn("::warning::#155 waits for #151 itself", out)
 
     def test_nothing_without_the_line(self):
         self.answer(154)

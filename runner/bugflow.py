@@ -1247,8 +1247,8 @@ def lands_first(cfg, n, landed):
     if n not in landed:
         try:
             found = gh("issue", "view", str(n), "--repo", cfg.bugs_repo, "--json", "state,stateReason")
-        except RuntimeError:
-            found = {"state": "UNREAD"}
+        except (RuntimeError, subprocess.TimeoutExpired):
+            found = {"state": "UNREAD"}   # held this check, with find_work's warning; the rest of the check goes on
         if found.get("state") == "OPEN":
             landed[n] = False
         else:

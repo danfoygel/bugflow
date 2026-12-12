@@ -3,6 +3,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -1091,13 +1092,24 @@ class WorkTests(unittest.TestCase):
         self.answers[("view", "40", "state,stateReason")] = {"state": "OPEN"}
         self.answers[("view", "41", "state,stateReason")] = {"state": "CLOSED", "stateReason": "COMPLETED"}
         self.answers[("view", "42", "state,stateReason")] = {"state": "CLOSED", "stateReason": "NOT_PLANNED"}
+        fake = self.fake_gh
+
+        def slow(*args):   # gh timing out on one issue holds what waits for it, and the check goes on
+            if "43" in args:
+                raise subprocess.TimeoutExpired("gh", 60)
+            return fake(*args)
+
+        bugflow.gh = slow
+        self.answers[("approved",)].append({"number": 34, "labels": [], "comments": [triage("**After:** #43")]})
         jobs, warnings = bugflow.find_work(self.cfg)
         self.assertEqual([j["issue"] for j in jobs if j["kind"] == "fix"], [22, 24, 27, 29, 30, 31])
         self.assertIn("#25 waits for #42 to land first, but it was closed without a fix (or couldn't be read): tell "
                       "triage on #25 what it should do now", warnings)
         self.assertIn("#32, #33 each wait for another of them to land first (triage's **After:**), so none is fixed: "
                       "tell triage on one of them which goes first", warnings)
-        self.assertEqual(len(warnings), 2, warnings)
+        self.assertIn("#34 waits for #43 to land first, but it was closed without a fix (or couldn't be read): tell "
+                      "triage on #34 what it should do now", warnings)
+        self.assertEqual(len(warnings), 3, warnings)
         # #3's PR merged: what waited for it goes.
         self.answers[("pr", "view", "7", "state")] = {"state": "MERGED"}
         jobs = bugflow.find_work(self.cfg)[0]
