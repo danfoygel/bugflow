@@ -1,4 +1,5 @@
-"""Tests for the cloud cost steps in .github/workflows/: python3 -m unittest discover runner -p test_workflows.py.
+"""Tests for the cloud cost steps and the comment gates in .github/workflows/:
+python3 -m unittest discover runner -p test_workflows.py.
 
 They run the workflows' own text (the marker strip, triage.yml's "Post the triage" step), read out of the YAML, so they
 can't drift from it: a stand-in `gh` on the PATH takes what would be posted."""
@@ -153,6 +154,95 @@ class PostTriageTests(unittest.TestCase):
                 os.remove(os.path.join(self.work, name))
         self.write("triage-recommendation", "fix\n")
         self.assertEqual(self.run_step("failure")[0], 0)   # Claude's step failed: as before, only a warning
+
+
+def job_if(text, job):
+    """The `if: >-` expression of job `job`, folded onto one line as GitHub reads it."""
+    start = text.index("\n    if: >-\n", text.index(f"\n  {job}:\n")) + len("\n    if: >-\n")
+    lines = []
+    for line in text[start:].split("\n"):
+        if not line.startswith("      "):
+            break
+        lines.append(line.strip())
+    return " ".join(lines)
+
+
+def evaluate(expression, context):
+    """A GitHub Actions expression, for the few parts the jobs' `if:`s use: context paths (null when missing), string
+    literals, ==, !=, !, &&, || and parentheses, and contains, startsWith (both ignore case, as GitHub's do), fromJSON
+    and cancelled. Anything else is an error, not a guess."""
+    def lookup(path):
+        value = context
+        for key in path.split("."):
+            value = value.get(key) if isinstance(value, dict) else None
+        return value
+
+    def text(value):
+        return "" if value is None else str(value)
+
+    def contains(haystack, needle):
+        if isinstance(haystack, list):
+            return any(text(item).lower() == text(needle).lower() for item in haystack)
+        return text(needle).lower() in text(haystack).lower()
+
+    functions = {"contains": contains, "startsWith": lambda a, b: text(a).lower().startswith(text(b).lower()),
+                 "fromJSON": json.loads, "cancelled": lambda: False}
+    out = []
+    for token in re.findall(r"'(?:[^']|'')*'|[A-Za-z_][\w.-]*|==|!=|&&|\|\||!|\(|\)|,|\S", expression):
+        if token.startswith("'"):
+            out.append(repr(token[1:-1].replace("''", "'")))
+        elif token in functions:
+            out.append(f"functions[{token!r}]")
+        elif re.match(r"[A-Za-z_]", token):
+            out.append(f"lookup({token!r})")
+        elif token in ("==", "!=", "(", ")", ","):
+            out.append(token)
+        else:
+            out.append({"&&": " and ", "||": " or ", "!": " not "}[token])
+    return bool(eval("".join(out), {"functions": functions, "lookup": lookup}))
+
+
+class GateTests(unittest.TestCase):
+    """Which comments the Triage and Review workflows act on: the owner's own, never the fixer's or BugFiler's (an
+    app's in-app reporter, which posts with the owner's token for whoever typed a name in the app)."""
+
+    BUGFILER = '\n\n<sub>From Emma, in Demo</sub>\n\n<!-- bugfiler-from {"name":"Emma"} -->\n'
+
+    def comment(self, body, login="danfoygel", pr=False):
+        issue = {"number": 5} | ({"pull_request": {"url": "x"}} if pr else {})
+        return {"github": {"event_name": "issue_comment", "repository_owner": "danfoygel",
+                           "event": {"issue": issue, "comment": {"user": {"login": login}, "body": body}}}}
+
+    def test_triage_takes_the_owners_comments_only(self):
+        gate = job_if(read("triage.yml"), "gate")
+        for body, login, pr, runs in [
+            ("👍", "danfoygel", False, True),
+            ("make it blue", "danfoygel", False, True),
+            ("👍", "someone", False, False),
+            ("👍", "danfoygel", True, False),
+            ("<!-- claude-desktop -->\n### 🛠 Fix ready (Claude, desktop)", "danfoygel", False, False),
+            ("👍" + self.BUGFILER, "danfoygel", False, False),
+            ("/approve" + self.BUGFILER, "danfoygel", False, False),
+            ("it still crashes" + self.BUGFILER, "danfoygel", False, False),
+            ("<!-- claude-desktop -->\n👍" + self.BUGFILER, "danfoygel", False, False),
+        ]:
+            with self.subTest(body=body, login=login, pr=pr):
+                self.assertEqual(evaluate(gate, self.comment(body, login, pr)), runs)
+
+    def test_triage_still_takes_issue_events(self):
+        gate = job_if(read("triage.yml"), "gate")
+        opened = {"github": {"event_name": "issues", "event": {"action": "opened"}}}
+        self.assertTrue(evaluate(gate, opened))
+        ours = {"github": {"event_name": "issues", "event": {"action": "labeled", "label": {"name": "approved"}}}}
+        self.assertFalse(evaluate(gate, ours))
+
+    def test_review_takes_the_owners_review_comments_only(self):
+        review = job_if(read("review.yml"), "review")
+        needs = {"where": {"outputs": {"local": ""}}, "wait": {"result": "skipped", "outputs": {}}}
+        for body, runs in [("/review", True), ("/review" + self.BUGFILER, False), ("please review", False)]:
+            with self.subTest(body=body):
+                self.assertEqual(evaluate(review, self.comment(body, pr=True) | {"needs": needs}), runs)
+        self.assertFalse(evaluate(review, self.comment("/review", login="someone", pr=True) | {"needs": needs}))
 
 
 if __name__ == "__main__":

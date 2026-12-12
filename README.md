@@ -11,7 +11,7 @@ cloud, or bugflow's runner on the Mac (✦ where a Claude session does it).
 
 | Part | Where | What |
 |---|---|---|
-| [`triage.yml`](.github/workflows/triage.yml) | reusable workflow, called from the bug repository (or the code repo) | Claude reads the report and the code, posts a plan, labels `recommend-fix` / `-investigate` / `-close` and sizes it `size-small` / `size-large`, retitling the issue when its title no longer fits (not when it's close enough, or someone with write access renamed it); a 👍 or `/approve` from the owner labels it `approved` and `recommend-fix`. When the answer is on a device, it [hands the report to the fixer](#device-data) for the data first (`needs-device`) |
+| [`triage.yml`](.github/workflows/triage.yml) | reusable workflow, called from the bug repository (or the code repo) | Claude reads the report and the code, posts a plan, labels `recommend-fix` / `-investigate` / `-close` and sizes it `size-small` / `size-large`, retitling the issue when its title no longer fits (not when it's close enough, or someone with write access renamed it); a 👍 or `/approve` from the owner labels it `approved` and `recommend-fix` (never one in a comment BugFiler posted for an app's reporter, [which is theirs](#the-fixer-on-the-mac)). When the answer is on a device, it [hands the report to the fixer](#device-data) for the data first (`needs-device`) |
 | [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs and, separately, rates its risk (`risk-low` / `risk-high`, in a comment that says, for a high one, what the impact is, why, and how to verify and mitigate it); the fixer's PRs are merged by bugflow's runner when low risk, the review looks good and the other checks have passed (never one that changes `.github/` or deletes or skips a test), or, when they change what's on screen, [on your 👍](#screenshots-and-your-); your own never do (or, with `review.local`, the fixer's PRs are [reviewed on the Mac](#local-review-of-the-fixers-prs)) |
 | [`bin/bugflow`](bin/bugflow) | this Mac, from launchd | checks GitHub for work (no tokens spent) and starts Claude headless with the fixer's instructions, a session per job on its tier's model: the ones that write code one at a time per repo, the rest beside them |
 | [`fix-approved-bugs`](plugin/skills/fix-approved-bugs/SKILL.md) | the plugin's skill, and the fixer's instructions | close out merged fixes, address reviews, pull device data for triage, implement approved plans in worktrees |
@@ -191,7 +191,12 @@ there until it's clean). Every fix PR that changes what's on screen shows the fi
 box around the part that changed where it's easy to miss, a before and after where it only shows next to how it was,
 and rarely a short video; [required](#screenshots-and-your-)), taken as `bugflow.md`'s `Fix` notes say and kept on a `<fix branch>-screenshots` branch of their own so they
 never reach main. `gh` must be logged in as the owner: the fixer's comments post as them, marked `<!-- claude-desktop
--->` so triage ignores them and the checks can tell them apart.
+-->` so triage ignores them and the checks can tell them apart. BugFiler's comments (an app's in-app replies, and
+reports added to an existing issue) post as the owner too, with the app's token, but end with `<!-- bugfiler-from
+{"name": …} -->`: they're the words of whoever typed that name in the app, so bugflow takes them as the reporter's,
+never the owner's or the fixer's. A 👍 or `/approve` in one approves nothing, a `/review` asks for nothing, it doesn't
+start a triage on its own (the next triage reads it as the reporter's), and it doesn't steer the fixer or hold up a
+merge. You approve on GitHub as before.
 
 ### Screenshots and your 👍
 

@@ -121,7 +121,8 @@ jobs:
             sleep 10
             head=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid) || head=$SHA
             asked=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments?since=$SINCE" --jq "[.[] |
-              select(.user.login == \"$GITHUB_REPOSITORY_OWNER\" and (.body | startswith(\"/review\")))] | length") || asked=0
+              select(.user.login == \"$GITHUB_REPOSITORY_OWNER\" and (.body | startswith(\"/review\"))
+                and (.body | contains(\"<!-- bugfiler-from \") | not))] | length") || asked=0
             if [ "${head:-$SHA}" != "$SHA" ] || [ "${asked:-0}" -gt 0 ]; then
               echo "A newer push or /review takes over this review."
               echo "superseded=true" >> "$GITHUB_OUTPUT"
@@ -133,6 +134,8 @@ jobs:
     needs: [where, wait]
     # The wait job is skipped for anything but a push; a superseded run skips this too (skipped isn't failing). So
     # does a fixer's PR that's reviewed on the Mac; `where` is skipped for a `/review`, which is always reviewed here.
+    # A `/review` from BugFiler (an app's in-app reporter, posting with the owner's token, its comments marked
+    # `<!-- bugfiler-from … -->`) is the reporter's, not the owner's, and asks for nothing.
     if: >-
       !cancelled() && needs.where.outputs.local != 'true' &&
       (needs.wait.result == 'skipped' || (needs.wait.result == 'success' && needs.wait.outputs.superseded != 'true')) &&
@@ -143,6 +146,7 @@ jobs:
       (github.event_name == 'issue_comment' &&
        github.event.issue.pull_request &&
        github.event.comment.user.login == github.repository_owner &&
+       !contains(github.event.comment.body, '<!-- bugfiler-from ') &&
        startsWith(github.event.comment.body, '/review')))
     # On the job, not the workflow: workflow-level concurrency applies before `if`, so any comment on the PR
     # would hold up a review. One run per PR at a time, without cancelling: a cancelled run stays on the PR as a
