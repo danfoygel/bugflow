@@ -314,7 +314,8 @@ jobs:
 
       # What a Claude step cost, as the hidden marker its comment ends with (runner/bugflow.py CLOUD_COST): the
       # result's total_cost_usd in the action's execution file ($EXECUTION), for the step named (argv), in this run
-      # ($RUN). Nothing printed without one.
+      # ($RUN), then how long it took (its duration_ms, as seconds: CLOUD_TIME) as a marker of its own. Nothing printed
+      # without a cost.
       - name: Write the cost reader
         run: |
           cat > "$RUNNER_TEMP/cost-marker.py" <<'EOF'
@@ -329,10 +330,14 @@ jobs:
                   messages = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
           except (OSError, ValueError):
               messages = []
-          costs = [m["total_cost_usd"] for m in messages if isinstance(m, dict) and m.get("type") == "result"
-                   and isinstance(m.get("total_cost_usd"), (int, float))]
-          if costs:
-              print(f"<!-- bugflow-cost: {sys.argv[1]} {costs[-1]:.4f} run={os.environ['RUN']} -->")
+          results = [m for m in messages if isinstance(m, dict) and m.get("type") == "result"
+                     and isinstance(m.get("total_cost_usd"), (int, float))]
+          if results:
+              print(f"<!-- bugflow-cost: {sys.argv[1]} {results[-1]['total_cost_usd']:.4f} run={os.environ['RUN']} -->")
+              # How long the run took, apart: a bugflow from before it read only the cost marker, exactly.
+              ms = results[-1].get("duration_ms")
+              if isinstance(ms, (int, float)) and ms >= 0:
+                  print(f"<!-- bugflow-time: {sys.argv[1]} {round(ms / 1000)} run={os.environ['RUN']} -->")
           EOF
 
       - name: Review with Claude
@@ -445,7 +450,7 @@ jobs:
           marker=$(python3 "$RUNNER_TEMP/cost-marker.py" review) || marker=""
           [ -n "$marker" ] || echo "::warning::No cost in the execution file, so the summary is posted without one"
           # Again until none is left: taking one out can join the text around it into another.
-          body=$(perl -0777 -pe '1 while s/<!-- bugflow-cost:[^>\n]*-->//g' "$SUMMARY")
+          body=$(perl -0777 -pe '1 while s/<!-- bugflow-(?:cost|time):[^>\n]*-->//g' "$SUMMARY")
           { printf '%s\n' "$body"; [ -z "$marker" ] || printf '\n%s\n' "$marker"; } \
             | gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file - >/dev/null
 
@@ -565,7 +570,7 @@ jobs:
           # What the risk check cost, as the review's summary ends with it (Write the cost reader); Claude's answer
           # can't hold a marker of its own.
           marker=$(python3 "$RUNNER_TEMP/cost-marker.py" risk) || marker=""
-          reasons=$(perl -0777 -pe '1 while s/<!-- bugflow-cost:[^>\n]*-->//g' <<<"$reasons")
+          reasons=$(perl -0777 -pe '1 while s/<!-- bugflow-(?:cost|time):[^>\n]*-->//g' <<<"$reasons")
           { printf '### 🛡 Risk (Claude): %s\n%s\n\n%s\n**Checked:** `%s`\n' "$risk" "$reasons" "$next" "$sha"
             [ -z "$marker" ] || printf '\n%s\n' "$marker"; } \
             | gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file - >/dev/null

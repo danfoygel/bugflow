@@ -180,6 +180,16 @@ back on the list. The PR's reviews, merge and 👍 go by the lead's claim, and o
 on its own. To keep one out, say so on it: triage answers with `**Fix with:** none`. Triage also reads the reports
 filed in the last day, which may not have a triage yet, for duplicates: of two the same, the newer is the duplicate.
 
+**A fix that builds on another waits for it.** When a plan needs another open issue's change first (it reads a setting
+that one adds, say), triage says so on an **After:** line (`**After:** #N`), and the runner holds the issue, approved or
+not, until each one it names has its fix PR merged or is closed out by the fixer as fixed, then fixes it off the main
+that has it. When it's the other issue's triage that sees the link (an older issue's triage can't name a newer one), it
+writes **Before:** there instead, and the Triage workflow posts a "⏳ Waits for #N" comment on the one that waits, which
+holds it the same way (at most three issues a triage, and never one that issue already waits for). The menubar shows a
+held issue as waiting for the other. To fix one without waiting, say so on it: triage answers with `**After:** none`. A
+later triage that leaves the line out doesn't drop the wait; only `none` does. Issues that wait for each other, or for
+one closed without the fixer's fix, are held with a warning in `check.log`.
+
 Sessions start with `--permission-mode auto` in the repo's main checkout, and work in the fixer's own worktree,
 `.claude/worktrees/bugflow-fixer`: one per repo, kept from run to run, each fix on a branch of its own in it (the
 fixer started by hand uses `bugflow-fixer-hand` beside it, which the runner never touches). Before each session the
@@ -521,13 +531,15 @@ the last week, and whose last turn didn't end waiting for you, while the app is 
 hasn't been active since, 30 minutes after they came, are red again, and so are conflicts once it's been idle for a day.
 The app's files are its own, not a documented format: if they change, these are simply red, as before. Each step's
 tooltip names where it stands ("Reviewing", "Reviewed", "Merge, left to bugflow", "Merge, waiting on you") and says why,
-and the line under the title says what it waits on; at its right end, a row shows what it has cost in all: its Claude
-runs on GitHub (a report's triage and its fix PR's review and risk check, a PR's review and risk check: Claude writes
-each comment and the workflow posts it, ending with that run's cost as a hidden marker) and a report's fixer runs on
-this Mac (runs.log's figures). The tooltip breaks that down by step (triage, review and risk check on GitHub; fix,
-review, risk check, address review, close-out and device data on this Mac). A merged PR's figure is the one last seen
-while it was open (`status.cache`), as its comments aren't read once it's merged. Approval runs no Claude and costs
-nothing; runs on GitHub from before the workflows recorded their cost aren't counted. A click opens the issue, or its PR when what's red is there. For an app with [updates](#apps-on-the-familys-devices),
+and the line under the title says what it waits on; at its right end, a row shows what it has cost in all and how long
+its runs took ("$19.10 · 1h 12m"): its Claude runs on GitHub (a report's triage and its fix PR's review and risk check,
+a PR's review and risk check: Claude writes each comment and the workflow posts it, ending with that run's cost and
+time as hidden markers) and a report's fixer runs on this Mac (runs.log's figures, and each run's time awake, start to
+end). The time is each run's added up, so a review and its risk check side by side both count. The tooltip breaks
+both down by step (triage, review and risk check on GitHub; fix, review, risk check, address review, close-out and
+device data on this Mac). A merged PR's figure is the one last seen while it was open (`status.cache`), as its
+comments aren't read once it's merged. Approval runs no Claude and costs nothing; runs on GitHub from before the
+workflows recorded their cost, or their time, aren't counted in it. A click opens the issue, or its PR when what's red is there. For an app with [updates](#apps-on-the-familys-devices),
 the strip ends with a light for each device that has the app, marked with the device's short name: once a fix is
 merged it stays listed, green on each device whose build has the merge commit, yellow on one the updates will get to (blinking only while it's being installed on),
 red on one only you can (not answering), and grayed out on a held one, until every device that isn't held has it. So
