@@ -2105,8 +2105,9 @@ def status_held(cfg, waiting, issues, pr_of, open_prs, closed=()):
     (`pr_of`) that isn't in `open_prs` any more, and one that isn't open only when `closed` (fetch_status's closed
     issues) has it with the fixer's "✅ Fixed". Any other is held, as the runner holds it: closed otherwise, or not
     one the status lists (no bug label, or closed before the closed list goes back, which the runner lets go at its
-    next check). One GitHub closed at its PR's merge (`fixMerge`, no "✅ Fixed" yet) waits for its close-out, and
-    isn't `gone`."""
+    next check). One GitHub closed at its PR's merge (`fixMerge`) that the fixer hasn't said anything on since
+    (said_since_closed, as find_work picks its close-out) waits for that close-out, and isn't `gone`; once it has (a
+    "Merged, but not closing"), it is."""
     held = {}
     for source in {issue.get("source") for issue in waiting}:
         mine = {i["number"]: i for i in issues if i.get("source") == source}
@@ -2123,8 +2124,9 @@ def status_held(cfg, waiting, issues, pr_of, open_prs, closed=()):
             return n in gone and bool(fixed_comment(cfg, gone[n]))
 
         for n, after in held_back([i for i in waiting if i.get("source") == source], landed).items():
-            held[ref_of[n]] = {"waits": [ref(m) for m in after],
-                               "gone": [ref(m) for m in after if m in gone and not gone[m].get("fixMerge")]}
+            pending = {m for m, i in gone.items() if i.get("fixMerge") and not said_since_closed(cfg, i)}
+            held[ref_of[n]] = {"waits": [ref(m) for m in after], "gone": [ref(m) for m in after
+                                                                          if m in gone and m not in pending]}
     return held
 
 
