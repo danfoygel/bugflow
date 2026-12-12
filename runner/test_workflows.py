@@ -58,16 +58,22 @@ class StripTests(unittest.TestCase):
             ("a --<!-- bugflow-cost: x -->> b", "a --> b"),                     # a splice that leaves no marker
             ("a <!-- bugflow-cost:\ntriage 9 run=1-1 --> b", "a <!-- bugflow-cost:\ntriage 9 run=1-1 --> b"),
             ("plain `<!-- other -->` text\n", "plain `<!-- other -->` text\n"),
+            ("a <!-- bugflow-time: triage 999 run=1-1 --> b", "a  b"),
+            ("a <!-- bugflow-<!-- bugflow-time:-->cost: triage 9 run=1-1 --> b", "a  b"),   # one kind inside the other
+            ("a <!-- bugflow-<!-- bugflow-cost:-->time: review 9 run=1-1 --> b", "a  b"),
         ]:
             with self.subTest(text=text):
                 out = self.strip(text)
                 self.assertEqual(out, left)
                 self.assertEqual(bugflow.CLOUD_COST.findall(out), [])
+                self.assertEqual(bugflow.CLOUD_TIME.findall(out), [])
 
     def test_the_workflows_marker_is_counted(self):
         # What the posting steps append, as cost-marker.py and Post the triage print it.
-        posted = self.strip("plan") + "\n\n<!-- bugflow-cost: triage 0.4322 run=777-1 -->\n"
+        posted = (self.strip("plan") + "\n\n<!-- bugflow-cost: triage 0.4322 run=777-1 -->\n"
+                  "<!-- bugflow-time: triage 95 run=777-1 -->\n")
         self.assertEqual(bugflow.CLOUD_COST.findall(posted), [("triage", "0.4322", "777-1")])
+        self.assertEqual(bugflow.CLOUD_TIME.findall(posted), [("triage", "95", "777-1")])
 
 
 class PostTriageTests(unittest.TestCase):
@@ -90,7 +96,7 @@ class PostTriageTests(unittest.TestCase):
             f.write(step_script(read("triage.yml"), "Post the triage"))
         self.execution = os.path.join(self.dir, "execution.json")
         with open(self.execution, "w") as f:
-            json.dump([{"type": "system"}, {"type": "result", "total_cost_usd": 0.43217}], f)
+            json.dump([{"type": "system"}, {"type": "result", "total_cost_usd": 0.43217, "duration_ms": 95400}], f)
 
     def write(self, name, text):
         with open(os.path.join(self.work, name), "w") as f:
@@ -112,7 +118,16 @@ class PostTriageTests(unittest.TestCase):
         code, _, posted = self.run_step()
         self.assertEqual(code, 0)
         self.assertEqual(posted, "issue comment 5 --repo me/bugs --body-file -\n### 🤖 Triage (Claude)\nplan\n\n"
-                                 "<!-- bugflow-cost: triage 0.4322 run=777-1 -->\n")
+                                 "<!-- bugflow-cost: triage 0.4322 run=777-1 -->\n"
+                                 "<!-- bugflow-time: triage 95 run=777-1 -->\n")
+
+    def test_without_a_duration_posted_with_the_cost_alone(self):
+        self.write("triage-comment.md", "### 🤖 Triage (Claude)\nplan\n")
+        with open(self.execution, "w") as f:
+            json.dump([{"type": "result", "total_cost_usd": 0.43217}], f)
+        code, _, posted = self.run_step()
+        self.assertEqual(code, 0)
+        self.assertTrue(posted.endswith("plan\n\n<!-- bugflow-cost: triage 0.4322 run=777-1 -->\n"))
 
     def test_without_a_cost_posted_without_a_marker(self):
         self.write("triage-comment.md", "### 🤖 Triage (Claude)\nplan\n")

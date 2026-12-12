@@ -380,10 +380,11 @@ private struct ItemRow: View {
                     WatchButton(run: run, checkout: checkout, label: "Watch")
                         .controlSize(.mini)
                 }
-                // What its runs on GitHub and on this Mac cost in all, under the strip; the tooltip gives each step's.
+                // What its runs on GitHub and on this Mac cost in all and how long they took, under the strip; the
+                // tooltip gives each step's.
                 if let cost {
                     Spacer(minLength: 4)
-                    Text(cost.text)
+                    Text(cost.label)
                         .scaledFont(.caption, digits: true)
                         .foregroundStyle(.secondary)
                         .fixedSize()

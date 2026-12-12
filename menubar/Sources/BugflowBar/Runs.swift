@@ -90,21 +90,24 @@ struct QueuedRun: Hashable {
     var steps: [RunStep] { RunStep.of(tier: tier, reasons: reasons) }
 }
 
-/// What a report or a PR has cost, step by step, for its row's total and that total's tooltip: its Claude runs in
-/// GitHub Actions (triage, review, risk check: the figures the workflows end their comments with), then a report's
-/// sessions on this Mac (runs.log's figures: each run's own, a resumed round's less the round before). Approval costs
-/// nothing: no Claude runs for it.
+/// What a report or a PR has cost, step by step, and how long its runs took, for its row's total and that total's
+/// tooltip: its Claude runs in GitHub Actions (triage, review, risk check: the figures the workflows end their comments
+/// with), then a report's sessions on this Mac (runs.log's figures: each run's own, a resumed round's less the round
+/// before; each run's time awake, start to end). Approval costs nothing and takes no time: no Claude runs for it.
 struct ItemCost: Equatable {
     struct Part: Equatable {
         let step: RunStep
         var runs: Int
         var cost: Double
+        var seconds: TimeInterval = 0
     }
 
     struct CloudPart: Equatable {
         let step: String
         let runs: Int
         let cost: Double
+        /// Nil when none of its runs recorded how long it took.
+        var seconds: TimeInterval? = nil
 
         var name: String {
             switch step {
@@ -129,6 +132,13 @@ struct ItemCost: Equatable {
 
     var total: Double { cloud.reduce(0) { $0 + $1.cost } + parts.reduce(0) { $0 + $1.cost } }
     var text: String { Self.dollars(total) }
+    /// How long its runs took in all: each run's time added up, so runs that went side by side (a review and its risk
+    /// check) each count.
+    var seconds: TimeInterval { cloud.reduce(0) { $0 + ($1.seconds ?? 0) } + parts.reduce(0) { $0 + $1.seconds } }
+    /// The time, or nil with none recorded.
+    var timeText: String? { seconds > 0 ? Format.duration(seconds) : nil }
+    /// The row's figure: the cost, then the time.
+    var label: String { [text, timeText].compactMap { $0 }.joined(separator: " · ") }
 
     /// The cost of a report's or a PR's runs: `cloud` its runs in GitHub Actions' (StatusItem.cloud), and for a report,
     /// `ref` as bin/bugflow names it (StatusItem.name), its runs on this Mac (a PR has none of its own: runs.log's
@@ -136,7 +146,9 @@ struct ItemCost: Equatable {
     static func of(_ ref: String?, in runs: [FixerRun], cloud: [String: CloudCost]? = nil) -> ItemCost? {
         var cost = ItemCost()
         let rankCloud = { (step: String) in cloudOrder.firstIndex(of: step) ?? cloudOrder.count }
-        cost.cloud = (cloud ?? [:]).map { CloudPart(step: $0.key, runs: $0.value.runs, cost: $0.value.cost) }
+        cost.cloud = (cloud ?? [:]).map {
+            CloudPart(step: $0.key, runs: $0.value.runs, cost: $0.value.cost, seconds: $0.value.secs)
+        }
             .sorted { (rankCloud($0.step), $0.step) < (rankCloud($1.step), $1.step) }
         for run in runs {
             guard let ref else { break }
@@ -149,11 +161,13 @@ struct ItemCost: Equatable {
                 guard let value = run.costValue, let step = run.step(for: ref) else { continue }
                 if refs.count > 1 { cost.shared = true }
                 let share = value / Double(refs.count)
+                let time = (run.duration ?? 0) / Double(refs.count)
                 if let i = cost.parts.firstIndex(where: { $0.step == step }) {
                     cost.parts[i].runs += 1
                     cost.parts[i].cost += share
+                    cost.parts[i].seconds += time
                 } else {
-                    cost.parts.append(Part(step: step, runs: 1, cost: share))
+                    cost.parts.append(Part(step: step, runs: 1, cost: share, seconds: time))
                 }
             }
         }
@@ -170,19 +184,28 @@ struct ItemCost: Equatable {
     /// The cloud's steps, in the same order: triage, then a PR's review and risk check.
     static let cloudOrder = ["triage", "review", "risk"]
 
-    /// The tooltip: the total, each step's runs and cost, then what it leaves out.
+    /// The tooltip: the total, each step's runs, cost and time, then what it leaves out.
     var help: String {
-        var lines = ["\(text) in all, by step:"]
-        lines += cloud.map { "\($0.name) (GitHub)\($0.runs > 1 ? " ×\($0.runs)" : ""): \(Self.dollars($0.cost))" }
-        lines += parts.map { "\($0.step.name)\($0.runs > 1 ? " ×\($0.runs)" : ""): \(Self.dollars($0.cost))" }
+        var lines = ["\(timeText.map { "\(text) and \($0)" } ?? text) in all, by step:"]
+        lines += cloud.map {
+            "\($0.name) (GitHub)\($0.runs > 1 ? " ×\($0.runs)" : ""): \(Self.figures($0.cost, $0.seconds))"
+        }
+        lines += parts.map { "\($0.step.name)\($0.runs > 1 ? " ×\($0.runs)" : ""): \(Self.figures($0.cost, $0.seconds))" }
         if going { lines.append("A run going now counts once it ends") }
         if cutShort > 0 {
             lines.append(cutShort == 1 ? "1 run cut short isn't counted: it left no cost"
                          : "\(cutShort) runs cut short aren't counted: they left no cost")
         }
         if shared { lines.append("A run that took several reports is split evenly among them") }
-        lines.append("Runs on GitHub from before bugflow recorded their cost aren't counted")
+        if timeText != nil { lines.append("The time is each run's added up: runs side by side each count") }
+        lines.append("Runs on GitHub from before bugflow recorded their cost, or their time, aren't counted in it")
         return lines.joined(separator: "\n")
+    }
+
+    /// A step's cost, and its time when it has one.
+    private static func figures(_ cost: Double, _ seconds: TimeInterval?) -> String {
+        guard let seconds, seconds > 0 else { return dollars(cost) }
+        return "\(dollars(cost)) · \(Format.duration(seconds))"
     }
 
     static func dollars(_ value: Double) -> String { String(format: "$%.2f", value) }

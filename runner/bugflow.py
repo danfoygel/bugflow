@@ -114,6 +114,9 @@ REVIEWED = re.compile(r"\*\*Reviewed:\*\*\s*`?([0-9a-f]{7,40})")
 # workflows post them, taking out any marker in what it wrote; only TRIAGE_BOT's comments count, as anyone else can
 # write one, and each step's run once.
 CLOUD_COST = re.compile(r"<!-- bugflow-cost: (triage|review|risk) ([0-9]+(?:\.[0-9]+)?) run=([0-9]+-[0-9]+) -->")
+# How long that run took, in seconds, as a marker of its own beside it (CLOUD_COST stays as it was, so a bugflow from
+# before this still reads it); none on comments from before the workflows wrote it.
+CLOUD_TIME = re.compile(r"<!-- bugflow-time: (triage|review|risk) ([0-9]+) run=([0-9]+-[0-9]+) -->")
 
 # A PR that changes what's on screen shows it in screenshots (or a recording), and merges only on the owner's 👍.
 # The fixer labels it `screenshots`, or, when it can't take any, `needs-screenshots`: on hold for the owner. The
@@ -1942,14 +1945,22 @@ def closeout_tried(cfg):
 
 def cloud_cost(comments):
     """What the Claude runs in GitHub Actions that posted among `comments` (gh's) cost, by step: {step: {cost, runs}}
-    (CLOUD_COST), or None without any."""
+    (CLOUD_COST), and `secs`, how long those of them with a time took (CLOUD_TIME), when any has one; None without
+    any."""
+    ours = [body(c) for c in comments or [] if author(c) == TRIAGE_BOT]
+    times = {}
+    for text in ours:
+        for step, secs, run in CLOUD_TIME.findall(text):
+            times.setdefault((step, run), int(secs))
     seen, out = set(), {}
-    for c in comments or []:
-        for step, cost, run in CLOUD_COST.findall(body(c)) if author(c) == TRIAGE_BOT else []:
+    for text in ours:
+        for step, cost, run in CLOUD_COST.findall(text):
             if (step, run) not in seen:
                 seen.add((step, run))
                 part = out.setdefault(step, {"cost": 0.0, "runs": 0})
                 part["cost"], part["runs"] = round(part["cost"] + float(cost), 4), part["runs"] + 1
+                if (step, run) in times:
+                    part["secs"] = part.get("secs", 0) + times[(step, run)]
     return out or None
 
 
@@ -1960,6 +1971,8 @@ def plus(*costs):
         for step, part in (cost or {}).items():
             mine = out.setdefault(step, {"cost": 0.0, "runs": 0})
             mine["cost"], mine["runs"] = round(mine["cost"] + part["cost"], 4), mine["runs"] + part["runs"]
+            if "secs" in part:
+                mine["secs"] = mine.get("secs", 0) + part["secs"]
     return out or None
 
 

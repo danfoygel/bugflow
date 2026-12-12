@@ -7,8 +7,8 @@
 # size-small or size-large, and the fixer runs a small one on a lighter model (the owner can swap the label). It
 # retitles an issue whose title no longer says what it is (vague, wrong, or the scope changed), but not one that's
 # close enough or that its owner renamed. The fixer's comments carry <!-- claude-desktop --> so they don't wake Claude here.
-# Claude writes its comment and the workflow posts it, with what the run cost at its end as a hidden marker, which
-# the menubar adds to the report's cost.
+# Claude writes its comment and the workflow posts it, with what the run cost and how long it took at its end as
+# hidden markers, which the menubar adds to the report's cost and time.
 # An approval is for one plan: a triage that posts a new or changed plan takes `approved` off (with a comment saying
 # so; while the old plan's PR is open, `pr-open`, it only says the new plan waits for that PR), and reopening an issue takes off `approved` and `pr-open` (the reopen itself isn't triaged: the owner's comment
 # saying what's still wrong is). So a reopened issue waits for a 👍 on its new plan instead of being fixed again on
@@ -535,12 +535,13 @@ jobs:
             - The only changes you may make are writing `./triage-comment.md`, `./triage-recommendation`,
               `./triage-size` and `./triage-title` (the workflow posts, labels and retitles it afterwards).
               ${{ needs.gate.outputs.rule }}
-            - A `<!-- bugflow-cost: … -->` line at the end of a comment is the workflow's record of what a run
-              cost: not part of the plan. Never write or copy one.
+            - A `<!-- bugflow-cost: … -->` or `<!-- bugflow-time: … -->` line at the end of a comment is the
+              workflow's record of what a run cost and how long it took: not part of the plan. Never write or copy
+              one.
 
       # Claude's comment, posted by the workflow with what the run cost at its end (the result's total_cost_usd in the
       # action's execution file) as a hidden marker naming the step and the run (runner/bugflow.py CLOUD_COST), which
-      # the menubar adds to the report's cost. Claude can't post (no `gh issue comment`), and a marker in what it wrote
+      # the menubar adds to the report's cost, and how long it took as another (CLOUD_TIME), which it adds to its time. Claude can't post (no `gh issue comment`), and a marker in what it wrote
       # comes out, so the only markers are the workflow's. Also after Claude's step failed (out of turns, say) if it
       # got as far as writing its comment, as it would have posted it then; without a cost, it's posted without one.
       # Claude finishing without one, but with a recommendation, size or title written, fails the job, so the labels
@@ -574,15 +575,19 @@ jobs:
                   messages = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
           except (OSError, ValueError):
               messages = []
-          costs = [m["total_cost_usd"] for m in messages if isinstance(m, dict) and m.get("type") == "result"
-                   and isinstance(m.get("total_cost_usd"), (int, float))]
-          if costs:
-              print(f"<!-- bugflow-cost: {sys.argv[1]} {costs[-1]:.4f} run={os.environ['RUN']} -->")
+          results = [m for m in messages if isinstance(m, dict) and m.get("type") == "result"
+                     and isinstance(m.get("total_cost_usd"), (int, float))]
+          if results:
+              print(f"<!-- bugflow-cost: {sys.argv[1]} {results[-1]['total_cost_usd']:.4f} run={os.environ['RUN']} -->")
+              # How long the run took, apart: a bugflow from before it read only the cost marker, exactly.
+              ms = results[-1].get("duration_ms")
+              if isinstance(ms, (int, float)) and ms >= 0:
+                  print(f"<!-- bugflow-time: {sys.argv[1]} {round(ms / 1000)} run={os.environ['RUN']} -->")
           EOF
           ) || marker=""
           [ -n "$marker" ] || echo "::warning::No cost in the execution file, so the triage is posted without one"
           # Again until none is left: taking one out can join the text around it into another.
-          body=$(perl -0777 -pe '1 while s/<!-- bugflow-cost:[^>\n]*-->//g' triage-comment.md)
+          body=$(perl -0777 -pe '1 while s/<!-- bugflow-(?:cost|time):[^>\n]*-->//g' triage-comment.md)
           { printf '%s\n' "$body"; [ -z "$marker" ] || printf '\n%s\n' "$marker"; } \
             | gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file - >/dev/null
 
