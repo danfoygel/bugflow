@@ -1100,9 +1100,12 @@ class WorkTests(unittest.TestCase):
             return fake(*args)
 
         bugflow.gh = slow
-        self.answers[("approved",)].append({"number": 34, "labels": [], "comments": [triage("**After:** #43")]})
+        self.answers[("approved",)] += [
+            {"number": 34, "labels": [], "comments": [triage("**After:** #43")]},
+            # Another repo's issue, or a link's anchor, isn't one of this repo's to wait for.
+            {"number": 35, "labels": [], "comments": [triage("**After:** other/repo#3, https://example.com/a#3")]}]
         jobs, warnings = bugflow.find_work(self.cfg)
-        self.assertEqual([j["issue"] for j in jobs if j["kind"] == "fix"], [22, 24, 27, 29, 30, 31])
+        self.assertEqual([j["issue"] for j in jobs if j["kind"] == "fix"], [22, 24, 27, 29, 30, 31, 35])
         self.assertIn("#25 waits for #42 to land first, but it was closed without a fix (or couldn't be read): tell "
                       "triage on #25 what it should do now", warnings)
         self.assertIn("#32, #33 each wait for another of them to land first (triage's **After:**), so none is fixed: "
@@ -1110,10 +1113,14 @@ class WorkTests(unittest.TestCase):
         self.assertIn("#34 waits for #43 to land first, but it was closed without a fix (or couldn't be read): tell "
                       "triage on #34 what it should do now", warnings)
         self.assertEqual(len(warnings), 3, warnings)
+        # #3's PR closed unmerged: its change isn't on main, so what waits for it stays held.
+        self.answers[("pr", "view", "7", "state")] = {"state": "CLOSED"}
+        jobs = bugflow.find_work(self.cfg)[0]
+        self.assertEqual([j["issue"] for j in jobs if j["kind"] == "fix"], [22, 24, 27, 29, 30, 31, 35])
         # #3's PR merged: what waited for it goes.
         self.answers[("pr", "view", "7", "state")] = {"state": "MERGED"}
         jobs = bugflow.find_work(self.cfg)[0]
-        self.assertEqual([j["issue"] for j in jobs if j["kind"] == "fix"], [20, 22, 24, 26, 27, 29, 30, 31])
+        self.assertEqual([j["issue"] for j in jobs if j["kind"] == "fix"], [20, 22, 24, 26, 27, 29, 30, 31, 35])
 
     def test_a_wait_splits_a_group(self):
         # Small fixes linked by **Fix with:**, one waiting for an issue not landed: the rest go without it.

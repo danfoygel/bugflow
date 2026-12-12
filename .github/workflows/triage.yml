@@ -586,76 +586,6 @@ jobs:
           { printf '%s\n' "$body"; [ -z "$marker" ] || printf '\n%s\n' "$marker"; } \
             | gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file - >/dev/null
 
-      # A **Before:** #N line in the triage just posted: #N's plan builds on this one's, so #N gets a "⏳ Waits for"
-      # comment with a hidden marker naming this issue, and the fixer holds #N until this one lands (runner/bugflow.py
-      # waits_for: the same strings). Once per pair, only on an open issue; this token's comment starts no run, so it
-      # doesn't triage #N. Its triage reads the comment the next time it runs, and keeps it on its own **After:** line
-      # unless the owner says otherwise. Its own edits: a notice that can't be posted is only a warning. Triage reads
-      # reporters' text, so what it names is capped (MOST), and never an issue this one waits for (a cycle).
-      - name: Note the waiting issues
-        if: ${{ !cancelled() && steps.claude.outcome != 'skipped' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          [ -s triage-comment.md ] || exit 0
-          python3 - <<'EOF'
-          import json, os, re, subprocess
-          MOST = 3   # issues one triage can tell to wait: a report that talks triage into naming more holds no more
-          issue, repo = int(os.environ["ISSUE"]), os.environ["GITHUB_REPOSITORY"]
-          with open("triage-comment.md") as f:
-              line = re.search(r"^[ \t]*(?:[-*][ \t]+)?\*\*Before:?\*\*:?(.*)$", f.read(), re.I | re.M)
-          named = list(dict.fromkeys(int(n) for n in re.findall(r"(?<![\w/])#(\d+)\b", line.group(1)))) if line else []
-          named = [n for n in named if n != issue]
-          if len(named) > MOST:
-              print(f"::warning::The triage names {len(named)} issues to wait for #{issue}: only the first {MOST} "
-                    "are told")
-              named = named[:MOST]
-
-          def view(n, fields):
-              read = subprocess.run(["gh", "issue", "view", str(n), "--repo", repo, "--json", fields],
-                                    capture_output=True, text=True)
-              try:
-                  found = json.loads(read.stdout) if read.returncode == 0 else None
-              except ValueError:
-                  found = None
-              return found if isinstance(found, dict) else None
-
-          def triages(comments):
-              return [c for c in comments or [] if (c.get("author") or {}).get("login") == "github-actions"]
-
-          # What this issue waits for, as runner/bugflow.py's waits_for reads it: the latest triage with an **After:**
-          # line, and the notices since. Telling one of those to wait for this one would hold both for good.
-          waits = set()
-          for c in reversed(triages((view(issue, "comments") or {}).get("comments") if named else ())):
-              text = c.get("body") or ""
-              if "### 🤖 Triage (Claude)" in text:
-                  after = re.search(r"^[ \t]*(?:[-*][ \t]+)?\*\*After:?\*\*:?(.*)$", text, re.I | re.M)
-                  if after:
-                      waits |= {int(n) for n in re.findall(r"(?<![\w/])#(\d+)\b", after.group(1))}
-                      break
-              elif text.startswith("### ⏳ Waits for"):
-                  waits |= {int(n) for n in re.findall(r"<!-- bugflow-after: (\d+) -->", text)}
-          mark = f"<!-- bugflow-after: {issue} -->"
-          for n in named:
-              if n in waits:
-                  print(f"::warning::#{issue} waits for #{n} itself, so #{n} isn't told to wait for it")
-                  continue
-              found = view(n, "state,comments")
-              if found is None:
-                  print(f"::warning::Couldn't read #{n}, so it isn't told to wait for #{issue}")
-              elif found.get("state") != "OPEN":
-                  print(f"#{n} isn't open, so it isn't told to wait for #{issue}")
-              elif any(mark in (c.get("body") or "") for c in triages(found.get("comments"))):
-                  print(f"#{n} was told to wait for #{issue} already")
-              else:
-                  text = (f"### ⏳ Waits for #{issue} (Triage)\n#{issue}'s plan has to land first, so the fixer "
-                          f"holds this one until #{issue}'s fix is merged. If this one shouldn't wait, say so here.\n"
-                          f"{mark}\n")
-                  posted = subprocess.run(["gh", "issue", "comment", str(n), "--repo", repo, "--body", text])
-                  if posted.returncode != 0:
-                      print(f"::warning::Couldn't tell #{n} to wait for #{issue}")
-          EOF
-
       # One recommend-* label at a time, and one size-* label; a run that leaves no (or an unknown) answer keeps the
       # old label. A recommendation written means the triage posted a new or changed plan, so an approval of the old
       # one no longer stands: take `approved` off (the fixer picks up approved issues within 5 minutes, and would
@@ -779,3 +709,75 @@ jobs:
           else
             echo "::warning::Couldn't retitle the issue \"$title\""
           fi
+
+      # A **Before:** #N line in the triage just posted: #N's plan builds on this one's, so #N gets a "⏳ Waits for"
+      # comment with a hidden marker naming this issue, and the fixer holds #N until this one lands (runner/bugflow.py
+      # waits_for: the same strings). Once per pair, only on an open issue; this token's comment starts no run, so it
+      # doesn't triage #N. Its triage reads the comment the next time it runs, and keeps it on its own **After:** line
+      # unless the owner says otherwise. Its own edits: a notice that can't be posted is only a warning. Triage reads
+      # reporters' text, so what it names is capped (MOST), and never an issue this one waits for (a cycle). Last, and
+      # never failing the job: a failure here must not skip the steps above (taking `approved` off a changed plan).
+      - name: Note the waiting issues
+        if: ${{ !cancelled() && steps.claude.outcome != 'skipped' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -s triage-comment.md ] || exit 0
+          python3 - <<'EOF'
+          import json, os, re, subprocess
+          MOST = 3   # issues one triage can tell to wait: a report that talks triage into naming more holds no more
+          issue, repo = int(os.environ["ISSUE"]), os.environ["GITHUB_REPOSITORY"]
+          with open("triage-comment.md") as f:
+              line = re.search(r"^[ \t]*(?:[-*][ \t]+)?\*\*Before:?\*\*:?(.*)$", f.read(), re.I | re.M)
+          named = list(dict.fromkeys(int(n) for n in re.findall(r"(?<![\w/])#(\d+)\b", line.group(1)))) if line else []
+          named = [n for n in named if n != issue]
+          if len(named) > MOST:
+              print(f"::warning::The triage names {len(named)} issues to wait for #{issue}: only the first {MOST} "
+                    "are told")
+              named = named[:MOST]
+
+          def view(n, fields):
+              read = subprocess.run(["gh", "issue", "view", str(n), "--repo", repo, "--json", fields],
+                                    capture_output=True, text=True)
+              try:
+                  found = json.loads(read.stdout) if read.returncode == 0 else None
+              except ValueError:
+                  found = None
+              return found if isinstance(found, dict) else None
+
+          def triages(comments):
+              return [c for c in comments or [] if (c.get("author") or {}).get("login") == "github-actions"]
+
+          # What this issue waits for, as runner/bugflow.py's waits_for reads it: the latest triage with an **After:**
+          # line, and the notices since. Telling one of those to wait for this one would hold both for good.
+          waits = set()
+          for c in reversed(triages((view(issue, "comments") or {}).get("comments") if named else ())):
+              text = c.get("body") or ""
+              if "### 🤖 Triage (Claude)" in text:
+                  after = re.search(r"^[ \t]*(?:[-*][ \t]+)?\*\*After:?\*\*:?(.*)$", text, re.I | re.M)
+                  if after:
+                      waits |= {int(n) for n in re.findall(r"(?<![\w/])#(\d+)\b", after.group(1))}
+                      break
+              elif text.startswith("### ⏳ Waits for"):
+                  waits |= {int(n) for n in re.findall(r"<!-- bugflow-after: (\d+) -->", text)}
+          mark = f"<!-- bugflow-after: {issue} -->"
+          for n in named:
+              if n in waits:
+                  print(f"::warning::#{issue} waits for #{n} itself, so #{n} isn't told to wait for it")
+                  continue
+              found = view(n, "state,comments")
+              if found is None:
+                  print(f"::warning::Couldn't read #{n}, so it isn't told to wait for #{issue}")
+              elif found.get("state") != "OPEN":
+                  print(f"#{n} isn't open, so it isn't told to wait for #{issue}")
+              elif any(mark in (c.get("body") or "") for c in triages(found.get("comments"))):
+                  print(f"#{n} was told to wait for #{issue} already")
+              else:
+                  text = (f"### ⏳ Waits for #{issue} (Triage)\n#{issue}'s plan has to land first, so the fixer "
+                          f"holds this one until #{issue}'s fix is merged. If this one shouldn't wait, say so here.\n"
+                          f"{mark}\n")
+                  posted = subprocess.run(["gh", "issue", "comment", str(n), "--repo", repo, "--body", text])
+                  if posted.returncode != 0:
+                      print(f"::warning::Couldn't tell #{n} to wait for #{issue}")
+          EOF
