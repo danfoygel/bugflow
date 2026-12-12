@@ -346,6 +346,10 @@ class DeviceTests(Base):
         self.assertEqual(apps.reason("Failed to load the developer disk image services"), "connection dropped")
         self.assertEqual(apps.reason("error 4016"), "not answering: wake it, same Wi-Fi, or a cable")
         self.assertEqual(apps.reason("Connection reset by peer"), "connection dropped")
+        self.assertEqual(apps.reason("ERROR: The device disconnected immediately after connecting. "
+                                     "(com.apple.dt.CoreDeviceError error 4000 (0xFA0))\n"
+                                     "       DeviceIdentifier = 83D46872-267D-58F5-931E-8298741C5F05"),
+                         "connection dropped")
         self.assertEqual(apps.reason("something\nInstall failed: no space"), "Install failed: no space")
 
 
