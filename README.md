@@ -185,7 +185,7 @@ that one adds, say), triage says so on an **After:** line (`**After:** #N`), and
 or not, until each one it names is closed as fixed or its PR is merged, then fixes it off the main that has it. When
 it's the other issue's triage that sees the link (an older issue's triage can't name a newer one), it writes
 **Before:** there instead, and the Triage workflow posts a "⏳ Waits for #N" comment on the one that waits, which holds
-it the same way. The menubar shows a held issue as waiting for the other. To fix one without waiting, say so on it:
+it the same way (at most three issues a triage, and never one that issue already waits for). The menubar shows a held issue as waiting for the other. To fix one without waiting, say so on it:
 triage answers with `**After:** none`. A later triage that leaves the line out doesn't drop the wait; only `none`
 does. Issues that wait for each other, or for one closed without a fix, are held with a warning in `check.log`.
 
