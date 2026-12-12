@@ -1224,8 +1224,8 @@ def find_work(cfg):
     for n, waiting in held.items():
         gone = [cfg.ref(m) for m in waiting if landed[m] is None]
         if gone:
-            warnings.append(f"{cfg.ref(n)} waits for {', '.join(gone)} to land first, but it was closed without a fix "
-                            f"(or couldn't be read): tell triage on {cfg.ref(n)} what it should do now")
+            warnings.append(f"{cfg.ref(n)} waits for {', '.join(gone)} to land first, but it was closed without the "
+                            f"fixer's fix (or couldn't be read): tell triage on {cfg.ref(n)} whether it still waits")
     for cycle in wait_cycles(held):
         warnings.append(f"{', '.join(cfg.ref(n) for n in sorted(cycle))} each wait for another of them to land first "
                         "(triage's **After:**), so none is fixed: tell triage on one of them which goes first")
@@ -1240,19 +1240,22 @@ def labels_of(issue):
 
 
 def lands_first(cfg, n, landed):
-    """Whether issue n, which another waits for (waits_for), has landed: its fix PR merged, or the issue closed as
-    fixed. `landed` has what find_work read already (the pr-open issues' PRs, the approved and fixing issues); any
-    other is looked up once a check, and one closed without a fix, or that can't be read, is None there: not landed,
-    as the other's plan was written on top of it, so the owner (through triage) says what now."""
+    """Whether issue n, which another waits for (waits_for), has landed: its fix PR merged, or the issue closed with
+    the fixer's "✅ Fixed" (its close-out checked the merge on main). `landed` has what find_work read already (the
+    pr-open issues' PRs, the approved and fixing issues); any other is looked up once a check. One closed without that
+    comment (by hand, as a duplicate, or not planned, whatever its reason says), or that can't be read, is None there:
+    not landed, as the other's plan was written on top of its change, so the owner (through triage) says what now.
+    One GitHub closed at its PR's merge gets its "✅ Fixed" from the close-out at the same check: it lands at the
+    next."""
     if n not in landed:
         try:
-            found = gh("issue", "view", str(n), "--repo", cfg.bugs_repo, "--json", "state,stateReason")
+            found = gh("issue", "view", str(n), "--repo", cfg.bugs_repo, "--json", "state,comments")
         except (RuntimeError, subprocess.TimeoutExpired):
             found = {"state": "UNREAD"}   # held this check, with find_work's warning; the rest of the check goes on
         if found.get("state") == "OPEN":
             landed[n] = False
         else:
-            landed[n] = True if found.get("state") == "CLOSED" and found.get("stateReason") == "COMPLETED" else None
+            landed[n] = True if found.get("state") == "CLOSED" and fixed_comment(cfg, found) else None
     return bool(landed[n])
 
 
@@ -1842,8 +1845,8 @@ def issue_steps(cfg, issue, group, pr, closing=None, tried=(), held=None):
     elif "fixing" in labels:
         out["fix"] = step("auto", "The fixer is working on it", going=True)
     elif group == "waits" and held["gone"]:
-        out["fix"] = step("you", f"Waits for {', '.join(held['gone'])}, closed without a fix: tell triage on this "
-                                 "one what to do now")
+        out["fix"] = step("you", f"Waits for {', '.join(held['gone'])}, closed without the fixer's fix: tell "
+                                 "triage on this one whether it still waits")
     elif group == "waits":
         waits = held["waits"]
         out["fix"] = step("auto", f"Waits for {', '.join(waits)} to land first: the fixer starts it once "
@@ -2094,16 +2097,16 @@ def primary(cfg):
 
 def status_held(cfg, waiting, issues, pr_of, open_prs, closed=()):
     """The issues of `waiting` (approved, for the fixer) that wait for another to land first (held_back, as find_work
-    holds them), by issue_ref: each with the refs of those it waits for, and of those the ones closed without a fix
-    (`gone`). As find_work's lands_first: an open one of `issues` has landed once its fix PR (`pr_of`) isn't in
-    `open_prs` any more, and one that isn't open only when `closed` (fetch_status's closed issues, with stateReason)
-    has it closed as completed. Any other is held, as the runner holds it: closed without a fix, or not one the
-    status lists (no bug label, or closed before the closed list goes back, which the runner lets go at its next
-    check)."""
+    holds them), by issue_ref: each with the refs of those it waits for, and of those the ones closed without the
+    fixer's fix (`gone`). As find_work's lands_first: an open one of `issues` has landed once it has a fix PR
+    (`pr_of`) that isn't in `open_prs` any more, and one that isn't open only when `closed` (fetch_status's closed
+    issues) has it with the fixer's "✅ Fixed". Any other is held, as the runner holds it: closed otherwise, or not
+    one the status lists (no bug label, or closed before the closed list goes back, which the runner lets go at its
+    next check)."""
     held = {}
     for source in {issue.get("source") for issue in waiting}:
         mine = {i["number"]: i for i in issues if i.get("source") == source}
-        reasons = {i["number"]: i.get("stateReason") for i in closed if i.get("source") == source}
+        gone = {i["number"]: i for i in closed if i.get("source") == source}
         ref_of = {n: issue_ref(cfg, i) for n, i in mine.items()}
 
         def ref(n):
@@ -2111,12 +2114,12 @@ def status_held(cfg, waiting, issues, pr_of, open_prs, closed=()):
 
         def landed(n):
             if n in mine:
-                return "pr-open" in labels_of(mine[n]) and pr_of.get(ref_of[n]) not in open_prs
-            return reasons.get(n) == "COMPLETED"
+                number = pr_of.get(ref_of[n])
+                return "pr-open" in labels_of(mine[n]) and bool(number) and number not in open_prs
+            return n in gone and bool(fixed_comment(cfg, gone[n]))
 
         for n, after in held_back([i for i in waiting if i.get("source") == source], landed).items():
-            held[ref_of[n]] = {"waits": [ref(m) for m in after],
-                               "gone": [ref(m) for m in after if m in reasons]}
+            held[ref_of[n]] = {"waits": [ref(m) for m in after], "gone": [ref(m) for m in after if m in gone]}
     return held
 
 

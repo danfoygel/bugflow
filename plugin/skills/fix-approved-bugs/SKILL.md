@@ -303,7 +303,8 @@ PR, except as a grouped fix (step 3b): small ones (`size-small`) whose latest tr
 **Fix with:** line, at most 5 to a PR, done as the runner would group them.
 Leave out (and unclaim) any issue that waits for another to land first, as the runner holds it: the latest triage
 comment with an **After:** line names #M (`none` names none), or a "⏳ Waits for #M (Triage)" comment came since that
-one, and #M is still open without a merged fix PR. Its plan builds on #M's change, which isn't on main yet.
+one, and #M hasn't landed: its fix PR isn't merged, and it isn't closed with the fixer's "✅ Fixed" comment (closed
+any other way, it holds too: say so to {{owner_name}}). Its plan builds on #M's change, which may not be on main yet.
 
 ## 3. Read what was agreed
 `gh issue view N --repo {{bugs_repo}} --comments`. The plan is the LATEST "🤖 Triage (Claude)" comment, as amended by

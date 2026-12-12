@@ -182,13 +182,13 @@ filed in the last day, which may not have a triage yet, for duplicates: of two t
 
 **A fix that builds on another waits for it.** When a plan needs another open issue's change first (it reads a setting
 that one adds, say), triage says so on an **After:** line (`**After:** #N`), and the runner holds the issue, approved or
-not, until each one it names is closed as fixed or its PR is merged, then fixes it off the main that has it. When it's
-the other issue's triage that sees the link (an older issue's triage can't name a newer one), it writes **Before:**
-there instead, and the Triage workflow posts a "⏳ Waits for #N" comment on the one that waits, which holds it the same
-way (at most three issues a triage, and never one that issue already waits for). The menubar shows a held issue as
-waiting for the other. To fix one without waiting, say so on it: triage answers with `**After:** none`. A later triage
-that leaves the line out doesn't drop the wait; only `none` does. Issues that wait for each other, or for one closed
-without a fix, are held with a warning in `check.log`.
+not, until each one it names has its fix PR merged or is closed out by the fixer as fixed, then fixes it off the main
+that has it. When it's the other issue's triage that sees the link (an older issue's triage can't name a newer one), it
+writes **Before:** there instead, and the Triage workflow posts a "⏳ Waits for #N" comment on the one that waits, which
+holds it the same way (at most three issues a triage, and never one that issue already waits for). The menubar shows a
+held issue as waiting for the other. To fix one without waiting, say so on it: triage answers with `**After:** none`. A
+later triage that leaves the line out doesn't drop the wait; only `none` does. Issues that wait for each other, or for
+one closed without the fixer's fix, are held with a warning in `check.log`.
 
 Sessions start with `--permission-mode auto` in the repo's main checkout, and work in the fixer's own worktree,
 `.claude/worktrees/bugflow-fixer`: one per repo, kept from run to run, each fix on a branch of its own in it (the

@@ -232,12 +232,16 @@ python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$@" >> "{self.lo
         # #155 would hold both for good. A notice from before the latest **After:** line no longer counts (#152).
         for n in (150, 151, 152, 153):
             self.answer(n)
-        bot = {"login": "github-actions"}
-        self.answer(155, comments=[
-            {"author": bot, "body": "### ⏳ Waits for #152 (Triage)\nx\n<!-- bugflow-after: 152 -->"},
+        bot = {"login": bugflow.TRIAGE_BOT}
+        comments = [
+            {"author": bot, "body": f"{bugflow.WAITS} #152 (Triage)\nx\n<!-- bugflow-after: 152 -->"},
             {"author": bot, "body": f"{bugflow.TRIAGE}\n**After:** #150"},
-            {"author": bot, "body": "### ⏳ Waits for #151 (Triage)\nx\n<!-- bugflow-after: 151 -->"},
-            {"author": bot, "body": f"{bugflow.TRIAGE}\n**Plan:** changed"}])
+            {"author": bot, "body": f"{bugflow.WAITS} #151 (Triage)\nx\n<!-- bugflow-after: 151 -->"},
+            {"author": {"login": "someone"}, "body": f"{bugflow.WAITS} #153 (Triage)\n<!-- bugflow-after: 153 -->"},
+            {"author": bot, "body": f"{bugflow.TRIAGE}\n**Plan:** changed"}]
+        self.answer(155, comments=comments)
+        # The step's copy of the runner's reading: the same answer on the same comments, so they can't drift apart.
+        self.assertEqual(bugflow.waits_for({"number": 155, "comments": comments}), {150, 151})
         out, posted = self.run_step(f"{bugflow.TRIAGE}\n**Before:** #150, #151, #152\n")
         self.assertEqual([args[2] for args in posted], ["152"])
         self.assertIn("::warning::#155 waits for #150 itself", out)
