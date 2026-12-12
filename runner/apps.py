@@ -366,7 +366,9 @@ def reason(out):
         return "locked: unlock it"
     if re.search(r"4016|unavailable|not (be )?found|no device|timed out|timeout", out, re.I):
         return "not answering: wake it, same Wi-Fi, or a cable"
-    if re.search(r"reset by peer|interrupted|NWError|disk image|tunnel", out, re.I):
+    # A phone on the network whose tunnel is up can still drop each connection as it opens (CoreDeviceError 4000,
+    # "The device disconnected immediately after connecting"): it's reachable, so not "not answering".
+    if re.search(r"reset by peer|interrupted|NWError|disk image|tunnel|disconnected immediately", out, re.I):
         return "connection dropped"
     lines = [line for line in out.splitlines() if re.search(r"error|failed", line, re.I)]
     return (lines[0] if lines else out.strip().splitlines()[-1] if out.strip() else "failed")[:120]
