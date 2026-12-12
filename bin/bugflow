@@ -144,6 +144,8 @@ APPS_PLIST="$HOME/Library/LaunchAgents/$APPS_LABEL.plist"
 NEXT="$HOME_DIR/runner.next"
 WAKE_BUSY=60
 WAKE_IDLE=300
+# How long the app's simulator stays booted after the last session that may have used it (sims_idle).
+SIM_IDLE=1800
 # `bugflow pause fixer` (the menubar app's Pause fixer): launchd's runs are skipped while it's there, and a run of
 # launchd's going starts no more sessions. It holds when it was paused. apps.paused is the updates' (runner/apps.py).
 FIXER_PAUSED="$HOME_DIR/fixer.paused"
@@ -562,16 +564,33 @@ stopped_for_update() {
     save_resume "${@:1:10}" "$(awk -v a="${11:-0}" -v b="$cost" 'BEGIN { printf "%.2f", (a > b ? a : b) }')"
     echo "$(stamp) stopped $1 for bugflow's update: the next run resumes it" >>"$state/runs.log"
 }
-# The app's own simulator, "bugflow-<app>" (the skill's), shut down once a run that started sessions ends: its fixes
-# leave it booted from one to the next, so each skips the boot. Nothing when there's none, or it's shut down already.
-# Not under a side job going (a repo's Devices notes may use it): the last of them shuts it down as it ends, if no run
-# is going then (side_job). sim_down [<state>]: the repo's state directory, for run_one's trap, which runs once its
-# locals are gone.
-sim_down() {
+# The app's own simulator, "bugflow-<app>" (the skill's): its fixes leave it booted from one to the next, so each skips
+# the boot (half a minute or more), from one run to the next too. A run or side job that started sessions notes, as it
+# ends, the app and the time in sim.used (sim_keep [<state>]: the repo's state directory, for run_one's trap, which
+# runs once its locals are gone); sims_idle shuts it down once that's SIM_IDLE ago.
+sim_keep() {
     local state=${1:-${state:-}}
-    [ -n "${sim_app:-}" ] && command -v xcrun >/dev/null 2>&1 || return 0
-    [ -z "$state" ] || [ "$(side_count)" -eq 0 ] || return 0
-    xcrun simctl shutdown "bugflow-$sim_app" >/dev/null 2>&1 || true
+    [ -n "${sim_app:-}" ] && [ -n "${sessions_run:-}" ] && [ -n "$state" ] || return 0
+    echo "$sim_app" >"$state/sim.used"
+}
+# Each repo's simulator that no session has had for SIM_IDLE (its sim.used), shut down, unless a run or side job is
+# going in the repo (a repo's Devices notes may use it). No Python or git, so every `bugflow run` does it, launchd's
+# each minute too, even paused or not due. Nothing when it's shut down already.
+sims_idle() {
+    local used state app now
+    now=$(date +%s)
+    for used in "$HOME_DIR"/*/sim.used; do
+        [ -e "$used" ] || continue
+        state=${used%/sim.used}
+        [ $((now - $(date -r "$used" +%s))) -ge $SIM_IDLE ] || continue
+        run_going "$state/run.lock" && continue
+        [ "$(side_count)" -eq 0 ] || continue
+        app=$(cat "$used")
+        rm -f "$used"
+        if [ -n "$app" ] && command -v xcrun >/dev/null 2>&1; then
+            xcrun simctl shutdown "bugflow-$app" >/dev/null 2>&1 || true
+        fi
+    done
 }
 
 # A resume's --append-system-prompt: the instructions its session started with (run_session keeps them beside the log
@@ -612,7 +631,7 @@ session_env() {
     token=$(security find-generic-password -a "$USER" -s "$KEYCHAIN_ITEM" -w 2>/dev/null) \
         && export CLAUDE_CODE_OAUTH_TOKEN="$token"
     app=$(py config "$checkout" app)
-    sim_app=$app   # not local: run_one's trap reads it once run_one has returned (sim_down)
+    sim_app=$app   # not local: run_one's trap reads it once run_one has returned (sim_keep)
     owner_name=$(py config "$checkout" owner_name)
     bugs=$(py config "$checkout" bugs_repo)
     # How this source's branches and worktrees (claude/<prefix>-N-…) and its issues in the logs (<refp>#N) are named.
@@ -737,6 +756,7 @@ resume_session() {
 inside one), and it's updated now. Carry on with your job from where you left off: first check where things stand (the
 worktree, the branch, anything you'd pushed or posted), then finish as your instructions say, and end the way you were
 asked to end."
+        sessions_run=1
         echo "$(stamp) start $r_session ($r_tier: $r_model, $r_effort$(asleep)): $r_reasons (resumed after bugflow's update)" \
             >>"$state/runs.log"
         local again; instructions_again "$r_log"
@@ -790,6 +810,7 @@ run_session() {
     session=$(new_session)
     claim_session "$session"
     log="$state/runs/$(date +%Y%m%d-%H%M%S)-$session.jsonl"
+    sessions_run=1
     echo "$(stamp) start $session ($tier: $model, $effort$(asleep)): $(echo "$reasons" | paste -sd ';' -)" >>"$state/runs.log"
 
     prompt="This is an automated run of the bug fixer, started by bugflow's launchd job because GitHub showed work:
@@ -935,6 +956,7 @@ Address it now, as step 1b says, items 4 to 8, for this PR alone: this is round 
 opinion to judge, not orders. Push and comment as item 8 says; the runner reviews your push as soon as you finish. Then
 end with the Finish line."
     reasons="$refp#$issue: review of $pr has findings (round $round)"
+    sessions_run=1
     echo "$(stamp) start $last_session ($last_tier: $last_model, $last_effort$(asleep)): $reasons" >>"$state/runs.log"
     local again; instructions_again "$last_log"
     "$CLAUDE" -p "$prompt" --resume "$last_session" --model "$last_model" --effort "$last_effort" \
@@ -983,8 +1005,10 @@ run_one() {
     # A run that had new work brings the next wake to a minute after it ends, to pick up what it left (its PR's review,
     # a merge) and whatever came in meanwhile. `worked` isn't local: the trap reads it once run_one has returned.
     worked=""
+    # Whether it started a session, for sim_keep: not local either.
+    sessions_run=""
     # shellcheck disable=SC2064 # expanded now: $lock is gone by the time the subshell exits
-    trap "sim_down $(printf %q "$state"); unclaim; release_closeout; rm -rf $(printf %q "$lock"); [ -z \"\${worked:-}\" ] || wake_in $WAKE_BUSY" EXIT
+    trap "sim_keep $(printf %q "$state"); unclaim; release_closeout; rm -rf $(printf %q "$lock"); [ -z \"\${worked:-}\" ] || wake_in $WAKE_BUSY" EXIT
 
     # The config, the checks and the fixer's worktrees all work from origin/main.
     git -C "$checkout" fetch origin --quiet 2>/dev/null || true
@@ -1318,8 +1342,9 @@ side_jobs() {
 side_job() {
     local kind=$1 issue=$2 tier=$3 reason=$4 code
     claim_pid "$claimed"
+    sessions_run=""   # its own, not the run's it was started from
     # shellcheck disable=SC2064 # expanded now
-    trap "rm -rf $(printf %q "$claimed"); run_going $(printf %q "$state/run.lock") || sim_down" EXIT
+    trap "rm -rf $(printf %q "$claimed"); sim_keep" EXIT
     # Its claim lasts as long as its sessions: stopped (TERM, INT, HUP), it ends only once its Claude sessions have
     # (bash waits out a foreground one before running the trap; a local review's two go in the background), so the 👍
     # check never takes a session still going for one that ended.
@@ -1466,6 +1491,7 @@ cmd_run() {
     done
     # launchd's: nothing while paused or until it's due, then five minutes to the next unless a repo's run has work
     # (run_one). Resumed, it goes ahead at once if its time came meanwhile.
+    sims_idle
     if [ $wake = 1 ]; then
         BY_LAUNCHD=1
         [ -e "$FIXER_PAUSED" ] && return 0

@@ -7,7 +7,8 @@ This is everything around the Claude sessions, with no Claude:
 
   review.py self <worktree> <reviews dir> [<since>]
         the fixer's own review of its branch's head (everything committed), for a subagent of its session: a directory
-        <reviews dir>/self-<sha> with in/ (as prepare's: the PR's text, or the branch's commit messages before there's
+        <reviews dir>/self-<sha> with head/, a detached checkout of that commit (so the fixer can go on working in
+        its worktree while the review runs), in/ (as prepare's: the PR's text, or the branch's commit messages before there's
         a PR) and review/ for the answer, and review.prompt; it prints the line the fixer gives its reviewer subagent
         as its whole prompt (REVIEWER_TASK, naming review.prompt). <since>: the commit an earlier
         review in the session looked at, whose findings it has addressed since. Exit 1 when it can't (said on stderr)
@@ -42,7 +43,7 @@ This is everything around the Claude sessions, with no Claude:
         (bugflow.uncounted)
 
 The runner's sessions get only Read, Glob, Grep and Write, confined to head/, in/ and their own answer directory (the
-fixer's reviewer subagent, Read, Glob, Grep and Write, in the fixer's worktree), and Claude posts nothing itself: this posts, as the owner through `gh`, with bugflow.REVIEW_MARK on each comment so the checks
+fixer's reviewer subagent, Read, Glob, Grep and Write, in its own checkout of the commit, self-<sha>/head), and Claude posts nothing itself: this posts, as the owner through `gh`, with bugflow.REVIEW_MARK on each comment so the checks
 and the fixer don't take it for the owner's own words. Like the Review workflow, it reads the config from main, so a
 PR can't change its own review or rating. Python 3.9, no packages.
 """
@@ -149,10 +150,14 @@ def fill(name, values):
 # ----------------------------------------------------------------------------------------------------------- prepare
 
 def tidy(checkout, root):
-    """Review directories older than KEEP_DAYS go, with any checkout left in them."""
+    """Review directories older than KEEP_DAYS go, with any checkout left in them; a fixer's own review's checkout
+    (self-<sha>/head) goes once it's a day old, long after its review ended."""
     cutoff = time.time() - KEEP_DAYS * 86400
     for name in os.listdir(root):
         path = os.path.join(root, name)
+        if (name.startswith("self-") and os.path.isdir(os.path.join(path, "head"))
+                and os.path.getmtime(path) < time.time() - 86400):
+            git(checkout, "worktree", "remove", "--force", os.path.join(path, "head"), check=False)
         if os.path.getmtime(path) < cutoff:
             if os.path.isdir(path):
                 git(checkout, "worktree", "remove", "--force", os.path.join(path, "head"), check=False)
@@ -371,9 +376,14 @@ def self_review(cfg, worktree, root, since=None):
     os.makedirs(root, exist_ok=True)
     os.chmod(root, 0o700)
     d = os.path.join(root, f"self-{sha}")
+    git(worktree, "worktree", "remove", "--force", os.path.join(d, "head"), check=False)
     shutil.rmtree(d, ignore_errors=True)
     for sub in ("in", "review"):
         os.makedirs(os.path.join(d, sub))
+    # The reviewer reads a checkout of its own, not the worktree: the fixer verifies and takes its screenshots there
+    # while the review runs (SKILL.md step 4b), with code just for the shots in it for a while. Symlinks as plain
+    # files, as prepare's.
+    git(worktree, "-c", "core.symlinks=false", "worktree", "add", "--quiet", "--detach", os.path.join(d, "head"), sha)
     diff = ("diff", "--no-color", "--no-ext-diff", "--no-textconv")
     if number:
         pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "number,title,body,comments")
@@ -402,7 +412,7 @@ def self_review(cfg, worktree, root, since=None):
     which = (f"a re-review: the last review looked at {last[:7]}" if last
              else "the first review of this change")
     values = dict(context(cfg), pr=f"#{number}" if number else "not opened yet (the fixer reviews before it pushes)",
-                  sha=sha, which=which, head=worktree, out=os.path.join(d, "review"), **{"in": os.path.join(d, "in")})
+                  sha=sha, which=which, head=os.path.join(d, "head"), out=os.path.join(d, "review"), **{"in": os.path.join(d, "in")})
     write(os.path.join(d, "review.prompt"), fill("review", values))
     return REVIEWER_TASK.format(prompt=os.path.join(d, "review.prompt"))
 

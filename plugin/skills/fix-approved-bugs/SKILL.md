@@ -398,7 +398,8 @@ conflict with that PR's URL.
 Verify with `"{{bugflow}}" verify "$W"`. It runs these in `$W` in one go, each command's output to a log of its own,
 and prints a line per command and the end of each failing one's log. It exits 0 only when every command ran and
 passed, 1 when one failed, and 2 when those it ran passed but some were left to you (below): not done until you've
-run them:
+run them{{#review.local}} (commit the fix and start its review, step 4b, before verify: it reads while verify
+builds){{/review.local}}:
 {{list:verify}}
 One with a path pattern runs only when the change touches a matching path, and one marked "alongside" runs beside the
 rest. One whose `# note` says when it applies is left to you (it says so): run it yourself where the note applies,
@@ -449,12 +450,15 @@ page). Keep it quick, since builds are most of a fix's time:
 - For a simulator, use this app's own, `"bugflow-{{app}}"` (quoted: an app name can have spaces), even where the Fix
   notes name a device to screenshot on; their rules on what not to touch still hold. If
   `xcrun simctl list devices` doesn't have it, create it as that device (the newest iPhone where they name none), on
-  the newest iOS runtime installed. Boot it if it's shut down; if it's already booted, an earlier fix of this app
-  left it so (only one runs at a time): use it. Start each fix's shots clean, since an earlier fix's app and data are
+  the newest iOS runtime installed. Boot it early, while verify builds: as soon as you know the fix changes
+  something on screen, before you run verify, `xcrun simctl boot "bugflow-{{app}}"` (it returns once the boot has
+  started; one that's booted already says so, which is fine), and `xcrun simctl bootstatus "bugflow-{{app}}" -b`
+  just before you install waits out whatever's left. If it's already booted, an earlier fix of this app left it so
+  (only one runs at a time): use it. Start each fix's shots clean, since an earlier fix's app and data are
   still on it: `xcrun simctl uninstall "bugflow-{{app}}" <bundle id>` and `xcrun simctl keychain "bugflow-{{app}}" reset`
   before installing your build. When you're done, leave it booted, and never delete it: bugflow's runner shuts it
-  down when its run ends, so each fix in a run skips the boot (started by hand, shut it down yourself when you're
-  done). Never use any other simulator: other sessions use those.
+  down once no fix has used it for half an hour, so the fixes in between skip the boot (started by hand, shut it down
+  yourself when you're done). Never use any other simulator: other sessions use those.
 - Wait for the screen, not the clock. Where the Fix notes give a sign that a screen is up (a file the app writes, a
   line it logs), wait on that, with a limit that covers a first launch after an install (slower), e.g.
   `for i in $(seq 150); do [ -e "$ready" ] && break; sleep 0.2; done`. Where they give none, wait on what you can see
@@ -488,16 +492,22 @@ screenshots as it says, step 1b) or 👍 (merged without them).
 
 {{#review.local}}## 4b. Review it before you push
 Every push to a fixer PR gets Claude's review, and you run it, here in your session, so its findings are dealt with
-before anything is pushed. Once everything is committed on the fix branch (step 5's checks: no `BUGFLOW-SHOT`, a clean
-tree), prepare it: `"{{bugflow}}" self-review "$W"`. It prints one line, naming the review's prompt file. Then have a
-reviewer read the change afresh: the Agent tool with `subagent_type: "bugflow-reviewer"` (started by hand, where
-there's none, `general-purpose`) and that line, exactly as printed, as the whole prompt: nothing else, not the plan,
-not the bug report, not what you think of the change. It has only the file tools, writes its answer beside the prompt
-file (`review/summary.md` and `review/comments.json`) and says when it's done: read both.
+before anything is pushed. It reads while you verify and take the screenshots, so it costs the run no time of its
+own: as soon as the fix is written, before you verify, commit all of it on the fix branch (`git -C "$W" add -A && git
+-C "$W" commit`, then `git -C "$W" status --short` is empty) and prepare the review: `"{{bugflow}}" self-review "$W"`.
+It prints one line, naming the review's prompt file, and gives the reviewer a checkout of that commit of its own, so
+nothing you do in `$W` meanwhile (verify, code for the shots) reaches it. Then have a reviewer read the change afresh,
+in the background: the Agent tool with `subagent_type: "bugflow-reviewer"` (started by hand, where there's none,
+`general-purpose`), `run_in_background: true`, and that line, exactly as printed, as the whole prompt: nothing else,
+not the plan, not the bug report, not what you think of the change. Go straight on to verify and the screenshots; you're
+notified when it ends (never poll for it or `sleep` on it). It has only the file tools, writes its answer beside the
+prompt file (`review/summary.md` and `review/comments.json`) and says when it's done: read both before you push.
 If either step fails (`self-review` refuses, or the reviewer couldn't write its answer), never write the answer
 yourself: push anyway, and the runner reviews the push in a session of its own.
+One review at a time: when you commit again while one is going (a verify failure fixed, say), let it end, then review
+the new commit, naming the one it looked at, as below. That's not a round of fixes; only fixing its findings is.
 Judge each finding as step 1b's item 5 says, and fix the real ones in a commit of their own. Verify again (step 4) when
-the fix changed code, then review again, naming the commit the last review looked at:
+the fix changed code, with the next review going beside it, naming the commit the last review looked at:
 `"{{bugflow}}" self-review "$W" <its sha>`, so the reviewer checks what you did about its findings. At most 2 rounds
 of fixes: after the second round's fixes, review once more and fix nothing after it (whatever it still finds stands
 on the PR for {{owner_name}}), then push. So you always push the commit the last review looked at
@@ -513,8 +523,8 @@ reviewer runs on this session's budget: a round is a few minutes, not a new sess
 Commit anything left. Before pushing, no line the branch adds may hold the marker:
 `git -C "$W" diff origin/main...HEAD | grep -n '^+.*BUGFLOW-SHOT'` must find nothing (if it does, take that code out
 and commit again; only a file that documents the marker, as bugflow's own skill does, may mention it), and
-`git -C "$W" status --short` must be empty, on the fix branch (`git -C "$W" branch --show-current`). {{#review.local}}Review
-it (step 4b), then{{/review.local}}{{^review.local}}Then{{/review.local}} `git -C "$W" push -u origin HEAD`. The screenshots go on a branch of their own, never in the fix's (they'd
+`git -C "$W" status --short` must be empty, on the fix branch (`git -C "$W" branch --show-current`). {{#review.local}}Wait
+for the last review (step 4b) to end and deal with it, then{{/review.local}}{{^review.local}}Then{{/review.local}} `git -C "$W" push -u origin HEAD`. The screenshots go on a branch of their own, never in the fix's (they'd
 reach main), named for the fix branch, with nothing else on it:
 ```
 S={{checkout}}/.claude/worktrees/{{issue_prefix}}-N-screenshots

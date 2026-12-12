@@ -97,7 +97,7 @@ out=\$(sed -n 's/^Proposals go in: //p' <<<"\$2")
 [ -n "\$out" ] && printf '# Retry a flaky build once\\n\\nWhat happens: a rerun passes.\\n' >"\$out/bugflow-issue-1.md"
 echo '{"type": "result", "total_cost_usd": 0.25, "result": "Opened a PR.\nTitle: PR #9 for #5"}'
 SH
-# The app's simulator, shut down once a run's sessions are done (sim_down).
+# The app's simulator, shut down once no session has had it for a while (sims_idle).
 printf '#!/bin/sh\necho "$*" >>"%s/xcrun-calls"\n' "$T" >"$T/bin/xcrun"
 chmod +x "$T/bin/gh" "$T/bin/claude" "$T/bin/xcrun"
 export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_KEYCHAIN_ITEM=bugflow-test-none
@@ -178,7 +178,19 @@ for flag in --strict-mcp-config --exclude-dynamic-system-prompt-sections --disab
 done
 grep -q '/rename Demo · .* · PR #9 for #5' "$T/claude-args" || fail rename
 grep -q '{{' "$T/claude-args" && fail "unrendered placeholder"
-[ "$(cat "$T/xcrun-calls")" = "simctl shutdown bugflow-Demo" ] || fail "simulator shut down once at the run's end"
+# The app's simulator stays up for the next run's fixes, its use noted; shut down once that's half an hour ago, by any
+# run, launchd's paused one too, and only once.
+[ -s "$T/xcrun-calls" ] && fail "shut the simulator down at the run's end: $(cat "$T/xcrun-calls")"
+[ "$(cat "$state/sim.used" 2>/dev/null)" = Demo ] || fail "the simulator's use not noted"
+touch "$T/home/fixer.paused"
+"$ROOT/bin/bugflow" run --wake || fail "paused wake"
+[ -s "$T/xcrun-calls" ] && fail "shut the simulator down a moment after its use: $(cat "$T/xcrun-calls")"
+touch -t 202001010000 "$state/sim.used"
+"$ROOT/bin/bugflow" run --wake || fail "paused wake"
+"$ROOT/bin/bugflow" run --wake || fail "paused wake"
+rm "$T/home/fixer.paused"
+[ "$(cat "$T/xcrun-calls")" = "simctl shutdown bugflow-Demo" ] || fail "idle simulator not shut down once: $(cat "$T/xcrun-calls")"
+[ -e "$state/sim.used" ] && fail "sim.used kept once shut down"
 grep -qx 'issue edit 5 --repo me/demo-bugs --add-label fixing' "$T/gh-calls" || fail "claimed #5"
 grep -q '^issue comment 5' "$T/gh-calls" && fail "commented on a finished fix"
 grep -qx 'issue comment 6 --repo me/demo-bugs --body <!-- claude-desktop -->' "$T/gh-calls" || fail "comment on #6"
@@ -468,14 +480,15 @@ grep -q '^issue comment 5' "$T/gh-calls" && fail "said #5's stopped fix had stop
 [ -e "$state/jobs.last" ] && fail "jobs.last kept after an interrupt"
 stopped="$(sed -n 's/^session=//p' "$state/resume") $(sed -n 's/^log=//p' "$state/resume")"
 # A side job going on #5 (the review of its last push): the resume waits for a later run, so the two never post, rate
-# or merge its PR at once; and the run's end leaves the app's simulator up for the side job, whose end shuts it down.
+# or merge its PR at once; and no run shuts the app's simulator down under it, however long ago its last use.
 : >"$T/claude-args"; : >"$T/xcrun-calls"
+echo Demo >"$state/sim.used"; touch -t 202001010000 "$state/sim.used"
 mkdir -p "$state/claims/bugs-5"; echo $$ >"$state/claims/bugs-5/pid"; : >"$state/claims/bugs-5/side"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a side job on the stopped session's issue"
 grep -qx -- --resume "$T/claude-args" && fail "resumed beside a side job on its issue"
 [ -s "$state/resume" ] || fail "dropped the resume a side job held up"
 [ -s "$T/xcrun-calls" ] && fail "shut the simulator down under a side job: $(cat "$T/xcrun-calls")"
-rm -rf "$state/claims/bugs-5"
+rm -rf "$state/claims/bugs-5" "$state/sim.used"
 : >"$T/gh-calls"; : >"$T/claude-args"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "resumed run"
 [ -e "$state/resume" ] && fail "resume kept after resuming"
@@ -1101,7 +1114,10 @@ git -C "$fw" switch -qc claude/bug-8-y origin/main && echo five >"$fw/app.txt" &
 task=$("$ROOT/bin/bugflow" self-review "$fw") || fail "self-review"
 own="$L/work/me--demo/self-$(git -C "$fw" rev-parse HEAD)/review.prompt"
 [ "$task" = "Review the change as $own says: read it first, and follow it exactly." ] || fail "self-review's line: $task"
-grep -qF "\`$(cd "$fw" && pwd -P)\` is a checkout of the PR's head" "$own" || fail "self-review's prompt names the checkout"
+# The reviewer's own checkout of that commit, not the worktree, where the fixer verifies and takes its shots meanwhile.
+grep -qF "\`${own%/review.prompt}/head\` is a checkout of the PR's head" "$own" || fail "self-review's prompt names its checkout"
+[ "$(git -C "${own%/review.prompt}/head" rev-parse HEAD)" = "$(git -C "$fw" rev-parse HEAD)" ] \
+    || fail "self-review's checkout isn't the branch's head"
 git -C "$fw" switch -q --detach origin/main
 [ -z "${BUGFLOW_TEST_KEEP:-}" ] || cp -R "$L" "$BUGFLOW_TEST_KEEP"
 echo "local: ok, ${SECONDS}s"
