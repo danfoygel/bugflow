@@ -1034,6 +1034,15 @@ class ReviewerWroteTests(unittest.TestCase):
                 self.assertIsNone(review.not_the_reviewers(self.log, self.own))
                 self.assertEqual(review.read(os.path.join(self.own, "summary.md")), indented)
 
+    def test_a_report_with_two_summaries(self):
+        """One quoted from an earlier review beside its own: not taken, rather than post the wrong verdict."""
+        review.write(os.path.join(self.own, "summary.md"), "untouched")
+        earlier = f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Not checked:** nothing.\n"
+        now = f"{bugflow.SUMMARY}\n**Verdict:** needs another look\n**Not checked:** nothing.\n"
+        self.stream(self.agent(), self.handback(f"The last review said:\n\n{earlier}\nMine:\n\n{now}"))
+        self.assertEqual(review.not_the_reviewers(self.log, self.own), "its report holds more than one summary heading")
+        self.assertEqual(review.read(os.path.join(self.own, "summary.md")), "untouched")
+
     def test_an_agent_call_with_no_id(self):
         """The session's own text (no parent) isn't the reviewer's, whatever the Agent call lacks."""
         os.remove(os.path.join(self.own, "summary.md"))

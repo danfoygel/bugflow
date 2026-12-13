@@ -300,7 +300,7 @@ def not_the_reviewers(log, own, public=True):
         to list, with this Mac's paths) is posted on the PR; its checkout's paths made the repo's."""
         text = handbacks.get(agent, texts.get(agent, ""))
         at = text.find(SUMMARY)
-        if at < 0:
+        if at < 0 or text.count(SUMMARY) > 1:  # one quoted (an earlier review's) beside its own: which is it?
             return ""
         # Its checkout's files by their path in the repo, as the prompt names them.
         text = text[at:].replace(os.path.join(os.path.dirname(own), "head") + "/", "")
@@ -314,6 +314,8 @@ def not_the_reviewers(log, own, public=True):
     ours = [agent for agent in agents if bare(agents[agent]) == expected]  # in the order they started
     summary = next((reported(agent) for agent in reversed(ours) if reported(agent)), "")
     if not summary:
+        if any(handbacks.get(agent, texts.get(agent, "")).count(SUMMARY) > 1 for agent in ours):
+            return "its report holds more than one summary heading"
         if any(reported(agent) for agent in agents if bare(prompt) in bare(agents[agent])):
             return "the bugflow-reviewer subagent was started with more than step 4b's prompt"
         if summary_path not in writes:
