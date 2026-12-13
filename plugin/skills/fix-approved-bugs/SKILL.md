@@ -188,8 +188,8 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    findings then){{/review.local}}, don't act on Claude's review any more ({{owner_name}}'s own comments still count): instead, once (skip if it's already there), comment on the
    issue `### ⚠️ Review still has findings (Claude, desktop)` with the PR link and the open findings in a line each,
    and leave it to {{owner_name}}. Conflicts have their own count: after 3 "🛠 Merged main (Claude, desktop)"
-   comments on the PR (for conflicts or for **Main moved**, item 4: they share it), don't merge main again; leave it as item 4 says for a conflict you can't resolve. Failing
-   checks too: after 3 "🛠 Checks fixed (Claude, desktop)" comments on the PR, leave them as item 4 says for checks
+   comments on the PR (for conflicts or for **Main moved**, item 4: they share it), don't merge main again; leave
+   it as item 4 says for a conflict you can't resolve. Failing checks too: after 3 "🛠 Checks fixed (Claude, desktop)" comments on the PR, leave them as item 4 says for checks
    you can't fix.
 4. Work on the PR's branch in the fixer's worktree (step 4, clean first as it says), `W={{worktree}}`.
    `git -C {{checkout}} fetch origin --quiet`; if `$W` is gone, `git -C {{checkout}} worktree add --detach "$W"
@@ -222,8 +222,8 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    **Main moved** (every round with work to do, when it has no conflicts to merge for): main may have changed the
    files this PR changes since its branch was cut, with no conflict GitHub can see (a sibling fix changed a
    parameter there that this PR's test relies on, say), and then the branch passes verify on its own but main fails
-   once it merges. List the PR's files, `git -C "$W" diff --name-only origin/main...HEAD`, and main's commits that touch any of them,
-   `git -C "$W" log --oneline HEAD..origin/main -- <those files>`. If there are any (and item 3's count of merges
+   once it merges. List the PR's files, `git -C "$W" diff --name-only origin/main...HEAD`, and main's commits that
+   touch any of them, `git -C "$W" log --oneline HEAD..origin/main -- <those files>`. If there are any (and item 3's count of merges
    allows one), merge main in as **Conflicts** says, `git -C "$W" merge --no-ff --no-commit origin/main`, and check
    that both sides still fit together, as it says, so that item 6's verify runs on the PR as it would merge. A
    failure there that's from the combination is fixed like a conflict: keep main's change and redo this PR's on top
