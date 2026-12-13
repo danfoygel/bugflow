@@ -32,7 +32,9 @@ devices that's behind whenever devicectl sees it on the network and locked, if a
 already: a device without it, or with the App Store's copy, is left alone. One that's unlocked (someone may be using
 the app) waits for a pass that finds it locked: `apps status` says "waiting for it to be locked". One that can't
 say which build it has (a phone restarted and still locked can't be asked anything until it's unlocked once) shows
-as "unanswered", with why, and apps.log says so when it starts. The app isn't launched. A device whose last install
+as "unanswered", with why, and apps.log says so when it starts; one whose connection is still coming up when asked
+(after a while asleep, say) is asked a few times, then left to the next pass, not shown as unanswered. The app isn't
+launched. A device whose last install
 came from a branch is held while that branch is being tested: until the branch is in main, its PR closes or the
 branch is gone, or `release`. So is a build with uncommitted changes (until `release` or the next install), a
 device with no install from here at all (until its first `release`: it may be testing a build from elsewhere), and
@@ -74,6 +76,9 @@ EMPTY_GAP = 1800   # empty devicectl answers further apart than this (passes: 1-
 WAKE_BUSY = 60     # the next `apps run --wake` goes ahead this long after a pass that built or installed,
 WAKE_IDLE = 300    # and this long after one that didn't
 NAME = re.compile(r"^[a-z][a-z0-9-]*$")
+NOT_ANSWERING = "not answering: wake it, same Wi-Fi, or a cable"
+DROPPED = "connection dropped"
+ASK_PAUSES = (5, 15)   # a device that didn't answer (NOT_ANSWERING, DROPPED) is asked again after these: install_due()
 
 
 class Failure(Exception):
@@ -256,11 +261,8 @@ def devicectl_json(args, timeout):
     return code, out, data
 
 
-def paired(connecting=False, timeout=60):
-    """{udid: (name, on the network or a cable now)} for the physical devices devicectl knows; None if it can't say.
-    connecting: a tunnel still coming up counts too, as it does whenever a device is asked something after a while
-    (DeviceSquad's menu, say). Only for the menubar's Install now (status_json()): the updates wait for it to be up,
-    so a phone that's never more than connecting doesn't count as seen, or get asked things, pass after pass."""
+def tunnels(timeout=60):
+    """{udid: (name, devicectl's tunnelState)} for the physical devices devicectl knows; None if it can't say."""
     code, _, data = devicectl_json(["list", "devices"], timeout)
     if code != 0 or not data:
         return None
@@ -269,10 +271,26 @@ def paired(connecting=False, timeout=60):
         hardware = d.get("hardwareProperties", {})
         if hardware.get("reality") == "simulated" or not hardware.get("udid"):
             continue
-        state = d.get("connectionProperties", {}).get("tunnelState")
         found[hardware["udid"]] = (d.get("deviceProperties", {}).get("name", "?"),
-                                   state in ("connected", "disconnected") or connecting and state == "connecting")
+                                   d.get("connectionProperties", {}).get("tunnelState"))
     return found
+
+
+def paired(connecting=False, timeout=60):
+    """{udid: (name, on the network or a cable now)} for the physical devices devicectl knows; None if it can't say.
+    connecting: a tunnel still coming up counts too, as it does whenever a device is asked something after a while
+    (DeviceSquad's menu, say). Only for the menubar's Install now (status_json()): the updates wait for it to be up,
+    so a phone that's never more than connecting doesn't count as seen, or get asked things, pass after pass."""
+    found = tunnels(timeout)
+    if found is None:
+        return None
+    return {udid: (name, state in ("connected", "disconnected") or connecting and state == "connecting")
+            for udid, (name, state) in found.items()}
+
+
+def coming_up(udid):
+    """Whether devicectl says a device's tunnel is still coming up (it's on the network, not answering yet)."""
+    return ((tunnels(timeout=30) or {}).get(udid) or ("", None))[1] == "connecting"
 
 
 def developer_apps(data):
@@ -365,11 +383,11 @@ def reason(out):
     if re.search(r"locked|10003", out, re.I):
         return "locked: unlock it"
     if re.search(r"4016|unavailable|not (be )?found|no device|timed out|timeout", out, re.I):
-        return "not answering: wake it, same Wi-Fi, or a cable"
+        return NOT_ANSWERING
     # A phone on the network whose tunnel is up can still drop each connection as it opens (CoreDeviceError 4000,
     # "The device disconnected immediately after connecting"): it's reachable, so not "not answering".
     if re.search(r"reset by peer|interrupted|NWError|disk image|tunnel|disconnected immediately", out, re.I):
-        return "connection dropped"
+        return DROPPED
     lines = [line for line in out.splitlines() if re.search(r"error|failed", line, re.I)]
     return (lines[0] if lines else out.strip().splitlines()[-1] if out.strip() else "failed")[:120]
 
@@ -1457,8 +1475,22 @@ def install_due(app, src, due, target, main, lock, say):
         if state_now != "update":
             continue
         version, out = installed_version(udid, app["bundle_id"])
+        # A phone a while asleep on Wi-Fi often fails the first ask while its tunnel comes back up: asked again a few
+        # times. Locked (or its disk image not mounted) won't change in seconds, so isn't.
+        for pause in ASK_PAUSES:
+            if version is not None or reason(out) not in (NOT_ANSWERING, DROPPED):
+                break
+            sleep(pause)
+            version, out = installed_version(udid, app["bundle_id"])
         if version is None:
             why = reason(out)
+            if why in (NOT_ANSWERING, DROPPED) and coming_up(udid):
+                # On the network, its tunnel still coming up: nothing for the owner to do. Left to the next pass,
+                # which asks once it's up, rather than shown as not answering (and any earlier not answering is over).
+                answered(app, name)
+                say(f"  {name}: didn't say which build it has (connecting: its connection is still coming up): "
+                    "next time")
+                continue
             no_answer(app, name, target, why)
             say(f"  {name}: didn't say which build it has ({why}): next time")
             continue
