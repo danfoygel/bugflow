@@ -312,9 +312,11 @@ def not_the_reviewers(log, own, public=True):
 
     summary_path = os.path.join(own, "summary.md")
     ours = [agent for agent in agents if bare(agents[agent]) == expected]  # in the order they started
-    summary = next((reported(agent) for agent in reversed(ours) if reported(agent)), "")
+    # The last one started for this commit, alone: an earlier one's answer isn't a fallback for one it turned down.
+    reviewer = ours[-1] if ours else None
+    summary = reported(reviewer) if reviewer else ""
     if not summary:
-        if any(handbacks.get(agent, texts.get(agent, "")).count(SUMMARY) > 1 for agent in ours):
+        if reviewer and handbacks.get(reviewer, texts.get(reviewer, "")).count(SUMMARY) > 1:
             return "its report holds more than one summary heading"
         if any(reported(agent) for agent in agents if bare(prompt) in bare(agents[agent])):
             return "the bugflow-reviewer subagent was started with more than step 4b's prompt"
@@ -334,6 +336,8 @@ def not_the_reviewers(log, own, public=True):
         parent, content = written
         if bare(agents[parent]) != expected:
             return "the bugflow-reviewer subagent was started with more than step 4b's prompt"
+        if parent != reviewer:
+            return f"{name} is from another bugflow-reviewer of this commit than the last one started"
         if not os.path.exists(path) or read(path) != content:
             return f"{name} isn't what the reviewer wrote"
     if public and summary and bugflow.LOCAL_PATH.search(summary):

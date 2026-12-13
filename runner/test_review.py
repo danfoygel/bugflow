@@ -1043,6 +1043,19 @@ class ReviewerWroteTests(unittest.TestCase):
         self.assertEqual(review.not_the_reviewers(self.log, self.own), "its report holds more than one summary heading")
         self.assertEqual(review.read(os.path.join(self.own, "summary.md")), "untouched")
 
+    def test_only_the_last_reviewer_of_the_commit(self):
+        """Started again for the same commit: the last one's answer, alone, never an earlier one's in its place."""
+        second = self.agent()
+        second["message"]["content"][0]["id"] = "a2"
+        quoted = f"{self.summary}\nand mine:\n{self.summary}"
+        review.write(os.path.join(self.own, "summary.md"), "untouched")
+        self.stream(self.agent(), self.handback(self.summary), second, self.handback(quoted, parent="a2"))
+        self.assertEqual(review.not_the_reviewers(self.log, self.own), "its report holds more than one summary heading")
+        self.stream(self.agent(), *self.write("comments.json", "[]"), second, self.handback(self.summary, parent="a2"))
+        review.write(os.path.join(self.own, "comments.json"), "[]")
+        self.assertIn("comments.json is from another", review.not_the_reviewers(self.log, self.own))
+        self.assertEqual(review.read(os.path.join(self.own, "summary.md")), "untouched")
+
     def test_an_agent_call_with_no_id(self):
         """The session's own text (no parent) isn't the reviewer's, whatever the Agent call lacks."""
         os.remove(os.path.join(self.own, "summary.md"))
