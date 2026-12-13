@@ -6,6 +6,8 @@
 # set is meant to stay in them.
 # shellcheck disable=SC2030,SC2031
 set -uo pipefail
+# Run from a fixer session (its own checks), not that session's log: each fixer session here gets its own.
+unset BUGFLOW_SESSION_LOG
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
@@ -959,16 +961,20 @@ case " \$* " in
     echo '{"type": "result", "total_cost_usd": 0.5, "result": "Answered."}' ;;
   *"/rename "*) ;;
   *" --resume "*)
+    # A fixer session's own log, for a second round's self-review to find the first's summary in (and a fix's below).
+    [ -f "\${BUGFLOW_SESSION_LOG:-}" ] || echo "a resumed fixer session without its log as BUGFLOW_SESSION_LOG" >>"$L/bad"
     w="$L/push"; rm -rf "\$w"
     git clone -q "$L/origin.git" "\$w" 2>/dev/null && git -C "\$w" fetch -q origin refs/pull/9/head \\
       && git -C "\$w" checkout -q FETCH_HEAD && echo three >"\$w/app.txt" && git -C "\$w" commit -qam review \\
       && git -C "\$w" push -q origin HEAD:refs/pull/9/head && git -C "\$w" rev-parse HEAD >"$L/head"
     echo '{"type": "result", "total_cost_usd": 0.1, "result": "Addressed the review."}' ;;
   *)
-    # A fix session that pushes after its own review (step 4b): the reviewer subagent's Write of the answer is in its
-    # stream, as Claude Code logs it for one started in the background (or, with self-forged, the answer is the
-    # session's own, with no reviewer; with self-stale, the review is of the commit before the one pushed).
+    # A fix session that pushes after its own review (step 4b): the reviewer subagent's Write of comments.json and its
+    # report, holding the summary, are in its stream, as Claude Code logs them for one started in the background (it
+    # refuses the subagent's Write of summary.md, a report file); or, with self-forged, the answer is the session's
+    # own, with no reviewer; with self-stale, the review is of the commit before the one pushed.
     if [ -e "$L/self-during" ]; then
+      [ -f "\${BUGFLOW_SESSION_LOG:-}" ] || echo "a fixer session without its log as BUGFLOW_SESSION_LOG" >>"$L/bad"
       w="$L/push"; rm -rf "\$w"
       git clone -q "$L/origin.git" "\$w" 2>/dev/null && git -C "\$w" fetch -q origin refs/pull/9/head \\
         && git -C "\$w" checkout -q FETCH_HEAD && echo six >>"\$w/app.txt" && git -C "\$w" commit -qam six \\
@@ -979,12 +985,18 @@ import json, os, sys
 d, forged = sys.argv[1], sys.argv[2]
 os.makedirs(d + "/review", exist_ok=True)
 summary = "### 🤖 Review (Claude)\n**Verdict:** looks good to merge\n**Findings:** None.\n**On screen:** no\n"
-open(d + "/review/summary.md", "w").write(summary)
+open(d + "/review/comments.json", "w").write("[]")
+if forged:
+    open(d + "/review/summary.md", "w").write(summary)
 agent = {"type": "tool_use", "id": "toolu_a", "name": "Agent", "input": {"subagent_type": "bugflow-reviewer",
          "run_in_background": True,
          "prompt": f"Review the change as {d}/review.prompt says: read it first, and follow it exactly."}}
 write = {"type": "tool_use", "id": "toolu_w", "name": "Write",
-         "input": {"file_path": d + "/review/summary.md", "content": summary}}
+         "input": {"file_path": d + "/review/comments.json", "content": "[]"}}
+refused = {"type": "tool_use", "id": "toolu_s", "name": "Write",
+           "input": {"file_path": d + "/review/summary.md", "content": summary}}
+handback = {"type": "tool_use", "id": "toolu_h", "name": "SubagentHandback",
+            "input": {"message": "Wrote comments.json; Claude Code refused summary.md, so here it is:\n\n" + summary}}
 print(json.dumps({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [agent]}}))
 # Started in the background: the Agent call's result comes at once, and the fixer goes on (verify) as it reads.
 print(json.dumps({"type": "user", "parent_tool_use_id": None, "message": {"content": [
@@ -993,9 +1005,13 @@ print(json.dumps({"type": "system", "subtype": "task_started", "task_id": "t1", 
 print(json.dumps({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [
     {"type": "tool_use", "id": "toolu_v", "name": "Bash", "input": {"command": "bugflow verify w"}}]}}))
 done = {"type": "tool_result", "tool_use_id": "toolu_w", "content": "File created successfully"}
+no = {"type": "tool_result", "tool_use_id": "toolu_s", "is_error": True,
+      "content": "<tool_use_error>Subagents should return findings as text, not write report files.</tool_use_error>"}
 if not forged:
-    print(json.dumps({"type": "assistant", "parent_tool_use_id": "toolu_a", "message": {"content": [write]}}))
-    print(json.dumps({"type": "user", "parent_tool_use_id": "toolu_a", "message": {"content": [done]}}))
+    for call, result in ((write, done), (refused, no)):
+        print(json.dumps({"type": "assistant", "parent_tool_use_id": "toolu_a", "message": {"content": [call]}}))
+        print(json.dumps({"type": "user", "parent_tool_use_id": "toolu_a", "message": {"content": [result]}}))
+    print(json.dumps({"type": "assistant", "parent_tool_use_id": "toolu_a", "message": {"content": [handback]}}))
 print(json.dumps({"type": "user", "parent_tool_use_id": None, "message": {"content": [
     {"type": "tool_result", "tool_use_id": "toolu_v", "content": "verify: passed"}]}}))
 print(json.dumps({"type": "system", "subtype": "task_notification", "task_id": "t1", "tool_use_id": "toolu_a",
@@ -1141,7 +1157,7 @@ touch "$L/self-forged"
 fifth=$(cat "$L/head")
 logged | grep -q " start .* (review: claude-opus-5-5, high): #5: review of PR #9 at ${fifth:0:7}" \
     || fail "a review the fixer wrote itself was taken"
-grep -q "${fifth:0:7}: the fixer's own review isn't taken: the session's stream has no successful Write of summary.md" \
+grep -q "${fifth:0:7}: the fixer's own review isn't taken: no summary from a bugflow-reviewer subagent" \
     "$state/reviews.log" || fail "reviews.log doesn't say why the fixer's own review wasn't taken"
 rm "$L/self-forged"
 # A review of the commit before the one pushed (a commit after the review ended, or while it ran) isn't the push's:
@@ -1154,6 +1170,7 @@ logged | grep -q " start .* (review: claude-opus-5-5, high): #5: review of PR #9
 [ -d "$L/work/me--demo/self-$(git -C "$L/origin.git" rev-parse "$sixth~1")/review" ] \
     || fail "the stale review wasn't where the test meant it"
 rm "$L/self-during" "$L/self-stale"
+[ -e "$L/bad" ] && fail "$(cat "$L/bad")"
 # `bugflow self-review` prepares that review for the fixer, in its worktree: the prompt, for the branch's head.
 git -C "$fw" switch -qc claude/bug-8-y origin/main && echo five >"$fw/app.txt" && git -C "$fw" commit -qam five
 task=$("$ROOT/bin/bugflow" self-review "$fw") || fail "self-review"

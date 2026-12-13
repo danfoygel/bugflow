@@ -9,18 +9,21 @@ This is everything around the Claude sessions, with no Claude:
         the fixer's own review of its branch's head (everything committed), for a subagent of its session: a directory
         <reviews dir>/self-<sha> with head/, a detached checkout of that commit (so the fixer can go on working in
         its worktree while the review runs), in/ (as prepare's: the PR's text, or the branch's commit messages before there's
-        a PR) and review/ for the answer, and review.prompt; it prints the line the fixer gives its reviewer subagent
+        a PR) and review/ for the answer (comments.json: the reviewer returns its summary as its report, which
+        prepare writes there), and review.prompt; it prints the line the fixer gives its reviewer subagent
         as its whole prompt (REVIEWER_TASK, naming review.prompt). <since>: the commit an earlier
-        review in the session looked at, whose findings it has addressed since. Exit 1 when it can't (said on stderr)
+        review in the session looked at, whose findings it has addressed since (its summary from the session's
+        stream, $BUGFLOW_SESSION_LOG). Exit 1 when it can't (said on stderr)
 
   review.py prepare <checkout> <issue> <reviews dir> [<fixer log>]
         whether the issue's fix PR has a push to review. If so, a directory for it (printed): head/, a detached checkout
         of the PR's head (symlinks checked out as plain files); in/, what the sessions read (pr.md, diff.patch,
         earlier.md, since.patch on a re-review); review.prompt and risk.prompt; review/ and risk/, where each session
         writes its answer; reason, for runs.log. When the fixer reviewed that commit itself (self-<sha> has its
-        answer, and <fixer log>, the stream of the session that pushed, shows the bugflow-reviewer subagent wrote
-        exactly that answer, started with step 4b's prompt and nothing else: reviewer_wrote), the answer is copied to
-        review/ and `self` is there: only the risk check runs. <reviews dir> is
+        prompt, and <fixer log>, the stream of the session that pushed, shows the bugflow-reviewer subagent gave
+        that answer, its summary as its report and comments.json as it is, started with step 4b's prompt and nothing
+        else: reviewer_wrote), the summary is written to self-<sha>/review and the answer copied to review/, and
+        `self` is there: only the risk check runs; why it isn't taken goes on stderr. <reviews dir> is
         outside ~/.claude, where Claude Code guards writes (bin/bugflow's REVIEW_DIR); the done-<sha> and failed-<sha>
         marks go in the repo's state directory. Sets the "Claude review" status pending. Exit 1 when there's nothing to review (said on stderr), 2 when GitHub can't
         be read
@@ -138,6 +141,20 @@ def context(cfg):
     }
 
 
+def answer(out, subagent):
+    """How review.md asks for the answer in `out`: two files from the runner's review session; from the fixer's
+    reviewer subagent, comments.json and the summary as its final report, since Claude Code refuses a subagent's Write
+    of a report file (not_the_reviewers takes it from the session's stream)."""
+    if subagent:
+        return {"answer": f"Write `{out}/comments.json` with Write, the only file you may write (never write in the "
+                          "checkout), and give the summary as your final report: exactly the summary below, from its "
+                          "heading on, with nothing before or after it. Don't write the summary to a file (Claude Code "
+                          "refuses a subagent's Write of a report): bugflow's runner takes it from your report.",
+                "summary_at": "The summary, as your final report"}
+    return {"answer": "Write these two files with Write, the only files you may write (never write in the checkout).",
+            "summary_at": f"`{out}/summary.md`"}
+
+
 def fill(name, values):
     """runner/prompts/<name>.md with each {{key}} filled in; an unknown key is an error."""
     def value(match):
@@ -216,14 +233,20 @@ def unexpected(check):
 
 @unexpected
 def not_the_reviewers(log, own):
-    """Why the answer in `own` (self-<sha>/review) isn't taken as the fixer's reviewer's, or None when it is: when the
-    stream-json `log` of the session that pushed shows its bugflow-reviewer subagent wrote it as it is now. That's
-    summary.md, and comments.json if it's there, each the content of that subagent's last Write to it that succeeded
-    (its tool result, after it, not an error), made after the Agent call that started the subagent, with step 4b's
-    one-line prompt naming this review's prompt file, nothing else. Events are taken in the stream's order. So an
-    answer the fixer wrote or edited itself, or a reviewer it briefed, isn't taken as the review: the runner reviews
-    the push instead. Anything unexpected in the stream is a reason too (unexpected)."""
-    agents, pending, writes = {}, {}, {}
+    """Why the answer in `own` (self-<sha>/review) isn't taken as the fixer's reviewer's, or None when it is, with its
+    summary then in summary.md. It's taken when the stream-json `log` of the session that pushed shows a
+    bugflow-reviewer subagent, started by an Agent call with step 4b's one-line prompt naming this review's prompt
+    file, nothing else, gave it:
+    - the summary: the one its final report holds (its SubagentHandback, or else its last text), from the review's
+      heading (bugflow.SUMMARY) on. Claude Code refuses a subagent's Write of a report file, so the reviewer returns
+      the summary instead, and this writes it to summary.md. A report without one: the content of its last Write to
+      summary.md that succeeded (as Claude Code allowed before), which must be what the file holds.
+    - comments.json, if it's there: the content of its last Write to it that succeeded (its tool result, after it,
+      not an error), made after the Agent call.
+    Events are taken in the stream's order. So an answer the fixer wrote or edited itself, or a reviewer it briefed,
+    isn't taken as the review: the runner reviews the push instead. Anything unexpected in the stream is a reason too
+    (unexpected)."""
+    agents, pending, writes, handbacks, texts = {}, {}, {}, {}, {}
     if not log:
         return "no stream of the session that pushed (a later check picked the push up)"
     try:
@@ -250,6 +273,8 @@ def not_the_reviewers(log, own):
                 if found and found[1] == parent and part.get("is_error") is not True:
                     writes[found[0]] = (found[1], found[2])
                 continue
+            if part.get("type") == "text" and parent in agents:
+                texts[parent] = str(part.get("text") or "")
             if part.get("type") != "tool_use":
                 continue
             given = part.get("input")
@@ -257,12 +282,32 @@ def not_the_reviewers(log, own):
                 continue
             if part.get("name") in ("Agent", "Task") and given.get("subagent_type") == "bugflow-reviewer":
                 agents[part.get("id")] = str(given.get("prompt") or "")
+            elif part.get("name") == "SubagentHandback" and parent in agents:  # its final report, to the fixer
+                handbacks[parent] = str(given.get("message") or "")
             elif part.get("name") == "Write" and parent in agents:  # a subagent started earlier in the stream
                 pending[part.get("id")] = (given.get("file_path"), parent, given.get("content"))
     prompt = os.path.join(os.path.dirname(own), "review.prompt")
-    expected = re.sub(r"[\s`'\"]", "", REVIEWER_TASK.format(prompt=prompt))
+    bare = lambda text: re.sub(r"[\s`'\"]", "", text)  # noqa: E731: give or take quotes around the path
+    expected = bare(REVIEWER_TASK.format(prompt=prompt))
+
+    def reported(agent):
+        text = handbacks.get(agent, texts.get(agent, ""))
+        at = text.find(SUMMARY)
+        return text[at:].strip() + "\n" if at >= 0 else ""
+
+    summary_path = os.path.join(own, "summary.md")
+    ours = [agent for agent in agents if bare(agents[agent]) == expected]  # in the order they started
+    summary = next((reported(agent) for agent in reversed(ours) if reported(agent)), "")
+    if not summary:
+        if any(reported(agent) for agent in agents if bare(prompt) in bare(agents[agent])):
+            return "the bugflow-reviewer subagent was started with more than step 4b's prompt"
+        if summary_path not in writes:
+            return (f"no summary from a bugflow-reviewer subagent of this commit, in its report or a Write of "
+                    f"summary.md ({len(agents)} started, {len(ours)} with step 4b's prompt for it)")
     for name in ("summary.md", "comments.json"):
         path = os.path.join(own, name)
+        if name == "summary.md" and summary:
+            continue
         written = writes.get(path)
         if written is None:
             if name == "comments.json" and not os.path.exists(path):
@@ -270,10 +315,12 @@ def not_the_reviewers(log, own):
             return (f"the session's stream has no successful Write of {name} by a bugflow-reviewer subagent "
                     f"({len(agents)} started)")
         parent, content = written
-        if re.sub(r"[\s`'\"]", "", agents[parent]) != expected:
+        if bare(agents[parent]) != expected:
             return "the bugflow-reviewer subagent was started with more than step 4b's prompt"
         if not os.path.exists(path) or read(path) != content:
             return f"{name} isn't what the reviewer wrote"
+    if summary:
+        write(summary_path, summary)
     return None
 
 
@@ -330,20 +377,24 @@ def prepare(cfg, issue, root, log=None):
         if any(bugflow.is_summary(cfg.owner, c) for c in pr["comments"]) else "the first review of this PR")
     values = dict(context(cfg), pr=f"#{number}", sha=sha, which=which, head=os.path.join(d, "head"),
                   **{"in": os.path.join(d, "in")})
-    write(os.path.join(d, "review.prompt"), fill("review", dict(values, out=os.path.join(d, "review"))))
+    write(os.path.join(d, "review.prompt"), fill("review", dict(values, out=os.path.join(d, "review"),
+                                                                **answer(os.path.join(d, "review"), False))))
     write(os.path.join(d, "risk.prompt"), fill("risk", dict(values, out=os.path.join(d, "risk"))))
     labels = {label["name"] for label in pr["labels"]}
     # The fixer reviewed this very commit in its session before pushing it: that's the review, and only the risk
     # check runs.
+    # self-<sha> is there when the fixer prepared a review of this commit (self-review): whether it's taken, and why
+    # not, goes in reviews.log (bin/bugflow), so a stream format that never matches (a reviewer whose summary Claude
+    # Code stopped it from writing, say) shows rather than only costing a second review every time.
     own = os.path.join(root, f"self-{sha}", "review")
-    reviewed_by_fixer = "fixer" in labels and bool(verdict(read(os.path.join(own, "summary.md"))))
-    if reviewed_by_fixer:
+    reviewed_by_fixer = False
+    if "fixer" in labels and os.path.isdir(own):
         why = not_the_reviewers(log, own)
+        if not why and not verdict(read(os.path.join(own, "summary.md"))):
+            why = "its summary has no verdict"
         if why:
-            # In reviews.log (bin/bugflow), so a stream format that never matches shows rather than only costing a
-            # second review every time.
             print(f"{cfg.ref(issue)}: PR #{number} at {sha[:7]}: the fixer's own review isn't taken: {why}", file=sys.stderr)
-            reviewed_by_fixer = False
+        reviewed_by_fixer = not why
     if reviewed_by_fixer:
         for name in ("summary.md", "comments.json"):
             if os.path.exists(os.path.join(own, name)):
@@ -398,6 +449,11 @@ def self_review(cfg, worktree, root, since=None):
     # An earlier review in this session, of a commit since built on: its findings are what this round addressed.
     since = git(worktree, "rev-parse", since).strip() if since and has_commit(worktree, since) else None
     own = os.path.join(root, f"self-{since}", "review") if since else ""
+    # Its reviewer gave the summary as its report, in this session's stream (bin/bugflow's BUGFLOW_SESSION_LOG), not
+    # in summary.md: the runner's not_the_reviewers writes it there, as prepare's does once the session has pushed.
+    session = os.environ.get("BUGFLOW_SESSION_LOG")
+    if since and session and os.path.isdir(own) and not verdict(read(os.path.join(own, "summary.md"))):
+        not_the_reviewers(session, own)
     if since and verdict(read(os.path.join(own, "summary.md"))):
         last = since
         before = findings(os.path.join(own, "comments.json"))
@@ -412,7 +468,8 @@ def self_review(cfg, worktree, root, since=None):
     which = (f"a re-review: the last review looked at {last[:7]}" if last
              else "the first review of this change")
     values = dict(context(cfg), pr=f"#{number}" if number else "not opened yet (the fixer reviews before it pushes)",
-                  sha=sha, which=which, head=os.path.join(d, "head"), out=os.path.join(d, "review"), **{"in": os.path.join(d, "in")})
+                  sha=sha, which=which, head=os.path.join(d, "head"), out=os.path.join(d, "review"), **{"in": os.path.join(d, "in")},
+                  **answer(os.path.join(d, "review"), True))
     write(os.path.join(d, "review.prompt"), fill("review", values))
     return REVIEWER_TASK.format(prompt=os.path.join(d, "review.prompt"))
 

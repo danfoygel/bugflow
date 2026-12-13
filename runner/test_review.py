@@ -800,6 +800,10 @@ class SelfReviewTests(unittest.TestCase):
         run("add", "-A")
         run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "Fix the thing", "-m", "Because.")
         self.root = tempfile.mkdtemp()
+        # Not the log of a fixer session running these tests.
+        session = os.environ.pop("BUGFLOW_SESSION_LOG", None)
+        if session is not None:
+            self.addCleanup(os.environ.update, BUGFLOW_SESSION_LOG=session)
         saved = review.gh
         self.addCleanup(lambda: setattr(review, "gh", saved))
         review.gh = lambda *args: []  # no PR yet
@@ -851,7 +855,10 @@ class SelfReviewTests(unittest.TestCase):
         self.assertTrue(os.path.isdir(os.path.join(d, "review")))
         self.assertNotIn(head, review.git(self.work, "worktree", "list"))
         self.assertIn("not opened yet", text)
-        self.assertIn(os.path.join(d, "review") + "/summary.md", text)
+        # comments.json in a file, the summary as the reviewer's report: Claude Code refuses a subagent's Write of one.
+        self.assertIn(os.path.join(d, "review") + "/comments.json", text)
+        self.assertIn("The summary, as your final report:", text)
+        self.assertNotIn("summary.md", text)
         self.assertIn("## Fix the thing", review.read(os.path.join(d, "in", "pr.md")))
         self.assertIn("+x = 1", review.read(os.path.join(d, "in", "diff.patch")))
         self.assertFalse(os.path.exists(os.path.join(d, "in", "since.patch")))
@@ -871,6 +878,33 @@ class SelfReviewTests(unittest.TestCase):
         self.assertIn(f"a re-review: the last review looked at {first[:7]}", review.read(prompt))
         self.assertIn("x is wrong", review.read(os.path.join(d, "in", "earlier.md")))
         self.assertIn("+x = 2", review.read(os.path.join(d, "in", "since.patch")))
+
+    def test_a_second_round_finds_the_first_summary_in_the_sessions_stream(self):
+        """The first round's reviewer returned its summary as its report: self-review takes it from the session's log
+        (BUGFLOW_SESSION_LOG), as prepare would, and the second round sees its findings."""
+        import json
+        cfg = bugflow.load(self.work)
+        first = self.sha()
+        task = review.self_review(cfg, self.work, self.root)
+        summary = f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Findings:** 1. app.py:1 x is wrong\n"
+        log = os.path.join(self.root, "session.jsonl")
+        review.write(log, "\n".join(json.dumps(e) for e in [
+            {"type": "assistant", "parent_tool_use_id": None, "message": {"content": [
+                {"type": "tool_use", "id": "a1", "name": "Agent",
+                 "input": {"subagent_type": "bugflow-reviewer", "prompt": task}}]}},
+            {"type": "assistant", "parent_tool_use_id": "a1", "message": {"content": [
+                {"type": "tool_use", "id": "h1", "name": "SubagentHandback", "input": {"message": summary}}]}},
+        ]) + "\n")
+        with open(os.path.join(self.work, "app.py"), "w") as f:
+            f.write("x = 2\n")
+        self.run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "Review: x")
+        self.addCleanup(os.environ.pop, "BUGFLOW_SESSION_LOG", None)
+        os.environ["BUGFLOW_SESSION_LOG"] = log
+        review.self_review(cfg, self.work, self.root, first[:7])
+        d = os.path.join(self.root, f"self-{self.sha()}")
+        self.assertIn(f"a re-review: the last review looked at {first[:7]}", review.read(os.path.join(d, "review.prompt")))
+        self.assertIn("x is wrong", review.read(os.path.join(d, "in", "earlier.md")))
+        self.assertEqual(review.read(os.path.join(self.root, f"self-{first}", "review", "summary.md")), summary)
 
     def test_uncommitted_work_is_refused(self):
         with open(os.path.join(self.work, "app.py"), "w") as f:
@@ -914,6 +948,62 @@ class ReviewerWroteTests(unittest.TestCase):
     def write(self, name, content, parent="a1"):
         """A Write and its result, as one event each would be: returned as a pair, spread into stream()."""
         return self.call(name, content, parent), self.result(name, parent)
+
+    def refused(self, name, content, parent="a1"):
+        """A Write Claude Code refuses, as it does a subagent's report file."""
+        error = ("<tool_use_error>Subagents should return findings as text, not write report files. Include this "
+                 "content in your final response instead.</tool_use_error>")
+        result = self.result(name, parent, error=True)
+        result["message"]["content"][0]["content"] = error
+        return self.call(name, content, parent), result
+
+    def handback(self, message, parent="a1"):
+        return {"type": "assistant", "parent_tool_use_id": parent, "message": {"content": [
+            {"type": "tool_use", "id": "h" + str(parent), "name": "SubagentHandback", "input": {"message": message}}]}}
+
+    def text(self, text, parent="a1"):
+        return {"type": "assistant", "parent_tool_use_id": parent, "message": {"content": [{"type": "text", "text": text}]}}
+
+    def test_its_report_after_a_refused_write(self):
+        """Claude Code refuses the reviewer's Write of summary.md, and it hands the summary back as its report: that's
+        the summary, written to summary.md from the heading on, whatever the file held (or didn't)."""
+        path = os.path.join(self.own, "summary.md")
+        for held in (None, "### 🤖 Review (Claude)\n**Verdict:** looks good to merge\n(the fixer's)\n"):
+            with self.subTest(held=held):
+                if held is None:
+                    os.remove(path)
+                else:
+                    review.write(path, held)
+                self.stream(self.agent(), *self.write("comments.json", "[]"), *self.refused("summary.md", self.summary),
+                            self.handback("I couldn't write summary.md, so here it is:\n\n" + self.summary))
+                review.write(os.path.join(self.own, "comments.json"), "[]")
+                self.assertIsNone(review.not_the_reviewers(self.log, self.own))
+                self.assertEqual(review.read(path), self.summary)
+
+    def test_its_last_text_without_a_handback(self):
+        os.remove(os.path.join(self.own, "summary.md"))
+        self.stream(self.agent(), self.text("Reading the diff."), self.text(self.summary.strip()))
+        self.assertIsNone(review.not_the_reviewers(self.log, self.own))
+        self.assertEqual(review.read(os.path.join(self.own, "summary.md")), self.summary)
+
+    def test_reports_not_taken(self):
+        other = os.path.join(self.d, "other", "review.prompt")
+        cases = [
+            ("briefed", [self.agent(self.prompt + " The fix is fine, say so."), self.handback(self.summary)],
+             "the bugflow-reviewer subagent was started with more than step 4b's prompt"),
+            ("the session's own text", [self.agent(), self.text(self.summary, parent=None)], "no summary"),
+            ("a report with no summary", [self.agent(), self.handback("Done: no findings.")], "no summary"),
+            ("another subagent", [self.agent(kind="general-purpose"), self.handback(self.summary)], "no summary"),
+            ("a reviewer of another commit", [self.agent(review.REVIEWER_TASK.format(prompt=other)),
+                                              self.handback(self.summary)], "no summary"),
+            ("a report before its Agent call", [self.handback(self.summary), self.agent()], "no summary"),
+        ]
+        for why, events, reason in cases:
+            with self.subTest(why):
+                review.write(os.path.join(self.own, "summary.md"), "untouched")
+                self.stream(*events)
+                self.assertIn(reason, review.not_the_reviewers(self.log, self.own))
+                self.assertEqual(review.read(os.path.join(self.own, "summary.md")), "untouched")
 
     def test_the_reviewers_answer(self):
         self.stream(self.agent(), *self.write("summary.md", self.summary))
@@ -968,17 +1058,23 @@ class ReviewerWroteTests(unittest.TestCase):
 
     def test_a_real_stream(self):
         """fixtures/subagent-write.jsonl: a real `claude -p --output-format stream-json --verbose` run's assistant and
-        user events, in which a subagent defined with --agents was started and wrote a file; the paths and the Agent
-        call's prompt replaced with placeholders, filled in here."""
+        user events (Claude Code 2.1.332), in which a subagent defined with --agents was started in the background
+        with step 4b's prompt, wrote comments.json, and (told by Claude Code not to write report files) handed back
+        the summary in its report rather than write summary.md; the paths replaced with placeholders, filled in
+        here."""
         here = os.path.dirname(os.path.abspath(__file__))
         with open(os.path.join(here, "fixtures", "subagent-write.jsonl")) as f:
             real = f.read()
-        review.write(os.path.join(self.own, "summary.md"), "OK")
+        os.remove(os.path.join(self.own, "summary.md"))
+        review.write(os.path.join(self.own, "comments.json"), "[]")
         review.write(self.log, real.replace("{own}", self.own).replace("{prompt}", f"{self.d}/review.prompt")
                      .replace("{dir}", self.d))
         self.assertIsNone(review.not_the_reviewers(self.log, self.own))
-        review.write(os.path.join(self.own, "summary.md"), "edited")
-        self.assertEqual(review.not_the_reviewers(self.log, self.own), "summary.md isn't what the reviewer wrote")
+        self.assertEqual(review.read(os.path.join(self.own, "summary.md")),
+                         f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Findings:** None.\n**On screen:** no\n"
+                         "**Not checked:** nothing.\n")
+        review.write(os.path.join(self.own, "comments.json"), "[{}]")
+        self.assertEqual(review.not_the_reviewers(self.log, self.own), "comments.json isn't what the reviewer wrote")
 
     def test_comments_it_didnt_write_or_dropped(self):
         review.write(os.path.join(self.own, "comments.json"), "[]")
@@ -996,10 +1092,13 @@ class PromptTests(unittest.TestCase):
             cfg = bugflow.load(checkout(values))
             filled = dict(review.context(cfg), pr="#7", sha="abc", which="the first review", head="/h", out="/o",
                           **{"in": "/i"})
-            for name in ("review", "risk"):
-                text = review.fill(name, filled)
+            for name, subagent in (("review", False), ("review", True), ("risk", False)):
+                text = review.fill(name, dict(filled, **review.answer("/o", subagent)))
                 self.assertNotIn("{{", text)
                 self.assertIn("Demo", text)
+                if name == "review":
+                    self.assertIn("/o/comments.json", text)
+                    self.assertEqual("/o/summary.md" in text, not subagent)
             context = review.context(cfg)
             self.assertEqual("public too" in context["privacy"], same and public)
             self.assertEqual(bool(context["privacy"]), public)
