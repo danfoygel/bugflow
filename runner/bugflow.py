@@ -738,7 +738,8 @@ def state_dir(cfg):
 
 def devices_reachable():
     """Whether a device could answer a device data job now: True when devicectl lists a paired device on the network
-    or a cable (apps.paired's), False when none is and among those it lists are devices `bugflow devices` names
+    or a cable (apps.paired's), a tunnel still coming up included (a session's first question brings it up), False
+    when none is and among those it lists are devices `bugflow devices` names
     (apps.devices: the devices the owner pulls data from), None otherwise: it can't say, or lists none of those. None
     counts as True: the notes' Devices section is free text, and may get the data some way devicectl doesn't see,
     so another device paired with this Mac being away mustn't hold it."""
@@ -747,7 +748,7 @@ def devices_reachable():
     if HERE not in sys.path:
         sys.path.insert(0, HERE)
     import apps
-    found = apps.paired(timeout=30)
+    found = apps.paired(connecting=True, timeout=30)
     if not found:
         return None
     if any(here for _, here in found.values()):

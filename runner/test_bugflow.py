@@ -1154,7 +1154,8 @@ class WorkTests(unittest.TestCase):
                     mock.patch.object(apps, "paired", return_value=found) as paired, \
                     mock.patch.object(apps, "devices", return_value=known):
                 self.assertIs(self.real_reachable(), reachable)
-                paired.assert_called_once_with(timeout=30)
+                # A tunnel still coming up counts: a session's first question would bring it up.
+                paired.assert_called_once_with(connecting=True, timeout=30)
 
     def test_closed_by_github_at_the_merge(self):
         # A closing keyword in the PR closed the issue at the merge: no close-out ran, so no "✅ Fixed" comment. Closed

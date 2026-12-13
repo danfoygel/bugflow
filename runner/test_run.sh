@@ -518,8 +518,9 @@ grep -q '^issue comment 4 --repo me/demo-bugs --body-file -' "$T/gh-calls" || fa
 grep -q '#4: no device reachable for a day; labeled device-unreachable' "$state/check.log" \
     || fail "the give-up not in check.log: $(cat "$state/check.log")"
 [ -d "$state/claims/bugs-4" ] && fail "#4's claim left behind"
-# A device on the network: the session goes, and nothing waits.
-device connected
+# A device on the network, its tunnel still coming up: the session goes (its first question brings the tunnel up),
+# and nothing waits.
+device connecting
 : >"$T/gh-calls"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run with a device reachable"
 grep -q 'Your job this run: device data for #4' "$T/claude-args" || fail "no device data session with a device reachable"
