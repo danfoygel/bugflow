@@ -1,4 +1,5 @@
 """Tests for runner/bugflow.py: python3 -m unittest discover runner (no network: `gh` is replaced)."""
+import base64
 import json
 import os
 import re
@@ -3099,8 +3100,8 @@ class OptimizeTests(unittest.TestCase):
 
     def test_post_labels_code_repo_reports(self):
         # A new issue in the code repo is a bug report there too, so triage plans it: code_issues' label, or
-        # bug_label when the reports are the code repo's own issues. Never in bugflow's repo, nor where the code
-        # repo's issues aren't reports or every one is.
+        # bug_label when the reports are the code repo's own issues. None where the code repo's issues aren't reports
+        # or every one is. In bugflow's repo, bugflow's own, from its main's bugflow.json: never the app's.
         self.assertIsNone(bugflow.code_report_label(self.cfg))
         both = bugflow.load(checkout(dict(VALUES, code_issues={"label": "audit"})))
         self.assertEqual(bugflow.code_report_label(both), "audit")
@@ -3117,7 +3118,15 @@ class OptimizeTests(unittest.TestCase):
         for name, title in [("issue-1.md", "Ours"), ("bugflow-issue-1.md", "Theirs"), ("comment-3.md", "")]:
             with open(os.path.join(out, name), "w") as f:
                 f.write(f"# {title}\n\nBody." if title else "Again.")
-        bugflow.gh = lambda *args: [{"number": 3, "title": "Older", "state": "OPEN"}]
+        theirs = {"app": "bugflow", "code_repo": "me/bugflow", "owner": "me", "bug_label": "bug"}
+        reads = []
+
+        def gh(*args):
+            if args[0] == "api":
+                reads.append(args[1])
+                return {"content": base64.b64encode(json.dumps(theirs).encode()).decode()}
+            return [{"number": 3, "title": "Older", "state": "OPEN"}]
+        bugflow.gh = gh
         posted = []
         real = bugflow.subprocess.run
 
@@ -3129,10 +3138,54 @@ class OptimizeTests(unittest.TestCase):
         bugflow.optimize_post(both, folder)
         labels = {c[c.index("--title") + 1]: [c[i + 1] for i, a in enumerate(c) if a == "--label"]
                   for c in posted if c[1:3] == ["issue", "create"]}
-        self.assertEqual(labels, {"Ours": ["bugflow-optimize", "audit"], "Theirs": ["bugflow-optimize"]})
+        self.assertEqual(labels, {"Ours": ["bugflow-optimize", "audit"], "Theirs": ["bugflow-optimize", "bug"]})
+        self.assertEqual(reads, ["repos/me/bugflow/contents/.github/bugflow.json?ref=main"])
         comments = [c for c in posted if c[1:3] == ["issue", "comment"]]
         self.assertEqual(len(comments), 1)
         self.assertNotIn("--label", comments[0])
+        # bugflow's config unread: filed with bugflow-optimize alone, and said, rather than lost; read once a run.
+        folder = tempfile.mkdtemp()
+        os.makedirs(os.path.join(folder, "out"))
+        for n in (1, 2):
+            with open(os.path.join(folder, "out", f"bugflow-issue-{n}.md"), "w") as f:
+                f.write(f"# Theirs {n}\n\nBody.")
+        posted.clear()
+
+        def gh(*args):
+            if args[0] == "api":
+                reads.append(args[1])
+                raise RuntimeError("gh api: HTTP 404: Not Found")
+            return []
+        bugflow.gh = gh
+        reads.clear()
+        said = "\n".join(bugflow.optimize_post(both, folder))
+        self.assertEqual(len(reads), 1)
+        self.assertEqual([c.count("--label") for c in posted if c[1:3] == ["issue", "create"]], [1, 1])
+        self.assertIn("couldn't read me/bugflow's .github/bugflow.json (gh api: HTTP 404: Not Found)", said)
+        # The code repo's pass (BUGFLOW_SOURCE=code) reads bugflow's label all the same.
+        theirs = {"app": "bugflow", "code_repo": "me/bugflow", "owner": "me", "bug_label": "bug"}
+        bugflow.gh = lambda *args: {"content": base64.b64encode(json.dumps(theirs).encode()).decode()}
+        with mock.patch.dict(os.environ, {"BUGFLOW_SOURCE": "code"}):
+            self.assertEqual(bugflow.bugflow_report_label("me/bugflow"), ("bug", None))
+        # A config that's JSON but not what Config expects (a key of the wrong type): the same, not a stop.
+        theirs = {"app": "bugflow", "code_repo": "me/bugflow", "owner": "me", "code_issues": "audit"}
+        bugflow.gh = lambda *args: ({"content": base64.b64encode(json.dumps(theirs).encode()).decode()}
+                                    if args[0] == "api" else [])
+        self.assertEqual(bugflow.bugflow_report_label("me/bugflow"),
+                         (None, "'str' object has no attribute 'get'"))
+        # Nothing to post there (a title already open): no read, and no warning about issues not filed.
+        folder = tempfile.mkdtemp()
+        os.makedirs(os.path.join(folder, "out"))
+        with open(os.path.join(folder, "out", "bugflow-issue-1.md"), "w") as f:
+            f.write("# Older\n\nBody.")
+        reads.clear()
+        bugflow.gh = lambda *args: (reads.append(args) or {}) if args[0] == "api" else \
+            [{"number": 3, "title": "Older", "state": "OPEN"}]
+        said = "\n".join(bugflow.optimize_post(both, folder))
+        self.assertEqual(reads, [])
+        self.assertNotIn("couldn't read", said)
+        self.assertIn("bugflow-issue-1.md: not posted, an issue with that title is open", said)
+        bugflow.gh = lambda *args: [{"number": 3, "title": "Older", "state": "OPEN"}]
         # A report label the repo hasn't: filed again without it, and said, rather than lost.
         folder = tempfile.mkdtemp()
         os.makedirs(os.path.join(folder, "out"))
