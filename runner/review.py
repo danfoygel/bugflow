@@ -350,7 +350,7 @@ def not_the_reviewers(log, own, public=True):
 
 def prepare(cfg, issue, root, log=None):
     """The directory for a review of `issue`'s fix PR (see the module's docstring), or Skip."""
-    number = bugflow.fix_pr(cfg, gh("issue", "view", str(issue), "--repo", cfg.bugs_repo, "--json", "comments"))
+    number = bugflow.fix_pr(cfg, {"comments": bugflow.issue_comments(cfg.bugs_repo, issue, gh)})
     if not number:
         raise Skip("no Fix ready comment with a PR link")
     pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json",
@@ -660,7 +660,7 @@ def held(cfg, number, issue, branch):
     this issue's, a fix of a main that didn't build, or bugflow.guarded), after labeling it `hold` and saying so; None
     when it doesn't. Asked before it merges and before it's offered for the owner's 👍. The label keeps every merge path
     off it, and puts it with the owner's to merge."""
-    found = gh("issue", "view", str(issue), "--repo", cfg.bugs_repo, "--json", "labels")
+    found = bugflow.issue_view(cfg.bugs_repo, issue, read=gh)
     own = f"claude/{cfg.issue_prefix}-{issue}-"
     if not (branch or "").startswith(own):
         # The fixer names every fix's branch for its issue and source (bug-N, or issue-N for the code repo's own
@@ -795,8 +795,7 @@ def merged_why(cfg, thumbs):
 def fix_pr_view(cfg, issue):
     """(number, pr, inline, reactions) for issue `issue`'s open fix PR, as merge_state wants them; number None when
     the issue names none."""
-    found = gh("issue", "view", str(issue), "--repo", cfg.bugs_repo, "--json", "comments")
-    number = bugflow.fix_pr(cfg, found)
+    number = bugflow.fix_pr(cfg, {"comments": bugflow.issue_comments(cfg.bugs_repo, issue, gh)})
     if not number:
         return None, None, None, None
     pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json",

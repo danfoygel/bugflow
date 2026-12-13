@@ -36,23 +36,30 @@ cat >"$T/bin/gh" <<SH
 #!/bin/bash
 echo "\$*" >>"$T/gh-calls"
 case "\$*" in
-  *"--label approved"*) echo '[{"number": 6, "labels": []}, {"number": 5, "labels": [{"name": "size-small"}]}]' ;;
-  *"--label needs-device"*) echo '[{"number": 4}]' ;;
+  # The runner's reads, over REST (gh api).
+  *"/issues?state=open&labels=approved&"*) echo '[{"number": 6, "labels": []}, {"number": 5, "labels": [{"name": "size-small"}]}]' ;;
+  *"/issues?state=open&labels=needs-device&"*) echo '[{"number": 4}]' ;;
   # A session stopped for bugflow's update: whether its issue still wants it (issue-state; else open and claimed).
-  *"--json state,labels"*) cat "$T/issue-state" 2>/dev/null || printf 'OPEN\napproved\nfixing\n' ;;
-  "pr view 9 --repo me/demo --json state --jq .state") cat "$T/pr-state" ;;
+  "api repos/me/demo-bugs/issues/"*" --jq (.state"*) cat "$T/issue-state" 2>/dev/null || printf 'OPEN\napproved\nfixing\n' ;;
+  "api repos/me/demo/pulls/9 --jq .state") cat "$T/pr-state" ;;
   # After its run, #5 has its PR; #6 is still labeled fixing (its run stopped), and #4 needs-device.
-  "issue view 4 "*) printf 'recommend-investigate\nneeds-device\n' ;;
-  "issue view 5 "*) printf 'approved\npr-open\n' ;;
-  "issue view 6 "*) printf 'approved\nfixing\n' ;;
+  "api repos/me/demo-bugs/issues/4 --jq"*) printf 'recommend-investigate\nneeds-device\n' ;;
+  "api repos/me/demo-bugs/issues/5 --jq"*) printf 'approved\npr-open\n' ;;
+  "api repos/me/demo-bugs/issues/6 --jq"*) printf 'approved\nfixing\n' ;;
   "issue edit "*|"issue comment "*) ;;
+  # A refused fixing tried again (retry_fixing): no fixer comment since; once it's on, the issue says so.
+  "api repos/me/demo-bugs/issues/"*"/comments?since="*) echo 0 ;;
+  "api -X POST repos/me/demo-bugs/issues/5/labels "*)
+    [ -e "$T/issue-state" ] && printf 'OPEN\\napproved\\nfixing\\n' >"$T/issue-state"; echo '[]' ;;
   # With merged: #3's fix PR, #12, merged.
   # With merged2 too: #7's, #13, merged as well.
-  *"--state open --label pr-open"*) if [ -e "$T/merged2" ]; then echo '[{"number": 3, "labels": [], "comments": [{"author": {"login": "me"}, "body": "<!-- claude-desktop -->\\n### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/12"}]}, {"number": 7, "labels": [], "comments": [{"author": {"login": "me"}, "body": "<!-- claude-desktop -->\\n### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/13"}]}]'; elif [ -e "$T/merged" ]; then echo '[{"number": 3, "labels": [], "comments": [{"author": {"login": "me"}, "body": "<!-- claude-desktop -->\\n### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/12"}]}]'; else echo '[]'; fi ;;
+  *"/issues?state=open&labels=pr-open&"*) if [ -e "$T/merged2" ]; then echo '[{"number": 3, "labels": [], "comments": 1}, {"number": 7, "labels": [], "comments": 1}]'; elif [ -e "$T/merged" ]; then echo '[{"number": 3, "labels": [], "comments": 1}]'; else echo '[]'; fi ;;
+  "api repos/me/demo-bugs/issues/3/comments"*) echo '[[{"user": {"login": "me"}, "body": "<!-- claude-desktop -->\\n### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/12"}]]' ;;
+  "api repos/me/demo-bugs/issues/7/comments"*) echo '[[{"user": {"login": "me"}, "body": "<!-- claude-desktop -->\\n### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/13"}]]' ;;
   # With pause-on-check: the owner pausing the fixer as the check reads the PR.
-  "pr view 12 --repo me/demo --json state"|"pr view 13 --repo me/demo --json state")
+  "api repos/me/demo/pulls/12"|"api repos/me/demo/pulls/13")
     [ -e "$T/pause-on-check" ] && touch "$T/home/fixer.paused"
-    echo '{"state": "MERGED"}' ;;
+    echo '{"state": "closed", "merged_at": "2026-01-01T00:00:00Z"}' ;;
   *) echo '[]' ;;
 esac
 SH
@@ -103,7 +110,7 @@ SH
 printf '#!/bin/sh\necho "$*" >>"%s/xcrun-calls"\n' "$T" >"$T/bin/xcrun"
 chmod +x "$T/bin/gh" "$T/bin/claude" "$T/bin/xcrun"
 export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_KEYCHAIN_ITEM=bugflow-test-none
-export BUGFLOW_OPTIMIZE_DIR="$T/optimize" BUGFLOW_REPO=me/bugflow
+export BUGFLOW_OPTIMIZE_DIR="$T/optimize" BUGFLOW_REPO=me/bugflow BUGFLOW_FIXING_WAIT=0
 export BUGFLOW_REVIEW_DIR="$T/local/work"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 # The test's parts (the fixer's runs in four, the local review, the fixer's worktree and bugflow update) share nothing
@@ -193,14 +200,14 @@ touch -t 202001010000 "$state/sim.used"
 rm "$T/home/fixer.paused"
 [ "$(cat "$T/xcrun-calls")" = "simctl shutdown bugflow-Demo" ] || fail "idle simulator not shut down once: $(cat "$T/xcrun-calls")"
 [ -e "$state/sim.used" ] && fail "sim.used kept once shut down"
-grep -qx 'issue edit 5 --repo me/demo-bugs --add-label fixing' "$T/gh-calls" || fail "claimed #5"
+grep -qxF 'api -X POST repos/me/demo-bugs/issues/5/labels -f labels[]=fixing' "$T/gh-calls" || fail "claimed #5"
 grep -q '^issue comment 5' "$T/gh-calls" && fail "commented on a finished fix"
 grep -qx 'issue comment 6 --repo me/demo-bugs --body <!-- claude-desktop -->' "$T/gh-calls" || fail "comment on #6"
 grep -qx '### 🛠 Fix stopped (Claude, desktop)' "$T/gh-calls" || fail "stopped comment on #6"
 grep -qx 'issue edit 6 --repo me/demo-bugs --remove-label fixing --remove-label approved' "$T/gh-calls" || fail unstick
 grep -qx '### 📱 Device data not reached (Claude, desktop)' "$T/gh-calls" || fail "not reached comment on #4"
 grep -qx 'issue edit 4 --repo me/demo-bugs --remove-label needs-device' "$T/gh-calls" || fail "unstick #4"
-grep -q 'issue edit 4 .*--add-label fixing' "$T/gh-calls" && fail "claimed #4 as a fix"
+grep -qF 'issues/4/labels -f labels[]=fixing' "$T/gh-calls" && fail "claimed #4 as a fix"
 [ -d "$state/run.lock" ] && fail "lock left behind"
 next_in 50 60 || fail "the next wake isn't a minute after a run with work"
 # The run's queue: the fixes, oldest first, each off it as its session starts. Device data for #4 writes no code, so
@@ -370,12 +377,14 @@ cat >"$T/bin/gh" <<SH
 #!/bin/bash
 echo "\$*" >>"$T/gh-calls"
 case "\$*" in
-  *"--label approved"*) echo '[{"number": 9, "labels": [{"name": "size-small"}], "comments": [{"author": {"login": "github-actions"}, "body": "### 🤖 Triage (Claude)\\n**Fix with:** #5"}]}, {"number": 7, "labels": [{"name": "size-small"}], "comments": [{"author": {"login": "github-actions"}, "body": "### 🤖 Triage (Claude)\\n**Fix with:** #5"}]}, {"number": 5, "labels": [{"name": "size-small"}], "comments": []}]' ;;
+  *"/issues?state=open&labels=approved&"*) echo '[{"number": 9, "labels": [{"name": "size-small"}], "comments": 1}, {"number": 7, "labels": [{"name": "size-small"}], "comments": 1}, {"number": 5, "labels": [{"name": "size-small"}], "comments": 0}]' ;;
+  # Triage's comments, by the bot as REST names it.
+  "api repos/me/demo-bugs/issues/9/comments"*|"api repos/me/demo-bugs/issues/7/comments"*) echo '[[{"user": {"login": "github-actions[bot]"}, "body": "### 🤖 Triage (Claude)\\n**Fix with:** #5"}]]' ;;
   # Asked again as the fix starts: #9 has a PR by then (a run by hand took it), #7 is still the fixer's.
-  "issue view 7 --repo me/demo-bugs --json state,labels "*) printf 'OPEN\\napproved\\n' ;;
-  "issue view 9 --repo me/demo-bugs --json state,labels "*) printf 'OPEN\\napproved\\npr-open\\n' ;;
-  "issue view 5 "*) printf 'approved\\npr-open\\n' ;;
-  "issue view 7 "*) printf 'approved\\nfixing\\n' ;;
+  "api repos/me/demo-bugs/issues/7 --jq (.state"*) printf 'OPEN\\napproved\\n' ;;
+  "api repos/me/demo-bugs/issues/9 --jq (.state"*) printf 'OPEN\\napproved\\npr-open\\n' ;;
+  "api repos/me/demo-bugs/issues/5 --jq"*) printf 'approved\\npr-open\\n' ;;
+  "api repos/me/demo-bugs/issues/7 --jq"*) printf 'approved\\nfixing\\n' ;;
   *) echo '[]' ;;
 esac
 SH
@@ -386,15 +395,75 @@ SH
 grep -qE 'start .* \(small: haiku, medium[^)]*\): #5: approved, with #7$' "$state/runs.log" || fail "grouped start line"
 grep -q 'Your job this run: fix #5 together with #7 (steps 3 to 6 for them as one fix in one PR' "$T/claude-args" \
     || fail "grouped job"
-grep -qx 'issue edit 5 --repo me/demo-bugs --add-label fixing' "$T/gh-calls" || fail "claimed #5"
-grep -qx 'issue edit 7 --repo me/demo-bugs --add-label fixing' "$T/gh-calls" || fail "claimed #7 with it"
-grep -q '^issue edit 9 ' "$T/gh-calls" && fail "claimed #9, taken meanwhile"
+grep -qxF 'api -X POST repos/me/demo-bugs/issues/5/labels -f labels[]=fixing' "$T/gh-calls" || fail "claimed #5"
+grep -qxF 'api -X POST repos/me/demo-bugs/issues/7/labels -f labels[]=fixing' "$T/gh-calls" || fail "claimed #7 with it"
+grep -qE '^issue edit 9 |issues/9/labels' "$T/gh-calls" && fail "claimed #9, taken meanwhile"
 grep -q 'together with #7, #9' "$T/claude-args" && fail "#9 still in the job"
 grep -q '^issue comment 5' "$T/gh-calls" && fail "commented on the finished lead"
 grep -qx 'issue edit 7 --repo me/demo-bugs --remove-label fixing --remove-label approved' "$T/gh-calls" \
     || fail "#7 not given back"
 grep -q 'claude/bug-5-' "$T/gh-calls" || fail "#7's stopped comment doesn't name the lead's branch"
 [ -n "$(ls -A "$state/claims" 2>/dev/null)" ] && fail "claims left behind: $(ls "$state/claims")"
+# A fixing label GitHub refuses: tried again a moment on, then left in fixing.retry while the session goes, and gone
+# from it once the session is over.
+cat >"$T/bin/gh" <<SH
+#!/bin/bash
+echo "\$*" >>"$T/gh-calls"
+case "\$*" in
+  *"/issues?state=open&labels=approved&"*) echo '[{"number": 5, "labels": [{"name": "size-small"}]}]' ;;
+  "api -X POST "*) exit 1 ;;
+  "api repos/me/demo-bugs/issues/5 --jq"*) printf 'approved\\npr-open\\n' ;;
+  *) echo '[]' ;;
+esac
+SH
+: >"$T/gh-calls"; : >"$T/claude-args"; rm -f "$state"/jobs*.last
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with fixing refused"
+[ "$(grep -cxF 'api -X POST repos/me/demo-bugs/issues/5/labels -f labels[]=fixing' "$T/gh-calls")" = 2 ] \
+    || fail "a refused fixing not tried again: $(cat "$T/gh-calls")"
+grep -q "couldn't label #5 fixing: trying again at each check while its fix goes" "$state/check.log" \
+    || fail "check.log refused fixing"
+grep -q 'Your job this run: fix #5 ' "$T/claude-args" || fail "no fix with fixing refused"
+[ -e "$state/fixing.retry" ] && fail "fixing.retry kept once the fix was over: $(cat "$state/fixing.retry")"
+# Tried again at each check beside the run: put on while the issue still wants it (#7), not once the fixer has
+# commented since (#9, handed back on purpose), and kept while GitHub can't say (#5).
+mkdir "$state/run.lock"; echo $$ >"$state/run.lock/pid"
+printf '%s\n' 'me/demo-bugs 7 2026-01-01T00:00:00Z' 'me/demo-bugs 9 2026-01-01T00:00:00Z' \
+    'me/demo-bugs 5 2026-01-01T00:00:00Z' >"$state/fixing.retry"
+cat >"$T/bin/gh" <<SH
+#!/bin/bash
+echo "\$*" >>"$T/gh-calls"
+case "\$*" in
+  "api repos/me/demo-bugs/issues/7 --jq (.state"*|"api repos/me/demo-bugs/issues/9 --jq (.state"*) printf 'OPEN\\napproved\\n' ;;
+  "api repos/me/demo-bugs/issues/5 --jq"*) exit 1 ;;
+  "api repos/me/demo-bugs/issues/7/comments?since=2026-01-01T00:00:00Z&per_page=100 --jq"*) echo 0 ;;
+  "api repos/me/demo-bugs/issues/9/comments?since=2026-01-01T00:00:00Z&per_page=100 --jq"*) echo 1 ;;
+  *) echo '[]' ;;
+esac
+SH
+: >"$T/gh-calls"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a held lock (fixing retried)"
+grep -qxF 'api -X POST repos/me/demo-bugs/issues/7/labels -f labels[]=fixing' "$T/gh-calls" || fail "#7's fixing not retried"
+grep -qF 'issues/9/labels' "$T/gh-calls" && fail "fixing put back on #9, handed back since"
+[ "$(cat "$state/fixing.retry")" = 'me/demo-bugs 5 2026-01-01T00:00:00Z' ] || fail "fixing.retry: $(cat "$state/fixing.retry")"
+grep -q 'me/demo-bugs#7: labeled fixing, at a later try' "$state/check.log" || fail "check.log retried fixing"
+# The session over between the check's look and its label (unstick_fix took the line out, under the lock the label
+# goes on under): no label.
+echo 'me/demo-bugs 7 2026-01-01T00:00:00Z' >"$state/fixing.retry"
+cat >"$T/bin/gh" <<SH
+#!/bin/bash
+echo "\$*" >>"$T/gh-calls"
+case "\$*" in
+  "api repos/me/demo-bugs/issues/7 --jq (.state"*) printf 'OPEN\\napproved\\n' ;;
+  # As the check reads, the session ends: the run's unstick_fix takes #7's line out.
+  "api repos/me/demo-bugs/issues/7/comments?since="*) rm -f "$state/fixing.retry"; echo 0 ;;
+  *) echo '[]' ;;
+esac
+SH
+: >"$T/gh-calls"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a held lock (fixing retried, session over)"
+grep -qF 'issues/7/labels' "$T/gh-calls" && fail "fixing put on #7 after its session was over"
+[ "$(grep -c 'me/demo-bugs#7: labeled fixing' "$state/check.log")" = 1 ] || fail "said #7 was labeled again"
+rm -rf "$state/run.lock" "$state/fixing.retry"
 echo "grouped: ok, ${SECONDS}s"
 ) >"$T/grouped.out" 2>&1 & part grouped
 
@@ -476,7 +545,8 @@ rm -rf "$H"
 [ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 2)) ] || fail "started another session once interrupted"
 grep -q "stopped .* for bugflow's update: the next run resumes it" "$state/runs.log" || fail "runs.log stopped line"
 [ -s "$state/resume" ] || fail "nothing saved to resume"
-grep -q '^issue edit 5 .*--remove-label' "$T/gh-calls" && fail "unclaimed #5 when it was stopped"
+grep -qE '^issue edit 5 .*--remove-label|DELETE repos/me/demo-bugs/issues/5/' "$T/gh-calls" \
+    && fail "unclaimed #5 when it was stopped"
 grep -q '^issue comment 5' "$T/gh-calls" && fail "said #5's stopped fix had stopped"
 [ -d "$state/run.lock" ] && fail "lock left behind after an interrupt"
 [ -e "$state/jobs.last" ] && fail "jobs.last kept after an interrupt"
@@ -508,7 +578,7 @@ grep -A24 -x -- --resume "$T/claude-args" | grep -A8 -x -- --append-system-promp
     | grep -q '^You fix approved bug reports for Demo' || fail "resume without its instructions"
 grep -q '/rename Demo · .* · PR #9 for #5' "$T/claude-args" || fail "resumed session not renamed"
 [ "$(grep -c '"result"' "${stopped#* }")" = 2 ] || fail "resumed session not in its log"
-grep -q '^issue view 5 ' "$T/gh-calls" || fail "#5's fix not checked once it ended"
+grep -q '^api repos/me/demo-bugs/issues/5 --jq' "$T/gh-calls" || fail "#5's fix not checked once it ended"
 # On what's left of its budget: small's $2, less the stopped go's $0.10.
 grep -A1 -x -- --max-budget-usd "$T/claude-args" | grep -qx 1.90 || fail "resumed on its whole budget"
 # Unapproved while it was stopped: dropped, with its claim, and not resumed.
@@ -519,7 +589,7 @@ printf 'OPEN\nfixing\n' >"$T/issue-state"; : >"$T/gh-calls"; : >"$T/claude-args"
 rm "$T/issue-state"
 [ -s "$T/claude-args" ] && fail "resumed a session whose issue was unapproved"
 [ -e "$state/resume" ] && fail "kept a session whose issue was unapproved"
-grep -qx 'issue edit 5 --repo me/demo-bugs --remove-label fixing' "$T/gh-calls" || fail "kept the unapproved claim"
+grep -qx 'api -X DELETE repos/me/demo-bugs/issues/5/labels/fixing' "$T/gh-calls" || fail "kept the unapproved claim"
 grep -q "#5: didn't resume the fix session bugflow's update stopped .*on a claude/bug-5-… branch" "$state/check.log" \
     || fail "check.log dropped line"
 # Its PR open meanwhile (pr-open, claim and all): not resumed, as the check would never start a fix there.
@@ -541,6 +611,18 @@ cp "$T/bin/gh-up" "$T/bin/gh"
 : >"$T/claude-args"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "resumed once GitHub was back"
 grep -qx -- --resume "$T/claude-args" || fail "not resumed once GitHub was back"
+# Stopped with its fixing refused (left in fixing.retry): the label tried again first, so the session resumes rather
+# than being dropped as one its issue no longer wants.
+echo 'fix #5' >"$T/interrupt-at"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "interrupted run (fixing refused)"
+echo 'me/demo-bugs 5 2026-01-01T00:00:00Z' >"$state/fixing.retry"; printf 'OPEN\napproved\n' >"$T/issue-state"
+: >"$T/gh-calls"; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "resumed run (fixing refused)"
+rm "$T/issue-state"
+grep -qxF 'api -X POST repos/me/demo-bugs/issues/5/labels -f labels[]=fixing' "$T/gh-calls" \
+    || fail "a resume's refused fixing not tried again"
+grep -qx -- --resume "$T/claude-args" || fail "dropped a session whose fixing was refused"
+[ -e "$state/fixing.retry" ] && fail "fixing.retry kept after the resumed fix: $(cat "$state/fixing.retry")"
 # Its budget spent: not resumed, and what follows its end does.
 echo 'fix #5' >"$T/interrupt-at"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "interrupted run (to spend)"
@@ -550,7 +632,7 @@ sed -i.bak 's/^spent=.*/spent=2.00/' "$state/resume"
 grep -qx -- --resume "$T/claude-args" && fail "resumed a session with its budget spent"
 grep -q "not resumed after bugflow's update, its budget spent (\$2.00 of \$2)" "$state/runs.log" \
     || fail "runs.log budget spent line"
-grep -q '^issue view 5 ' "$T/gh-calls" || fail "#5's fix not checked once its budget was spent"
+grep -q '^api repos/me/demo-bugs/issues/5 --jq' "$T/gh-calls" || fail "#5's fix not checked once its budget was spent"
 # Stopped again as it resumed: what it's spent is the session's total so far ($0.30), not that added to the $0.10 it
 # had spent before, and the next resume gets the rest of its budget.
 echo 'fix #5' >"$T/interrupt-at"
@@ -584,7 +666,8 @@ rmdir "$T/elsewhere"
 # Gone over an hour: given up from here, the fix back to the owner.
 : >"$T/gh-calls"; : >"$T/claude-args"
 sed -i.bak -e 's/^kind=.*/kind=fix/' -e "s/^stopped=.*/stopped=$(($(date +%s) - 4000))/" "$state/resume"
-printf '#!/bin/bash\necho "$*" >>%q\ncase "$*" in "issue view 5 "*"--jq"*) echo fixing ;; esac\n' "$T/gh-calls" >"$T/bin/gh"
+printf '#!/bin/bash\necho "$*" >>%q\ncase "$*" in "api repos/me/demo-bugs/issues/5 --jq .labels"*) echo fixing ;; esac\n' \
+    "$T/gh-calls" >"$T/bin/gh"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run with a gone checkout's resume"
 cp "$T/bin/gh-up" "$T/bin/gh"
 [ -e "$state/resume" ] && fail "kept a gone checkout's resume"
@@ -594,13 +677,13 @@ grep -q "s-1: not resumed, stopped for bugflow's update in $T/elsewhere, which i
 grep -qx 'issue edit 5 --repo me/demo-bugs --remove-label fixing --remove-label approved' "$T/gh-calls" \
     || fail "a gone checkout's fix not given back"
 # A review whose PR closed meanwhile (its issue still pr-open): not resumed.
-resume review "$(date +%s)"; printf 'OPEN\npr-open\n' >"$T/issue-state"; echo CLOSED >"$T/pr-state"
+resume review "$(date +%s)"; printf 'OPEN\npr-open\n' >"$T/issue-state"; echo closed >"$T/pr-state"
 : >"$T/claude-args"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run with a review whose PR closed"
 [ -s "$T/claude-args" ] && fail "resumed a review whose PR closed"
 [ -e "$state/resume" ] && fail "kept a review whose PR closed"
 [ -e "$T/ran" ] && fail "ran what the resume file had"
-echo OPEN >"$T/pr-state"
+echo open >"$T/pr-state"
 resume review "$(date +%s)"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run with a review whose PR is open"
 grep -A1 -x -- --resume "$T/claude-args" | grep -qx s-1 || fail "didn't resume a review whose PR is open"
@@ -623,7 +706,8 @@ grep -q "#5: dropped the session bugflow's update stopped (s-1) three days ago" 
 # A day-old one with GitHub back: given up, the fix back to the owner.
 resume fix $(($(date +%s) - 90000))
 : >"$T/gh-calls"
-printf '#!/bin/bash\necho "$*" >>%q\ncase "$*" in "issue view 5 "*"--jq"*) echo fixing ;; esac\n' "$T/gh-calls" >"$T/bin/gh"
+printf '#!/bin/bash\necho "$*" >>%q\ncase "$*" in "api repos/me/demo-bugs/issues/5 --jq .labels"*) echo fixing ;; esac\n' \
+    "$T/gh-calls" >"$T/bin/gh"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run with a day-old resume"
 cp "$T/bin/gh-up" "$T/bin/gh"
 [ -s "$T/claude-args" ] && fail "resumed a day-old stop"
@@ -669,10 +753,13 @@ echo "\$*" >>"$T/gh-calls"
 fix='{"author": {"login": "me"}, "body": "### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/7", "createdAt": "2026-01-01T00:00:00Z"}'
 good='{"author": {"login": "github-actions"}, "body": "### 🤖 Review (Claude)\\n**Verdict:** looks good to merge\\n**On screen:** no\\n**Reviewed:** \`abc1234\`", "createdAt": "2026-01-03T00:00:00Z"}'
 low='{"author": {"login": "github-actions"}, "body": "### 🛡 Risk (Claude): low\\n**Checked:** \`abc1234\`", "createdAt": "2026-01-03T00:00:01Z"}'
+fixrest='{"user": {"login": "me"}, "body": "### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/7", "created_at": "2026-01-01T00:00:00Z"}'
 case "\$*" in
-  *"--label pr-open"*) echo "[{\"number\": 3, \"labels\": [], \"comments\": [\$fix]}]" ;;
-  "issue view 3 "*) echo "{\"comments\": [\$fix]}" ;;
-  "pr view 7 --repo me/demo --json state") echo '{"state": "OPEN"}' ;;
+  *"/issues?state=open&labels=pr-open&"*) echo '[{"number": 3, "labels": [], "comments": 1}]' ;;
+  "api repos/me/demo-bugs/issues/3/comments"*) echo "[[\$fixrest]]" ;;
+  *"/issues?"*) echo '[]' ;;
+  "api repos/me/demo/pulls/7") echo '{"state": "open", "merged_at": null}' ;;
+  "api repos/me/demo-bugs/issues/3") echo '{"number": 3, "state": "open", "labels": [{"name": "pr-open"}], "comments": 1}' ;;
   "pr view 7 "*) echo "{\"headRefOid\": \"abc1234def\", \"headRefName\": \"claude/bug-3-fix\", \"state\": \"OPEN\",
     \"mergeable\": \"MERGEABLE\",
     \"labels\": [{\"name\": \"fixer\"}, {\"name\": \"risk-low\"}\$(cat "$T/more-labels" 2>/dev/null)], \"reviews\": [],
@@ -716,10 +803,10 @@ cat >"$T/bin/gh" <<SH
 #!/bin/bash
 echo "\$*" >>"$T/gh-calls"
 case "\$*" in
-  *"--repo me/demo --state open --label approved"*) echo '[{"number": 6, "labels": [{"name": "size-small"}]}]' ;;
-  *"--repo me/demo-bugs --state open --label approved"*)
+  "api repos/me/demo/issues?state=open&labels=approved&"*) echo '[{"number": 6, "labels": [{"name": "size-small"}]}]' ;;
+  "api repos/me/demo-bugs/issues?state=open&labels=approved&"*)
     if [ -e "$T/bugs-six" ]; then echo '[{"number": 6, "labels": [{"name": "size-small"}]}]'; else echo '[]'; fi ;;
-  "issue view 6 --repo me/demo "*|"issue view 6 --repo me/demo-bugs "*) printf 'approved\npr-open\n' ;;
+  "api repos/me/demo/issues/6 --jq"*|"api repos/me/demo-bugs/issues/6 --jq"*) printf 'approved\npr-open\n' ;;
   "issue edit "*|"issue comment "*) ;;
   *) echo '[]' ;;
 esac
@@ -729,15 +816,16 @@ touch "$T/bugs-six"
 [ "$("$ROOT/bin/bugflow" check "$T/repo" | tail -n +2)" = $'#6: approved\ndemo#6: approved' ] \
     || fail "check of both sources: $("$ROOT/bin/bugflow" check "$T/repo")"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "code issues run"
-grep -q 'issue list --repo me/demo-bugs --state open --label approved' "$T/gh-calls" || fail "bug repository's pass"
+grep -qF 'api repos/me/demo-bugs/issues?state=open&labels=approved&' "$T/gh-calls" || fail "bug repository's pass"
 logged | grep -q 'start .* (small: haiku, medium): demo#6: approved' || fail "runs.log start demo#6"
 grep -q 'Your job this run: fix demo#6 (steps 3 to 6' "$T/claude-args" || fail "code issue's job"
 grep -qx 'Demo · .* · demo#6' "$T/claude-args" || fail "code issue's session name"
 grep -q 'claude/issue-N-<short-slug>' "$T/claude-args" || fail "code issue's instructions"
 grep -q 'gh issue list --repo me/demo ' "$T/claude-args" || fail "code issue's instructions name the code repo"
-grep -qx 'issue edit 6 --repo me/demo --add-label fixing' "$T/gh-calls" || fail "claimed demo#6"
-grep -qx 'issue edit 6 --repo me/demo-bugs --add-label fixing' "$T/gh-calls" || fail "claimed the bug repository's #6"
-[ "$(grep -c '^issue edit 6 .*--add-label fixing' "$T/gh-calls")" = 2 ] || fail "claimed a #6 twice: $(cat "$T/gh-calls")"
+grep -qxF 'api -X POST repos/me/demo/issues/6/labels -f labels[]=fixing' "$T/gh-calls" || fail "claimed demo#6"
+grep -qxF 'api -X POST repos/me/demo-bugs/issues/6/labels -f labels[]=fixing' "$T/gh-calls" \
+    || fail "claimed the bug repository's #6"
+[ "$(grep -cF 'issues/6/labels -f labels[]=fixing' "$T/gh-calls")" = 2 ] || fail "claimed a #6 twice: $(cat "$T/gh-calls")"
 logged | grep -q 'start .* (small: haiku, medium): #6: approved' || fail "runs.log start #6"
 grep -q 'claude/bug-N-<short-slug>' "$T/claude-args" || fail "the bug repository's #6 instructions"
 [ "$(sort -u "$T/claude-sources")" = $'source=bugs\nsource=code' ] \
@@ -754,10 +842,11 @@ resume_file() {
 }
 resume_file; : >"$T/gh-calls"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run with the code repo's resume"
-grep -q '^issue view 6 --repo me/demo --json state,labels' "$T/gh-calls" || fail "asked the wrong repo about demo#6"
-grep -qx 'issue edit 6 --repo me/demo --remove-label fixing' "$T/gh-calls" || fail "demo#6's claim not dropped"
+grep -qF 'api repos/me/demo/issues/6 --jq (.state' "$T/gh-calls" || fail "asked the wrong repo about demo#6"
+grep -qx 'api -X DELETE repos/me/demo/issues/6/labels/fixing' "$T/gh-calls" || fail "demo#6's claim not dropped"
 grep -q "demo#6: didn't resume the fix session" "$state/check.log" || fail "check.log about demo#6's resume"
-grep -qE '^issue (view|edit|comment) 6 --repo me/demo-bugs' "$T/gh-calls" && fail "touched the bug repository's #6"
+grep -qE '^issue (view|edit|comment) 6 --repo me/demo-bugs|repos/me/demo-bugs/issues/6' "$T/gh-calls" \
+    && fail "touched the bug repository's #6"
 cp "$T/bugflow.json.saved" "$T/repo/.github/bugflow.json"
 # And one with code_issues taken out since: dropped, said once, and nothing resumed.
 resume_file; : >"$T/claude-args"
@@ -859,7 +948,8 @@ plan='{"author": {"login": "github-actions"}, "body": "### 🤖 Triage (Claude) 
 yes='{"author": {"login": "me"}, "body": "👍 and the dark one", "createdAt": "2026-01-02T00:00:00Z", "url": "https://github.com/me/demo-bugs/issues/8#issuecomment-1"}'
 case "\$*" in
   "issue list "*"commenter:me "*) echo "[{\"number\": 8, \"labels\": [{\"name\": \"recommend-close\"}], \"comments\": [\$plan, \$yes]}]" ;;
-  "issue view 8 "*) echo "{\"state\": \"OPEN\", \"labels\": [{\"name\": \"recommend-close\"}], \"comments\": [\$plan, \$yes]}" ;;
+  "api repos/me/demo-bugs/issues/8") echo '{"number": 8, "state": "open", "labels": [{"name": "recommend-close"}], "comments": 2}' ;;
+  "api repos/me/demo-bugs/issues/8/comments"*) echo '[[{"user": {"login": "github-actions[bot]"}, "body": "### 🤖 Triage (Claude) · small fix", "created_at": "2026-01-01T00:00:00Z"}, {"user": {"login": "me"}, "body": "👍 and the dark one", "created_at": "2026-01-02T00:00:00Z", "html_url": "https://github.com/me/demo-bugs/issues/8#issuecomment-1"}]]' ;;
   "issue comment "*) cat >>"$T/approved-comment" ;;
   *) echo '[]' ;;
 esac
@@ -912,12 +1002,15 @@ cat >"$L/bin/gh" <<SH
 #!/bin/bash
 echo "\$*" >>"$L/gh-calls"
 fix='{"author": {"login": "me"}, "body": "<!-- claude-desktop -->\\n### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/9", "createdAt": "2026-01-01T00:00:00Z"}'
+fixrest='{"user": {"login": "me"}, "body": "<!-- claude-desktop -->\\n### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/9", "created_at": "2026-01-01T00:00:00Z"}'
 case "\$*" in
-  *"--label approved"*) echo '[{"number": 5, "labels": [{"name": "size-small"}]}]' ;;
-  *"--label pr-open"*) if [ -e "$L/pr-open" ]; then echo "[{\"number\": 5, \"labels\": [], \"comments\": [\$fix]}]"; else echo '[]'; fi ;;
-  "issue view 5 --repo me/demo-bugs --json labels --jq"*) echo pr-open ;;
-  "issue view 5 --repo me/demo-bugs --json labels") echo '{"labels": [{"name": "pr-open"}]}' ;;
-  "issue view 5 "*) echo "{\"comments\": [\$fix]}" ;;
+  *"/issues?state=open&labels=approved&"*) echo '[{"number": 5, "labels": [{"name": "size-small"}]}]' ;;
+  *"/issues?state=open&labels=pr-open&"*) if [ -e "$L/pr-open" ]; then echo '[{"number": 5, "labels": [], "comments": 1}]'; else echo '[]'; fi ;;
+  *"/issues?"*) echo '[]' ;;
+  "api repos/me/demo-bugs/issues/5 --jq"*) echo pr-open ;;
+  "api repos/me/demo-bugs/issues/5") echo '{"number": 5, "state": "open", "labels": [{"name": "pr-open"}], "comments": 1}' ;;
+  "api repos/me/demo-bugs/issues/5/comments"*) echo "[[\$fixrest]]" ;;
+  "api repos/me/demo/pulls/9") echo '{"state": "open", "merged_at": null}' ;;
   "pr view 9 "*) echo "{\"number\": 9, \"state\": \"OPEN\", \"isDraft\": false, \"isCrossRepository\": false,
     \"author\": {\"login\": \"me\"}, \"headRefOid\": \"\$(cat "$L/head")\", \"headRefName\": \"claude/bug-5-x\",
     \"labels\": [{\"name\": \"fixer\"}],

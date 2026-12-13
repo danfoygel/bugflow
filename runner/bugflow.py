@@ -44,8 +44,9 @@
 
 Every command but `config` alone reads the config from the checkout's origin/main (the working tree's when main has
 none); `config` alone prefers the working tree. Read-only but for `verify`, which runs the repo's own commands, `optimize-due`'s marks, `optimize-inputs`'s files,
-`optimize-post`, which files the optimizer's issues, `unpin-packages`, and `status-json`'s cache of closed issues (status.cache in each
-repo's state directory): it only asks GitHub (through `gh`, logged in as the owner; status's lists with curl and gh's token, over one
+`optimize-post`, which files the optimizer's issues, `unpin-packages`, `status-json`'s cache of closed issues (status.cache in each
+repo's state directory), and when a GitHub rate limit that ran out resets (BUGFLOW_HOME's ratelimit.*: see gh): it
+only asks GitHub (through `gh`, logged in as the owner; status's lists with curl and gh's token, over one
 connection) and reads files. Python 3.9, no packages.
 """
 import base64
@@ -59,6 +60,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -493,9 +495,81 @@ class GraphQLErrors(RuntimeError):
         self.answer = answer
 
 
+# GitHub's primary rate limit, used up: "API rate limit exceeded for user ID 1." (REST), "API rate limit already
+# exceeded for user ID 1." (GraphQL). Not its secondary limit (too many calls at once), which FLAKY asks again.
+RATE_LIMITED = re.compile(r"API rate limit (already )?exceeded", re.I)
+RATE_LOW = 100   # what's left of a limit when it counts as used up: GraphQL charges a big query several points
+RATE_WAIT = 300  # seconds to wait when GitHub won't say when the limit resets
+RATE_NAMES = {"graphql": "GraphQL", "core": "REST", "search": "search"}
+
+
+class RateLimited(RuntimeError):
+    """A gh read refused, or not made, because GitHub's rate limit for its API (`resource`: graphql, core or search)
+    is used up until `until` (epoch seconds). A RuntimeError like any read that fails, so whatever tolerates one of
+    those tolerates this."""
+
+    def __init__(self, resource, until):
+        self.resource, self.until = resource, until
+        super().__init__(f"GitHub's {RATE_NAMES[resource]} rate limit is used up until "
+                         f"{datetime.fromtimestamp(until).strftime('%H:%M')}; not asking it till then")
+
+
+def api_of(args):
+    """Which of GitHub's rate limits a gh call counts against: gh api's REST calls core's (search/…, search's); the
+    rest (gh issue, gh pr, gh api graphql) GraphQL's, which every Claude session on the account spends too."""
+    if args[:1] == ("api",) and len(args) > 1 and args[1] != "graphql":
+        return "search" if args[1].startswith("search/") else "core"
+    return "graphql"
+
+
+def rate_file(resource):
+    """Where the time `resource`'s limit resets is kept while it's used up: in BUGFLOW_HOME, not a repo's state, as
+    the limit is the account's, shared by every repo's runs."""
+    home = os.environ.get("BUGFLOW_HOME") or os.path.expanduser("~/.claude/bugflow")
+    return os.path.join(home, f"ratelimit.{resource}")
+
+
+def rate_wait(resource):
+    """When `resource`'s used-up limit resets (epoch seconds), while that's still to come; else None."""
+    try:
+        with open(rate_file(resource)) as f:
+            until = int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+    return until if until > time.time() else None
+
+
+def rate_spent(resource):
+    """GitHub refused a read for `resource`'s rate limit: when it resets, as GitHub's rate_limit says (which counts
+    against no limit), kept in rate_file for every read till then to skip. None when that says there's plenty left
+    (it reset meanwhile): a failure like any other then. RATE_WAIT from now when it can't be read."""
+    until = int(time.time()) + RATE_WAIT
+    try:
+        out = subprocess.run(["gh", "api", "rate_limit"], capture_output=True, text=True, timeout=30)
+        found = json.loads(out.stdout)["resources"][resource]
+        if int(found["remaining"]) >= RATE_LOW:
+            return None
+        until = max(int(found["reset"]), int(time.time()) + 1)
+    except (subprocess.TimeoutExpired, OSError, ValueError, KeyError, TypeError):
+        pass
+    try:
+        os.makedirs(os.path.dirname(rate_file(resource)), exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", dir=os.path.dirname(rate_file(resource)), delete=False) as f:
+            f.write(f"{until}\n")
+        os.replace(f.name, rate_file(resource))
+    except OSError:
+        pass
+    return until
+
+
 def gh(*args):
     """A gh read, parsed as JSON. Every call here only reads, so a timeout or a blip in the network or GitHub is
-    asked again (GH_WAITS) rather than failing the whole run."""
+    asked again (GH_WAITS) rather than failing the whole run. One whose rate limit (api_of) is used up isn't made
+    until it resets (RateLimited): asking again would only fail, and spend what the sessions have left."""
+    resource = api_of(args)
+    until = rate_wait(resource)
+    if until:
+        raise RateLimited(resource, until)
     for wait in (*GH_WAITS, None):
         try:
             out = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=60)
@@ -505,6 +579,10 @@ def gh(*args):
         else:
             if out.returncode == 0:
                 return json.loads(out.stdout or "null")
+            if RATE_LIMITED.search(out.stderr):
+                until = rate_spent(resource)
+                if until:
+                    raise RateLimited(resource, until)
             if wait is None or not FLAKY.search(out.stderr):
                 said = f"gh {' '.join(itertools.takewhile(lambda arg: not arg.startswith('-'), args[:3]))}: " \
                        f"{out.stderr.strip()[:200]}"   # "gh api graphql: …", not "gh api graphql -f: …"
@@ -519,6 +597,55 @@ def gh(*args):
                         raise GraphQLErrors(said, answer)
                 raise RuntimeError(said)
         time.sleep(wait)
+
+
+# The runner's polls of issues and PRs, every few minutes, are REST calls (gh api): REST's limit is the account's,
+# like GraphQL's, but the sessions hardly spend it, while gh issue and gh pr, which they use all the time, go through
+# GraphQL. Each answer is shaped as gh issue … --json would give it, so the rest of the runner reads them the same.
+
+def rest_comment(c):
+    """An issue comment from REST, as gh --json's comments have it. A bot's login without REST's "[bot]" (GraphQL's
+    has none): the Triage and Review workflows' comments are github-actions's (TRIAGE_BOT, from_review)."""
+    login = (c.get("user") or {}).get("login") or ""
+    return {"author": {"login": login[:-len("[bot]")] if login.endswith("[bot]") else login},
+            "body": c.get("body") or "", "createdAt": c.get("created_at"), "url": c.get("html_url")}
+
+
+def issue_comments(repo, n, read=None):
+    """Issue (or PR) n's comments, oldest first, all of them. `read` in place of gh (review.py's, which its tests
+    replace)."""
+    return [rest_comment(c) for page in (read or gh)("api", f"repos/{repo}/issues/{n}/comments?per_page=100",
+                                                     "--paginate", "--slurp") for c in page]
+
+
+def rest_issue(repo, item, comments=False, read=None):
+    """An issue from REST as gh issue view --json number,title,state,stateReason,closedAt,labels has it, with its
+    comments (issue_comments) when asked: none asked for when it has none."""
+    found = {"number": item["number"], "title": item.get("title") or "", "state": (item.get("state") or "").upper(),
+             "stateReason": (item.get("state_reason") or "").upper() or None, "closedAt": item.get("closed_at"),
+             "labels": [{"name": label["name"]} for label in item.get("labels") or []]}
+    if comments:
+        found["comments"] = issue_comments(repo, item["number"], read) if item.get("comments") else []
+    return found
+
+
+def labeled(repo, label, without=(), comments=False):
+    """`repo`'s open issues labeled `label` and none of `without`, as rest_issue has them; its newest 100, which is
+    more than any label here has. REST lists PRs among the issues: they're left out."""
+    found = gh("api", f"repos/{repo}/issues?state=open&labels={urllib.parse.quote(label)}&per_page=100")
+    return [rest_issue(repo, item, comments) for item in found or []
+            if "pull_request" not in item and not {lab["name"] for lab in item.get("labels") or []} & set(without)]
+
+
+def issue_view(repo, n, comments=False, read=None):
+    """Issue n, as rest_issue has it."""
+    return rest_issue(repo, (read or gh)("api", f"repos/{repo}/issues/{n}"), comments, read)
+
+
+def pr_open_state(repo, number):
+    """PR `number`'s state as gh pr view has it: OPEN, CLOSED or MERGED."""
+    pr = gh("api", f"repos/{repo}/pulls/{number}")
+    return "MERGED" if pr.get("merged_at") else (pr.get("state") or "").upper()
 
 
 def when(text):
@@ -1181,7 +1308,7 @@ def open_pr_work(cfg, issue, number):
         return "review", f"{cfg.ref(issue)}: review of PR #{number} has findings (round {rounds + 1})"
     # After two rounds, or the fixer's own review (it weighed those findings before it pushed), the run leaves it to
     # the owner, saying so once on the issue.
-    notes = gh("issue", "view", str(issue), "--repo", cfg.bugs_repo, "--json", "comments")["comments"]
+    notes = issue_comments(cfg.bugs_repo, issue)
     if not any(STILL_FINDINGS in body(c) for c in notes):
         after = "the fixer's own review" if own else "two rounds"
         return "notify", f"{cfg.ref(issue)}: PR #{number} still has findings after {after}; {cfg.owner_name} needs telling"
@@ -1198,6 +1325,18 @@ def find_work(cfg):
     def job(kind, issue, tier, reason):
         jobs.append({"kind": kind, "issue": issue, "tier": tier, "reason": reason})
 
+    # GitHub's GraphQL limit used up (gh, RateLimited): every job waits till it resets, as each needs it (the sessions'
+    # gh issue and gh pr, the merges, the approvals' labels and comments), and this check asks GitHub nothing more.
+    # Used up during the check, what needs it is skipped, and the jobs found wait all the same.
+    spent = [rate_wait("graphql")]
+
+    def graphql_spent(error):
+        if isinstance(error, RateLimited) and error.resource == "graphql":
+            spent[0] = error.until
+
+    if spent[0]:
+        return [], [f"{RateLimited('graphql', spent[0])}: nothing starts till then"]
+
     # The owner's approvals no one has acted on (pending_approval), among the open issues they've commented on lately
     # that the fixer doesn't have yet: each labeled approved now, so the fixer takes it at the check after. The latest
     # updated first: a new 👍 updates its issue, so past 50 such issues it's the old ones that are left out.
@@ -1210,6 +1349,7 @@ def find_work(cfg):
                        "sort:updated-desc", "--json", "number,labels,comments", "--limit", "50") or []
     except (RuntimeError, subprocess.TimeoutExpired) as error:
         warnings.append(f"couldn't look for approvals: {error}")
+        graphql_spent(error)
         commented = []
     for issue in sorted(commented, key=lambda i: i["number"]):
         if pending_approval(cfg, issue):
@@ -1218,8 +1358,9 @@ def find_work(cfg):
     # review, merge or ask for the PR, under the lead's claim, and a close-out for each of its issues.
     states = {}
     landed = {}   # issue → whether its change is on main, as far as this check has read (lands_first)
-    for issue in sorted(gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "pr-open",
-                           "--json", "number,comments,labels", "--limit", "50"), key=lambda i: i["number"]):
+    # An open PR's own read is GraphQL's (gh pr view): with that limit used up, it's skipped, said in one warning.
+    unread, limit = [], None
+    for issue in sorted(labeled(cfg.bugs_repo, "pr-open", comments=True), key=lambda i: i["number"]):
         n = issue["number"]
         number = fix_pr(cfg, issue)
         if not number:
@@ -1231,12 +1372,18 @@ def find_work(cfg):
                 continue   # the lead's job is the PR's
             state = states[number]
         else:
-            state = states[number] = gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "state")["state"]
+            state = states[number] = pr_open_state(cfg.code_repo, number)
         landed[n] = state == "MERGED"
         if state != "OPEN":
             job("close", n, "housekeeping", f"{cfg.ref(n)}: PR #{number} is {state.lower()}")
         else:
-            why = open_pr_work(cfg, n, number)
+            try:
+                why = open_pr_work(cfg, n, number)
+            except RateLimited as error:
+                unread.append(f"PR #{number}")
+                limit = error
+                graphql_spent(error)
+                continue
             if why and why[0] == "warning":
                 warnings.append(why[1])
             elif why:
@@ -1244,6 +1391,8 @@ def find_work(cfg):
                 tier = {"review": size(labels_of(issue)), "localreview": "review", "merge": "none", "ask": "none"}.get(
                     kind, "housekeeping")
                 job(kind, n, tier, reason)
+    if unread:
+        warnings.append(f"{limit}: {', '.join(unread)} not looked at till then")
     # A fix whose issue GitHub closed at the merge (a closing keyword in its PR): no close-out ran, so it has no
     # "✅ Fixed" comment and keeps pr-open. Closed out now as an open one would be, the comment checked and posted, in
     # the last FIXED_DAYS (the menubar follows fixes that long). Only one closed as completed within CLOSED_AT_MERGE of
@@ -1254,19 +1403,31 @@ def find_work(cfg):
     # so a busy month doesn't push the oldest of these past it.
     # Their PRs' merges in one call for all of them, only when there are any (GitHub's quota is shared with the
     # menubar and every other run).
+    # A GraphQL search, one call for all of them (REST would need a call per issue for its comments): with that limit
+    # used up, they wait till it resets, said in a warning.
     since = (datetime.now(timezone.utc) - timedelta(days=FIXED_DAYS)).strftime("%Y-%m-%d")
-    waiting = [(issue, fix_pr(cfg, issue)) for issue in gh(
-        "issue", "list", "--repo", cfg.bugs_repo, "--state", "closed", "--label", "pr-open", "--search",
-        f"closed:>={since}", "--json", "number,comments,stateReason,closedAt", "--limit", "200")]
+    try:
+        waiting = [(issue, fix_pr(cfg, issue)) for issue in gh(
+            "issue", "list", "--repo", cfg.bugs_repo, "--state", "closed", "--label", "pr-open", "--search",
+            f"closed:>={since}", "--json", "number,comments,stateReason,closedAt", "--limit", "200")]
+    except RateLimited as error:
+        warnings.append(f"{error}: fixes GitHub closed at the merge not looked for till then")
+        graphql_spent(error)
+        waiting = []
     waiting = [(issue, number) for issue, number in waiting
                if number and issue.get("stateReason") == "COMPLETED" and issue.get("closedAt")
                and not fixed_comment(cfg, issue) and not said_since_closed(cfg, issue)]
     if waiting:
         # A day further back than the issues: an issue closed just after midnight, its PR merged just before.
         before = (datetime.now(timezone.utc) - timedelta(days=FIXED_DAYS + 1)).strftime("%Y-%m-%d")
-        merged = {str(p["number"]): p.get("mergedAt") for p in gh(
-            "pr", "list", "--repo", cfg.code_repo, "--state", "merged", "--search", f"merged:>={before}",
-            "--json", "number,mergedAt", "--limit", "500")}
+        try:
+            merged = {str(p["number"]): p.get("mergedAt") for p in gh(
+                "pr", "list", "--repo", cfg.code_repo, "--state", "merged", "--search", f"merged:>={before}",
+                "--json", "number,mergedAt", "--limit", "500")}
+        except RateLimited as error:
+            warnings.append(f"{error}: fixes GitHub closed at the merge not looked for till then")
+            graphql_spent(error)
+            merged = {}
         for issue, number in waiting:
             if closed_at_merge(issue, merged.get(number)):
                 n = issue["number"]
@@ -1274,18 +1435,15 @@ def find_work(cfg):
                 # Not landed till this close-out's "✅ Fixed" (lands_first), but not closed without a fix either: what
                 # waits for it is held without a warning, and goes at the next check.
                 landed[n] = False
-    for issue in sorted(gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", NEEDS_DEVICE,
-                           "--json", "number", "--limit", "50"), key=lambda i: i["number"]):
+    for issue in sorted(labeled(cfg.bugs_repo, NEEDS_DEVICE), key=lambda i: i["number"]):
         n = issue["number"]
         if cfg.notes.get("Devices"):  # an empty section is none, as triage takes it
             job("device", n, "large", f"{cfg.ref(n)}: needs device data")
         else:
             warnings.append(f"{cfg.ref(n)} is labeled {NEEDS_DEVICE}, but {NOTES} has no Devices section saying how to get it")
-    approved = gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "approved",
-                  "--search", "-label:fixing -label:pr-open", "--json", "number,labels,comments", "--limit", "50")
+    approved = labeled(cfg.bugs_repo, "approved", without=("fixing", "pr-open"), comments=True)
     tiers = {issue["number"]: size(labels_of(issue)) for issue in approved}
-    fixing = gh("issue", "list", "--repo", cfg.bugs_repo, "--state", "open", "--label", "fixing",
-                "--json", "number", "--limit", "50")
+    fixing = labeled(cfg.bugs_repo, "fixing")
     landed.update((issue["number"], False) for issue in approved + fixing)
     held = held_back(approved, lambda n: lands_first(cfg, n, landed))
     for group in fix_groups([issue for issue in approved if issue["number"] not in held]):
@@ -1303,6 +1461,8 @@ def find_work(cfg):
                         "(triage's **After:**), so none is fixed: tell triage on one of them which goes first")
     for issue in fixing:
         warnings.append(f"{cfg.ref(issue['number'])} is labeled fixing (fine while a run is going; stuck otherwise)")
+    if spent[0]:
+        return [], warnings + [f"{RateLimited('graphql', spent[0])}: nothing starts till then"]
     order = ("approve", "merge", "ask", "close", "notify", "review", "localreview", "device", "fix")
     return sorted(jobs, key=lambda j: order.index(j["kind"])), warnings
 
@@ -1329,7 +1489,7 @@ def approve(cfg, n):
     didn't go on is still waiting at the next check. Removing a recommend-* label (once `approved` and recommend-fix are
     on: the Triage workflow ignores that removal then) and the comment start no triage. A line saying what it did."""
     ref = cfg.ref(n)
-    issue = gh("issue", "view", str(n), "--repo", cfg.bugs_repo, "--json", "state,labels,comments")
+    issue = issue_view(cfg.bugs_repo, n, comments=True)
     if issue.get("state") != "OPEN":
         return f"{ref}: closed, so not approved"
     comment = pending_approval(cfg, issue)
@@ -1362,7 +1522,7 @@ def lands_first(cfg, n, landed):
     that close-out: it lands at the next check."""
     if n not in landed:
         try:
-            found = gh("issue", "view", str(n), "--repo", cfg.bugs_repo, "--json", "state,comments")
+            found = issue_view(cfg.bugs_repo, n, comments=True)
         except (RuntimeError, subprocess.TimeoutExpired, ValueError):
             found = {"state": "UNREAD"}   # held this check, with find_work's warning; the rest of the check goes on
         if found.get("state") == "OPEN":
