@@ -398,6 +398,49 @@ grep -qx 'issue edit 7 --repo me/demo-bugs --remove-label fixing --remove-label 
     || fail "#7 not given back"
 grep -q 'claude/bug-5-' "$T/gh-calls" || fail "#7's stopped comment doesn't name the lead's branch"
 [ -n "$(ls -A "$state/claims" 2>/dev/null)" ] && fail "claims left behind: $(ls "$state/claims")"
+# A fixing label GitHub refuses: tried again a moment on, then left in fixing.retry while the session goes, and gone
+# from it once the session is over.
+cat >"$T/bin/gh" <<SH
+#!/bin/bash
+echo "\$*" >>"$T/gh-calls"
+case "\$*" in
+  *"/issues?state=open&labels=approved&"*) echo '[{"number": 5, "labels": [{"name": "size-small"}]}]' ;;
+  "api -X POST "*) exit 1 ;;
+  "api repos/me/demo-bugs/issues/5 --jq"*) printf 'approved\\npr-open\\n' ;;
+  *) echo '[]' ;;
+esac
+SH
+: >"$T/gh-calls"; : >"$T/claude-args"; rm -f "$state"/jobs*.last
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with fixing refused"
+[ "$(grep -cxF 'api -X POST repos/me/demo-bugs/issues/5/labels -f labels[]=fixing' "$T/gh-calls")" = 2 ] \
+    || fail "a refused fixing not tried again: $(cat "$T/gh-calls")"
+grep -q "couldn't label #5 fixing: trying again at each check while its fix goes" "$state/check.log" \
+    || fail "check.log refused fixing"
+grep -q 'Your job this run: fix #5 ' "$T/claude-args" || fail "no fix with fixing refused"
+[ -e "$state/fixing.retry" ] && fail "fixing.retry kept once the fix was over: $(cat "$state/fixing.retry")"
+# Tried again at each check beside the run: put on while the issue still wants it (#7), not once the fixer has
+# commented since (#9, handed back on purpose), and kept while GitHub can't say (#5).
+mkdir "$state/run.lock"; echo $$ >"$state/run.lock/pid"
+printf '%s\n' 'me/demo-bugs 7 2026-01-01T00:00:00Z' 'me/demo-bugs 9 2026-01-01T00:00:00Z' \
+    'me/demo-bugs 5 2026-01-01T00:00:00Z' >"$state/fixing.retry"
+cat >"$T/bin/gh" <<SH
+#!/bin/bash
+echo "\$*" >>"$T/gh-calls"
+case "\$*" in
+  "api repos/me/demo-bugs/issues/7 --jq (.state"*|"api repos/me/demo-bugs/issues/9 --jq (.state"*) printf 'OPEN\\napproved\\n' ;;
+  "api repos/me/demo-bugs/issues/5 --jq"*) exit 1 ;;
+  "api repos/me/demo-bugs/issues/7/comments?since=2026-01-01T00:00:00Z&per_page=100 --jq"*) echo 0 ;;
+  "api repos/me/demo-bugs/issues/9/comments?since=2026-01-01T00:00:00Z&per_page=100 --jq"*) echo 1 ;;
+  *) echo '[]' ;;
+esac
+SH
+: >"$T/gh-calls"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a held lock (fixing retried)"
+grep -qxF 'api -X POST repos/me/demo-bugs/issues/7/labels -f labels[]=fixing' "$T/gh-calls" || fail "#7's fixing not retried"
+grep -qF 'issues/9/labels' "$T/gh-calls" && fail "fixing put back on #9, handed back since"
+[ "$(cat "$state/fixing.retry")" = 'me/demo-bugs 5 2026-01-01T00:00:00Z' ] || fail "fixing.retry: $(cat "$state/fixing.retry")"
+grep -q 'me/demo-bugs#7: labeled fixing, at a later try' "$state/check.log" || fail "check.log retried fixing"
+rm -rf "$state/run.lock" "$state/fixing.retry"
 echo "grouped: ok, ${SECONDS}s"
 ) >"$T/grouped.out" 2>&1 & part grouped
 

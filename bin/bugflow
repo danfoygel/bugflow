@@ -1019,8 +1019,9 @@ run_one() {
     sessions_run=""
     # shellcheck disable=SC2064 # expanded now: $lock is gone by the time the subshell exits
     trap "sim_keep $(printf %q "$state"); unclaim; release_closeout; rm -rf $(printf %q "$lock"); [ -z \"\${worked:-}\" ] || wake_in $WAKE_BUSY" EXIT
-    # A label to retry (label_fixing) is for a session of the run going: one left here is a run's that was killed.
-    rm -f "$state/fixing.retry"
+    # A label to retry (label_fixing) is for a session of the run going: one left here is a run's that was killed, or
+    # one stopped for bugflow's update, kept for its resume.
+    [ -s "$state/resume" ] || rm -f "$state/fixing.retry"
 
     # The config, the checks and the fixer's worktrees all work from origin/main.
     git -C "$checkout" fetch origin --quiet 2>/dev/null || true
@@ -1448,9 +1449,9 @@ regroup() {
 
 # fixing on each issue of a fix job (fix_issues <issue> <reasons>: the issue, then its companions), or taken off them,
 # over REST (as labels_on). One GitHub refuses is tried again FIXING_WAIT seconds on, before the session starts;
-# still refused, it's listed in fixing.retry ("<repo> <issue>" lines) for each check while the session goes to try
-# again (retry_fixing), till it's on or the session is over (unstick_fix): an approved issue without fixing is one a
-# run by hand would take meanwhile, and one unstick wouldn't take back if its session stopped.
+# still refused, it's listed in fixing.retry ("<repo> <issue> <when>" lines) for each check while the session goes to
+# try again (retry_fixing), till it's on or the session is over (unstick_fix): an approved issue without fixing is one
+# a run by hand would take meanwhile, and one unstick wouldn't take back if its session stopped.
 FIXING_WAIT=${BUGFLOW_FIXING_WAIT:-5}
 fix_issues() { printf '%s\n' "$1"; companions "$2"; }
 add_fixing() { gh api -X POST "repos/$1/issues/$2/labels" -f 'labels[]=fixing' </dev/null >/dev/null 2>&1; }
@@ -1461,7 +1462,7 @@ label_fixing() {
         sleep "$FIXING_WAIT"
         add_fixing "$bugs" "$n" && continue
         echo "$(stamp) couldn't label $refp#$n fixing: trying again at each check while its fix goes" >>"$state/check.log"
-        with_lock fixing fixing_retry add "$bugs $n"
+        with_lock fixing fixing_retry add "$bugs $n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     done < <(fix_issues "$1" "$2")
 }
 unlabel_fixing() {
@@ -1471,25 +1472,32 @@ unlabel_fixing() {
         gh api -X DELETE "repos/$bugs/issues/$n/labels/fixing" </dev/null >/dev/null 2>&1
     done < <(fix_issues "$1" "$2")
 }
-# fixing_retry add|drop <line>: a line added to fixing.retry, or taken out (the file gone once it's empty). Under
-# with_lock fixing: the run and the checks beside it (side_pass) both write it.
+# fixing_retry add|drop "<repo> <issue>" [<when>]: the issue's line in fixing.retry, added (or replaced), or taken
+# out (the file gone once it's empty). Under with_lock fixing: the run and the checks beside it (side_pass) both write
+# it.
 fixing_retry() {
-    { grep -vxF "$2" "$state/fixing.retry" 2>/dev/null; [ "$1" = drop ] || printf '%s\n' "$2"; } >"$state/fixing.retry.tmp"
+    { awk -v key="$2" '$1 " " $2 != key' "$state/fixing.retry" 2>/dev/null
+      [ "$1" = drop ] || printf '%s %s\n' "$2" "$3"; } >"$state/fixing.retry.tmp"
     if [ -s "$state/fixing.retry.tmp" ]; then mv "$state/fixing.retry.tmp" "$state/fixing.retry"
     else rm -f "$state/fixing.retry" "$state/fixing.retry.tmp"
     fi
 }
 # fixing.retry's labels, tried again at a check beside the run (side_pass): each only while its issue is still open,
-# approved, and neither fixing nor pr-open (its session hasn't finished meanwhile); off the list once it's on or no
-# longer wanted, kept for the next check when GitHub refuses again.
+# approved, and neither fixing nor pr-open, and the fixer hasn't commented on it since the label was refused (its
+# session hasn't finished meanwhile: a PR, or the issue handed back on purpose, as a grouped fix's "Fixed on its own"
+# or a small run's "Needs a larger run" do, keeping approved). Off the list once it's on or no longer wanted, kept
+# for the next check when GitHub can't say or refuses again.
 retry_fixing() {
-    local repo n found
+    local repo n since found said
     [ -s "$state/fixing.retry" ] || return 0
-    while read -r repo n; do
+    while read -r repo n since; do
         [ -n "$n" ] || continue
         found=$(state_and_labels "$n" "$repo") || continue
+        said=$(gh api "repos/$repo/issues/$n/comments?since=$since&per_page=100" \
+            --jq '[.[] | select(.body | contains("<!-- claude-desktop -->"))] | length' </dev/null 2>/dev/null) \
+            || continue
         if [ "$(head -1 <<<"$found")" = OPEN ] && grep -qx approved <<<"$found" \
-            && ! grep -qxE 'fixing|pr-open' <<<"$found"; then
+            && ! grep -qxE 'fixing|pr-open' <<<"$found" && [ "$said" = 0 ]; then
             add_fixing "$repo" "$n" || continue
             echo "$(stamp) $repo#$n: labeled fixing, at a later try" >>"$state/check.log"
         fi

@@ -604,6 +604,7 @@ class WorkTests(unittest.TestCase):
     """find_work and open_pr_work against canned `gh` answers."""
 
     def setUp(self):
+        own_home(self)
         self.cfg = bugflow.load(checkout())
         self.answers = {}
         self.real_gh = bugflow.gh
@@ -656,10 +657,11 @@ class WorkTests(unittest.TestCase):
         self.assertTrue(any("/issues" in args[1] for args in asked) and any("/pulls/" in args[1] for args in asked),
                         asked)
 
-    def test_a_spent_graphql_limit_holds_up_only_what_needs_it(self):
-        # The open PR's read and the searches are GraphQL's: each waits, said once, and the fixes go on over REST.
+    def test_a_spent_graphql_limit_holds_every_job(self):
+        # Used up during the check (an open PR's read, the searches): each is skipped, said once, and nothing found
+        # starts, as every job needs GraphQL (its session's gh issue and gh pr, a merge, an approval's labels).
         self.pr()
-        limited = bugflow.RateLimited("graphql", 2000000000)
+        limited = bugflow.RateLimited("graphql", int(time.time()) + 600)
         fake = self.fake_gh
 
         def gh(*args):
@@ -670,11 +672,21 @@ class WorkTests(unittest.TestCase):
 
         bugflow.gh = via_rest(gh)
         jobs, warnings = bugflow.find_work(self.cfg)
-        self.assertEqual([j["reason"] for j in jobs], ["#5: approved", "#6: approved"])
+        self.assertEqual(jobs, [])
         self.assertEqual(warnings, [f"couldn't look for approvals: {limited}",
                                     f"{limited}: PR #7 not looked at till then",
-                                    f"{limited}: fixes GitHub closed at the merge not looked for till then"])
+                                    f"{limited}: fixes GitHub closed at the merge not looked for till then",
+                                    f"{limited}: nothing starts till then"])
+        # Used up already (gh noted when it resets): the check asks GitHub nothing at all.
+        with open(bugflow.rate_file("graphql"), "w") as f:
+            f.write(f"{limited.until}\n")
+        asked = []
+        bugflow.gh = lambda *args: asked.append(args)
+        self.assertEqual(bugflow.find_work(self.cfg), ([], [f"{limited}: nothing starts till then"]))
+        self.assertEqual(asked, [])
         # A spent REST limit leaves nothing to go on with: the check can't read GitHub.
+        os.remove(bugflow.rate_file("graphql"))
+
         def rest_spent(*args):
             if "approved" in args:
                 raise bugflow.RateLimited("core", 2000000000)
@@ -1324,6 +1336,7 @@ class ApprovalTests(unittest.TestCase):
     approve(), which labels the issue and says so."""
 
     def setUp(self):
+        own_home(self)
         self.cfg = bugflow.load(checkout())
         self.real_gh, self.real_write = bugflow.gh, bugflow.gh_write
         self.addCleanup(setattr, bugflow, "gh", self.real_gh)

@@ -1324,6 +1324,18 @@ def find_work(cfg):
     def job(kind, issue, tier, reason):
         jobs.append({"kind": kind, "issue": issue, "tier": tier, "reason": reason})
 
+    # GitHub's GraphQL limit used up (gh, RateLimited): every job waits till it resets, as each needs it (the sessions'
+    # gh issue and gh pr, the merges, the approvals' labels and comments), and this check asks GitHub nothing more.
+    # Used up during the check, what needs it is skipped, and the jobs found wait all the same.
+    spent = [rate_wait("graphql")]
+
+    def graphql_spent(error):
+        if isinstance(error, RateLimited) and error.resource == "graphql":
+            spent[0] = error.until
+
+    if spent[0]:
+        return [], [f"{RateLimited('graphql', spent[0])}: nothing starts till then"]
+
     # The owner's approvals no one has acted on (pending_approval), among the open issues they've commented on lately
     # that the fixer doesn't have yet: each labeled approved now, so the fixer takes it at the check after. The latest
     # updated first: a new 👍 updates its issue, so past 50 such issues it's the old ones that are left out.
@@ -1336,6 +1348,7 @@ def find_work(cfg):
                        "sort:updated-desc", "--json", "number,labels,comments", "--limit", "50") or []
     except (RuntimeError, subprocess.TimeoutExpired) as error:
         warnings.append(f"couldn't look for approvals: {error}")
+        graphql_spent(error)
         commented = []
     for issue in sorted(commented, key=lambda i: i["number"]):
         if pending_approval(cfg, issue):
@@ -1344,8 +1357,7 @@ def find_work(cfg):
     # review, merge or ask for the PR, under the lead's claim, and a close-out for each of its issues.
     states = {}
     landed = {}   # issue → whether its change is on main, as far as this check has read (lands_first)
-    # An open PR's own read is GraphQL's (gh pr view): with that limit used up, its review, merge or ask waits till it
-    # resets, said in one warning, and the rest of the check (the fixes) goes on over REST.
+    # An open PR's own read is GraphQL's (gh pr view): with that limit used up, it's skipped, said in one warning.
     unread, limit = [], None
     for issue in sorted(labeled(cfg.bugs_repo, "pr-open", comments=True), key=lambda i: i["number"]):
         n = issue["number"]
@@ -1369,6 +1381,7 @@ def find_work(cfg):
             except RateLimited as error:
                 unread.append(f"PR #{number}")
                 limit = error
+                graphql_spent(error)
                 continue
             if why and why[0] == "warning":
                 warnings.append(why[1])
@@ -1398,6 +1411,7 @@ def find_work(cfg):
             f"closed:>={since}", "--json", "number,comments,stateReason,closedAt", "--limit", "200")]
     except RateLimited as error:
         warnings.append(f"{error}: fixes GitHub closed at the merge not looked for till then")
+        graphql_spent(error)
         waiting = []
     waiting = [(issue, number) for issue, number in waiting
                if number and issue.get("stateReason") == "COMPLETED" and issue.get("closedAt")
@@ -1411,6 +1425,7 @@ def find_work(cfg):
                 "--json", "number,mergedAt", "--limit", "500")}
         except RateLimited as error:
             warnings.append(f"{error}: fixes GitHub closed at the merge not looked for till then")
+            graphql_spent(error)
             merged = {}
         for issue, number in waiting:
             if closed_at_merge(issue, merged.get(number)):
@@ -1445,6 +1460,8 @@ def find_work(cfg):
                         "(triage's **After:**), so none is fixed: tell triage on one of them which goes first")
     for issue in fixing:
         warnings.append(f"{cfg.ref(issue['number'])} is labeled fixing (fine while a run is going; stuck otherwise)")
+    if spent[0]:
+        return [], warnings + [f"{RateLimited('graphql', spent[0])}: nothing starts till then"]
     order = ("approve", "merge", "ask", "close", "notify", "review", "localreview", "device", "fix")
     return sorted(jobs, key=lambda j: order.index(j["kind"])), warnings
 
