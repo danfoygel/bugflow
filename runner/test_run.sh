@@ -106,8 +106,19 @@ out=\$(sed -n 's/^Proposals go in: //p' <<<"\$2")
 [ -n "\$out" ] && printf '# Retry a flaky build once\\n\\nWhat happens: a rerun passes.\\n' >"\$out/bugflow-issue-1.md"
 echo '{"type": "result", "total_cost_usd": 0.25, "result": "Opened a PR.\nTitle: PR #9 for #5"}'
 SH
-# The app's simulator, shut down once no session has had it for a while (sims_idle).
-printf '#!/bin/sh\necho "$*" >>"%s/xcrun-calls"\n' "$T" >"$T/bin/xcrun"
+# The app's simulator, shut down once no session has had it for a while (sims_idle). devicectl, which the check asks
+# whether any device could answer device data, apart: devices.json's answer, when there's one; can't say otherwise.
+cat >"$T/bin/xcrun" <<SH
+#!/bin/sh
+if [ "\$1" = devicectl ]; then
+  echo "\$*" >>"$T/devicectl-calls"
+  [ -e "$T/devices.json" ] || exit 1
+  while [ \$# -gt 1 ] && [ "\$1" != --json-output ]; do shift; done
+  cp "$T/devices.json" "\$2"
+  exit 0
+fi
+echo "\$*" >>"$T/xcrun-calls"
+SH
 chmod +x "$T/bin/gh" "$T/bin/claude" "$T/bin/xcrun"
 export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_KEYCHAIN_ITEM=bugflow-test-none
 export BUGFLOW_OPTIMIZE_DIR="$T/optimize" BUGFLOW_REPO=me/bugflow BUGFLOW_FIXING_WAIT=0
@@ -139,6 +150,7 @@ fixer_copy() {
 fixer_copy "$T/resume" || fail "fixer_copy resume"
 fixer_copy "$T/merge" || fail "fixer_copy merge"
 fixer_copy "$T/grouped" || fail "fixer_copy grouped"
+fixer_copy "$T/device" || fail "fixer_copy device"
 
 # The fixer's runs: a first one, a lock held (side jobs beside a run going), close-outs.
 (
@@ -466,6 +478,54 @@ grep -qF 'issues/7/labels' "$T/gh-calls" && fail "fixing put on #7 after its ses
 rm -rf "$state/run.lock" "$state/fixing.retry"
 echo "grouped: ok, ${SECONDS}s"
 ) >"$T/grouped.out" 2>&1 & part grouped
+
+# Device data while devicectl lists paired devices and none on the network: no session, and the check says it waits;
+# after a day of waiting, the run gives up on it with no session (runner/bugflow.py's unreachable): labeled
+# device-unreachable in place of needs-device, and said so. A device on the network: its session goes.
+(
+T="$T/device" && state="$T/home/me--demo"
+export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_OPTIMIZE_DIR="$T/optimize"
+cat >"$T/bin/gh" <<SH
+#!/bin/bash
+echo "\$*" >>"$T/gh-calls"
+case "\$*" in
+  *"/issues?state=open&labels=needs-device&"*) echo '[{"number": 4, "labels": [{"name": "needs-device"}]}]' ;;
+  "api repos/me/demo-bugs/issues/4") echo '{"number": 4, "state": "open", "labels": [{"name": "recommend-investigate"}, {"name": "needs-device"}]}' ;;
+  "api repos/me/demo-bugs/issues/4 --jq"*) printf 'recommend-investigate\nneeds-device\n' ;;
+  *) echo '[]' ;;
+esac
+SH
+device() {
+    printf '{"result": {"devices": [{"hardwareProperties": {"udid": "u1", "reality": "physical"}, "deviceProperties": {"name": "Phone"}, "connectionProperties": {"tunnelState": "%s"}}]}}' \
+        "$1" >"$T/devices.json"
+}
+device unavailable
+"$ROOT/bin/bugflow" register "$T/repo" >/dev/null || fail "register (device)"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with no device reachable"
+[ -s "$T/claude-args" ] && fail "a session with no device reachable: $(cat "$T/claude-args")"
+grep -q '#4 needs device data; no device reachable (waiting)' "$state/check.log" || fail "no waiting warning: $(cat "$state/check.log")"
+grep -q '"bugs-4"' "$state/device.waiting" || fail "when #4 began waiting not kept"
+[ -s "$T/xcrun-calls" ] && fail "devicectl's calls taken for the simulator's: $(cat "$T/xcrun-calls")"
+grep -q '^devicectl list devices' "$T/devicectl-calls" || fail "devicectl not asked"
+# A day of it: given up, with no session.
+echo '{"bugs-4": 1}' >"$state/device.waiting"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run after a day with no device reachable"
+[ -s "$T/claude-args" ] && fail "a session to give up: $(cat "$T/claude-args")"
+grep -qx 'issue edit 4 --repo me/demo-bugs --add-label device-unreachable --remove-label needs-device' "$T/gh-calls" \
+    || fail "#4 not relabeled: $(cat "$T/gh-calls")"
+grep -q '^issue comment 4 --repo me/demo-bugs --body-file -' "$T/gh-calls" || fail "no comment on #4"
+grep -q '#4: no device reachable for a day; labeled device-unreachable' "$state/check.log" \
+    || fail "the give-up not in check.log: $(cat "$state/check.log")"
+[ -d "$state/claims/bugs-4" ] && fail "#4's claim left behind"
+# A device on the network: the session goes, and nothing waits.
+device connected
+: >"$T/gh-calls"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with a device reachable"
+grep -q 'Your job this run: device data for #4' "$T/claude-args" || fail "no device data session with a device reachable"
+grep -q '^issue edit 4' "$T/gh-calls" && grep -q 'device-unreachable' "$T/gh-calls" && fail "gave up with a device there"
+[ -e "$state/device.waiting" ] && fail "device.waiting kept with a device reachable"
+echo "device: ok, ${SECONDS}s"
+) >"$T/device.out" 2>&1 & part device
 
 # launchd's runs, pauses, and the sessions bugflow update stops and the next run resumes: in a $T of their own
 # (fixer_copy), after a first run like the one above, whose jobs the next runs find again.

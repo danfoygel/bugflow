@@ -1221,6 +1221,14 @@ run_source() {
                 outcome=$(py approve "$checkout" "$issue" 2>&1 </dev/null) || outcome="couldn't approve: $outcome"
                 echo "$(stamp) $outcome" >>"$state/check.log"
                 unclaim ;;
+            # Device data no device was reachable for all day (runner/bugflow.py's unreachable): given up as the
+            # fixer's step 7 does when it can't reach one, labeled device-unreachable and said so, no Claude.
+            unreachable)
+                paused && continue
+                claim "$issue" || continue
+                outcome=$(py unreachable "$checkout" "$issue" 2>&1 </dev/null) || outcome="couldn't give up: $outcome"
+                echo "$(stamp) $outcome" >>"$state/check.log"
+                unclaim ;;
             close) [ -n "$closeout_claim" ] && housekeeping+="$reason"$'\n' ;;
             # A low-risk fix that looks good, whose checks were still running at its review: merged now they've
             # passed, before any session (no Claude, nothing queued).
@@ -1725,6 +1733,7 @@ cmd_labels() {
         label "$1" size-small c2e0c6 "Triage: a contained fix; the fixer uses its small model"
         label "$1" size-large bfd4f2 "Triage: a bigger fix; the fixer uses its large model"
         label "$1" needs-device c5def5 "Triage: the answer is on a device; the fixer pulls it, then triage plans"
+        label "$1" device-unreachable e99695 "No device was reachable for a day: swap it for needs-device to retry"
     }
     local sources
     sources=$(py sources "$checkout") || exit 1

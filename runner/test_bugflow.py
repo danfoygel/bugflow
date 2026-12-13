@@ -610,6 +610,11 @@ class WorkTests(unittest.TestCase):
         self.answers = {}
         self.real_gh = bugflow.gh
         bugflow.gh = via_rest(self.fake_gh)
+        # Never this Mac's own devices: devicectl can't say, as on a Mac with none paired (tests below say otherwise).
+        self.reachable, self.real_reachable = None, bugflow.devices_reachable
+        patcher = mock.patch.object(bugflow, "devices_reachable", side_effect=lambda: self.reachable)
+        self.asked_devices = patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self):
         bugflow.gh = self.real_gh
@@ -1076,6 +1081,69 @@ class WorkTests(unittest.TestCase):
         self.cfg = bugflow.load(checkout(notes=NOTES + "\n## Devices\n\n"))
         self.assertEqual([j["kind"] for j in bugflow.find_work(self.cfg)[0]], ["fix", "fix"])
 
+    def test_device_data_waits_while_no_device_is_reachable(self):
+        self.cfg = bugflow.load(checkout(notes=NOTES + "\n## Devices\n\nTools/phones.sh pull <phone>\n"))
+        self.pr()
+        self.answers[(bugflow.NEEDS_DEVICE,)] = [{"number": 9}, {"number": 8}]
+        path = os.path.join(bugflow.state_dir(self.cfg), bugflow.DEVICE_WAITING)
+
+        def device_jobs():
+            jobs, warnings = bugflow.find_work(self.cfg)
+            return ([(j["kind"], j["issue"], j["reason"]) for j in jobs if j["kind"] in ("device", "unreachable")],
+                    [w for w in warnings if "device" in w])
+
+        # Paired devices, none on the network: no session, a warning each, and when each began waiting kept.
+        self.reachable = False
+        self.assertEqual(device_jobs(), ([], ["#8 needs device data; no device reachable (waiting)",
+                                              "#9 needs device data; no device reachable (waiting)"]))
+        self.assertEqual(self.asked_devices.call_count, 1)   # once a check, not once an issue
+        with open(path) as f:
+            began = json.load(f)
+        self.assertEqual(set(began), {"bugs-8", "bugs-9"})
+        # The next check keeps when it began: the day isn't started again.
+        os.utime(path, (0, 0))
+        device_jobs()
+        with open(path) as f:
+            self.assertEqual(json.load(f), began)
+        # A day of it for #9: the runner gives up on it, with no session; #8 still waits.
+        bugflow.keep_device_waiting(self.cfg, {"bugs-8": time.time() - 3600, "bugs-9": time.time() - 86400 - 1})
+        self.assertEqual(device_jobs(), ([("unreachable", 9, "#9: no device reachable for a day")],
+                                         ["#8 needs device data; no device reachable (waiting)"]))
+        jobs = bugflow.find_work(self.cfg)[0]
+        self.assertEqual([j["kind"] for j in jobs], ["unreachable", "fix", "fix"])
+        self.assertEqual(jobs[0]["tier"], "none")
+        # No longer labeled needs-device (given up, or taken off by hand): dropped, so adding it again starts the day
+        # again. Another source's waits are kept as they are.
+        with open(path) as f:
+            others = json.load(f) | {"code-9": 5}
+        with open(path, "w") as f:
+            json.dump(others, f)
+        self.answers[(bugflow.NEEDS_DEVICE,)] = [{"number": 8}]
+        device_jobs()
+        with open(path) as f:
+            self.assertEqual(set(json.load(f)), {"bugs-8", "code-9"})
+        # A device on the network: the session goes, and nothing waits any more.
+        self.reachable = True
+        self.assertEqual(device_jobs(), ([("device", 8, "#8: needs device data")], []))
+        with open(path) as f:
+            self.assertEqual(json.load(f), {"code-9": 5})
+        # devicectl can't say, or knows no devices (the Devices section may name one it doesn't): as before.
+        self.reachable = None
+        self.assertEqual(device_jobs(), ([("device", 8, "#8: needs device data")], []))
+        # Nothing labeled needs-device: devicectl isn't asked at all.
+        self.asked_devices.reset_mock()
+        self.answers[(bugflow.NEEDS_DEVICE,)] = []
+        bugflow.find_work(self.cfg)
+        self.asked_devices.assert_not_called()
+
+    def test_devices_reachable(self):
+        import apps
+        for found, reachable in ((None, None), ({}, None), ({"u1": ("Phone", False), "u2": ("Pad", False)}, False),
+                                 ({"u1": ("Phone", False), "u2": ("Pad", True)}, True)):
+            with self.subTest(found=found), mock.patch.object(apps, "paired", return_value=found) as paired:
+                self.assertIs(self.real_reachable(), reachable)
+                paired.assert_called_once_with(timeout=30)
+
     def test_closed_by_github_at_the_merge(self):
         # A closing keyword in the PR closed the issue at the merge: no close-out ran, so no "✅ Fixed" comment. Closed
         # out now; not once it has the comment, nor one closed as not planned, nor one whose PR didn't merge.
@@ -1444,6 +1512,65 @@ class ApprovalTests(unittest.TestCase):
                       {"state": "OPEN", "labels": [], "comments": [TRIAGED]}):
             bugflow.gh = via_rest(lambda *args, issue=issue: issue)
             bugflow.approve(self.cfg, 5)
+        self.assertEqual(self.written, [])
+
+
+class UnreachableTests(unittest.TestCase):
+    """unreachable(), the runner's give-up on device data no device was reachable for a day: no session."""
+
+    def setUp(self):
+        own_home(self)
+        self.cfg = bugflow.load(checkout())
+        self.real_gh, self.real_write = bugflow.gh, bugflow.gh_write
+        self.addCleanup(setattr, bugflow, "gh", self.real_gh)
+        self.addCleanup(setattr, bugflow, "gh_write", self.real_write)
+        self.written = []
+        bugflow.gh_write = lambda *args, input=None: self.written.append((args, input)) or ""
+        patcher = mock.patch.object(bugflow, "devices_reachable", return_value=False)
+        self.reachable = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def issue(self, state="OPEN", labels=("recommend-investigate", bugflow.NEEDS_DEVICE)):
+        bugflow.gh = via_rest(lambda *args: {"state": state, "comments": [], "labels": [{"name": n} for n in labels]})
+
+    def test_labels_then_says_so(self):
+        self.issue()
+        bugflow.keep_device_waiting(self.cfg, {"bugs-5": datetime(2026, 1, 2, 3, 4, tzinfo=timezone.utc).timestamp()})
+        self.assertEqual(bugflow.unreachable(self.cfg, 5), "#5: no device reachable for a day; labeled "
+                                                          "device-unreachable in place of needs-device, and said so")
+        (create, _), (edit, _), (said, text) = self.written
+        self.assertEqual(create[:3], ("label", "create", bugflow.DEVICE_UNREACHABLE))
+        self.assertEqual(edit, ("issue", "edit", "5", "--repo", "me/demo-bugs", "--add-label", "device-unreachable",
+                                "--remove-label", "needs-device"))   # recommend-investigate kept
+        self.assertEqual(said[:5], ("issue", "comment", "5", "--repo", "me/demo-bugs"))
+        self.assertTrue(text.startswith(f"{bugflow.MARK}\n### {bugflow.DEVICE_NOT_REACHED}\n"), text)
+        self.assertIn("since 2026-01-02 03:04 UTC", text)
+        # The menubar reads it as the fixer's own "not reached".
+        self.assertEqual(bugflow.device_said(self.cfg, {"comments": [comment("me", text, "2026-01-03T00:00:00Z")]}),
+                         bugflow.DEVICE_NOT_REACHED)
+
+    def test_the_label_already_there(self):
+        self.issue()
+
+        def write(*args, input=None):
+            if args[:2] == ("label", "create"):
+                raise RuntimeError("gh label create: already exists")
+            self.written.append((args, input))
+            return ""
+        bugflow.gh_write = write
+        bugflow.unreachable(self.cfg, 5)
+        self.assertEqual([args[:2] for args, _ in self.written], [("issue", "edit"), ("issue", "comment")])
+
+    def test_changes_nothing_once_its_gone(self):
+        for state, labels, said in (("CLOSED", [bugflow.NEEDS_DEVICE], "closed"),
+                                    ("OPEN", ["recommend-investigate"], "no longer labeled needs-device")):
+            self.issue(state, labels)
+            self.assertIn(said, bugflow.unreachable(self.cfg, 5))
+        # A device on the network again (or devicectl can't say): its device data job goes at the next check.
+        self.issue()
+        for reachable in (True, None):
+            self.reachable.return_value = reachable
+            self.assertIn("its device data job goes at the next check", bugflow.unreachable(self.cfg, 5))
         self.assertEqual(self.written, [])
 
 
@@ -2142,6 +2269,10 @@ class AutofixTests(unittest.TestCase):
         self.assertEqual(seen(11, items)[:2], ("dsda" + "t" * 5, "Not reached"))   # approved: going on without it
         # Triage reading it again after the owner's answers: no verdict to go on with yet, so not the owner's.
         self.assertEqual(seen(12, items)[:2], ("as" + "t" * 7, "Not reached"))
+        # Held while no device is on the network (find_work's DEVICE_WAITING): waiting for one.
+        own_home(self)
+        bugflow.keep_device_waiting(cfg, {"bugs-1": time.time()})
+        self.assertEqual(seen(1), ("aa" + "t" * 7, "Waiting for a device on the network: none is reachable", None))
         self.assertEqual(next(i["caption"] for i in items if i["number"] == 12), "Triage reads it")
         # Triage never asked (a heading in someone else's comment doesn't count): no step, so the slot stays empty.
         self.assertEqual(seen(6), ("dy" + "t" * 6, None, None))
