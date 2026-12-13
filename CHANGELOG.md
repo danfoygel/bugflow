@@ -5,6 +5,21 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**The optimizer's proposals for bugflow get bugflow's bug label, so triage plans them.** A proposal another repo's
+optimizer filed in bugflow's repo was labeled `bugflow-optimize` alone: the label that makes it a bug report there was
+only ever added in the repo's own code repo. Without it triage never planned the issue, the runner never looked for
+an approval on it, and the fixer never took it. It now gets bugflow's own report label, read from bugflow's main
+`.github/bugflow.json` once a run (the runner's checkout may have no `.github`); when that can't be read, it's filed
+as before and the optimizer's report says to add the label.
+
+**The fixer's own review is taken again.** Claude Code now refuses a subagent's Write of a report file, so the
+`bugflow-reviewer` subagent couldn't write `summary.md`, and the runner reviewed almost every fixer push a second time.
+The reviewer now writes only `comments.json` and gives its summary as its final report, and the runner takes it from
+the fixer session's stream (the same check as before: a `bugflow-reviewer` started with step 4b's prompt alone) and
+writes `summary.md` itself. A second round's `bugflow self-review` finds the first round's summary the same way, through
+the session's log (`BUGFLOW_SESSION_LOG`), and `reviews.log` now says why whenever a commit the fixer prepared a review
+of doesn't get its review taken.
+
 **Triage and review use far fewer GitHub Actions minutes in a private repository.** GitHub bills each job there by
 the minute, rounded up, and most of triage's and review's jobs ran a few seconds only to decide there was nothing to
 do, so a busy bug repository used up a month's included minutes in days. Triage is now one job an event instead of
