@@ -5,6 +5,26 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**The runner spends far less of GitHub's GraphQL rate limit, and waits it out when it runs out.** Every fixer and
+review session on the account spends the same hourly GraphQL budget (`gh issue` and `gh pr` go through it), and in a
+busy stretch it ran out: the runner then couldn't label approved issues `fixing`, couldn't review their PRs, and its
+checks failed every five minutes until the hour reset, each failure spending more. Its checks now read issues and PRs
+over REST (`gh api`), which has a budget of its own the sessions hardly touch: the `approved`, `fixing`, `pr-open` and
+`needs-device` lists, each issue's comments and labels, and each fix PR's state, in the checks, the reviews and
+`bin/bugflow`. When GitHub says a limit is used up, the runner asks GitHub when it resets (`gh api rate_limit`) and
+asks nothing more through that API until then. While GraphQL's is used up, nothing starts (every session, merge and
+approval needs it), said once in check.log. The `fixing` label goes on over REST too, is tried again a few seconds
+later if GitHub refuses it, and then at each check while the fix runs, unless the fixer has commented on the issue
+since.
+
+**A phone just waking up no longer shows as "not answering".** Before installing, the updates ask each device which
+build it has, and a phone a while asleep on Wi-Fi often fails that first ask while its connection comes back up. One
+failure showed it as "not answering: wake it, same Wi-Fi, or a cable" in the menubar (red, the owner's to sort out),
+even as DeviceSquad showed it on the network, until a later pass got an answer. A device that doesn't answer, or whose
+connection drops, is now asked twice more within about 20 seconds; locked won't change that fast, so isn't. If it
+still hasn't answered and devicectl says its connection is still coming up, it stays "needs an update" for the next
+pass, and the pass says "connecting", rather than not answering.
+
 **The optimizer's proposals for bugflow get bugflow's bug label, so triage plans them.** A proposal another repo's
 optimizer filed in bugflow's repo was labeled `bugflow-optimize` alone: the label that makes it a bug report there was
 only ever added in the repo's own code repo. Without it triage never planned the issue, the runner never looked for
