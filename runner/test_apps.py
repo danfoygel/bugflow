@@ -83,9 +83,10 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.saved = {name: getattr(apps, name) for name in
                       ("HOME", "pr_state", "paired", "installed_version", "locked", "attempt", "build", "notify",
-                       "sleep", "run")}
+                       "sleep", "run", "coming_up")}
         apps.HOME = os.path.join(self.tmp, "home")
         apps.sleep = lambda seconds: None
+        apps.coming_up = lambda udid: False
         self.notes = []
         apps.notify = lambda text, target=None: self.notes.append(text)
         apps.pr_state = lambda repo, branch: self.prs.get(branch, (None, None))
@@ -162,6 +163,9 @@ class DeviceTests(Base):
             # The updates wait for a connecting tunnel to be up; the menubar's Install now counts it.
             self.assertEqual(apps.paired(), {"U1": ("Phone", True), "U2": ("Away", False), "U3": ("Waking", False)})
             self.assertEqual(apps.paired(connecting=True)["U3"], ("Waking", True))
+            self.assertTrue(self.saved["coming_up"]("U3"))
+            self.assertFalse(self.saved["coming_up"]("U1"))
+            self.assertFalse(self.saved["coming_up"]("nope"))
         finally:
             apps.devicectl_json = saved
 
@@ -1164,6 +1168,43 @@ class UpdateTests(Base):
         self.assertEqual(self.installs, [sam])
         self.assertFalse(os.path.exists(os.path.join(apps.state_dir("me/demo"), "unanswered-sam")))
         self.assertEqual(apps.status_json()[0]["devices"][0]["state"], "current")
+
+    def test_a_device_that_does_not_answer_at_first_is_asked_again(self):
+        # A phone a while asleep often fails the first ask while its tunnel comes back up.
+        sam = "00008130-BBBB0000000000000"
+        self.log("sam", "main", self.a)
+        answers = [(None, "error 4016"), (None, "Connection reset by peer"), ("1", "")]
+        apps.installed_version = lambda udid, bundle: answers.pop(0)
+        self.run_update()
+        self.assertEqual(answers, [])
+        self.assertEqual(self.installs, [sam])
+        self.assertFalse(os.path.exists(os.path.join(apps.state_dir("me/demo"), "unanswered-sam")))
+
+    def test_a_locked_device_is_not_asked_again_at_once(self):
+        asked = []
+        self.log("sam", "main", self.a)
+        apps.installed_version = lambda udid, bundle: asked.append(udid) or (None, "The device is locked (10003)")
+        self.run_update()
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(apps.status_json()[0]["devices"][0]["state"], "unanswered")
+
+    def test_a_device_still_connecting_is_not_shown_as_not_answering(self):
+        # Its tunnel still coming up: nothing for the owner to do, so it's behind (the next pass asks), not red. An
+        # earlier not answering is over.
+        sam = "00008130-BBBB0000000000000"
+        self.log("sam", "main", self.a)
+        asked = []
+        apps.installed_version = lambda udid, bundle: asked.append(udid) or (None, "error 4016")
+        self.run_update()
+        self.assertEqual(len(asked), 1 + len(apps.ASK_PAUSES))
+        self.assertEqual(apps.status_json()[0]["devices"][0]["state"], "unanswered")
+        apps.coming_up = lambda udid: udid == sam
+        out = self.run_update()
+        self.assertIn("  sam: didn't say which build it has (connecting: its connection is still coming up): next time",
+                      out)
+        self.assertEqual(self.installs, [])
+        self.assertFalse(os.path.exists(os.path.join(apps.state_dir("me/demo"), "unanswered-sam")))
+        self.assertEqual(apps.status_json()[0]["devices"][0]["state"], "update")
 
     def test_not_answering_is_for_mains_commit(self):
         # Asked again only once main builds: a newer main that doesn't build shows as behind (and the build failure),
