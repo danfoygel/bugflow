@@ -293,12 +293,13 @@ def not_the_reviewers(log, own):
     def reported(agent):
         """The summary in the agent's report: from its heading to the end of its **Not checked:** paragraph (where
         it has one), so nothing the reviewer adds after it (the files it touched, as Claude Code's subagents are told
-        to list, with this Mac's paths) is posted on the PR."""
+        to list, with this Mac's paths) is posted on the PR; its checkout's paths made the repo's."""
         text = handbacks.get(agent, texts.get(agent, ""))
         at = text.find(SUMMARY)
         if at < 0:
             return ""
-        text = text[at:]
+        # Its checkout's files by their path in the repo, as the prompt names them.
+        text = text[at:].replace(os.path.join(os.path.dirname(own), "head") + "/", "")
         last = re.search(r"(?im)^\**not checked:", text)
         if last:
             end = re.search(r"\n[ \t]*\n", text[last.start():])
@@ -329,6 +330,9 @@ def not_the_reviewers(log, own):
             return "the bugflow-reviewer subagent was started with more than step 4b's prompt"
         if not os.path.exists(path) or read(path) != content:
             return f"{name} isn't what the reviewer wrote"
+    if summary and bugflow.LOCAL_PATH.search(summary):
+        # The PR may be public: a path on this Mac (its user's name) left in the report isn't posted.
+        return "its summary names a path on this Mac"
     if summary:
         write(summary_path, summary)
     return None

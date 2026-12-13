@@ -990,6 +990,21 @@ class ReviewerWroteTests(unittest.TestCase):
         self.assertIsNone(review.not_the_reviewers(self.log, self.own))
         self.assertEqual(review.read(os.path.join(self.own, "summary.md")), summary)
 
+    def test_paths_on_this_mac(self):
+        """Its checkout's paths become the repo's; any other path on this Mac left in the summary (a file list right
+        after it, say) and it isn't taken: the PR may be public."""
+        path = os.path.join(self.own, "summary.md")
+        head = os.path.join(self.d, "head")
+        cited = f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Findings:**\n1. {head}/runner/x.py:12 wrong\n"
+        os.remove(path)
+        self.stream(self.agent(), self.handback(cited + "**Not checked:** nothing.\n"))
+        self.assertIsNone(review.not_the_reviewers(self.log, self.own))
+        self.assertIn("1. runner/x.py:12 wrong", review.read(path))
+        review.write(path, "untouched")
+        self.stream(self.agent(), self.handback(cited + "**Not checked:** nothing.\nFiles: /Users/me/notes.md\n"))
+        self.assertEqual(review.not_the_reviewers(self.log, self.own), "its summary names a path on this Mac")
+        self.assertEqual(review.read(path), "untouched")
+
     def test_its_last_text_without_a_handback(self):
         os.remove(os.path.join(self.own, "summary.md"))
         self.stream(self.agent(), self.text("Reading the diff."), self.text(self.summary.strip()))
