@@ -500,10 +500,12 @@ nothing you do in `$W` meanwhile (verify, code for the shots) reaches it. Then h
 in the background: the Agent tool with `subagent_type: "bugflow-reviewer"` (started by hand, where there's none,
 `general-purpose`), `run_in_background: true`, and that line, exactly as printed, as the whole prompt: nothing else,
 not the plan, not the bug report, not what you think of the change. Go straight on to verify and the screenshots; you're
-notified when it ends (never poll for it or `sleep` on it). It has only the file tools, writes its answer beside the
-prompt file (`review/summary.md` and `review/comments.json`) and says when it's done: read both before you push.
-If either step fails (`self-review` refuses, or the reviewer couldn't write its answer), never write the answer
-yourself: push anyway, and the runner reviews the push in a session of its own.
+notified when it ends (never poll for it or `sleep` on it). It has only the file tools: it writes its inline comments
+beside the prompt file (`review/comments.json`) and returns its summary as its report (Claude Code refuses a
+subagent's Write of a report file, so there's no `review/summary.md`: the runner takes the summary from your session's
+log). Read both, the report and the file, before you push.
+If either step fails (`self-review` refuses, or the reviewer's report has no "🤖 Review (Claude)" summary), never write
+the answer yourself (no `summary.md` either): push anyway, and the runner reviews the push in a session of its own.
 One review at a time: when you commit again while one is going (a verify failure fixed, say), let it end, then review
 the new commit, naming the one it looked at, as below. That's not a round of fixes; only fixing its findings is.
 Judge each finding as step 1b's item 5 says, and fix the real ones in a commit of their own. Verify again (step 4) when
@@ -515,7 +517,7 @@ on the PR for {{owner_name}}), then push. So you always push the commit the last
 rounds of its own, which is the slow way this step replaces. Once your run ends, the runner posts that last review on the
 PR as the reviewer wrote it (its summary, inline comments and the "Claude review" status), and a risk check that never
 sees your session rates the fix; a low-risk one merges on that review, so never edit the reviewer's answer. The
-runner takes it only when your session's own log shows the reviewer wrote that answer, started with exactly that
+runner takes it only when your session's own log shows the reviewer gave that answer, started with exactly that
 one-line prompt; otherwise it reviews the push itself. The
 reviewer runs on this session's budget: a round is a few minutes, not a new session.
 {{/review.local}}

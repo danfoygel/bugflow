@@ -37,13 +37,12 @@ Skip style nits, naming preferences and praise. Only raise what you'd want fixed
 confirm it.
 
 ## Answer
-Write these two files with Write, the only files you may write (never write in the checkout). bugflow's runner posts
-them on the PR{{public_note}}, and adds the commit you reviewed.
+{{answer}} bugflow's runner posts your answer on the PR{{public_note}}, and adds the commit you reviewed.
 - `{{out}}/comments.json`: the findings tied to a line of the diff, as a JSON array of
   `{"path": "<file, from the repo root>", "line": <its line number in the PR's version>, "body": "<what's wrong, the
   concrete case where it goes wrong, and the fix>"}`. Only a line the diff adds, or shows as context, can take one.
   `[]` when there are none.
-- `{{out}}/summary.md`:
+- {{summary_at}}:
 
   ### 🤖 Review (Claude)
   **Verdict:** looks good to merge / merge after fixes / needs another look
