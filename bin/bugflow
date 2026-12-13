@@ -1046,6 +1046,8 @@ run_one() {
         if grep -qxF "checkout=$checkout" "$state/resume"; then
             worked=1
             session_env || return 1
+            # Its fixing label, if GitHub refused it before the session was stopped: still_wanted looks for it.
+            retry_fixing
             resume_session </dev/null
             return
         fi
@@ -1498,11 +1500,23 @@ retry_fixing() {
             || continue
         if [ "$(head -1 <<<"$found")" = OPEN ] && grep -qx approved <<<"$found" \
             && ! grep -qxE 'fixing|pr-open' <<<"$found" && [ "$said" = 0 ]; then
-            add_fixing "$repo" "$n" || continue
-            echo "$(stamp) $repo#$n: labeled fixing, at a later try" >>"$state/check.log"
+            with_lock fixing retry_label "$repo" "$n" \
+                && echo "$(stamp) $repo#$n: labeled fixing, at a later try" >>"$state/check.log"
+            continue
         fi
         with_lock fixing fixing_retry drop "$repo $n"
     done <"$state/fixing.retry"
+}
+# retry_label <repo> <issue>: retry_fixing's label, under with_lock fixing, and only while the issue's line is still
+# in fixing.retry, then the line taken out. unstick_fix takes the line out under the same lock before it reads the
+# labels, so the two never cross: either the label goes on first and unstick takes it back off, or the session's over
+# first and the label stays off. 0 when it went on; 1 when GitHub refused again (the line kept), 2 when the line was
+# gone.
+retry_label() {
+    awk -v key="$1 $2" '$1 " " $2 == key { found = 1 } END { exit !found }' "$state/fixing.retry" 2>/dev/null \
+        || return 2
+    add_fixing "$1" "$2" || return 1
+    fixing_retry drop "$1 $2"
 }
 # unstick for each issue of a fix job, its session over: unstick_fix <issue> <reasons> <how>. 2 when GitHub couldn't
 # say for any of them.
