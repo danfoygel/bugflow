@@ -238,7 +238,7 @@ def not_the_reviewers(log, own):
     bugflow-reviewer subagent, started by an Agent call with step 4b's one-line prompt naming this review's prompt
     file, nothing else, gave it:
     - the summary: the one its final report holds (its SubagentHandback, or else its last text), from the review's
-      heading (bugflow.SUMMARY) on. Claude Code refuses a subagent's Write of a report file, so the reviewer returns
+      heading (bugflow.SUMMARY) to the end of its last paragraph (reported). Claude Code refuses a subagent's Write of a report file, so the reviewer returns
       the summary instead, and this writes it to summary.md. A report without one: the content of its last Write to
       summary.md that succeeded (as Claude Code allowed before), which must be what the file holds.
     - comments.json, if it's there: the content of its last Write to it that succeeded (its tool result, after it,
@@ -291,9 +291,19 @@ def not_the_reviewers(log, own):
     expected = bare(REVIEWER_TASK.format(prompt=prompt))
 
     def reported(agent):
+        """The summary in the agent's report: from its heading to the end of its **Not checked:** paragraph (where
+        it has one), so nothing the reviewer adds after it (the files it touched, as Claude Code's subagents are told
+        to list, with this Mac's paths) is posted on the PR."""
         text = handbacks.get(agent, texts.get(agent, ""))
         at = text.find(SUMMARY)
-        return text[at:].strip() + "\n" if at >= 0 else ""
+        if at < 0:
+            return ""
+        text = text[at:]
+        last = re.search(r"(?im)^\**not checked:", text)
+        if last:
+            end = re.search(r"\n[ \t]*\n", text[last.start():])
+            text = text[:last.start() + end.start()] if end else text
+        return text.strip() + "\n"
 
     summary_path = os.path.join(own, "summary.md")
     ours = [agent for agent in agents if bare(agents[agent]) == expected]  # in the order they started

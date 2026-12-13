@@ -980,6 +980,16 @@ class ReviewerWroteTests(unittest.TestCase):
                 self.assertIsNone(review.not_the_reviewers(self.log, self.own))
                 self.assertEqual(review.read(path), self.summary)
 
+    def test_only_the_summary_of_its_report(self):
+        """Text after the summary (the files it touched, with this Mac's paths) isn't part of it: the PR is public."""
+        os.remove(os.path.join(self.own, "summary.md"))
+        summary = (f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Findings:**\n1. a.py:1 wrong\n\n"
+                   "2. b.py:2 also wrong\n**On screen:** no\n**Not checked:** a device run,\nand a build.\n")
+        self.stream(self.agent(), self.handback(
+            f"Wrote comments.json.\n\n{summary}\n\nFiles: {self.own}/comments.json\n"))
+        self.assertIsNone(review.not_the_reviewers(self.log, self.own))
+        self.assertEqual(review.read(os.path.join(self.own, "summary.md")), summary)
+
     def test_its_last_text_without_a_handback(self):
         os.remove(os.path.join(self.own, "summary.md"))
         self.stream(self.agent(), self.text("Reading the diff."), self.text(self.summary.strip()))
