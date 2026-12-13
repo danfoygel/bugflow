@@ -3162,6 +3162,11 @@ class OptimizeTests(unittest.TestCase):
         self.assertEqual(len(reads), 1)
         self.assertEqual([c.count("--label") for c in posted if c[1:3] == ["issue", "create"]], [1, 1])
         self.assertIn("couldn't read me/bugflow's .github/bugflow.json (gh api: HTTP 404: Not Found)", said)
+        # The code repo's pass (BUGFLOW_SOURCE=code) reads bugflow's label all the same.
+        theirs = {"app": "bugflow", "code_repo": "me/bugflow", "owner": "me", "bug_label": "bug"}
+        bugflow.gh = lambda *args: {"content": base64.b64encode(json.dumps(theirs).encode()).decode()}
+        with mock.patch.dict(os.environ, {"BUGFLOW_SOURCE": "code"}):
+            self.assertEqual(bugflow.bugflow_report_label("me/bugflow"), ("bug", None))
         # A config that's JSON but not what Config expects (a key of the wrong type): the same, not a stop.
         theirs = {"app": "bugflow", "code_repo": "me/bugflow", "owner": "me", "code_issues": "audit"}
         bugflow.gh = lambda *args: ({"content": base64.b64encode(json.dumps(theirs).encode()).decode()}

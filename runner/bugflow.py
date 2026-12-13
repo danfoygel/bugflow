@@ -3426,7 +3426,8 @@ def bugflow_report_label(repo):
     be read. The runner's own checkout may have no .github (a plugin install), so GitHub's copy is the one."""
     try:
         values = json.loads(base64.b64decode(gh("api", f"repos/{repo}/contents/{CONFIG}?ref=main")["content"]))
-        return code_report_label(Config(HERE, values, None)), None
+        # Source "bugs" whatever BUGFLOW_SOURCE says here: bugflow's own config needn't have this repo's sources.
+        return code_report_label(Config(HERE, values, None, source="bugs")), None
     except Exception as error:   # noqa: BLE001: only a label rides on it; a config gone wrong anyhow (a key of the
         # wrong type: AttributeError) files the issue without one, said, rather than stop the posting partway
         return None, str(error)[:200] or type(error).__name__
