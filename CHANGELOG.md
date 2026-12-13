@@ -5,6 +5,9 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**The fixer is told its shell tool is `Bash`.** Tool names are case-sensitive, and a session that followed a repo's
+docs and called `bash` got "No such tool available". The fixer's instructions now say to use `Bash` (capital B).
+
 **The runner spends far less of GitHub's GraphQL rate limit, and waits it out when it runs out.** Every fixer and
 review session on the account spends the same hourly GraphQL budget (`gh issue` and `gh pr` go through it), and in a
 busy stretch it ran out: the runner then couldn't label approved issues `fixing`, couldn't review their PRs, and its
