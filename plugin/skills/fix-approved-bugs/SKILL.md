@@ -219,6 +219,17 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    ```
    Then comment on the issue that the PR needs {{owner_name}} (with that reason), keep `approved` and `pr-open`, and
    go on.
+   **Main moved** (every round with work to do, when it has no conflicts to merge for): main may have changed the
+   files this PR changes since its branch was cut, with no conflict GitHub can see (a sibling fix changed a parameter
+   this PR's test relies on, say), and then the branch passes verify on its own but main fails once it merges. List
+   the PR's files, `git -C "$W" diff --name-only origin/main...HEAD`, and main's commits that touch any of them,
+   `git -C "$W" log --oneline HEAD..origin/main -- <those files>`. If there are any (and item 3's count of merges
+   allows one), merge main in as **Conflicts** says, `git -C "$W" merge --no-ff --no-commit origin/main`, and check
+   that both sides still fit together, as it says, so that item 6's verify runs on the PR as it would merge. A
+   failure there that's from the combination is fixed like a conflict: keep main's change and redo this PR's on top
+   of it. If you can't see how, or it needs a decision, it's a conflict you can't resolve (as above, with the
+   comment's first sentence saying the PR merged with main fails verify, in which check, after which PR(s)). When no
+   commit on main touches the PR's files, don't merge main for this.
    **Failing checks** (after any merge of main, which may fix them or change what fails): read why each one failed,
    `gh pr checks <number> --repo {{code_repo}}` for the runs, then `gh run view <run id> --repo {{code_repo}}
    --log-failed` (a status's `targetUrl` for anything that isn't an Action). Reproduce it in `$W` where you can, find
@@ -253,7 +264,8 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    `BUGFLOW-SHOT` and the tree is clean on the fix branch (as step 5 says), {{#review.local}}review it (step 4b),
    {{/review.local}}and `git -C "$W" push`. After a merge,
    `git -C "$W" add` the resolved files and commit the merge on its own,
-   `git -C "$W" commit -m "Merge main: conflicts in <files>"`; check fixes and review fixes go in their own commits
+   `git -C "$W" commit -m "Merge main: conflicts in <files>"` (for **Main moved**, `"Merge main: <files> changed
+   there"`); check fixes and review fixes go in their own commits
    after it.
 8. Reply to each inline comment you acted on:
    `gh api repos/{{code_repo}}/pulls/<number>/comments/<comment id>/replies -f body="<!-- claude-desktop -->
@@ -272,7 +284,7 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    ```
    <!-- claude-desktop -->
    ### 🛠 Merged main (Claude, desktop)
-   Merged main (`<main's short sha>`) as `<merge commit short sha>`, for conflicts with <the PR(s) that changed the same lines>.
+   Merged main (`<main's short sha>`) as `<merge commit short sha>`, for conflicts with <the PR(s) that changed the same lines> / for <the PR(s)>, which changed <files> this PR changes too.
    - `<file>`: <how the two changes were combined>
    **Tests:** verify's last line, as it printed it (`verify: passed (…)`), and each command it left to you that you ran.
    ```
