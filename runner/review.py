@@ -283,7 +283,8 @@ def not_the_reviewers(log, own, public=True):
             given = part.get("input")
             if not isinstance(given, dict):
                 continue
-            if part.get("name") in ("Agent", "Task") and given.get("subagent_type") == "bugflow-reviewer":
+            if (part.get("name") in ("Agent", "Task") and given.get("subagent_type") == "bugflow-reviewer"
+                    and part.get("id")):  # none: the session's own events (no parent) would count as the reviewer's
                 agents[part.get("id")] = str(given.get("prompt") or "")
             elif part.get("name") == "SubagentHandback" and parent in agents:  # its final report, to the fixer
                 handbacks[parent] = str(given.get("message") or "")
@@ -303,7 +304,7 @@ def not_the_reviewers(log, own, public=True):
             return ""
         # Its checkout's files by their path in the repo, as the prompt names them.
         text = text[at:].replace(os.path.join(os.path.dirname(own), "head") + "/", "")
-        last = re.search(r"(?im)^\**not checked:", text)
+        last = re.search(r"(?im)^[ \t>*-]*not checked:", text)  # as the prompt shows it, indented, or as a list item
         if last:
             end = re.search(r"\n[ \t]*\n", text[last.start():])
             text = text[:last.start() + end.start()] if end else text

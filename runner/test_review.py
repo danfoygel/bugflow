@@ -1025,6 +1025,22 @@ class ReviewerWroteTests(unittest.TestCase):
             f"Wrote comments.json.\n\n{summary}\n\nFiles: {self.own}/comments.json\n"))
         self.assertIsNone(review.not_the_reviewers(self.log, self.own))
         self.assertEqual(review.read(os.path.join(self.own, "summary.md")), summary)
+        # Indented as the prompt shows it, or its last line a list item: cut there too.
+        for indent in ("  ", "- "):
+            with self.subTest(indent=indent):
+                lines = summary.splitlines()
+                indented = "\n".join([lines[0]] + [indent + line for line in lines[1:]]) + "\n"
+                self.stream(self.agent(), self.handback(f"{indented}\nWrote comments.json.\n"))
+                self.assertIsNone(review.not_the_reviewers(self.log, self.own))
+                self.assertEqual(review.read(os.path.join(self.own, "summary.md")), indented)
+
+    def test_an_agent_call_with_no_id(self):
+        """The session's own text (no parent) isn't the reviewer's, whatever the Agent call lacks."""
+        os.remove(os.path.join(self.own, "summary.md"))
+        agent = self.agent()
+        del agent["message"]["content"][0]["id"]
+        self.stream(agent, self.text(self.summary, parent=None))
+        self.assertIn("no summary", review.not_the_reviewers(self.log, self.own))
 
     def test_paths_on_this_mac(self):
         """Its checkout's paths become the repo's; any other path on this Mac left in the summary (a file list right
