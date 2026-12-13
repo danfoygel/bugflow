@@ -45,6 +45,10 @@ case "\$*" in
   "api repos/me/demo-bugs/issues/5 --jq"*) printf 'approved\npr-open\n' ;;
   "api repos/me/demo-bugs/issues/6 --jq"*) printf 'approved\nfixing\n' ;;
   "issue edit "*|"issue comment "*) ;;
+  # A refused fixing tried again (retry_fixing): no fixer comment since; once it's on, the issue says so.
+  "api repos/me/demo-bugs/issues/"*"/comments?since="*) echo 0 ;;
+  "api -X POST repos/me/demo-bugs/issues/5/labels "*)
+    [ -e "$T/issue-state" ] && printf 'OPEN\\napproved\\nfixing\\n' >"$T/issue-state"; echo '[]' ;;
   # With merged: #3's fix PR, #12, merged.
   # With merged2 too: #7's, #13, merged as well.
   *"/issues?state=open&labels=pr-open&"*) if [ -e "$T/merged2" ]; then echo '[{"number": 3, "labels": [], "comments": 1}, {"number": 7, "labels": [], "comments": 1}]'; elif [ -e "$T/merged" ]; then echo '[{"number": 3, "labels": [], "comments": 1}]'; else echo '[]'; fi ;;
@@ -440,6 +444,23 @@ grep -qxF 'api -X POST repos/me/demo-bugs/issues/7/labels -f labels[]=fixing' "$
 grep -qF 'issues/9/labels' "$T/gh-calls" && fail "fixing put back on #9, handed back since"
 [ "$(cat "$state/fixing.retry")" = 'me/demo-bugs 5 2026-01-01T00:00:00Z' ] || fail "fixing.retry: $(cat "$state/fixing.retry")"
 grep -q 'me/demo-bugs#7: labeled fixing, at a later try' "$state/check.log" || fail "check.log retried fixing"
+# The session over between the check's look and its label (unstick_fix took the line out, under the lock the label
+# goes on under): no label.
+echo 'me/demo-bugs 7 2026-01-01T00:00:00Z' >"$state/fixing.retry"
+cat >"$T/bin/gh" <<SH
+#!/bin/bash
+echo "\$*" >>"$T/gh-calls"
+case "\$*" in
+  "api repos/me/demo-bugs/issues/7 --jq (.state"*) printf 'OPEN\\napproved\\n' ;;
+  # As the check reads, the session ends: the run's unstick_fix takes #7's line out.
+  "api repos/me/demo-bugs/issues/7/comments?since="*) rm -f "$state/fixing.retry"; echo 0 ;;
+  *) echo '[]' ;;
+esac
+SH
+: >"$T/gh-calls"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a held lock (fixing retried, session over)"
+grep -qF 'issues/7/labels' "$T/gh-calls" && fail "fixing put on #7 after its session was over"
+[ "$(grep -c 'me/demo-bugs#7: labeled fixing' "$state/check.log")" = 1 ] || fail "said #7 was labeled again"
 rm -rf "$state/run.lock" "$state/fixing.retry"
 echo "grouped: ok, ${SECONDS}s"
 ) >"$T/grouped.out" 2>&1 & part grouped
@@ -588,6 +609,18 @@ cp "$T/bin/gh-up" "$T/bin/gh"
 : >"$T/claude-args"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "resumed once GitHub was back"
 grep -qx -- --resume "$T/claude-args" || fail "not resumed once GitHub was back"
+# Stopped with its fixing refused (left in fixing.retry): the label tried again first, so the session resumes rather
+# than being dropped as one its issue no longer wants.
+echo 'fix #5' >"$T/interrupt-at"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "interrupted run (fixing refused)"
+echo 'me/demo-bugs 5 2026-01-01T00:00:00Z' >"$state/fixing.retry"; printf 'OPEN\napproved\n' >"$T/issue-state"
+: >"$T/gh-calls"; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "resumed run (fixing refused)"
+rm "$T/issue-state"
+grep -qxF 'api -X POST repos/me/demo-bugs/issues/5/labels -f labels[]=fixing' "$T/gh-calls" \
+    || fail "a resume's refused fixing not tried again"
+grep -qx -- --resume "$T/claude-args" || fail "dropped a session whose fixing was refused"
+[ -e "$state/fixing.retry" ] && fail "fixing.retry kept after the resumed fix: $(cat "$state/fixing.retry")"
 # Its budget spent: not resumed, and what follows its end does.
 echo 'fix #5' >"$T/interrupt-at"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "interrupted run (to spend)"
