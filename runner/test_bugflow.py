@@ -1138,9 +1138,21 @@ class WorkTests(unittest.TestCase):
 
     def test_devices_reachable(self):
         import apps
-        for found, reachable in ((None, None), ({}, None), ({"u1": ("Phone", False), "u2": ("Pad", False)}, False),
-                                 ({"u1": ("Phone", False), "u2": ("Pad", True)}, True)):
-            with self.subTest(found=found), mock.patch.object(apps, "paired", return_value=found) as paired:
+        phone, pad, other = ("Phone", "u1", []), ("Pad", "u2", ["kids"]), ("Other", "u3", [])
+        for found, known, reachable in (
+                (None, [phone], None), ({}, [phone], None),
+                # Every device bugflow knows of off the network: none could answer.
+                ({"u1": ("Phone", False), "u2": ("Pad", False)}, [phone, pad], False),
+                ({"u1": ("Phone", False), "u9": ("Watch", False)}, [phone], False),
+                # One on the network, whichever it is: it may be the one.
+                ({"u1": ("Phone", False), "u2": ("Pad", True)}, [phone, pad], True),
+                ({"u1": ("Phone", False), "u9": ("Mac's own", True)}, [phone], True),
+                # Only devices bugflow doesn't know off the network (or none it knows of): the Devices section may get
+                # the data some way devicectl doesn't see, so it can't say.
+                ({"u9": ("Away", False)}, [phone, other], None), ({"u1": ("Phone", False)}, [], None)):
+            with self.subTest(found=found, known=known), \
+                    mock.patch.object(apps, "paired", return_value=found) as paired, \
+                    mock.patch.object(apps, "devices", return_value=known):
                 self.assertIs(self.real_reachable(), reachable)
                 paired.assert_called_once_with(timeout=30)
 
@@ -2269,10 +2281,6 @@ class AutofixTests(unittest.TestCase):
         self.assertEqual(seen(11, items)[:2], ("dsda" + "t" * 5, "Not reached"))   # approved: going on without it
         # Triage reading it again after the owner's answers: no verdict to go on with yet, so not the owner's.
         self.assertEqual(seen(12, items)[:2], ("as" + "t" * 7, "Not reached"))
-        # Held while no device is on the network (find_work's DEVICE_WAITING): waiting for one.
-        own_home(self)
-        bugflow.keep_device_waiting(cfg, {"bugs-1": time.time()})
-        self.assertEqual(seen(1), ("aa" + "t" * 7, "Waiting for a device on the network: none is reachable", None))
         self.assertEqual(next(i["caption"] for i in items if i["number"] == 12), "Triage reads it")
         # Triage never asked (a heading in someone else's comment doesn't count): no step, so the slot stays empty.
         self.assertEqual(seen(6), ("dy" + "t" * 6, None, None))

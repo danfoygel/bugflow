@@ -94,7 +94,7 @@ CHECKS_ROUNDS = 3  # "Checks fixed" comments on a PR before its failing checks a
 # Triage's handoff: an issue whose answer is on a device, for the fixer to pull (step 7).
 NEEDS_DEVICE = "needs-device"
 # A device data job waits, with no session, while devicectl lists paired devices and none is on the network
-# (devices_reachable); after DEVICE_WAIT of that, the runner gives up on its own (unreachable()), labeling it this in
+# that `bugflow devices` names (devices_reachable); after DEVICE_WAIT of that, the runner gives up on its own (unreachable()), labeling it this in
 # place of needs-device, so the owner can find those reports. When each began waiting: DEVICE_WAITING in the state.
 DEVICE_UNREACHABLE = "device-unreachable"
 DEVICE_WAIT = timedelta(days=1)
@@ -738,8 +738,10 @@ def state_dir(cfg):
 
 def devices_reachable():
     """Whether a device could answer a device data job now: True when devicectl lists a paired device on the network
-    or a cable (apps.paired's), False when it lists paired devices and none is, None when it can't say or lists none.
-    None counts as True: the notes' Devices section is free text, and may name a device devicectl doesn't know."""
+    or a cable (apps.paired's), False when none is and among those it lists are devices `bugflow devices` names
+    (apps.devices: the devices the owner pulls data from), None otherwise: it can't say, or lists none of those. None
+    counts as True: the notes' Devices section is free text, and may get the data some way devicectl doesn't see,
+    so another device paired with this Mac being away mustn't hold it."""
     # Here, not at the top: apps imports this module, and only a check with device data to get needs it. bin/bugflow
     # runs this with `python3 -I`, which leaves this folder off the path.
     if HERE not in sys.path:
@@ -748,7 +750,9 @@ def devices_reachable():
     found = apps.paired(timeout=30)
     if not found:
         return None
-    return any(here for _, here in found.values())
+    if any(here for _, here in found.values()):
+        return True
+    return False if {udid for _, udid, _ in apps.devices()} & set(found) else None
 
 
 def device_key(cfg, n):
@@ -2274,15 +2278,12 @@ def issue_steps(cfg, issue, group, pr, closing=None, tried=(), held=None):
 
 def device_step(cfg, issue, group):
     """An open report's device data step, or None for one triage never asked it for: under way while it's labeled
-    needs-device (going while a device data job holds its claim; waiting while no device is reachable, DEVICE_WAITING),
-    else as the fixer's latest "📱 Device data" comment
+    needs-device (going while a device data job holds its claim), else as the fixer's latest "📱 Device data" comment
     left it. One not reached waits on the owner while triage has questions or a verdict for them (until the report is
     approved): they can wake the device and retry, or go on without the data. Not while triage reads it again: there's
     nothing to go on with yet."""
     if NEEDS_DEVICE in labels_of(issue):
         going = claim_live(os.path.join(state_dir(cfg), "claims", closing_key(issue)))
-        if not going and closing_key(issue) in device_waiting(cfg, every=True):
-            return step("auto", "Waiting for a device on the network: none is reachable")
         return step("auto", "The fixer pulls the data from the device triage named", going=going)
     said = device_said(cfg, issue)
     if said == DEVICE_DATA:

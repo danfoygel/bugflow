@@ -479,7 +479,7 @@ rm -rf "$state/run.lock" "$state/fixing.retry"
 echo "grouped: ok, ${SECONDS}s"
 ) >"$T/grouped.out" 2>&1 & part grouped
 
-# Device data while devicectl lists paired devices and none on the network: no session, and the check says it waits;
+# Device data while devicectl lists the devices bugflow knows and none is on the network: no session, and the check says it waits;
 # after a day of waiting, the run gives up on it with no session (runner/bugflow.py's unreachable): labeled
 # device-unreachable in place of needs-device, and said so. A device on the network: its session goes.
 (
@@ -500,6 +500,7 @@ device() {
         "$1" >"$T/devices.json"
 }
 device unavailable
+echo 'phone u1' >"$T/home/devices"   # bugflow devices': the one devicectl lists
 "$ROOT/bin/bugflow" register "$T/repo" >/dev/null || fail "register (device)"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run with no device reachable"
 [ -s "$T/claude-args" ] && fail "a session with no device reachable: $(cat "$T/claude-args")"
