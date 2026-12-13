@@ -48,6 +48,7 @@ none); `config` alone prefers the working tree. Read-only but for `verify`, whic
 repo's state directory): it only asks GitHub (through `gh`, logged in as the owner; status's lists with curl and gh's token, over one
 connection) and reads files. Python 3.9, no packages.
 """
+import base64
 import functools
 import itertools
 import json
@@ -3419,12 +3420,24 @@ def private_names(cfg):
     return sorted((n for n in names if n and n not in BUGFLOW_REPO.lower().split("/")), key=lambda n: (-len(n), n))
 
 
+def bugflow_report_label(repo):
+    """(label, problem): the label that makes an issue in `repo` (bugflow's) a bug report, read from its main's
+    bugflow.json (code_report_label), for a proposal another repo's optimizer files there; (None, why) when it can't
+    be read. The runner's own checkout may have no .github (a plugin install), so GitHub's copy is the one."""
+    try:
+        values = json.loads(base64.b64decode(gh("api", f"repos/{repo}/contents/{CONFIG}")["content"]))
+        return code_report_label(Config(HERE, values, None)), None
+    except (RuntimeError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, ConfigError) as error:
+        return None, str(error)[:200] or type(error).__name__
+
+
 def optimize_post(cfg, folder, now=None):
     """Files what the optimizer's session proposed in `folder`/out (it writes files; this posts them, as the owner,
     through `gh`), each in its repo (optimize_targets: the code repo's, or with a bugflow- prefix bugflow's):
     issue-<n>.md, a new issue each (its first line the title, the rest the body), at most OPTIMIZE_MAX_ISSUES a repo,
-    labeled bugflow-optimize (made if it isn't there) and, in the code repo, the label that makes it a bug report there
-    (code_report_label: code_issues' or bug_label), so triage plans it and it waits only for the owner's approval;
+    labeled bugflow-optimize (made if it isn't there) and the label that makes it a bug report in its repo
+    (code_report_label: code_issues' or bug_label; bugflow's own, from its main, in bugflow's repo from another's:
+    bugflow_report_label), so triage plans it and it waits only for the owner's approval;
     and comment-<N>.md, a comment on issue N,
     only one of that repo's open bugflow-optimize issues (asked again now). Each body starts with OPTIMIZE_MARK. One
     that holds a token or key, an email address or a path on this Mac, or repeats an issue's title (open, or closed in
@@ -3438,7 +3451,8 @@ def optimize_post(cfg, folder, now=None):
     for prefix, repo, _ in optimize_targets(cfg):
         targets[prefix] = repos.setdefault(repo, {"repo": repo, "opened": 0, "filed": None,
                                                   "names": private_names(cfg) if repo != cfg.code_repo else (),
-                                                  "report": code_report_label(cfg) if repo == cfg.code_repo else None})
+                                                  "report": code_report_label(cfg) if repo == cfg.code_repo else None,
+                                                  "theirs": repo != cfg.code_repo})
     said = []
     names = sorted(os.listdir(out)) if os.path.isdir(out) else []
     for name in names:
@@ -3457,6 +3471,13 @@ def optimize_post(cfg, folder, now=None):
                                                                 < timedelta(days=OPTIMIZE_RECENT_DAYS))}
             target["open"] = {i.get("number") for i in filed if i.get("state") == "OPEN"}
             target["filed"] = filed
+        if issue and target["theirs"]:
+            # bugflow's repo from another's optimizer: bugflow's own report label (bugflow_report_label), read once.
+            target["theirs"] = False
+            target["report"], unread = bugflow_report_label(repo)
+            if unread:
+                said.append(f"couldn't read {repo}'s {CONFIG} ({unread}): its proposals are filed without a report "
+                            "label, add one to have them triaged")
         title, text = proposal(path)
         if not issue:
             text = "\n".join(filter(None, [title, text])).strip()
@@ -3479,8 +3500,8 @@ def optimize_post(cfg, folder, now=None):
                             "--description", "bugflow's optimizer: a change that would make the fixer faster, cheaper "
                             "or better"], capture_output=True, text=True, timeout=60)
             target["labeled"] = True
-        # The code repo's report label too, when it has one (bugflow labels made it): triage plans the proposal, and
-        # the owner's 👍 sends it to the fixer.
+        # The repo's report label too, when it has one (bugflow labels made it): triage plans the proposal, and the
+        # owner's 👍 sends it to the fixer.
         report = ["--label", target["report"]] if issue and target["report"] else []
 
         def post(labels):
