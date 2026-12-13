@@ -9,7 +9,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bugflow  # noqa: E402
 import review  # noqa: E402
-from test_bugflow import VALUES, checkout, comment  # noqa: E402
+from test_bugflow import VALUES, checkout, comment, via_rest  # noqa: E402
 
 PATCH = """diff --git a/src/app.py b/src/app.py
 index 1111111..2222222 100644
@@ -388,8 +388,9 @@ class MergeLaterTests(unittest.TestCase):
         self.addCleanup(lambda: setattr(review, "gh_text", saved[0]) or setattr(review, "gh", saved[1]))
         review.gh_text = lambda *args, input=None: self.calls.append(" ".join(args) + (input or "")) or ""
         self.files, self.labels = [], []
-        review.gh = lambda *args: (([self.files] if args[1].endswith("/files") else [[]]) if args[0] == "api"
-                                   else {"comments": [fix], "labels": self.labels} if args[0] == "issue" else self.pr)
+        review.gh = via_rest(lambda *args: (([self.files] if args[1].endswith("/files") else [[]]) if args[0] == "api"
+                                            else {"comments": [fix], "labels": self.labels} if args[0] == "issue"
+                                            else self.pr))
 
     def test_merges_the_checked_commit(self):
         self.assertEqual(review.merge_later(self.cfg, 5), "#5: merged PR #9 (abc1234)")
@@ -420,7 +421,8 @@ class MergeLaterTests(unittest.TestCase):
         self.assertEqual(review.merge_later(cfg, 5), "demo#5: merged PR #9 (abc1234)")
         self.assertIn("pr merge 9 --repo me/demo --merge --match-head-commit abc1234def", self.calls[0])
         self.assertTrue(all("--repo me/demo " in c + " " for c in asked if "--repo" in c), asked)
-        self.assertIn("issue view 5 --repo me/demo --json comments", asked)
+        self.assertTrue(all(c.startswith("api repos/me/demo/") for c in asked if c.startswith("api ")), asked)
+        self.assertIn("api repos/me/demo/issues/5/comments?per_page=100 --paginate --slurp", asked)
         self.assertFalse(any("demo-bugs" in c for c in asked + self.calls), asked + self.calls)
 
     def test_with_two_sources_the_source_must_be_said(self):
@@ -638,10 +640,11 @@ class PostFailureTests(unittest.TestCase):
         saved = (review.gh_text, review.gh)
         self.addCleanup(lambda: setattr(review, "gh_text", saved[0]) or setattr(review, "gh", saved[1]))
         review.gh_text = self.gh_text
-        review.gh = lambda *args: ([self.files] if args[1].endswith("/files") else [[]]) if args[0] == "api" else {
-            "headRefOid": "abc1234", "headRefName": "claude/bug-5-fix", "state": "OPEN", "mergeable": "MERGEABLE",
-            "labels": [], "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": [], "reviews": [],
-            "statusCheckRollup": self.checks}
+        review.gh = via_rest(lambda *args: ([self.files] if args[1].endswith("/files") else [[]]) if args[0] == "api"
+                             else {"headRefOid": "abc1234", "headRefName": "claude/bug-5-fix", "state": "OPEN",
+                                   "mergeable": "MERGEABLE", "labels": [], "comments": [], "reviews": [],
+                                   "commits": [{"committedDate": "2026-01-02T00:00:00Z"}],
+                                   "statusCheckRollup": self.checks})
 
     def gh_text(self, *args, input=None):
         self.calls.append(" ".join(args) + (" <<< " + input if input else ""))
@@ -666,8 +669,8 @@ class PostFailureTests(unittest.TestCase):
 
     def test_a_fix_of_a_broken_main_is_held_for_the_owner(self):
         pr = review.gh("pr", "view")
-        review.gh = lambda *args: (
-            [[]] if args[0] == "api" else {"labels": [{"name": "broken-main"}]} if args[0] == "issue" else pr)
+        review.gh = via_rest(lambda *args: (
+            [[]] if args[0] == "api" else {"labels": [{"name": "broken-main"}]} if args[0] == "issue" else pr))
         self.assertEqual(review.post(self.cfg, self.dir),
                          "left held: it fixes a main that didn't build (`broken-main`), work no person approved")
         self.assertNotIn("pr merge", "\n".join(self.calls))
@@ -690,7 +693,7 @@ class PostFailureTests(unittest.TestCase):
     def test_a_fix_on_screen_waits_for_a_thumbs_up(self):
         pr = review.gh("pr", "view")
         pr["labels"] = [{"name": "screenshots"}]
-        review.gh = lambda *args: [[]] if args[0] == "api" else pr
+        review.gh = via_rest(lambda *args: [[]] if args[0] == "api" else pr)
         self.assertEqual(review.post(self.cfg, self.dir), "left waiting for Sam's 👍: it changes what's on screen")
         self.assertNotIn("pr merge", "\n".join(self.calls))
         # The review says it's on screen, and the PR shows it nowhere: on hold.
@@ -731,7 +734,8 @@ class PostFailureTests(unittest.TestCase):
         pr = review.gh("pr", "view")
         pr["labels"] = [{"name": "screenshots"}]
         files = [{"filename": ".github/workflows/test.yml", "status": "modified", "patch": "@@ -1 +1 @@\n-a\n+b"}]
-        review.gh = lambda *args: ([files] if args[1].endswith("/files") else [[]]) if args[0] == "api" else pr
+        review.gh = via_rest(lambda *args: ([files] if args[1].endswith("/files") else [[]]) if args[0] == "api"
+                             else pr)
         self.assertEqual(review.post(self.cfg, self.dir), "left held: it changes `.github/workflows/test.yml`")
         self.assertIn("This fix's review looks good, but it changes", "\n".join(self.calls))
 

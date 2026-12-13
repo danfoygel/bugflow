@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.parse
 from unittest import mock
 from datetime import datetime, timedelta, timezone
 
@@ -40,6 +41,60 @@ def checkout(values=VALUES, notes=NOTES):
 
 def comment(login, text, at):
     return {"author": {"login": login}, "body": text, "createdAt": at}
+
+
+def rest_comment(c):
+    """A comment as gh --json has it (comment()), the way REST gives it."""
+    return {"user": c.get("author"), "body": c.get("body"), "created_at": c.get("createdAt"), "html_url": c.get("url")}
+
+
+def rest_issue(item):
+    """An issue as gh --json has it, the way REST gives it: its comments only counted."""
+    return {"number": item["number"], "title": item.get("title"), "state": (item.get("state") or "OPEN").lower(),
+            "state_reason": (item.get("stateReason") or "").lower() or None, "closed_at": item.get("closedAt"),
+            "labels": item.get("labels") or [], "comments": len(item.get("comments") or [])}
+
+
+def via_rest(fake):
+    """A stand-in for gh that answers the runner's REST reads (bugflow.labeled, issue_view, issue_comments,
+    pr_open_state) from `fake`, a stand-in for gh that answers gh issue list, gh issue view and gh pr view --json
+    state in gh's --json shapes, turned into REST's; any other call goes to `fake` as it is. A list's or issue's
+    comments are the ones it gave, for the comments call that follows it; any other comments call asks `fake` for the
+    issue's."""
+    given = {}
+
+    def gh(*args):
+        if args[:1] != ("api",) or len(args) < 2:
+            return fake(*args)
+        path, _, query = args[1].partition("?")
+        params = dict(urllib.parse.parse_qsl(query))
+        repo, rest = (re.fullmatch(r"repos/([^/]+/[^/]+)/(.*)", path) or re.match("()(.*)", path)).groups()
+        if rest == "issues":
+            listed = fake("issue", "list", "--repo", repo, "--state", params["state"], "--label", params["labels"],
+                          "--json", "number,labels,comments") or []
+            given.update(((repo, item["number"]), item["comments"]) for item in listed if item.get("comments"))
+            return [rest_issue(item) for item in listed]
+        found = re.fullmatch(r"issues/(\d+)(/comments)?", rest)
+        if found and found.group(2):
+            comments = given.pop((repo, int(found.group(1))), None)
+            if comments is None:
+                comments = (fake("issue", "view", found.group(1), "--repo", repo, "--json", "comments") or {}).get(
+                    "comments") or []
+            return [[rest_comment(c) for c in comments]]
+        if found:
+            item = dict(fake("issue", "view", found.group(1), "--repo", repo, "--json", "state,labels,comments") or {},
+                        number=int(found.group(1)))
+            if item.get("comments"):
+                given[(repo, item["number"])] = item["comments"]
+            return rest_issue(item)
+        found = re.fullmatch(r"pulls/(\d+)", rest)
+        if found:
+            state = fake("pr", "view", found.group(1), "--repo", repo, "--json", "state")["state"]
+            return {"number": int(found.group(1)), "state": "open" if state == "OPEN" else "closed",
+                    "merged_at": "2026-01-01T00:00:00Z" if state == "MERGED" else None}
+        return fake(*args)
+
+    return gh
 
 
 # No test reaches GitHub: the status's fast way (curl, with gh's real token) never answers, so every GraphQL query
@@ -552,7 +607,7 @@ class WorkTests(unittest.TestCase):
         self.cfg = bugflow.load(checkout())
         self.answers = {}
         self.real_gh = bugflow.gh
-        bugflow.gh = self.fake_gh
+        bugflow.gh = via_rest(self.fake_gh)
 
     def tearDown(self):
         bugflow.gh = self.real_gh
@@ -591,13 +646,43 @@ class WorkTests(unittest.TestCase):
         self.cfg = bugflow.load(checkout(dict(VALUES, code_issues={"label": "audit"})), source="code")
         self.pr(state="MERGED")
         asked = []
-        fake = self.fake_gh
+        fake = bugflow.gh
         bugflow.gh = lambda *args: asked.append(args) or fake(*args)
         self.assertEqual(self.reasons(), ["demo#3: PR #7 is merged", "demo#5: approved", "demo#6: approved"])
         # Every issue and PR it reads is the code repo's: none of the bug repository's (me/demo-bugs) numbers.
-        repos = [args[args.index("--repo") + 1] for args in asked if "--repo" in args]
+        repos = [args[args.index("--repo") + 1] if "--repo" in args else re.match(r"repos/([^/]+/[^/]+)/", args[1])[1]
+                 for args in asked if "--repo" in args or args[0] == "api"]
         self.assertTrue(repos and set(repos) == {"me/demo"}, asked)
-        self.assertTrue(any("issue" in args for args in asked) and any("pr" in args for args in asked), asked)
+        self.assertTrue(any("/issues" in args[1] for args in asked) and any("/pulls/" in args[1] for args in asked),
+                        asked)
+
+    def test_a_spent_graphql_limit_holds_up_only_what_needs_it(self):
+        # The open PR's read and the searches are GraphQL's: each waits, said once, and the fixes go on over REST.
+        self.pr()
+        limited = bugflow.RateLimited("graphql", 2000000000)
+        fake = self.fake_gh
+
+        def gh(*args):
+            if (args[:2] == ("pr", "view") and args[-1] != "state" or "closed" in args
+                    or any(str(arg).startswith("commenter:") for arg in args)):
+                raise limited
+            return fake(*args)
+
+        bugflow.gh = via_rest(gh)
+        jobs, warnings = bugflow.find_work(self.cfg)
+        self.assertEqual([j["reason"] for j in jobs], ["#5: approved", "#6: approved"])
+        self.assertEqual(warnings, [f"couldn't look for approvals: {limited}",
+                                    f"{limited}: PR #7 not looked at till then",
+                                    f"{limited}: fixes GitHub closed at the merge not looked for till then"])
+        # A spent REST limit leaves nothing to go on with: the check can't read GitHub.
+        def rest_spent(*args):
+            if "approved" in args:
+                raise bugflow.RateLimited("core", 2000000000)
+            return fake(*args)
+
+        bugflow.gh = via_rest(rest_spent)
+        with self.assertRaises(bugflow.RateLimited):
+            bugflow.find_work(self.cfg)
 
     def test_merged_and_approved(self):
         self.pr(state="MERGED")
@@ -1094,12 +1179,12 @@ class WorkTests(unittest.TestCase):
             {"number": 33, "labels": [], "comments": [triage("**After:** #32")]},
         ]
         fixed = comment("me", f"{bugflow.MARK}\n### {bugflow.FIXED}\nFixed by …", "2026-01-02T00:00:00Z")
-        self.answers[("view", "40", "state,comments")] = {"state": "OPEN", "comments": []}
-        self.answers[("view", "41", "state,comments")] = {"state": "CLOSED", "comments": [fixed]}
-        self.answers[("view", "42", "state,comments")] = {"state": "CLOSED", "comments": []}
+        self.answers[("view", "40")] = {"state": "OPEN", "comments": []}
+        self.answers[("view", "41")] = {"state": "CLOSED", "comments": [fixed]}
+        self.answers[("view", "42")] = {"state": "CLOSED", "comments": []}
         # Only the fixer's own "✅ Fixed" says the change is on main: not a closing by hand, whatever its reason.
         copied = comment("someone", f"{bugflow.MARK}\n### {bugflow.FIXED}", "2026-01-02T00:00:00Z")
-        self.answers[("view", "44", "state,comments")] = {"state": "CLOSED", "comments": [copied]}
+        self.answers[("view", "44")] = {"state": "CLOSED", "comments": [copied]}
         fake = self.fake_gh
 
         def slow(*args):   # gh timing out on one issue holds what waits for it, and the check goes on
@@ -1107,7 +1192,7 @@ class WorkTests(unittest.TestCase):
                 raise subprocess.TimeoutExpired("gh", 60)
             return fake(*args)
 
-        bugflow.gh = slow
+        bugflow.gh = via_rest(slow)
         self.answers[("approved",)] += [
             {"number": 34, "labels": [], "comments": [triage("**After:** #43")]},
             # Another repo's issue, or a link's anchor, isn't one of this repo's to wait for.
@@ -1166,7 +1251,7 @@ class WorkTests(unittest.TestCase):
         self.answers[("pr", "view", "7", "state")] = {"state": "MERGED"}
         asked = []
         fake = self.fake_gh
-        bugflow.gh = lambda *args: asked.append(args) or fake(*args)
+        bugflow.gh = via_rest(lambda *args: asked.append(args) or fake(*args))
         self.assertEqual(self.reasons(), ["#3: PR #7 is merged", "#4: PR #7 is merged"])
         self.assertEqual(sum(args[:2] == ("pr", "view") for args in asked), 1, asked)
 
@@ -1299,7 +1384,7 @@ class ApprovalTests(unittest.TestCase):
                 return [{"number": 8, "labels": [{"name": "recommend-fix"}], "comments": [TRIAGED, yes]},
                         {"number": 4, "labels": [], "comments": [TRIAGED]}]
             return []
-        bugflow.gh = fake
+        bugflow.gh = via_rest(fake)
         jobs, _ = bugflow.find_work(self.cfg)
         self.assertEqual(jobs, [{"kind": "approve", "issue": 8, "tier": "none", "reason": "#8: Sam approved it"}])
         search = next(a for a in asked if "--search" in a and str(a[a.index("--search") + 1]).startswith("commenter:"))
@@ -1313,15 +1398,15 @@ class ApprovalTests(unittest.TestCase):
             if "--label" in args and "approved" in args:
                 return [{"number": 3, "labels": [], "comments": []}]
             return []
-        bugflow.gh = fake
+        bugflow.gh = via_rest(fake)
         jobs, warnings = bugflow.find_work(self.cfg)
         self.assertEqual([(j["kind"], j["issue"]) for j in jobs], [("fix", 3)])
         self.assertIn("couldn't look for approvals: gh issue list: API rate limit exceeded", warnings)
 
     def test_approve_labels_then_says_so(self):
         yes = comment("me", "👍 and the dark mode one", "2026-01-02T00:00:00Z") | {"url": "https://x/5#c1"}
-        bugflow.gh = lambda *args: {"state": "OPEN", "labels": [{"name": "recommend-close"}, {"name": "size-small"}],
-                                    "comments": [TRIAGED, yes]}
+        bugflow.gh = via_rest(lambda *args: {"state": "OPEN", "comments": [TRIAGED, yes],
+                                             "labels": [{"name": "recommend-close"}, {"name": "size-small"}]})
         self.assertEqual(bugflow.approve(self.cfg, 5), "#5: approved (approved, recommend-fix; took off recommend-close)")
         (add, _), (remove, _), (said, text) = self.written
         self.assertEqual(add, ("issue", "edit", "5", "--repo", "me/demo-bugs", "--add-label", "approved",
@@ -1334,8 +1419,8 @@ class ApprovalTests(unittest.TestCase):
 
     def test_approve_while_it_needs_device_data_keeps_the_recommendation(self):
         yes = comment("me", "👍", "2026-01-02T00:00:00Z")
-        bugflow.gh = lambda *args: {"state": "OPEN", "comments": [TRIAGED, yes],
-                                    "labels": [{"name": "recommend-investigate"}, {"name": bugflow.NEEDS_DEVICE}]}
+        labels = [{"name": "recommend-investigate"}, {"name": bugflow.NEEDS_DEVICE}]
+        bugflow.gh = via_rest(lambda *args: {"state": "OPEN", "comments": [TRIAGED, yes], "labels": labels})
         self.assertEqual(bugflow.approve(self.cfg, 5), "#5: approved (approved)")
         self.assertEqual(len(self.written), 2)   # the label, and the comment
 
@@ -1343,7 +1428,7 @@ class ApprovalTests(unittest.TestCase):
         for issue in ({"state": "CLOSED", "labels": [], "comments": []},
                       {"state": "OPEN", "labels": [{"name": "approved"}], "comments": []},
                       {"state": "OPEN", "labels": [], "comments": [TRIAGED]}):
-            bugflow.gh = lambda *args, issue=issue: issue
+            bugflow.gh = via_rest(lambda *args, issue=issue: issue)
             bugflow.approve(self.cfg, 5)
         self.assertEqual(self.written, [])
 
@@ -2137,8 +2222,20 @@ class AutofixTests(unittest.TestCase):
         self.assertEqual(data[0]["prs"][0]["group"], "autofix")
 
 
+def own_home(test):
+    """A BUGFLOW_HOME of the test's own, so gh()'s rate limits (rate_file) are never this Mac's real ones."""
+    home, old = tempfile.mkdtemp(), os.environ.get("BUGFLOW_HOME")
+    os.environ["BUGFLOW_HOME"] = home
+    test.addCleanup(lambda: os.environ.pop("BUGFLOW_HOME") if old is None else os.environ.update(BUGFLOW_HOME=old))
+    test.addCleanup(shutil.rmtree, home, True)
+    return home
+
+
 class GhRetryTests(unittest.TestCase):
     """gh() asks again when the network or GitHub blips, and not when the request itself is wrong."""
+
+    def setUp(self):
+        own_home(self)
 
     def run_gh(self, results):
         calls, slept = [], []
@@ -2241,6 +2338,172 @@ class GhRetryTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Could not resolve"):
             self.run_gh(results)
         self.assertEqual(results, [])
+
+
+class RateLimitTests(unittest.TestCase):
+    """gh() stops asking GitHub through an API whose rate limit is used up, until GitHub says it resets."""
+
+    GRAPHQL_SPENT = (1, "", "GraphQL: API rate limit already exceeded for user ID 1.")
+    REST_SPENT = (1, "", "gh: API rate limit exceeded for user ID 1. (HTTP 403)")
+
+    def setUp(self):
+        self.home = own_home(self)
+        self.calls, self.slept, self.limits = [], [], {"graphql": (0, 2000000000), "core": (4000, 2000000000)}
+        self.answers = []
+        real_run, real_sleep = bugflow.subprocess.run, bugflow.time.sleep
+        self.addCleanup(setattr, bugflow.subprocess, "run", real_run)
+        self.addCleanup(setattr, bugflow.time, "sleep", real_sleep)
+        bugflow.subprocess.run, bugflow.time.sleep = self.fake_run, self.slept.append
+
+    def fake_run(self, cmd, **kwargs):
+        self.calls.append(cmd[1:])
+        if cmd[1:] == ["api", "rate_limit"]:
+            if self.limits is None:
+                return bugflow.subprocess.CompletedProcess(cmd, 1, "", "HTTP 502")
+            resources = {key: {"limit": 5000, "remaining": left, "reset": reset}
+                         for key, (left, reset) in self.limits.items()}
+            return bugflow.subprocess.CompletedProcess(cmd, 0, json.dumps({"resources": resources}), "")
+        code, out, err = self.answers.pop(0)
+        return bugflow.subprocess.CompletedProcess(cmd, code, out, err)
+
+    def test_a_spent_limit_is_waited_out(self):
+        self.answers = [self.GRAPHQL_SPENT]
+        with self.assertRaises(bugflow.RateLimited) as caught:
+            bugflow.gh("issue", "list", "--repo", "me/demo")
+        self.assertEqual((caught.exception.resource, caught.exception.until), ("graphql", 2000000000))
+        clock = datetime.fromtimestamp(2000000000).strftime("%H:%M")
+        self.assertEqual(str(caught.exception),
+                         f"GitHub's GraphQL rate limit is used up until {clock}; not asking it till then")
+        self.assertIsInstance(caught.exception, RuntimeError)   # whatever tolerates a failed read tolerates this
+        self.assertEqual(self.slept, [])   # not asked again
+        # Till it resets, nothing more is asked through GraphQL: gh issue, gh pr and gh api graphql alike.
+        self.calls.clear()
+        for args in (("pr", "view", "7"), ("api", "graphql", "-f", "query={x}")):
+            with self.assertRaises(bugflow.RateLimited):
+                bugflow.gh(*args)
+        self.assertEqual(self.calls, [])
+        # REST has a limit of its own, still there.
+        self.answers = [(0, "[]", "")]
+        self.assertEqual(bugflow.gh("api", "repos/me/demo/issues?state=open"), [])
+        # Once the reset has come, GraphQL is asked again.
+        with open(bugflow.rate_file("graphql"), "w") as f:
+            f.write(f"{int(time.time()) - 1}\n")
+        self.answers = [(0, '{"state": "OPEN"}', "")]
+        self.assertEqual(bugflow.gh("pr", "view", "7"), {"state": "OPEN"})
+
+    def test_rest_and_search_have_limits_of_their_own(self):
+        calls = [("issue", "list"), ("pr", "view", "7"), ("api", "graphql", "-f", "q"), ("api", "repos/me/demo/issues"),
+                 ("api", "search/issues?q=x")]
+        self.assertEqual([bugflow.api_of(args) for args in calls], ["graphql", "graphql", "graphql", "core", "search"])
+        self.limits["core"] = (3, 2000000100)
+        self.answers = [self.REST_SPENT]
+        with self.assertRaises(bugflow.RateLimited) as caught:
+            bugflow.gh("api", "repos/me/demo/issues/5")
+        self.assertEqual((caught.exception.resource, caught.exception.until), ("core", 2000000100))
+        self.assertIn("GitHub's REST rate limit", str(caught.exception))
+        self.assertFalse(os.path.exists(bugflow.rate_file("graphql")))
+
+    def test_a_limit_with_plenty_left_is_a_plain_failure(self):
+        # It reset between the failure and the look at the limits: nothing to wait for.
+        self.limits["graphql"] = (4999, 2000000000)
+        self.answers = [self.GRAPHQL_SPENT]
+        with self.assertRaises(RuntimeError) as caught:
+            bugflow.gh("issue", "list")
+        self.assertNotIsInstance(caught.exception, bugflow.RateLimited)
+        self.assertFalse(os.path.exists(bugflow.rate_file("graphql")))
+
+    def test_limits_github_wont_tell_are_waited_a_while(self):
+        self.limits = None
+        self.answers = [self.GRAPHQL_SPENT]
+        before = int(time.time())
+        with self.assertRaises(bugflow.RateLimited) as caught:
+            bugflow.gh("issue", "list")
+        self.assertTrue(before + bugflow.RATE_WAIT <= caught.exception.until <= time.time() + bugflow.RATE_WAIT)
+
+    def test_a_secondary_limit_is_asked_again(self):
+        self.answers = [(1, "", "HTTP 403: You have exceeded a secondary rate limit."), (0, "[]", "")]
+        self.assertEqual(bugflow.gh("issue", "list"), [])
+        self.assertNotIn(["api", "rate_limit"], self.calls)
+
+
+class RestReadTests(unittest.TestCase):
+    """The runner's polls over REST, shaped as gh issue … --json has them."""
+
+    ISSUE = {"number": 5, "title": "Crash", "state": "open", "state_reason": None, "closed_at": None, "comments": 2,
+             "labels": [{"name": "approved", "color": "x"}, {"name": "size-small"}], "user": {"login": "me"}}
+    COMMENTS = [[{"user": {"login": "me"}, "body": "first", "created_at": "2026-01-01T00:00:00Z",
+                  "html_url": "https://github.com/me/demo-bugs/issues/5#issuecomment-1"}],
+                [{"user": None, "body": None, "created_at": "2026-01-02T00:00:00Z", "html_url": "u2"}]]
+
+    def test_a_bots_login_is_graphqls(self):
+        # REST says github-actions[bot] where GraphQL (and so gh issue view) says github-actions: triage's comments
+        # are known by the latter.
+        triage = {"user": {"login": "github-actions[bot]", "type": "Bot"}, "created_at": "2026-01-01T00:00:00Z",
+                  "body": f"{bugflow.TRIAGE}\n**Fix with:** #4", "html_url": "u"}
+        found = bugflow.rest_comment(triage)
+        self.assertEqual(bugflow.author(found), bugflow.TRIAGE_BOT)
+        self.assertEqual(bugflow.fix_with({"number": 5, "comments": [found]}), {4})
+
+    def setUp(self):
+        self.asked = []
+        self.real_gh = bugflow.gh
+        self.addCleanup(setattr, bugflow, "gh", self.real_gh)
+
+    def answer(self, answers):
+        def gh(*args):
+            self.asked.append(args)
+            return next(value for prefix, value in answers if args[1].startswith(prefix))
+        bugflow.gh = gh
+
+    def test_labeled_lists_issues_not_prs(self):
+        pr = dict(self.ISSUE, number=9, comments=0, pull_request={"url": "x"})
+        taken = dict(self.ISSUE, number=6, comments=0, labels=[{"name": "approved"}, {"name": "fixing"}])
+        quiet = dict(self.ISSUE, number=4, comments=0)
+        self.answer([("repos/me/demo-bugs/issues/5/comments", self.COMMENTS),
+                     ("repos/me/demo-bugs/issues?", [self.ISSUE, pr, taken, quiet])])
+        found = bugflow.labeled("me/demo-bugs", "approved", without=("fixing", "pr-open"), comments=True)
+        self.assertEqual(self.asked, [
+            ("api", "repos/me/demo-bugs/issues?state=open&labels=approved&per_page=100"),
+            # Comments asked for only where there are some: #4 has none.
+            ("api", "repos/me/demo-bugs/issues/5/comments?per_page=100", "--paginate", "--slurp")])
+        self.assertEqual(found, [
+            {"number": 5, "title": "Crash", "state": "OPEN", "stateReason": None, "closedAt": None,
+             "labels": [{"name": "approved"}, {"name": "size-small"}],
+             "comments": [{"author": {"login": "me"}, "body": "first", "createdAt": "2026-01-01T00:00:00Z",
+                           "url": "https://github.com/me/demo-bugs/issues/5#issuecomment-1"},
+                          {"author": {"login": ""}, "body": "", "createdAt": "2026-01-02T00:00:00Z", "url": "u2"}]},
+            {"number": 4, "title": "Crash", "state": "OPEN", "stateReason": None, "closedAt": None,
+             "labels": [{"name": "approved"}, {"name": "size-small"}], "comments": []}])
+        # Read as gh's own would be: the latest comment's author, the labels' names.
+        self.assertEqual(bugflow.author(found[0]["comments"][0]), "me")
+        self.assertEqual(bugflow.labels_of(found[0]), {"approved", "size-small"})
+
+    def test_a_label_is_quoted(self):
+        self.answer([("repos/", [])])
+        bugflow.labeled("me/demo", "needs device")
+        self.assertEqual(self.asked, [("api", "repos/me/demo/issues?state=open&labels=needs%20device&per_page=100")])
+
+    def test_issue_view_and_its_state(self):
+        closed = dict(self.ISSUE, state="closed", state_reason="completed", closed_at="2026-01-03T00:00:00Z",
+                      comments=0)
+        self.answer([("repos/me/demo-bugs/issues/5", closed)])
+        found = bugflow.issue_view("me/demo-bugs", 5, comments=True)
+        self.assertEqual((found["state"], found["stateReason"], found["closedAt"], found["comments"]),
+                         ("CLOSED", "COMPLETED", "2026-01-03T00:00:00Z", []))
+        self.assertEqual(self.asked, [("api", "repos/me/demo-bugs/issues/5")])
+
+    def test_issue_comments_from_another_gh(self):
+        asked = []
+        found = bugflow.issue_comments("me/demo", 7, lambda *args: asked.append(args) or self.COMMENTS)
+        self.assertEqual([c["body"] for c in found], ["first", ""])
+        self.assertEqual(asked, [("api", "repos/me/demo/issues/7/comments?per_page=100", "--paginate", "--slurp")])
+
+    def test_a_prs_state(self):
+        for pr, state in (({"state": "open", "merged_at": None}, "OPEN"),
+                          ({"state": "closed", "merged_at": None}, "CLOSED"),
+                          ({"state": "closed", "merged_at": "2026-01-01T00:00:00Z"}, "MERGED")):
+            self.answer([("repos/me/demo/pulls/7", pr)])
+            self.assertEqual(bugflow.pr_open_state("me/demo", "7"), state)
 
 
 class ClosedAtMergeStatusTests(unittest.TestCase):
