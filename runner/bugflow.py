@@ -3422,10 +3422,10 @@ def private_names(cfg):
 
 def bugflow_report_label(repo):
     """(label, problem): the label that makes an issue in `repo` (bugflow's) a bug report, read from its main's
-    bugflow.json (code_report_label), for a proposal another repo's optimizer files there; (None, why) when it can't
+    bugflow.json (main, as every config read here, whatever the default branch) (code_report_label), for a proposal another repo's optimizer files there; (None, why) when it can't
     be read. The runner's own checkout may have no .github (a plugin install), so GitHub's copy is the one."""
     try:
-        values = json.loads(base64.b64decode(gh("api", f"repos/{repo}/contents/{CONFIG}")["content"]))
+        values = json.loads(base64.b64decode(gh("api", f"repos/{repo}/contents/{CONFIG}?ref=main")["content"]))
         return code_report_label(Config(HERE, values, None)), None
     except (RuntimeError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, ConfigError) as error:
         return None, str(error)[:200] or type(error).__name__
@@ -3471,13 +3471,6 @@ def optimize_post(cfg, folder, now=None):
                                                                 < timedelta(days=OPTIMIZE_RECENT_DAYS))}
             target["open"] = {i.get("number") for i in filed if i.get("state") == "OPEN"}
             target["filed"] = filed
-        if issue and target["theirs"]:
-            # bugflow's repo from another's optimizer: bugflow's own report label (bugflow_report_label), read once.
-            target["theirs"] = False
-            target["report"], unread = bugflow_report_label(repo)
-            if unread:
-                said.append(f"couldn't read {repo}'s {CONFIG} ({unread}): its proposals are filed without a report "
-                            "label, add one to have them triaged")
         title, text = proposal(path)
         if not issue:
             text = "\n".join(filter(None, [title, text])).strip()
@@ -3494,6 +3487,14 @@ def optimize_post(cfg, folder, now=None):
             continue
         if not text.startswith(OPTIMIZE_MARK):
             text = f"{OPTIMIZE_MARK}\n{text}"
+        if issue and target["theirs"]:
+            # bugflow's repo from another's optimizer: bugflow's own report label (bugflow_report_label), read once,
+            # for the first issue that's posted.
+            target["theirs"] = False
+            target["report"], unread = bugflow_report_label(repo)
+            if unread:
+                said.append(f"couldn't read {repo}'s {CONFIG} ({unread}): its issues are filed without a report "
+                            "label, add one to have them triaged")
         if issue and not target.get("labeled"):
             # Made the first time it's needed in a repo; already there, this fails quietly.
             subprocess.run(["gh", "label", "create", OPTIMIZE_LABEL, "--repo", repo, "--color", "5319e7",

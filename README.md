@@ -388,9 +388,10 @@ bugflow's repo is public, so its issues don't name the app, its repos or its fil
 number (there a `#12` would link to bugflow's own). An issue in the code repo also gets the label that makes it a
 bug report there (`code_issues`' label, or `bug_label` when the reports are the code repo's own issues), so triage
 plans it like any report and your 👍 sends it to the fixer; nothing is fixed until you approve it (if the repo hasn't
-that label, the issue is filed without it and `check.log` says so: `bugflow labels` makes it). bugflow's repo gets
-`bugflow-optimize` alone (from another repo's optimizer, bugflow's report label isn't known), so those wait for you
-to add one; and with a bug repository of its own and no `code_issues`, the code repo's issues aren't reports at all.
+that label, the issue is filed without it and `check.log` says so: `bugflow labels` makes it). An issue in bugflow's
+repo from another repo's optimizer gets bugflow's own report label, read from bugflow's main `.github/bugflow.json`;
+when that can't be read, it's filed with `bugflow-optimize` alone, `check.log` says so, and it waits for you to add
+the label. With a bug repository of its own and no `code_issues`, the code repo's issues aren't reports at all.
 
 The session reads text reporters wrote (it's in the streams), so it's read-only, like the local review's sessions:
 Read, Glob and Grep, confined to its inputs, the streams, main in the fixer's worktree (reset first) and this

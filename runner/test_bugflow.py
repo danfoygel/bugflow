@@ -3139,7 +3139,7 @@ class OptimizeTests(unittest.TestCase):
         labels = {c[c.index("--title") + 1]: [c[i + 1] for i, a in enumerate(c) if a == "--label"]
                   for c in posted if c[1:3] == ["issue", "create"]}
         self.assertEqual(labels, {"Ours": ["bugflow-optimize", "audit"], "Theirs": ["bugflow-optimize", "bug"]})
-        self.assertEqual(reads, ["repos/me/bugflow/contents/.github/bugflow.json"])
+        self.assertEqual(reads, ["repos/me/bugflow/contents/.github/bugflow.json?ref=main"])
         comments = [c for c in posted if c[1:3] == ["issue", "comment"]]
         self.assertEqual(len(comments), 1)
         self.assertNotIn("--label", comments[0])
@@ -3162,6 +3162,18 @@ class OptimizeTests(unittest.TestCase):
         self.assertEqual(len(reads), 1)
         self.assertEqual([c.count("--label") for c in posted if c[1:3] == ["issue", "create"]], [1, 1])
         self.assertIn("couldn't read me/bugflow's .github/bugflow.json (gh api: HTTP 404: Not Found)", said)
+        # Nothing to post there (a title already open): no read, and no warning about issues not filed.
+        folder = tempfile.mkdtemp()
+        os.makedirs(os.path.join(folder, "out"))
+        with open(os.path.join(folder, "out", "bugflow-issue-1.md"), "w") as f:
+            f.write("# Older\n\nBody.")
+        reads.clear()
+        bugflow.gh = lambda *args: (reads.append(args) or {}) if args[0] == "api" else \
+            [{"number": 3, "title": "Older", "state": "OPEN"}]
+        said = "\n".join(bugflow.optimize_post(both, folder))
+        self.assertEqual(reads, [])
+        self.assertNotIn("couldn't read", said)
+        self.assertIn("bugflow-issue-1.md: not posted, an issue with that title is open", said)
         bugflow.gh = lambda *args: [{"number": 3, "title": "Older", "state": "OPEN"}]
         # A report label the repo hasn't: filed again without it, and said, rather than lost.
         folder = tempfile.mkdtemp()
