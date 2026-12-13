@@ -149,7 +149,9 @@ def answer(out, subagent):
         return {"answer": f"Write `{out}/comments.json` with Write, the only file you may write (never write in the "
                           "checkout), and give the summary as your final report: exactly the summary below, from its "
                           "heading on, with nothing before or after it. Don't write the summary to a file (Claude Code "
-                          "refuses a subagent's Write of a report): bugflow's runner takes it from your report.",
+                          "refuses a subagent's Write of a report): bugflow's runner takes it from your report. Name "
+                          "files by their path in the repo, and no path on this Mac (`~/…`, `/Users/…`): a summary "
+                          "with one isn't posted.",
                 "summary_at": "The summary, as your final report"}
     return {"answer": "Write these two files with Write, the only files you may write (never write in the checkout).",
             "summary_at": f"`{out}/summary.md`"}

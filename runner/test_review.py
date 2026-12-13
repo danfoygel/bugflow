@@ -1160,6 +1160,7 @@ class PromptTests(unittest.TestCase):
                 if name == "review":
                     self.assertIn("/o/comments.json", text)
                     self.assertEqual("/o/summary.md" in text, not subagent)
+                    self.assertEqual("no path on this Mac" in text, subagent)
             context = review.context(cfg)
             self.assertEqual("public too" in context["privacy"], same and public)
             self.assertEqual(bool(context["privacy"]), public)
