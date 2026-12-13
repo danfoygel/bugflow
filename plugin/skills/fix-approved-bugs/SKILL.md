@@ -53,6 +53,7 @@ and device data runs go beside the others). A job that
 finds nothing to do (a forced test run) ends with one line, "Nothing to close or fix."
 Started by hand, with no job named: do them all, in order: step 1, step 1b for each open PR, step 7 for each issue
 labeled `needs-device`, then steps 2–6.
+Tool names are case-sensitive: the shell tool is `Bash` (capital B), even where a repo's docs write `bash`.
 
 Every comment you post on an issue goes through `gh issue comment N --repo {{bugs_repo}} --body-file <file>`, a
 closing one too (post it, then `gh issue close`, which has no `--body-file`), and its FIRST line must be exactly
