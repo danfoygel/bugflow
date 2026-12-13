@@ -188,8 +188,9 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    findings then){{/review.local}}, don't act on Claude's review any more ({{owner_name}}'s own comments still count): instead, once (skip if it's already there), comment on the
    issue `### ⚠️ Review still has findings (Claude, desktop)` with the PR link and the open findings in a line each,
    and leave it to {{owner_name}}. Conflicts have their own count: after 3 "🛠 Merged main (Claude, desktop)"
-   comments on the PR (for conflicts or for **Main moved**, item 4: they share it), don't merge main again; leave
-   it as item 4 says for a conflict you can't resolve. Failing checks too: after 3 "🛠 Checks fixed (Claude,
+   comments on the PR (for conflicts or for **Main moved**, item 4: they share it), don't merge main again: leave a
+   conflict as item 4 says for one you can't resolve, and for **Main moved** go on with the round without the merge,
+   saying so in its PR comment (it gives nothing up, so it posts no "⚠️" comment). Failing checks too: after 3 "🛠 Checks fixed (Claude,
    desktop)" comments on the PR, leave them as item 4 says for checks you can't fix.
 4. Work on the PR's branch in the fixer's worktree (step 4, clean first as it says), `W={{worktree}}`.
    `git -C {{checkout}} fetch origin --quiet`; if `$W` is gone, `git -C {{checkout}} worktree add --detach "$W"
