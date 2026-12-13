@@ -906,6 +906,42 @@ class SelfReviewTests(unittest.TestCase):
         self.assertIn("x is wrong", review.read(os.path.join(d, "in", "earlier.md")))
         self.assertEqual(review.read(os.path.join(self.root, f"self-{first}", "review", "summary.md")), summary)
 
+    def test_a_second_round_takes_a_first_summary_with_a_local_path(self):
+        """Only fed back to the next round's reviewer here, never posted: a path on this Mac in it doesn't drop it.
+        One that isn't taken says why."""
+        import contextlib
+        import io
+        import json
+        cfg = bugflow.load(self.work)
+        first = self.sha()
+        task = review.self_review(cfg, self.work, self.root)
+        summary = f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Findings:** 1. ~/.claude is read\n"
+        log = os.path.join(self.root, "session.jsonl")
+        agent = {"type": "assistant", "parent_tool_use_id": None, "message": {"content": [
+            {"type": "tool_use", "id": "a1", "name": "Agent", "input": {"subagent_type": "bugflow-reviewer", "prompt": task}}]}}
+        report = {"type": "assistant", "parent_tool_use_id": "a1", "message": {"content": [
+            {"type": "tool_use", "id": "h1", "name": "SubagentHandback", "input": {"message": summary}}]}}
+        with open(os.path.join(self.work, "app.py"), "w") as f:
+            f.write("x = 2\n")
+        self.run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "Review: x")
+        self.addCleanup(os.environ.pop, "BUGFLOW_SESSION_LOG", None)
+        os.environ["BUGFLOW_SESSION_LOG"] = log
+        own = os.path.join(self.root, f"self-{first}", "review")
+        review.write(log, json.dumps(agent) + "\n" + json.dumps(report) + "\n")
+        self.assertEqual(review.not_the_reviewers(log, own), "its summary names a path on this Mac")
+        review.self_review(cfg, self.work, self.root, first[:7])
+        d = os.path.join(self.root, f"self-{self.sha()}")
+        self.assertIn("~/.claude is read", review.read(os.path.join(d, "in", "earlier.md")))
+        # A report with no summary: a first review, and the fixer is told why.
+        os.remove(os.path.join(own, "summary.md"))
+        report["message"]["content"][0]["input"]["message"] = "Done."
+        review.write(log, json.dumps(agent) + "\n" + json.dumps(report) + "\n")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            review.self_review(cfg, self.work, self.root, first[:7])
+        self.assertIn("the first review of this change", review.read(os.path.join(d, "review.prompt")))
+        self.assertIn("no summary from a bugflow-reviewer subagent", err.getvalue())
+
     def test_uncommitted_work_is_refused(self):
         with open(os.path.join(self.work, "app.py"), "w") as f:
             f.write("x = 3\n")

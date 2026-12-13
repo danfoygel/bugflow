@@ -221,9 +221,9 @@ def reviewer_wrote(log, own):
 def unexpected(check):
     """`check`, whose reason-or-None it returns, with any error turned into a reason: a stream it can't make sense of
     gets the runner's review, rather than stopping the local review."""
-    def checked(*args):
+    def checked(*args, **kwargs):
         try:
-            return check(*args)
+            return check(*args, **kwargs)
         except Exception as error:  # noqa: BLE001: whatever a strange stream line raises
             return f"couldn't read the session's stream: {type(error).__name__}: {error}"
     checked.__doc__ = check.__doc__
@@ -232,7 +232,7 @@ def unexpected(check):
 
 
 @unexpected
-def not_the_reviewers(log, own):
+def not_the_reviewers(log, own, public=True):
     """Why the answer in `own` (self-<sha>/review) isn't taken as the fixer's reviewer's, or None when it is, with its
     summary then in summary.md. It's taken when the stream-json `log` of the session that pushed shows a
     bugflow-reviewer subagent, started by an Agent call with step 4b's one-line prompt naming this review's prompt
@@ -245,7 +245,8 @@ def not_the_reviewers(log, own):
       not an error), made after the Agent call.
     Events are taken in the stream's order. So an answer the fixer wrote or edited itself, or a reviewer it briefed,
     isn't taken as the review: the runner reviews the push instead. Anything unexpected in the stream is a reason too
-    (unexpected)."""
+    (unexpected). `public`: for posting on the PR, so a summary naming a path on this Mac isn't taken; self_review's,
+    only fed back to the next round's reviewer here, takes it."""
     agents, pending, writes, handbacks, texts = {}, {}, {}, {}, {}
     if not log:
         return "no stream of the session that pushed (a later check picked the push up)"
@@ -330,7 +331,7 @@ def not_the_reviewers(log, own):
             return "the bugflow-reviewer subagent was started with more than step 4b's prompt"
         if not os.path.exists(path) or read(path) != content:
             return f"{name} isn't what the reviewer wrote"
-    if summary and bugflow.LOCAL_PATH.search(summary):
+    if public and summary and bugflow.LOCAL_PATH.search(summary):
         # The PR may be public: a path on this Mac (its user's name) left in the report isn't posted.
         return "its summary names a path on this Mac"
     if summary:
@@ -464,10 +465,14 @@ def self_review(cfg, worktree, root, since=None):
     since = git(worktree, "rev-parse", since).strip() if since and has_commit(worktree, since) else None
     own = os.path.join(root, f"self-{since}", "review") if since else ""
     # Its reviewer gave the summary as its report, in this session's stream (bin/bugflow's BUGFLOW_SESSION_LOG), not
-    # in summary.md: the runner's not_the_reviewers writes it there, as prepare's does once the session has pushed.
+    # in summary.md: the runner's not_the_reviewers writes it there, as prepare's does once the session has pushed
+    # (prepare's checks it again, for a path on this Mac, before it posts it). Why not, for the fixer to see.
     session = os.environ.get("BUGFLOW_SESSION_LOG")
     if since and session and os.path.isdir(own) and not verdict(read(os.path.join(own, "summary.md"))):
-        not_the_reviewers(session, own)
+        why = not_the_reviewers(session, own, public=False)
+        if why:
+            print(f"review.py: the review of {since[:7]}'s summary isn't taken for this round, so it's a first review: "
+                  f"{why}", file=sys.stderr)
     if since and verdict(read(os.path.join(own, "summary.md"))):
         last = since
         before = findings(os.path.join(own, "comments.json"))
