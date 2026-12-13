@@ -53,6 +53,7 @@ and device data runs go beside the others). A job that
 finds nothing to do (a forced test run) ends with one line, "Nothing to close or fix."
 Started by hand, with no job named: do them all, in order: step 1, step 1b for each open PR, step 7 for each issue
 labeled `needs-device`, then steps 2–6.
+Tool names are case-sensitive: the shell tool is `Bash` (capital B), even where a repo's docs write `bash`.
 
 Every comment you post on an issue goes through `gh issue comment N --repo {{bugs_repo}} --body-file <file>`, a
 closing one too (post it, then `gh issue close`, which has no `--body-file`), and its FIRST line must be exactly
@@ -188,9 +189,10 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    findings then){{/review.local}}, don't act on Claude's review any more ({{owner_name}}'s own comments still count): instead, once (skip if it's already there), comment on the
    issue `### ⚠️ Review still has findings (Claude, desktop)` with the PR link and the open findings in a line each,
    and leave it to {{owner_name}}. Conflicts have their own count: after 3 "🛠 Merged main (Claude, desktop)"
-   comments on the PR, don't merge main again; leave it as item 4 says for a conflict you can't resolve. Failing
-   checks too: after 3 "🛠 Checks fixed (Claude, desktop)" comments on the PR, leave them as item 4 says for checks
-   you can't fix.
+   comments on the PR (for conflicts or for **Main moved**, item 4: they share it), don't merge main again: leave a
+   conflict as item 4 says for one you can't resolve, and for **Main moved** go on with the round without the merge,
+   saying so in its PR comment (it gives nothing up, so it posts no "⚠️" comment). Failing checks too: after 3
+   "🛠 Checks fixed (Claude, desktop)" comments on the PR, leave them as item 4 says for checks you can't fix.
 4. Work on the PR's branch in the fixer's worktree (step 4, clean first as it says), `W={{worktree}}`.
    `git -C {{checkout}} fetch origin --quiet`; if `$W` is gone, `git -C {{checkout}} worktree add --detach "$W"
    origin/main`. A fix from before the fixer had one worktree may still have its own,
@@ -219,6 +221,19 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    ```
    Then comment on the issue that the PR needs {{owner_name}} (with that reason), keep `approved` and `pr-open`, and
    go on.
+   **Main moved** (every round with work to do, when it has no conflicts to merge for): main may have changed the files
+   this PR changes since its branch was cut, with no conflict GitHub can see (a sibling fix changed a parameter there
+   that this PR's test relies on, say), and then the branch passes verify on its own but main fails once it merges.
+   List the PR's files, `git -C "$W" diff --name-only origin/main...HEAD`, and main's commits that touch any of them,
+   `git -C "$W" log --oneline HEAD..origin/main -- <those files>`. If there are any (and item 3's count of merges
+   allows one), merge main in as **Conflicts** says, `git -C "$W" merge --no-ff --no-commit origin/main`, and check
+   that both sides still fit together, as it says, so that item 6's verify runs on the PR as it would merge. A failure
+   there that's from the combination is fixed like a conflict: keep main's change and redo this PR's on top of it. If
+   you can't see how, or it needs a decision, it's a conflict you can't resolve (as above, with the comment's first
+   sentence saying the PR merged with main fails verify, in which check, after which PR(s)). That comment stops only
+   conflict runs, so when the PR also has failing checks (item 2), post a "⚠️ Checks not fixed" comment as **Failing
+   checks** says too, naming the same cause: else every check starts this round again. When no commit on main touches
+   the PR's files, don't merge main for this.
    **Failing checks** (after any merge of main, which may fix them or change what fails): read why each one failed,
    `gh pr checks <number> --repo {{code_repo}}` for the runs, then `gh run view <run id> --repo {{code_repo}}
    --log-failed` (a status's `targetUrl` for anything that isn't an Action). Reproduce it in `$W` where you can, find
@@ -253,7 +268,8 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    `BUGFLOW-SHOT` and the tree is clean on the fix branch (as step 5 says), {{#review.local}}review it (step 4b),
    {{/review.local}}and `git -C "$W" push`. After a merge,
    `git -C "$W" add` the resolved files and commit the merge on its own,
-   `git -C "$W" commit -m "Merge main: conflicts in <files>"`; check fixes and review fixes go in their own commits
+   `git -C "$W" commit -m "Merge main: conflicts in <files>"` (for **Main moved**, `"Merge main: <files> changed
+   there"`); check fixes and review fixes go in their own commits
    after it.
 8. Reply to each inline comment you acted on:
    `gh api repos/{{code_repo}}/pulls/<number>/comments/<comment id>/replies -f body="<!-- claude-desktop -->
@@ -272,7 +288,7 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    ```
    <!-- claude-desktop -->
    ### 🛠 Merged main (Claude, desktop)
-   Merged main (`<main's short sha>`) as `<merge commit short sha>`, for conflicts with <the PR(s) that changed the same lines>.
+   Merged main (`<main's short sha>`) as `<merge commit short sha>`, for conflicts with <the PR(s) that changed the same lines> / for <the PR(s)>, which changed <files> this PR changes too.
    - `<file>`: <how the two changes were combined>
    **Tests:** verify's last line, as it printed it (`verify: passed (…)`), and each command it left to you that you ran.
    ```

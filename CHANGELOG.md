@@ -5,6 +5,15 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**A review round brings main in when main has changed the PR's files.** A fix PR whose branch was cut before a
+sibling fix merged could pass verify on its own, show no conflict, merge, and leave main failing: the sibling had
+changed something the PR's own test relied on. A round of step 1b (review feedback, failing checks, screenshots) now
+merges `origin/main` into the branch whenever main has commits touching files the PR changes, and verifies the merge
+before pushing, fixing a failure from the combination as it would a conflict.
+
+**The fixer is told its shell tool is `Bash`.** Tool names are case-sensitive, and a session that followed a repo's
+docs and called `bash` got "No such tool available". The fixer's instructions now say to use `Bash` (capital B).
+
 **The runner spends far less of GitHub's GraphQL rate limit, and waits it out when it runs out.** Every fixer and
 review session on the account spends the same hourly GraphQL budget (`gh issue` and `gh pr` go through it), and in a
 busy stretch it ran out: the runner then couldn't label approved issues `fixing`, couldn't review their PRs, and its
