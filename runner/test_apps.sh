@@ -1,8 +1,9 @@
 #!/bin/bash
 # bin/bugflow's devices and apps end to end, without devices, Xcode or GitHub: a fake `xcrun devicectl` (devices on the
 # network from $T/here, each one's installed build number in $T/installed-<udid>, locked unless $T/unlocked-<udid>),
-# `xcodebuild` (a Demo.app numbered by CURRENT_PROJECT_VERSION), `gh` (branch `feature` has an open PR) and
-# `osascript` (records notifications). git is real: a bare origin in $T. Run: runner/test_apps.sh
+# `xcodebuild` (a Demo.app numbered by CURRENT_PROJECT_VERSION), `codesign` (signs anything, unless $T/unsignable),
+# `gh` (branch `feature` has an open PR) and `osascript` (records notifications). git is real: a bare origin in $T.
+# Run: runner/test_apps.sh
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d)
@@ -52,6 +53,9 @@ PY
     app=\$(echo "\$args" | grep -oE '[^ ]+\.app')
     python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1] + "/Info.plist", "rb"))["CFBundleVersion"])' \
       "\$app" >"$T/installed-\$device"
+    # The name under its icon: - for the app's own.
+    python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb")).get("CFBundleDisplayName", "-"))' \
+      "\$app/Info.plist" >"$T/shown-\$device"
     echo "\$device" >>"$T/installs" ;;
   *) exit 1 ;;
 esac
@@ -71,6 +75,15 @@ case "$*" in
     echo "$PWD" >>"$(dirname "$0")/../builds" ;;
   *) exit 1 ;;
 esac
+SH
+cat >"$T/bin/codesign" <<SH
+#!/bin/bash
+# A certificate for any bundle (-d --extract-certificates=<prefix>), and signing and verifying that work.
+[ -e "$T/unsignable" ] && { echo "no identity found"; exit 1; }
+for a in "\$@"; do
+  case "\$a" in --extract-certificates=*) echo cert >"\${a#*=}0" ;; --sign) echo "\${*: -1}" >>"$T/signed" ;; esac
+done
+exit 0
 SH
 cat >"$T/bin/gh" <<'SH'
 #!/bin/bash
@@ -158,10 +171,39 @@ bugflow apps run >/dev/null
 grep -q "me--demo sam main $(git -C "$T/demo" rev-parse HEAD)" "$T/home/installs.log" || fail "main after release"
 [[ $(bugflow apps) == *"sam        current"* ]] || fail "current after release"
 
+# A name of its own on sam: a copy of the build, signed again, shows it; the build number is the build's.
+bugflow apps name pat "Pat" --app "$T/demo" 2>/dev/null && fail "named a device that isn't there"
+out=$(bugflow apps name sam "Sam's 360" --app "$T/demo")
+[[ $out == *"shown as \"Sam's 360\" from its next install"* ]] || fail "apps name: $out"
+[ "$(cat "$T/home/me--demo/display-name-sam")" = "Sam's 360" ] || fail "the name isn't in the app's state"
+[[ $(bugflow apps name) == *"Demo on sam: \"Sam's 360\""* ]] || fail "apps name's list: $(bugflow apps name)"
+echo five >five && git add five && git commit -qm five && git push -q origin main
+bugflow apps run >/dev/null
+[ "$(installs)" = 4 ] || fail "no install with a name"
+[ "$(cat "$T/shown-$SAM")" = "Sam's 360" ] || fail "sam shows $(cat "$T/shown-$SAM")"
+[ "$(cat "$T/installed-$SAM")" = "$(git rev-list --count HEAD)" ] || fail "the renamed copy's build number"
+grep -q "/Demo.app$" "$T/signed" || fail "the copy wasn't signed again"
+[ "$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["CFBundleDisplayName"])' \
+     "$T/home/me--demo/checkout/build/Build/Products/Debug-iphoneos/Demo.app/Info.plist" 2>/dev/null)" = "" ] ||
+  fail "the build itself was renamed"
+grep -q "me--demo sam main $(git rev-parse HEAD) $(git rev-list --count HEAD) update" "$T/home/installs.log" ||
+  fail "installs.log with a name"
+bugflow apps run >/dev/null; [ "$(installs)" = 4 ] || fail "a named device installed again with nothing new"
+# A copy that can't be signed: the build goes on as it is, with a notification.
+touch "$T/unsignable"
+echo six >six && git add six && git commit -qm six && git push -q origin main
+bugflow apps run >/dev/null
+[ "$(installs)" = 5 ] || fail "a name that couldn't be signed stopped the install"
+[ "$(cat "$T/shown-$SAM")" = - ] || fail "unsignable: sam shows $(cat "$T/shown-$SAM")"
+grep -q "couldn't make the copy that shows as" "$T/notes" || fail "no notification of the unsigned copy"
+rm "$T/unsignable"
+[[ $(bugflow apps name sam --clear --app "$T/demo") == *"its own name again"* ]] || fail "apps name --clear"
+[[ $(bugflow apps name) == *"No names"* ]] || fail "a name left after --clear"
+
 # Held by hand.
 bugflow apps hold sam --app "$T/demo" >/dev/null || fail hold
 echo four >four && git add four && git commit -qm four && git push -q origin main
-bugflow apps run >/dev/null; [ "$(installs)" = 3 ] || fail "installed on a held device"
+bugflow apps run >/dev/null; [ "$(installs)" = 5 ] || fail "installed on a held device"
 [ -z "$(ls "$T/home"/*.lock 2>/dev/null)" ] || fail "lock left behind"
 bugflow apps remove "$T/demo" >/dev/null || fail "apps remove"
 [ -d "$T/home/me--demo/checkout" ] && fail "checkout left after remove"

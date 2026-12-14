@@ -77,6 +77,9 @@
 #   bugflow apps hold | release <device>… [--app <checkout>]
 #   bugflow apps release <device>… --install [--app <checkout>]
 #                                          override the hold: give it back and put main on it now
+#   bugflow apps name [<device> "<name>" | <device> --clear] [--app <checkout>]
+#                                          the name an app shows under its icon on one device, from its next
+#                                          install (a copy of the build, signed again); alone, lists them
 #   bugflow apps run [--dry-run] [--wake]  one pass of the updates (--wake, launchd's: only when it's due)
 #
 # State: $BUGFLOW_HOME (default ~/.claude/bugflow): `repos` (one checkout per line), runner.next (when the next

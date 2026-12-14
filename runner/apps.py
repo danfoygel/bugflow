@@ -21,6 +21,9 @@ worktree, and from main by themselves, the way the App Store updates an app. bin
   apps.py apps release <device>… --install [--app <checkout>]
                                               override the hold: give it back and put main on it now (the updates'
                                               build of it, built first if need be), whatever build it has
+  apps.py apps name [<device> "<name>" | <device> --clear] [--app <checkout>]
+                                              the name an app shows under its icon on one device, from its next
+                                              install (a copy of the build, signed again); with no device, every one
   apps.py apps run [--dry-run] [--wake]       one pass of the updates; --wake: bugflow's launchd job bugflow.apps,
                                               started every minute, which goes ahead a minute after a pass that built
                                               or installed and five after one that didn't (apps.next); skipped
@@ -47,12 +50,13 @@ State in $BUGFLOW_HOME (default ~/.claude/bugflow): devices (private: never in a
 from here: time, app, device, branch, commit, build number, and `update` or `hand`), apps.log (the updates' events),
 apps.paused (`bugflow pause installs`, or the menubar app's Pause installs: when it was paused), and per app
 <owner>--<name>/ with app.json, checkout/, hold-<device>, release-<device>, waiting-<device>, unanswered-<device>,
-built, build.log, main-builds (each build of main: build number and commit) and tried-<device> (the
-installs devicectl gave up on since the device's last install, as their installs.log lines would have been, until
-the device shows a build none of them is).
+display-name-<device> (`apps name`: private, like the devices), built, build.log, main-builds (each build of main:
+build number and commit) and tried-<device> (the installs devicectl gave up on since the device's last install, as
+their installs.log lines would have been, until the device shows a build none of them is).
 Python 3.9, no packages; macOS's xcrun devicectl, xcodebuild and xcodegen, and `gh` for a branch's PR.
 """
 import argparse
+import hashlib
 import json
 import os
 import plistlib
@@ -762,8 +766,10 @@ def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK
     lock = held or Lock(os.path.join(HOME, "install.lock"), f"{app['name']} from {os.path.basename(src)}")
     if not held and not lock.acquire(lock_wait, say):
         return None
+    copies = tempfile.mkdtemp(prefix="bugflow-named-")
     try:
         say(f"Installing {app['name']} on {' '.join(n for n, _ in targets)}…")
+        products = named_products(app, product_path(app, src), [n for n, _ in targets], copies, say)
         deadline = now() + wait * 60
         results = {}
         log = threading.Lock()
@@ -790,7 +796,7 @@ def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK
                     installing()
 
         def attempt_one(name, udid):
-            worked, out = attempt(["device", "install", "app", "--device", udid, product_path(app, src)], deadline)
+            worked, out = attempt(["device", "install", "app", "--device", udid, products[name]], deadline)
             line = (f"{stamp()} {app['repo'].replace('/', '--')} {name} {branch} {found['commit']} "
                     f"{found['version']} {how}")
             tried = os.path.join(state_dir(app["repo"]), f"tried-{name}")
@@ -822,12 +828,136 @@ def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK
             say(f"  {name:<10} {results.get(name, 'NOT installed: no result')}")
         return results
     finally:
+        shutil.rmtree(copies, ignore_errors=True)
         try:
             os.remove(os.path.join(lock.path, "installing"))
         except OSError:
             pass
         if not held:
             lock.release()
+
+
+def display_names(app):
+    """{device: the name an app shows under its home-screen icon there}, for each device `apps name` gave one. In
+    display-name-<device> files in the app's state folder, never in a repo: they're family names, like the devices."""
+    state = state_dir(app["repo"])
+    found = {}
+    for entry in sorted(os.listdir(state)) if os.path.isdir(state) else []:
+        if entry.startswith("display-name-"):
+            shown = read_file(os.path.join(state, entry))
+            if shown:
+                found[entry[len("display-name-"):]] = shown
+    return found
+
+
+def signer(path):
+    """The SHA-1 of the certificate a bundle is signed with, as `codesign --sign` takes it: the identity that signed
+    it, whatever else the keychain holds."""
+    with tempfile.TemporaryDirectory() as tmp:
+        code, out = run(["codesign", "-d", f"--extract-certificates={os.path.join(tmp, 'cert')}", path], timeout=60)
+        try:
+            with open(os.path.join(tmp, "cert0"), "rb") as f:
+                return hashlib.sha1(f.read()).hexdigest().upper()
+        except OSError:
+            raise Failure(f"no certificate in its signature: {out.strip()[-200:] or 'signed ad hoc'}")
+
+
+def resign(path):
+    """Signs the app bundle at path again, by the identity that signed it, keeping its entitlements, requirements and
+    flags: after its Info.plist changed, which its signature covers. Only the outer app: its extensions are sealed by
+    their own signatures, which still hold. The same /usr/bin/codesign xcodebuild signs with, under launchd too."""
+    identity = signer(path)
+    code, out = run(["codesign", "--force", "--sign", identity, "--preserve-metadata=entitlements,requirements,flags",
+                     path], timeout=180)
+    if code != 0:
+        raise Failure(f"codesign couldn't sign it: {out.strip()[-300:]}")
+    code, out = run(["codesign", "--verify", "--deep", "--strict", path], timeout=180)
+    if code != 0:
+        raise Failure(f"its signature doesn't verify: {out.strip()[-300:]}")
+
+
+def renamed(product, shown, into):
+    """A copy of the built app at product, in the folder into, that shows as `shown` under its home-screen icon: its
+    Info.plist's CFBundleDisplayName, and the app signed again (resign). Everything else is the build's, its
+    CFBundleVersion (the installs' build number) and the extensions included. Failure, with why, when it can't."""
+    copy = os.path.join(into, os.path.basename(product))
+    try:
+        shutil.copytree(product, copy, symlinks=True)
+    except OSError as error:
+        raise Failure(f"couldn't copy it: {error}")
+    plist = os.path.join(copy, "Info.plist")
+    try:
+        with open(plist, "rb") as f:
+            data = f.read()
+        info = plistlib.loads(data)
+        info["CFBundleDisplayName"] = shown
+        # plistlib, not PlistBuddy, whose -c commands can't take a name with a quote or an apostrophe in it.
+        with open(plist, "wb") as f:
+            plistlib.dump(info, f, fmt=plistlib.FMT_BINARY if data.startswith(b"bplist") else plistlib.FMT_XML)
+    except (OSError, ValueError, plistlib.InvalidFileException) as error:
+        raise Failure(f"couldn't change its Info.plist: {error}")
+    resign(copy)
+    return copy
+
+
+def named_products(app, product, names, into, say=print):
+    """{device: the app to install there}, for install(): the build itself, or, for a device `apps name` gave a name,
+    a copy showing that name (renamed(), one per name, in the folder into). When a copy can't be made, those devices
+    get the build itself, with a notification: a name is never why a device misses an install."""
+    shown = display_names(app)
+    copies, products = {}, {}
+    for name in names:
+        wanted = shown.get(name)
+        if wanted and wanted not in copies:
+            folder = os.path.join(into, str(len(copies)))
+            os.makedirs(folder, exist_ok=True)
+            try:
+                copies[wanted] = renamed(product, wanted, folder)
+            except Failure as why:
+                copies[wanted] = None
+                which = [f"{title(n)}'s device" for n in names if shown.get(n) == wanted]
+                notify(f'{app["name"]}: couldn\'t make the copy that shows as "{wanted}" ({why}), so '
+                       f'{" and ".join(which)} {"gets" if len(which) == 1 else "get"} it as built')
+        products[name] = copies.get(wanted) or product
+        if copies.get(wanted):
+            say(f'  {name:<10} shown as "{wanted}"')
+    return products
+
+
+def cmd_apps_name(args):
+    """`apps name`: set, clear or list the name an app shows under its icon on a device."""
+    if args.device is None:
+        chosen = [app_for(args.app)] if args.app else all_apps()
+        lines = [f'  {app["name"]} on {device}: "{shown}"' for app in chosen
+                 for device, shown in display_names(app).items()]
+        print("\n".join(lines) if lines else
+              'No names: each device shows the app\'s own (bugflow apps name <device> "<name>" --app <checkout>)')
+        return 0
+    known = [d[0] for d in devices()]
+    if args.device not in known:
+        raise Failure(f"no device {args.device} (devices: {' '.join(known) or 'none'})")
+    try:
+        app = app_for(args.app or os.getcwd())
+    except Failure:
+        if args.app:
+            raise
+        raise Failure("which app? --app <checkout>, or run it from the app's checkout")
+    path = os.path.join(state_dir(app["repo"]), f"display-name-{args.device}")
+    if args.clear:
+        if args.name is not None:
+            raise Failure("a name or --clear, not both")
+        if os.path.exists(path):
+            os.remove(path)
+            print(f"{app['name']} on {args.device}: its own name again, from its next install")
+        else:
+            print(f"{app['name']} on {args.device}: no name to clear")
+        return 0
+    shown = (args.name or "").strip()
+    if not shown or "\n" in shown:
+        raise Failure(f'which name? bugflow apps name {args.device} "<name>" (or --clear)')
+    write_lines(path, [shown])
+    print(f'{app["name"]} on {args.device}: shown as "{shown}" from its next install')
+    return 0
 
 
 def cmd_apps_install(args):
@@ -1800,6 +1930,11 @@ def parser():
         hold.add_argument("--app")
         if action == "release":
             hold.add_argument("--install", action="store_true")
+    name = apps.add_parser("name")
+    name.add_argument("device", nargs="?")
+    name.add_argument("name", nargs="?")
+    name.add_argument("--clear", action="store_true")
+    name.add_argument("--app")
     run_ = apps.add_parser("run")
     run_.add_argument("--dry-run", action="store_true")
     run_.add_argument("--wake", action="store_true")
@@ -1816,7 +1951,7 @@ def main(argv):
             if action in ("hold", "release"):
                 return cmd_hold(args, action == "hold")
             return {"status": cmd_apps_status, "add": cmd_apps_add, "remove": cmd_apps_remove,
-                    "install": cmd_apps_install, "run": cmd_apps_run}[action](args)
+                    "install": cmd_apps_install, "name": cmd_apps_name, "run": cmd_apps_run}[action](args)
     except Failure as failure:
         print(f"bugflow: {failure}", file=sys.stderr)
         return 1
