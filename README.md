@@ -611,7 +611,8 @@ update", since only [`bugflow update`](#versions) brings it there), then green a
 The issues the fixer fixes together, in one session and one PR (small fixes that go together: [the fixer](#the-fixer-on-the-mac)), share a box,
 the others pulled up under the newest, from when the fixer lines them up until the PR merges.
 With anything red, **N for you** and **Open all** next to the repo's name open each in its own browser tab. With
-nothing listed, the repo is just its name and links.
+nothing listed, the repo is just its name and links, unless its app's status can't be read: then that error shows
+under it in red.
 While a fixer run is going the ladybug icon fills in, and the list shows a blinking yellow ladybug for each session
 going (device data and local reviews go beside the fixes): beside the latest step on the rows of the issues it's
 working on (every row of a grouped fix's box, even when the session names only its first issue, as its PR's review and

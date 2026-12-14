@@ -281,6 +281,14 @@ struct RepoSection: View {
                     }
                 }
             }
+            // An app's status error, the one line left under the list: with it the strips have no device columns and
+            // merged fixes leave the list, so without it the repo would look done.
+            if let error = app?.error {
+                Label(error, systemImage: "iphone")
+                    .scaledFont(.caption).foregroundStyle(.red)
+                    .lineLimit(2)
+                    .tooltip(app?.details ?? "")
+            }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
     }
