@@ -6,10 +6,15 @@
   bugflow.py check <checkout>            is there work for the fixer? One reason per line; exit 0 work, 1 none, 2
                                          GitHub unreadable. Warnings (things only the owner can sort out) go to stderr
   bugflow.py jobs <checkout>             the same check as the runner's jobs, one per line, tab-separated: kind
-                                         (approve, merge, ask, close, notify, review, localreview, device or fix),
+                                         (approve, merge, ask, unreachable, close, notify, review, localreview,
+                                         device or fix),
                                          issue number, tier and reason
   bugflow.py approve <checkout> <issue>  the owner's approval of the issue's plan (pending_approval): labeled
                                          approved and said so on it, through `gh`; a line saying what it did
+  bugflow.py unreachable <checkout> <issue>
+                                         give up on the issue's device data, no device reachable for a day
+                                         (unreachable()): labeled device-unreachable in place of needs-device and
+                                         said so on it, through `gh`; a line saying what it did
   bugflow.py fixer <checkout> <tier>     a tier's (small, large, housekeeping) settings: "model effort budget_usd";
                                          the tier `review` is the local review's (review.model and so on), and
                                          `optimize` the optimizer's
@@ -88,6 +93,12 @@ CHECKS_LEFT = "Checks not fixed (Claude, desktop)"
 CHECKS_ROUNDS = 3  # "Checks fixed" comments on a PR before its failing checks are the owner's
 # Triage's handoff: an issue whose answer is on a device, for the fixer to pull (step 7).
 NEEDS_DEVICE = "needs-device"
+# A device data job waits, with no session, while devicectl lists paired devices and none is on the network
+# that `bugflow devices` names (devices_reachable); after DEVICE_WAIT of that, the runner gives up on its own (unreachable()), labeling it this in
+# place of needs-device, so the owner can find those reports. When each began waiting: DEVICE_WAITING in the state.
+DEVICE_UNREACHABLE = "device-unreachable"
+DEVICE_WAIT = timedelta(days=1)
+DEVICE_WAITING = "device.waiting"
 BROKEN = "broken-main"   # an issue the app updates filed, approved, when main didn't build (runner/apps.py)
 # Small fixes triage says belong together (the same screen or files) go in one session and one PR: its **Fix with:**
 # line names the others. The same strings are in the Triage workflow and SKILL.md.
@@ -723,6 +734,68 @@ def state_dir(cfg):
     """The repo's state directory on this Mac (bin/bugflow's)."""
     home = os.environ.get("BUGFLOW_HOME") or os.path.expanduser("~/.claude/bugflow")
     return os.path.join(home, cfg.code_repo.replace("/", "--"))
+
+
+def devices_reachable():
+    """Whether a device could answer a device data job now: True when devicectl lists a paired device on the network
+    or a cable (apps.paired's), a tunnel still coming up included (a session's first question brings it up), False
+    when none is and among those it lists are devices `bugflow devices` names
+    (apps.devices: the devices the owner pulls data from), None otherwise: it can't say, or lists none of those. None
+    counts as True: the notes' Devices section is free text, and may get the data some way devicectl doesn't see,
+    so another device paired with this Mac being away mustn't hold it."""
+    # Here, not at the top: apps imports this module, and only a check with device data to get needs it. bin/bugflow
+    # runs this with `python3 -I`, which leaves this folder off the path.
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import apps
+    found = apps.paired(connecting=True, timeout=30)
+    if not found:
+        return None
+    if any(here for _, here in found.values()):
+        return True
+    return False if {udid for _, udid, _ in apps.devices()} & set(found) else None
+
+
+def device_key(cfg, n):
+    """How DEVICE_WAITING names this source's issue n: closing_key's <source>-<number>."""
+    return closing_key({"number": n, "source": cfg.source})
+
+
+def device_waiting(cfg, every=False):
+    """{device_key: when it began waiting (seconds)} for this source's device data jobs waiting for a device, from
+    the repo's DEVICE_WAITING; with `every`, every source's. {} when there's none, or it can't be read."""
+    try:
+        with open(os.path.join(state_dir(cfg), DEVICE_WAITING)) as f:
+            found = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(found, dict):
+        return {}
+    mine = closing_key({"number": "", "source": cfg.source})   # this source's keys start "bugs-" (or "code-")
+    return {key: when for key, when in found.items() if isinstance(when, (int, float))
+            and (every or key.startswith(mine))}
+
+
+def keep_device_waiting(cfg, waiting):
+    """Saves `waiting` (device_waiting's) as this source's in DEVICE_WAITING, every other source's kept as they are:
+    one no longer waiting is dropped, so waiting again (needs-device added back) starts the day again. Written only
+    when it changes, in one go (a rename), as checks of the repo's two sources can go at once."""
+    path = os.path.join(state_dir(cfg), DEVICE_WAITING)
+    before = device_waiting(cfg, every=True)
+    mine = closing_key({"number": "", "source": cfg.source})
+    after = {key: when for key, when in before.items() if not key.startswith(mine)} | waiting
+    if after == before:
+        return
+    if not after:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=os.path.dirname(path), delete=False) as f:
+        json.dump(after, f)
+    os.replace(f.name, path)
 
 
 def review_failures(cfg, sha):
@@ -1435,12 +1508,26 @@ def find_work(cfg):
                 # Not landed till this close-out's "✅ Fixed" (lands_first), but not closed without a fix either: what
                 # waits for it is held without a warning, and goes at the next check.
                 landed[n] = False
-    for issue in sorted(labeled(cfg.bugs_repo, NEEDS_DEVICE), key=lambda i: i["number"]):
+    # Device data, once the notes say how to get it: a session for each, unless no device could answer it
+    # (devices_reachable, asked once a check, only when there's one to ask for). Then it waits, labeled needs-device,
+    # for the first check that finds a device, and after DEVICE_WAIT of waiting the runner gives up on it with no
+    # session (unreachable()).
+    needing = sorted(labeled(cfg.bugs_repo, NEEDS_DEVICE), key=lambda i: i["number"])
+    has_devices = bool(cfg.notes.get("Devices"))  # an empty section is none, as triage takes it
+    reachable = devices_reachable() if needing and has_devices else None
+    since = device_waiting(cfg) if reachable is False else {}
+    for issue in needing:
         n = issue["number"]
-        if cfg.notes.get("Devices"):  # an empty section is none, as triage takes it
-            job("device", n, "large", f"{cfg.ref(n)}: needs device data")
-        else:
+        if not has_devices:
             warnings.append(f"{cfg.ref(n)} is labeled {NEEDS_DEVICE}, but {NOTES} has no Devices section saying how to get it")
+        elif reachable is not False:
+            job("device", n, "large", f"{cfg.ref(n)}: needs device data")
+        elif time.time() - since.setdefault(device_key(cfg, n), time.time()) >= DEVICE_WAIT.total_seconds():
+            job("unreachable", n, "none", f"{cfg.ref(n)}: no device reachable for a day")
+        else:
+            warnings.append(f"{cfg.ref(n)} needs device data; no device reachable (waiting)")
+    keep_device_waiting(cfg, {key: since[key] for key in (device_key(cfg, i["number"]) for i in needing)
+                              if key in since})
     approved = labeled(cfg.bugs_repo, "approved", without=("fixing", "pr-open"), comments=True)
     tiers = {issue["number"]: size(labels_of(issue)) for issue in approved}
     fixing = labeled(cfg.bugs_repo, "fixing")
@@ -1463,7 +1550,7 @@ def find_work(cfg):
         warnings.append(f"{cfg.ref(issue['number'])} is labeled fixing (fine while a run is going; stuck otherwise)")
     if spent[0]:
         return [], warnings + [f"{RateLimited('graphql', spent[0])}: nothing starts till then"]
-    order = ("approve", "merge", "ask", "close", "notify", "review", "localreview", "device", "fix")
+    order = ("approve", "merge", "ask", "unreachable", "close", "notify", "review", "localreview", "device", "fix")
     return sorted(jobs, key=lambda j: order.index(j["kind"])), warnings
 
 
@@ -1510,6 +1597,43 @@ def approve(cfg, n):
                    "the plan. The bug fixer starts on it at its next check, within a few minutes while its Mac is "
                    "awake, and links the PR here.\n")
     return f"{ref}: approved ({', '.join(add)}" + (f"; took off {', '.join(remove)}" if remove else "") + ")"
+
+
+def unreachable(cfg, n):
+    """The runner's unreachable job: issue n's device data has waited DEVICE_WAIT with no device on the network
+    (find_work), so it gives up as the fixer's step 7 does when it can't reach one, with no session: labeled
+    DEVICE_UNREACHABLE in place of needs-device (recommend-investigate kept, so triage waits for the owner), then the
+    "📱 Device data not reached" comment. Nothing while it's closed, no longer labeled needs-device, or a device is
+    on the network again (its device data job goes at the next check). The labels go first: a comment whose labels
+    didn't change would be posted again at the next check. A line saying what it did."""
+    ref = cfg.ref(n)
+    issue = issue_view(cfg.bugs_repo, n)
+    if issue.get("state") != "OPEN":
+        return f"{ref}: closed, so left as it is"
+    if NEEDS_DEVICE not in labels_of(issue):
+        return f"{ref}: no longer labeled {NEEDS_DEVICE}, so left as it is"
+    if devices_reachable() is not False:
+        return f"{ref}: a device may be reachable now, so its device data job goes at the next check"
+    began = device_waiting(cfg).get(device_key(cfg, n))
+    # A repo set up before the label existed doesn't have it, and gh refuses a label that isn't there: made first
+    # (an error only means it's there already).
+    try:
+        gh_write("label", "create", DEVICE_UNREACHABLE, "--repo", cfg.bugs_repo, "--color", "e99695", "--description",
+                 "No device was reachable for a day: swap it for needs-device to retry")
+    except RuntimeError:
+        pass
+    gh_write("issue", "edit", str(n), "--repo", cfg.bugs_repo, "--add-label", DEVICE_UNREACHABLE,
+             "--remove-label", NEEDS_DEVICE)
+    when = (f" since {datetime.fromtimestamp(began, timezone.utc).strftime('%Y-%m-%d %H:%M')} UTC"
+            if began else " for a day")
+    gh_write("issue", "comment", str(n), "--repo", cfg.bugs_repo, "--body-file", "-",
+             input=f"{MARK}\n### {DEVICE_NOT_REACHED}\n"
+                   f"No device has been reachable{when}: the devices paired with the fixer's Mac were all off "
+                   "the network the whole time, so bugflow's runner started no session to pull the data, and has "
+                   f"given up for now. It's labeled `{DEVICE_UNREACHABLE}` in place of `{NEEDS_DEVICE}`.\n"
+                   f"**To retry:** wake the device (or plug it in), then replace `{DEVICE_UNREACHABLE}` with "
+                   f"`{NEEDS_DEVICE}`. Or answer triage's questions in a comment.\n")
+    return f"{ref}: no device reachable for a day; labeled {DEVICE_UNREACHABLE} in place of {NEEDS_DEVICE}, and said so"
 
 
 def lands_first(cfg, n, landed):
@@ -3975,7 +4099,7 @@ def main(argv):
         # What says which repo's #N to act on (the jobs, the fixer's instructions, the values that name the issues'
         # repo): with two sources, the caller must say which (bin/bugflow's passes export it), never left to default
         # to the bug repository's.
-        if (command in ("check", "jobs", "render", "approve") or command == "config" and len(argv) > 3
+        if (command in ("check", "jobs", "render", "approve", "unreachable") or command == "config" and len(argv) > 3
                 and argv[3] in SOURCE_KEYS) and len(cfg.sources) > 1 and not os.environ.get("BUGFLOW_SOURCE"):
             raise ConfigError(f"bugflow.json has {' and '.join(cfg.sources)} sources: set BUGFLOW_SOURCE to say "
                               f"which one {command} is for")
@@ -4022,6 +4146,9 @@ def main(argv):
             return 0
         if command == "approve":
             print(approve(cfg, int(argv[3])))
+            return 0
+        if command == "unreachable":
+            print(unreachable(cfg, int(argv[3])))
             return 0
         if command in ("check", "jobs"):
             jobs, warnings = find_work(cfg)

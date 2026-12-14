@@ -301,13 +301,19 @@ Apple silicon Mac `ARCHS=arm64` compiles half as much; the fixer's screenshots r
 ### Device data
 
 Some reports turn on something only a device holds: which app a vague alert was about, what a phone stored, synced or
-logged. Triage runs on GitHub and can't see it, so rather than guess it hands the report to the fixer, which runs on
-the Mac next to the devices. It posts **Needs device data** with which device, what to pull and the questions to
-answer, labeled `recommend-investigate` and `needs-device`. The fixer's next run pulls the data, comments "📱 Device
-data" with the answers, and takes both labels off; losing `recommend-investigate` runs triage again, which plans from
-the findings. A device it can't reach gets "📱 Device data not reached" and the issue stays with you: add
-`needs-device` again to retry. Triage plans again without the data, and the menubar's device light stays red until you
-approve or close the report. Triage asks at most twice per issue.
+logged. Triage runs on GitHub and can't see it, so rather than guess it hands the report to the fixer, which runs on the
+Mac next to the devices. It posts **Needs device data** with which device, what to pull and the questions to answer,
+labeled `recommend-investigate` and `needs-device`. The fixer's next run pulls the data, comments "📱 Device data" with
+the answers, and takes both labels off; losing `recommend-investigate` runs triage again, which plans from the findings.
+No session starts while no device can answer: when `devicectl` lists the devices you added with `bugflow devices` and
+none of its devices is on the network, the job waits (`check.log`: "no device reachable (waiting)"), labeled
+`needs-device`, and goes at the first check that finds one. After a day of that, the runner gives up by itself, with no
+session: "📱 Device data not reached", and `device-unreachable` in place of `needs-device`, so you can find those
+reports; to retry, swap it back for `needs-device`. When `devicectl` can't say, or lists none of `bugflow devices`' (the
+Devices section may get the data some other way), the job goes as before. A device the fixer's session can't reach
+(asleep, locked, not trusted) gets "📱 Device data not reached" too, and the issue stays with you: add `needs-device`
+again to retry. Triage plans again without the data, and the menubar's device light stays red until you approve or close
+the report. Triage asks at most twice per issue.
 
 It's on once the code repo's `.github/bugflow.md` has a `## Devices` section: which devices, the commands that copy
 and read their data, where copies go and when to delete them, and what the fixer must never do to a device. Without
@@ -635,6 +641,7 @@ the menu (and `menu-paused.png`, as it shows a pause, without pausing anything, 
 | `pr-open` | its fix PR is open | `screenshots` | the fixer put screenshots of the fix in its body |
 | `size-small` / `size-large` | triage's size of the fix: the fixer's model; swap it to override | `needs-screenshots` | changes what's on screen, but has no screenshots: on hold for the owner |
 | `needs-device` | triage needs data from a device: the fixer pulls it, then triage plans again; add it to retry | `awaiting-approval` | ready but for the owner's 👍, which merges it |
+| `device-unreachable` | no device was on the network for a day, so the runner gave up on its device data; swap it for `needs-device` to retry | | |
 | `bug_label`, if set | a bug report | `bugflow-optimize` | [the optimizer](#the-optimizer)'s: a change that would make the fixer faster, cheaper or better |
 
 ## Versions
