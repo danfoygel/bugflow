@@ -386,6 +386,10 @@ def reason(out):
         return "its developer disk image isn't mounted (restarted?), which needs it unlocked: unlock it once on Wi-Fi"
     if re.search(r"locked|10003", out, re.I):
         return "locked: unlock it"
+    if refused(out):
+        # The device answered and said no: its own words, not "not answering" for a profile that "was not found".
+        lines = [line.strip() for line in out.splitlines() if refused(line)]
+        return (lines[0] if lines else out.strip().splitlines()[-1])[:120]
     if re.search(r"4016|unavailable|not (be )?found|no device|timed out|timeout", out, re.I):
         return NOT_ANSWERING
     # A phone on the network whose tunnel is up can still drop each connection as it opens (CoreDeviceError 4000,
@@ -396,20 +400,31 @@ def reason(out):
     return (lines[0] if lines else out.strip().splitlines()[-1] if out.strip() else "failed")[:120]
 
 
+def refused(out):
+    """Whether devicectl's output is the device refusing what it was sent: iOS's installer errors (0xe80080..) and its
+    signature and profile complaints, whatever else they say ("…profile for this executable was not found" isn't a
+    device that wasn't found). Never when the connection itself failed: that's reaching the device, asked again."""
+    return bool(re.search(r"0xe80080[0-9a-f]{2}|ApplicationVerificationFailed|signature (is )?invalid|invalid (code )?"
+                          r"signature|provisioning profile", out, re.I)
+                and not re.search(r"error (4000|4016)\b|unavailable|no device|timed out|timeout|reset by peer|"
+                                  r"NWError|tunnel|disconnected|could not be established", out, re.I))
+
+
 def unreachable(why):
     """Whether reason()'s why is about reaching the device (not answering, dropped, locked, its disk image), not
     about what was sent to it."""
     return why in (NOT_ANSWERING, DROPPED) or why.startswith("locked") or "disk image" in why
 
 
-def attempt(args, deadline):
-    """devicectl until it works or the deadline passes: (worked, output)."""
+def attempt(args, deadline, give_up=None):
+    """devicectl until it works or the deadline passes, or at once when give_up(output) says another try won't do:
+    (worked, output)."""
     pause = 5
     while True:
         code, out = run(["xcrun", "devicectl", *args, "--timeout", "120"], timeout=240)
         if code == 0:
             return True, out
-        if now() >= deadline:
+        if now() >= deadline or (give_up and give_up(out)):
             return False, out
         sleep(pause)
         pause = min(pause * 2, 30)
@@ -804,13 +819,17 @@ def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK
                     installing()
 
         def attempt_one(name, udid):
-            worked, out = attempt(["device", "install", "app", "--device", udid, products[name]], deadline)
-            if not worked and products[name] != plain and not unreachable(reason(out)):
-                # The device refused the renamed copy itself (its signature, say), where the build would have done:
-                # it gets the build as it is, so a name is never why a device misses an install.
-                notify(f'{app["name"]} on {title(name)}\'s device: it refused the copy that shows as '
-                       f'"{shown.get(name)}" ({reason(out)}), so it gets the build as it is')
+            copy = products[name] != plain
+            sent = ["device", "install", "app", "--device", udid, products[name]]
+            worked, out = attempt(sent, deadline, give_up=refused) if copy else attempt(sent, deadline)
+            if not worked and copy and (refused(out) or not unreachable(reason(out))):
+                # The device refused the renamed copy itself (its signature or profile, say): the build as it is goes
+                # instead, so a name is never why a device misses an install.
+                why = reason(out)
                 worked, out = attempt(["device", "install", "app", "--device", udid, plain], max(deadline, now() + 60))
+                notify(f'{app["name"]} on {title(name)}\'s device: it refused the copy that shows as '
+                       f'"{shown.get(name)}" ({why}), so '
+                       + ("it got the build as it is" if worked else f"it tried the build as it is: {reason(out)}"))
             line = (f"{stamp()} {app['repo'].replace('/', '--')} {name} {branch} {found['commit']} "
                     f"{found['version']} {how}")
             tried = os.path.join(state_dir(app["repo"]), f"tried-{name}")
