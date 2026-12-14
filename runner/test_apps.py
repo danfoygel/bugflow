@@ -1453,6 +1453,69 @@ class NameTests(Base):
         self.assertEqual(len(sent), 1)
         self.assertEqual(self.notes, [])
 
+    def test_devicectl_says_the_name_each_build_shows(self):
+        listing = {"result": {"apps": [
+            {"bundleIdentifier": "me.demo", "bundleVersion": "42", "name": "Sam's 360", "builtByDeveloper": True},
+            {"bundleIdentifier": "me.store", "bundleVersion": "3", "name": "Store", "builtByDeveloper": False},
+        ]}}
+        self.assertEqual(apps.developer_names(listing), {"me.demo": "Sam's 360"})
+        saved = apps.devicectl_json
+        apps.devicectl_json = lambda args, timeout: (0, "", listing)
+        try:
+            found = apps.device_apps("U")
+            self.assertEqual((found, found.names), ({"me.demo": "42"}, {"me.demo": "Sam's 360"}))
+            look = apps.inventory([("sam", "U")], {"sam"}, dry=False)["sam"]
+            self.assertEqual(look["names"], {"me.demo": "Sam's 360"})
+        finally:
+            apps.devicectl_json = saved
+
+    def test_what_it_shows_is_the_newer_of_the_look_and_the_install(self):
+        look = {"at": time.time() - 60, "apps": {"me.demo": "42"}, "names": {"me.demo": "Old"}}
+        self.assertEqual(apps.names_on(self.app, "sam", look), ("Old", None, "Demo"))    # its own name comes next
+        self.assertEqual(apps.names_on(self.app, "sam", None), (None, None, None))       # nobody's said
+        self.name("sam", "Sam")
+        self.install(["sam"])
+        self.assertEqual(apps.names_on(self.app, "sam", look), ("Sam", "Sam", None))
+        # A later look is the word: the name devicectl reports, whatever was installed.
+        self.assertEqual(apps.names_on(self.app, "sam", dict(look, at=time.time() + 60)), ("Old", "Sam", "Sam"))
+        self.name("sam", "Sammy")                                    # a new name: shows from the next install
+        self.assertEqual(apps.names_on(self.app, "sam", look), ("Sam", "Sammy", "Sammy"))
+        self.name("sam", "--clear")
+        self.assertEqual(apps.names_on(self.app, "sam", look), ("Sam", None, "Demo"))
+
+    def test_a_refused_copy_records_the_build_s_own_name(self):
+        self.name("sam", "Sam")
+        self.refuse_copies("ERROR: The application's signature is invalid (0xe8008001)")
+        self.install(["sam"])
+        self.assertEqual(apps.names_on(self.app, "sam", None), ("Demo", "Sam", "Sam"))
+
+    def test_status_says_each_devices_name(self):
+        self.name("sam", "Sam's 360")
+        self.install()
+        self.name("lee", "Lee")                                       # set since lee's install
+        now_ = time.time() - 600
+        on = {n: {"at": now_, "apps": {"me.demo": "42"}} for n in ("sam", "lee")}
+        entry = apps.report(self.app, on, {})
+        self.assertEqual(entry["own_name"], "Demo")
+        found = {d["name"]: (d["shown"], d["display_name"], d["pending_name"]) for d in entry["devices"]}
+        self.assertEqual(found, {"sam": ("Sam's 360", "Sam's 360", None), "lee": ("Demo", "Lee", "Lee")})
+        # The updates' lines say so too.
+        self.log("sam", "main", self.a)
+        self.log("lee", "main", self.a)
+        out = []
+        apps.update(self.app, {u: ("", True) for _, u, _ in apps.devices()}, True, say=out.append, apps_on=on)
+        sam = next(line for line in out if line.startswith("  sam"))
+        lee = next(line for line in out if line.startswith("  lee"))
+        self.assertIn('shown as "Sam\'s 360"', sam)
+        self.assertNotIn("from its next install", sam)
+        self.assertNotIn("shown as", lee)                             # its own name: nothing to say
+        self.assertIn('"Lee" from its next install', lee)
+        # Named, and nothing has said what it shows: the name it was given.
+        os.remove(os.path.join(apps.HOME, "me--demo", "installed-name-lee"))
+        out = []
+        apps.update(self.app, {u: ("", True) for _, u, _ in apps.devices()}, True, say=out.append, apps_on=on)
+        self.assertIn('named "Lee" (not looked at since)', next(line for line in out if line.startswith("  lee")))
+
     @unittest.skipUnless(shutil.which("codesign"), "macOS only")
     def test_a_build_signed_ad_hoc_has_no_identity_to_sign_with(self):
         # The real codesign: a bundle signed ad hoc (as an unsigned build would be) carries no certificate to sign

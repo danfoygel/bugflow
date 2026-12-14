@@ -41,7 +41,8 @@ PY
     v=\$(cat "$T/installed-\$device" 2>/dev/null)
     store='{"bundleIdentifier": "me.store", "bundleVersion": "9", "builtByDeveloper": false}'
     demo=""
-    [ -n "\$v" ] && demo="{\"bundleIdentifier\": \"me.demo\", \"bundleVersion\": \"\$v\", \"builtByDeveloper\": true}, "
+    shown=\$(cat "$T/shown-\$device" 2>/dev/null); [ "\${shown:--}" = - ] && shown=Demo
+    [ -n "\$v" ] && demo="{\"bundleIdentifier\": \"me.demo\", \"bundleVersion\": \"\$v\", \"name\": \"\$shown\", \"builtByDeveloper\": true}, "
     echo "{\"result\": {\"apps\": [\$demo\$store]}}" >"\$out" ;;
   "device info lockState"*)
     # Locked unless unlocked-<udid> says it's in use.
@@ -189,6 +190,8 @@ grep -q "/Demo.app$" "$T/signed" || fail "the copy wasn't signed again"
 grep -q "me--demo sam main $(git rev-parse HEAD) $(git rev-list --count HEAD) update" "$T/home/installs.log" ||
   fail "installs.log with a name"
 bugflow apps run >/dev/null; [ "$(installs)" = 4 ] || fail "a named device installed again with nothing new"
+[[ $(bugflow apps) == *"sam        current  "*"shown as \"Sam's 360\""* ]] || fail "status without the name: $(bugflow apps)"
+bugflow apps status --json | grep -q '"shown": "Sam'"'"'s 360"' || fail "--json without the name"
 # A copy that can't be signed: the build goes on as it is, with a notification.
 touch "$T/unsignable"
 echo six >six && git add six && git commit -qm six && git push -q origin main
@@ -198,6 +201,9 @@ bugflow apps run >/dev/null
 grep -q "couldn't make the copy that shows as" "$T/notes" || fail "no notification of the unsigned copy"
 rm "$T/unsignable"
 [[ $(bugflow apps name sam --clear --app "$T/demo") == *"its own name again"* ]] || fail "apps name --clear"
+bugflow apps name sam "Sam's 360" --app "$T/demo" >/dev/null
+[[ $(bugflow apps) == *"\"Sam's 360\" from its next install"* ]] || fail "a name not yet installed: $(bugflow apps)"
+bugflow apps name sam --clear --app "$T/demo" >/dev/null
 [[ $(bugflow apps name) == *"No names"* ]] || fail "a name left after --clear"
 
 # Held by hand.

@@ -551,7 +551,11 @@ bin/bugflow install                                     # the launchd jobs, bugf
   build's, its build number included, so the install log and every check of which build a device has are as
   before. When the copy can't be made or signed, or the device refuses it where the build would do (not when it's
   just not answering), the device gets the build as it is, with a notification: a name is never why a device misses
-  an install. A new name shows from the device's next install.
+  an install. A new name shows from the device's next install. `bugflow apps` (and `--json`, and each device's row
+  in the menubar's App installs) says what each device shows when it isn't the app's own name, going by the newer of
+  what `devicectl` last reported and the last install from here, and the name its next install brings when that
+  differs (a name set or cleared since, or a copy that didn't go on): `shown as "Spudge360"`, `"Dad360" from its
+  next install`.
 - **Notifications:** at each install; once a day for a device held, or behind and unseen, for 3 days, or found
   unlocked on 3 days while waiting to be locked (only where the app is on the device); and once when a commit doesn't build or pass its tests (or can't be
   signed here).
@@ -560,10 +564,10 @@ bin/bugflow install                                     # the launchd jobs, bugf
 
 **State**, in `~/.claude/bugflow`: `devices`, `installs.log` (every install from here: time, app, device, branch,
 commit, build number, and `update` or `hand`), `apps.log` (the updates' events), `devices.seen`, `devices.apps` (the developer builds on
-each device when a pass last looked), and per app `<owner>--<name>/` with
+each device when a pass last looked, and the name each shows), and per app `<owner>--<name>/` with
 `app.json`, `checkout/`, `hold-<device>` / `release-<device>`, `display-name-<device>` (`apps name`'s name for
-it), `waiting-<device>` (since when, for which commit of
-main and on which days the updates have waited for it to be locked), `unanswered-<device>` (since when a device due
+it), `installed-name-<device>` (the name its last install from here shows), `waiting-<device>` (since when, for
+which commit of main and on which days the updates have waited for it to be locked), `unanswered-<device>` (since when a device due
 main hasn't said which build it has, for which commit of main, and why), `first-<device>` (when a device with no install from
 here was first met, for its reminder), `failed-<commit>`, `build.log`, `main-builds` (each build of main: its build
 number and commit) and `tried-<device>` (the installs `devicectl` gave up on since the

@@ -50,9 +50,10 @@ State in $BUGFLOW_HOME (default ~/.claude/bugflow): devices (private: never in a
 from here: time, app, device, branch, commit, build number, and `update` or `hand`), apps.log (the updates' events),
 apps.paused (`bugflow pause installs`, or the menubar app's Pause installs: when it was paused), and per app
 <owner>--<name>/ with app.json, checkout/, hold-<device>, release-<device>, waiting-<device>, unanswered-<device>,
-display-name-<device> (`apps name`: private, like the devices), built, build.log, main-builds (each build of main:
-build number and commit) and tried-<device> (the installs devicectl gave up on since the device's last install, as
-their installs.log lines would have been, until the device shows a build none of them is).
+display-name-<device> (`apps name`: private, like the devices), installed-name-<device> (the name its last install
+from here shows), built, build.log, main-builds (each build of main: build number and commit) and tried-<device> (the
+installs devicectl gave up on since the device's last install, as their installs.log lines would have been, until the
+device shows a build none of them is).
 Python 3.9, no packages; macOS's xcrun devicectl, xcodebuild and xcodegen, and `gh` for a branch's PR.
 """
 import argparse
@@ -305,6 +306,18 @@ def developer_apps(data):
             if a.get("bundleIdentifier") and a.get("builtByDeveloper", True) is not False}
 
 
+class Apps(dict):
+    """developer_apps()'s {bundle ID: CFBundleVersion}, with `names`: {bundle ID: the name under its icon}."""
+    names = {}
+
+
+def developer_names(data):
+    """{bundle ID: the name devicectl says it shows under its icon} of the developer builds in `devicectl device info
+    apps` JSON (an `apps name` copy shows that name, any other build its own)."""
+    return {a["bundleIdentifier"]: a["name"] for a in data.get("result", {}).get("apps", [])
+            if a.get("bundleIdentifier") and a.get("name") and a.get("builtByDeveloper", True) is not False}
+
+
 def installed_version(udid, bundle_id):
     """(version, devicectl's output): the CFBundleVersion of the app's developer build on a device, "none" when there
     isn't one (not installed, or only from the App Store), None when the device doesn't answer (the output says why:
@@ -317,11 +330,14 @@ def installed_version(udid, bundle_id):
 
 
 def device_apps(udid):
-    """Every developer build on a device, {bundle ID: CFBundleVersion}, in one call; None when it doesn't answer."""
+    """Every developer build on a device, {bundle ID: CFBundleVersion} with their names (Apps), in one call; None when
+    it doesn't answer."""
     code, _, data = devicectl_json(["device", "info", "apps", "--device", udid, "--timeout", "60"], 120)
     if code != 0 or not data:
         return None
-    return developer_apps(data)
+    found = Apps(developer_apps(data))
+    found.names = developer_names(data)
+    return found
 
 
 def locked(udid):
@@ -335,7 +351,8 @@ def locked(udid):
 
 
 def inventory(targets, here, dry, max_age=3600):
-    """What's on each device, as last seen: {name: {"at": seconds, "apps": {bundle ID: version}}}, from
+    """What's on each device, as last seen: {name: {"at": seconds, "apps": {bundle ID: version}, "names": {bundle ID:
+    the name under its icon}}}, from
     $BUGFLOW_HOME/devices.apps; unless dry, asked again first of each target in `here` (names) whose entry is older
     than max_age, so a pass doesn't wake every phone every few minutes. An install asks the device itself again
     anyway (install_due), so an hour-old answer never decides one.
@@ -369,6 +386,8 @@ def inventory(targets, here, dry, max_age=3600):
                     found[name] = dict(last, empty_since=since, empty_last=now())
                     continue
             found[name] = {"at": now(), "apps": apps}
+            if getattr(apps, "names", None):
+                found[name]["names"] = apps.names
     os.makedirs(HOME, exist_ok=True)
     with open(path + ".tmp", "w") as f:
         json.dump(found, f)
@@ -819,7 +838,8 @@ def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK
                 # The device refused the renamed copy itself (its signature or profile, say): the build as it is goes
                 # instead, so a name is never why a device misses an install.
                 why = reason(out)
-                worked, out = attempt(["device", "install", "app", "--device", udid, plain], max(deadline, now() + 60))
+                sent[-1] = plain
+                worked, out = attempt(sent, max(deadline, now() + 60))
                 notify(f'{app["name"]} on {title(name)}\'s device: it refused the copy that shows as '
                        f'"{shown.get(name)}" ({why}), so '
                        + ("it got the build as it is" if worked else f"it tried the build as it is: {reason(out)}"))
@@ -837,6 +857,8 @@ def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK
                 return
             with log, open(os.path.join(HOME, "installs.log"), "a") as f:
                 f.write(line + "\n")
+            # The name it shows now, for `apps status`: the copy's, or the build's own when that's what went.
+            write_lines(os.path.join(state_dir(app["repo"]), f"installed-name-{name}"), [bundle_name(app, sent[-1])])
             if os.path.exists(tried):
                 os.remove(tried)
             results[name] = "installed"
@@ -874,6 +896,39 @@ def display_names(app):
             if shown:
                 found[entry[len("display-name-"):]] = shown
     return found
+
+
+def bundle_name(app, product):
+    """The name a built app shows under its icon: its Info.plist's CFBundleDisplayName, else CFBundleName, else the
+    app's (its scheme's) name."""
+    try:
+        with open(os.path.join(product, "Info.plist"), "rb") as f:
+            info = plistlib.load(f)
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        info = {}
+    return str(info.get("CFBundleDisplayName") or info.get("CFBundleName") or app["name"])
+
+
+def own_name(app):
+    """The name the app shows by itself, without `apps name`: the updates' last build's, else the app's."""
+    return bundle_name(app, product_path(app, os.path.join(state_dir(app["repo"]), "checkout")))
+
+
+def names_on(app, device, on, own=None):
+    """(shown, display_name, pending): the name the app shows under its icon on a device as last known, the newer of
+    the last look's (devicectl's) and the last install's from here, or None when neither says; `apps name`'s name for
+    it, or None; and the name its next install brings, when that isn't what it shows (a new name, or one cleared since
+    its install, or a copy that couldn't be made or was refused), else None."""
+    path = os.path.join(state_dir(app["repo"]), f"installed-name-{device}")
+    looked = ((on or {}).get("names") or {}).get(app["bundle_id"])
+    installed = read_file(path)
+    if installed and (not looked or os.path.getmtime(path) >= (on or {}).get("at", 0)):
+        shown = installed
+    else:
+        shown = looked
+    wanted = display_names(app).get(device)
+    expected = wanted or own or own_name(app)
+    return shown, wanted, expected if shown and shown != expected else None
 
 
 def signer(path):
@@ -1414,7 +1469,11 @@ def update(app, known, dry, say=print, apps_on=None):
             shown, shown_why = "unanswered", f"{shown_why} · not answering since {stamp(stuck[0])[5:16]}: {stuck[1]}"
         elif since_wait:
             shown, shown_why = "waiting", f"{shown_why} · {waiting_why(since_wait)}"
-        say(f"  {name:<10} {shown:<8} {shown_why}{' · on the network' if name in here else ''}{unknown}")
+        on_icon, wanted, pending = names_on(app, name, on)
+        named = (f' · shown as "{on_icon}"' if on_icon and on_icon != own_name(app) else "") + (
+            f' · "{pending}" from its next install' if pending else "") + (
+            f' · named "{wanted}" (not looked at since)' if wanted and not on_icon else "")
+        say(f"  {name:<10} {shown:<8} {shown_why}{named}{' · on the network' if name in here else ''}{unknown}")
         if not dry and (state != "update" or name not in here and now() - last_seen[name] >= DAYS * 86400):
             # Current or held now, nothing to wait for; or away so long the unseen reminder has taken over: the wait
             # starts over when it's back. A shorter trip (a day out, a locked phone off Wi-Fi) keeps its days.
@@ -1834,8 +1893,9 @@ def report(app, apps_on, last_seen, known=None, contains=()):
     menubar can tell which devices have a fix."""
     checkout = app["checkout"]
     main = default_branch(checkout)
+    own = own_name(app)
     entry = {"name": app["name"], "repo": app["repo"], "checkout": checkout, "bundle_id": app["bundle_id"],
-             "main": main, "updates": bool(app.get("to")), "devices": [], "installs": installs(app)}
+             "main": main, "updates": bool(app.get("to")), "own_name": own, "devices": [], "installs": installs(app)}
     code, target = git(checkout, "rev-parse", "--verify", "-q", f"origin/{main}")
     if code != 0:
         entry["error"] = f"no origin/{main} in {checkout}"
@@ -1859,7 +1919,9 @@ def report(app, apps_on, last_seen, known=None, contains=()):
         # still listed ("disconnected": no tunnel up, but there), so one it doesn't list has gone, or is too deeply
         # asleep for an install to reach. Only when it can't say does a pass's sighting within RECENT stand in.
         reachable = here if known is not None else bool(seen_at) and now() - seen_at <= RECENT
+        on_icon, wanted, pending = names_on(app, name, on, own) if has else (None, None, None)
         device = {"name": name, "installed": has, "version": version, "checked": on.get("at") if on else None,
+                  "shown": on_icon, "display_name": wanted, "pending_name": pending,
                   "seen": seen_at, "reachable": reachable, "branch": last[1] if last else None,
                   "contains": containing(checkout, contains, build_commit(app, name, version)) if has else []}
         if has is False:

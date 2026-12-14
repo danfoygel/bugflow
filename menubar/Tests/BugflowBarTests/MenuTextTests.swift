@@ -315,6 +315,32 @@ final class MenuTextTests: XCTestCase {
                   failedWhy: failed.map { _ in why }, buildLog: failed.map { _ in "/h/me--app/build.log" })
     }
 
+    func testDeviceNames() throws {
+        let json = """
+        {"name": "Wife360", "repo": "me/app", "checkout": "/x", "bundle_id": "me.app", "main": "main", "commit": "abc",
+         "updates": true, "own_name": "Wife360", "installs": [], "error": null, "devices": [
+          {"name": "stella", "state": "current", "why": "", "installed": true, "version": "767", "checked": null,
+           "seen": null, "shown": "Spudge360", "display_name": "Spudge360", "pending_name": null},
+          {"name": "dan", "state": "current", "why": "", "installed": true, "version": "767", "checked": null,
+           "seen": null, "shown": "Wife360", "display_name": "Dad360", "pending_name": "Dad360"},
+          {"name": "simon", "state": "current", "why": "", "installed": true, "version": "767", "checked": null,
+           "seen": null, "shown": "Wife360", "display_name": null, "pending_name": null}]}
+        """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let status = try decoder.decode(AppStatus.self, from: Data(json.utf8))
+        XCTAssertEqual(status.ownName, "Wife360")
+        let texts = status.devices.map { $0.nameText(own: "Wife360") }
+        XCTAssertEqual(texts, ["shows \u{201C}Spudge360\u{201D}", "\u{201C}Dad360\u{201D} at its next install", nil])
+        XCTAssertTrue(status.details.contains("stella: up to date · build 767 · shows \u{201C}Spudge360\u{201D}"))
+        // From a bugflow from before the names: nothing to say.
+        XCTAssertNil(device("lee", "current", installed: true).nameText(own: "App"))
+        // Named, and nothing has said what it shows yet.
+        var lee = device("lee", "current", installed: true)
+        lee.displayName = "Lee360"
+        XCTAssertEqual(lee.nameText(own: "App"), "named \u{201C}Lee360\u{201D}")
+    }
+
     func testAppSummaryWhenMainFailedToBuild() {
         let status = app([device("dan", "update", installed: true), device("sam", "update", installed: true),
                           device("lee", "current", installed: true)], failed: "7f70e65")
