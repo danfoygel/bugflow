@@ -170,10 +170,6 @@ final class MenuTextTests: XCTestCase {
         // The rest are held: they don't keep it listed either.
         XCTAssertFalse(Devices.waiting(fixed, app([has, device("sam", "held", installed: true)])))
         XCTAssertTrue(repo([fixed]).visible(apps: [app([has, device("sam", "held", installed: true)])]).isEmpty)
-        XCTAssertEqual(repo([fixed]).fixedAndInstalled(apps: [app([has, device("sam", "held", installed: true)])]), 1)
-        XCTAssertEqual(Devices.every(app([has, device("sam", "held", installed: true)])), "every device that isn't held")
-        XCTAssertEqual(Devices.every(app([has])), "every device")
-        XCTAssertEqual(repo([fixed]).fixedAndInstalled(apps: [app([has])]), 1)
         XCTAssertTrue(repo([fixed]).visible(apps: [app([has])]).isEmpty)
         // Not merged yet: every device waits on it, and it stays.
         let open = item(6, [.done, .you, .todo, .todo, .todo, .todo, .todo, .todo])
@@ -182,16 +178,11 @@ final class MenuTextTests: XCTestCase {
         // No updates: no devices, and a fix leaves the list once it's closed.
         XCTAssertTrue(Devices.targets(app([has], updates: false)).isEmpty)
         XCTAssertFalse(Devices.waiting(fixed, app([has], updates: false)))
-        XCTAssertNil(repo([fixed]).fixedAndInstalled(apps: [app([has], updates: false)]))
 
-        // The owner's own PR, merged: listed like a fix until every device has it, and the repo's merged ones are
-        // changes, not just fixes.
-        XCTAssertFalse(repo([fixed]).listsMerges)
+        // The owner's own PR, merged: listed like a fix until every device has it.
         let mine = item(7, kind: "pr", [.done, .done, .done, .skip, .done], fixed: "m9")
         XCTAssertEqual(repo([mine, fixed]).visible(apps: [app([has])]).map(\.number), [7])
         XCTAssertEqual(Devices.caption(Devices.lights(mine, app([has]))), "Merged · next update: dan")
-        XCTAssertTrue(repo([mine, fixed]).listsMerges)
-        XCTAssertFalse(repo([item(8, kind: "pr", [.done, .auto, .todo, .skip, .todo])]).listsMerges)   // open: not merged
     }
 
     func testAFixTheDevicesWerentAskedAboutIsListedAsChecking() {
@@ -209,7 +200,6 @@ final class MenuTextTests: XCTestCase {
         let lights = Devices.lights(fixed, early)
         XCTAssertEqual(lights.map(\.light), [.todo])
         XCTAssertEqual(Devices.caption(lights), "Merged · checking which devices have it")
-        XCTAssertEqual(repo([fixed]).fixedAndInstalled(apps: [early]), 0)   // not counted as everywhere either
         // With bugflow's own column beside, which knows by itself: its reason stands after.
         var two = app([current, device("sam", "update", installed: true)])
         two.asked = early.asked
@@ -250,20 +240,15 @@ final class MenuTextTests: XCTestCase {
         XCTAssertEqual(red[0].why, "bugflow on this Mac (/Users/x/bugflow, at c7280e5) doesn't have it yet: "
                        + "bugflow update brings it here")
         XCTAssertEqual(Devices.lights(open, nil, running: running).map(\.light), [.todo])
-        // Merged and running here: off the list, and counted.
+        // Merged and running here: off the list.
         status.items = [here, behind, open]
         XCTAssertEqual(status.visible(apps: []).map(\.number), [21, 22])
-        XCTAssertEqual(status.fixedAndInstalled(apps: []), 1)
-        XCTAssertEqual(Devices.everywhere(nil, running: running), "running here")
         // With devices too (not bugflow's case, but it holds): both, the bugflow light last.
         var has = device("dan", "current", installed: true)
         has.contains = ["m2"]
         let both = Devices.lights(behind, app([has]), running: running)
         XCTAssertEqual(both.map(\.light), [.done, .you])
         XCTAssertEqual(Devices.caption(both), "Merged · not running here yet: bugflow update · has it: dan")
-        XCTAssertEqual(Devices.everywhere(app([has]), running: running), "on every device and running here")
-        // Another repo: no running, no column.
-        XCTAssertNil(repo([here]).fixedAndInstalled(apps: []))
 
         let json = #"[{"checkout":"/b","app":"bugflow","code_repo":"me/bugflow","error":null,"items":[],"running":{"checkout":"/b","commit":"c7280e5abc","contains":["m1"]}}]"#
         let decoder = JSONDecoder()
