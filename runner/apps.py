@@ -386,6 +386,10 @@ def reason(out):
         return "its developer disk image isn't mounted (restarted?), which needs it unlocked: unlock it once on Wi-Fi"
     if re.search(r"locked|10003", out, re.I):
         return "locked: unlock it"
+    if refused(out):
+        # The device answered and said no: its own words, not "not answering" for a profile that "was not found".
+        lines = [line.strip() for line in out.splitlines() if refused(line)]
+        return (lines[0] if lines else out.strip().splitlines()[-1])[:120]
     if re.search(r"4016|unavailable|not (be )?found|no device|timed out|timeout", out, re.I):
         return NOT_ANSWERING
     # A phone on the network whose tunnel is up can still drop each connection as it opens (CoreDeviceError 4000,
