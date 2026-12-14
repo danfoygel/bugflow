@@ -2126,8 +2126,11 @@ def pr_steps(cfg, pr, issue):
     elif autofix(pr, summaries[-1]["createdAt"]):
         out["review"] = step("auto", "Its Claude session's Auto-fix addresses the review's findings", by="session")
     else:
-        out["review"] = step("you", "Review findings to fix" + (left_by_autofix(pr)
-                                                                 or (" (the fixer's rounds are done)" if fixer else "")))
+        # A fix PR's findings reach the owner after the fixer's rounds on GitHub or, with no round there, straight
+        # from its own review (SELF_MARK), weighed in its session before it pushed.
+        why = (" (left after the fixer's own review)" if SELF_MARK in body(summaries[-1])
+               else " (the fixer's rounds are done)")
+        out["review"] = step("you", "Review findings to fix" + (left_by_autofix(pr) or (why if fixer else "")))
 
     if checks == "running":
         out["checks"] = step("auto", "Checks running", going=True)

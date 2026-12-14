@@ -2315,6 +2315,14 @@ class AutofixTests(unittest.TestCase):
                     data["prs"][0]["group"], data["prs"][0]["note"])
 
         self.assertEqual(seen(pr), ("yddst", "Review findings to fix", "findings", ""))
+        # A fix PR's: the owner's after the fixer's two rounds, or at once from its own review, saying which.
+        addressed = comment("me", f"{bugflow.MARK}\n### {bugflow.ADDRESSED}", "2026-01-02T12:00:00Z")
+        rounds = dict(pr, comments=[addressed, addressed] + pr["comments"])
+        self.assertEqual(bugflow.pr_steps(cfg, rounds, 3)["review"]["why"],
+                         "Review findings to fix (the fixer's rounds are done)")
+        own = dict(findings, body=findings["body"].replace(bugflow.SUMMARY, f"{bugflow.SELF_MARK}\n{bugflow.SUMMARY}"))
+        self.assertEqual(bugflow.pr_steps(cfg, dict(pr, comments=[own]), 3)["review"]["why"],
+                         "Review findings to fix (left after the fixer's own review)")
         self.assertEqual(seen(dict(pr, autofix=working)),
                          ("addst", "Its Claude session's Auto-fix addresses the review's findings", "autofix",
                           "review findings"))
