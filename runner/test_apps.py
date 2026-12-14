@@ -83,7 +83,7 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.saved = {name: getattr(apps, name) for name in
                       ("HOME", "pr_state", "paired", "installed_version", "locked", "attempt", "build", "notify",
-                       "sleep", "run", "coming_up")}
+                       "sleep", "run", "coming_up", "resign")}
         apps.HOME = os.path.join(self.tmp, "home")
         apps.sleep = lambda seconds: None
         apps.coming_up = lambda udid: False
@@ -1296,6 +1296,154 @@ class UpdateTests(Base):
         # The first line is from before the log said, with no notification of it in apps.log: by hand.
         self.assertEqual([i["how"] for i in apps.installs(self.app)], ["hand", "update", "hand"])
         self.assertTrue(apps.read_lines(os.path.join(apps.HOME, "installs.log"))[1].endswith(" 42 update"))
+
+
+class NameTests(Base):
+    """apps name: the name an app shows under its icon on one device, put on a copy of the build at each install."""
+
+    def setUp(self):
+        super().setUp()
+        self.product = apps.product_path(self.app, self.co)
+        os.makedirs(self.product)
+        with open(os.path.join(self.product, "Info.plist"), "wb") as f:
+            apps.plistlib.dump({"CFBundleIdentifier": "me.demo", "CFBundleVersion": "42",
+                                "CFBundleDisplayName": "Demo"}, f, fmt=apps.plistlib.FMT_BINARY)
+        os.makedirs(os.path.join(self.product, "PlugIns", "Ext.appex"))
+        with open(os.path.join(self.co, "build", ".bugflow-built"), "w") as f:
+            json.dump({"commit": sh(self.co, "git", "rev-parse", "HEAD"), "version": "42"}, f)
+        self.signed, self.installed = [], {}   # the copies signed again; {udid: (display name, build) installed}
+
+        def attempt(args, deadline):
+            with open(os.path.join(args[-1], "Info.plist"), "rb") as f:
+                info = apps.plistlib.load(f)
+            self.installed[args[args.index("--device") + 1]] = (info.get("CFBundleDisplayName"),
+                                                                info["CFBundleVersion"], args[-1])
+            return True, ""
+
+        apps.attempt = attempt
+        apps.resign = self.signed.append
+        os.chdir(self.co)
+        self.addCleanup(os.chdir, os.path.dirname(os.path.abspath(__file__)))
+
+    def name(self, *argv):
+        return quiet_out(apps.main, ["bugflow", "apps", "name", *argv])
+
+    def install(self, names=("sam", "lee")):
+        return quiet(apps.install, self.app, self.co, apps.expand(names), "main")
+
+    def test_set_list_and_clear(self):
+        self.assertIn("No names", self.name())
+        self.assertIn('Demo on sam: shown as "Sam\'s 360" from its next install', self.name("sam", " Sam's 360 "))
+        # In the app's state folder, never in a repo: a family name is as private as the devices.
+        self.assertEqual(apps.read_file(os.path.join(apps.HOME, "me--demo", "display-name-sam")), "Sam's 360")
+        self.assertEqual(apps.display_names(self.app), {"sam": "Sam's 360"})
+        self.assertIn('Demo on sam: "Sam\'s 360"', self.name())
+        self.assertIn("its own name again", self.name("sam", "--clear"))
+        self.assertEqual(apps.display_names(self.app), {})
+        self.assertIn("no name to clear", self.name("sam", "--clear"))
+
+    def test_refused(self):
+        for argv in (("pat", "Pat"), ("kids", "Kids"), ("sam",), ("sam", "  "), ("sam", "Sam", "--clear")):
+            with redirect_stdout(StringIO()), self.assertRaises(apps.Failure, msg=argv):
+                apps.cmd_apps_name(apps.parser().parse_args(["apps", "name", *argv]))
+        self.assertEqual(apps.display_names(self.app), {})
+
+    def test_a_named_device_gets_a_renamed_copy_with_the_same_build(self):
+        self.name("sam", "Sam's 360")
+        results = self.install()
+        self.assertEqual(results, {"sam": "installed", "lee": "installed"})
+        shown, version, path = self.installed["00008130-BBBB0000000000000"]
+        self.assertEqual((shown, version), ("Sam's 360", "42"))
+        self.assertNotEqual(path, self.product)
+        self.assertEqual(self.signed, [path])                             # the copy, signed again
+        self.assertFalse(os.path.exists(path))                            # gone after the install
+        self.assertEqual(self.installed["00008110-CCCC0000000000000"], ("Demo", "42", self.product))
+        with open(os.path.join(self.product, "Info.plist"), "rb") as f:
+            self.assertEqual(apps.plistlib.load(f)["CFBundleDisplayName"], "Demo")   # the build itself is untouched
+        # The install log, and so every check of which build a device has, is the same as without a name.
+        self.assertEqual(sorted((i["device"], i["version"]) for i in apps.installs(self.app)),   # at once: any order
+                         [("lee", "42"), ("sam", "42")])
+
+    def test_one_copy_per_name(self):
+        self.name("sam", "Ours")
+        self.name("lee", "Ours")
+        self.install()
+        self.assertEqual(len(self.signed), 1)
+        self.assertEqual(self.installed["00008130-BBBB0000000000000"][:2], ("Ours", "42"))
+        self.assertEqual(self.installed["00008110-CCCC0000000000000"][:2], ("Ours", "42"))
+
+    def test_the_copy_keeps_the_plists_format_and_the_extensions(self):
+        self.name("sam", "Sam")
+        kept = []
+
+        def look(path):
+            with open(os.path.join(path, "Info.plist"), "rb") as f:
+                kept.append((f.read(8), os.path.isdir(os.path.join(path, "PlugIns", "Ext.appex"))))
+
+        apps.resign = look
+        self.install(["sam"])
+        self.assertEqual(kept, [(b"bplist00", True)])
+
+    def test_a_copy_that_cant_be_signed_installs_the_build_as_it_is(self):
+        self.name("sam", "Sam's 360")
+
+        def refuse(path):
+            raise apps.Failure("codesign couldn't sign it: no identity found")
+
+        apps.resign = refuse
+        self.assertEqual(self.install(), {"sam": "installed", "lee": "installed"})
+        self.assertEqual(self.installed["00008130-BBBB0000000000000"], ("Demo", "42", self.product))
+        self.assertEqual(len(self.notes), 1)
+        self.assertIn('couldn\'t make the copy that shows as "Sam\'s 360" (codesign couldn\'t sign it', self.notes[0])
+        self.assertIn("Sam's device gets it as built", self.notes[0])
+
+    def test_a_copy_the_device_refuses_installs_the_build_as_it_is(self):
+        # It verified here, and iOS still said no: the device gets the build itself, with a notification.
+        self.name("sam", "Sam")
+        sent = []
+        record = apps.attempt
+
+        def attempt(args, deadline):
+            sent.append(args[-1])
+            if args[-1] != self.product:
+                return False, "ERROR: The application's signature is invalid (0xe8008001)"
+            return record(args, deadline)
+
+        apps.attempt = attempt
+        self.assertEqual(self.install(["sam"]), {"sam": "installed"})
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(sent[-1], self.product)
+        self.assertEqual(self.installed["00008130-BBBB0000000000000"], ("Demo", "42", self.product))
+        self.assertIn("Sam's device: it refused the copy that shows as \"Sam\"", self.notes[0])
+        self.assertEqual(apps.installs(self.app)[-1]["version"], "42")
+
+    def test_a_device_that_isnt_there_isnt_sent_the_build_too(self):
+        # Not answering says nothing about the copy: no second install, no notification.
+        self.name("sam", "Sam")
+        sent = []
+        apps.attempt = lambda args, deadline: (sent.append(args[-1]), (False, "error 4016: unavailable"))[1]
+        self.assertEqual(self.install(["sam"]), {"sam": "NOT installed: " + apps.NOT_ANSWERING})
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(self.notes, [])
+
+    @unittest.skipUnless(shutil.which("codesign"), "macOS only")
+    def test_a_build_signed_ad_hoc_has_no_identity_to_sign_with(self):
+        # The real codesign: a bundle signed ad hoc (as an unsigned build would be) carries no certificate to sign
+        # its copy with, so the device gets the build as it is.
+        with open(os.path.join(self.product, "Demo"), "w") as f:
+            f.write("#!/bin/sh\n")
+        with open(os.path.join(self.product, "Info.plist"), "wb") as f:
+            apps.plistlib.dump({"CFBundleIdentifier": "me.demo", "CFBundleVersion": "42", "CFBundleExecutable": "Demo"},
+                               f)
+        shutil.rmtree(os.path.join(self.product, "PlugIns"))
+        sh(self.co, "codesign", "--force", "--sign", "-", self.product)
+        apps.resign = self.saved["resign"]
+        with self.assertRaisesRegex(apps.Failure, "no certificate in its signature"):
+            apps.signer(self.product)
+        self.name("sam", "Sam")
+        self.install(["sam"])
+        self.assertEqual(self.installed["00008130-BBBB0000000000000"][:2], (None, "42"))
+        self.assertIn("no certificate in its signature", self.notes[0])
 
 
 class BrokenMainTests(Base):

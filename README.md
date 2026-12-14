@@ -477,6 +477,8 @@ bin/bugflow apps status --json --contains <commit>…     # the same as data, ea
 bin/bugflow apps install [<devices>…] [--launch]        # from an app's worktree: this branch's build, by hand
 bin/bugflow apps hold sam | release sam                 # keep the updates off a device, or give it back
 bin/bugflow apps release sam --install --app ~/Dev/MyApp # override the hold: main on it now (Install now, in the app)
+bin/bugflow apps name sam "Sam's App" --app ~/Dev/MyApp  # the name under its icon on sam, from its next install
+bin/bugflow apps name sam --clear --app ~/Dev/MyApp     # its own name again; `apps name` alone lists them
 bin/bugflow pause | resume installs                     # stop or restart the updates (the menubar's Pause installs)
 bin/bugflow install                                     # the launchd jobs, bugflow.apps among them
 ```
@@ -540,15 +542,27 @@ bin/bugflow install                                     # the launchd jobs, bugf
   it releases the device and installs the updates' build of main on it now, building it first if need be. It
   refuses a main that didn't build or pass its tests, leaving the hold; a device the install doesn't reach after
   that stays released, and the updates bring it to main when they next see it.
+- **A name of its own on one device:** iOS shows an app under its `CFBundleDisplayName`, which is fixed when it's
+  signed, and one build goes to every device. So `apps name <device> "<name>"` has each install on that device (the
+  updates', `apps install` and `release --install` alike) put on a copy of the build: its `Info.plist`'s
+  `CFBundleDisplayName` set, and the outer app signed again by the identity that signed the build (`codesign
+  --preserve-metadata=entitlements,requirements,flags`, the same `codesign` that `xcodebuild` signs with under
+  launchd). The extensions in `PlugIns/` aren't touched, and their signatures still hold. Everything else is the
+  build's, its build number included, so the install log and every check of which build a device has are as
+  before. When the copy can't be made or signed, or the device refuses it where the build would do (not when it's
+  just not answering), the device gets the build as it is, with a notification: a name is never why a device misses
+  an install. A new name shows from the device's next install.
 - **Notifications:** at each install; once a day for a device held, or behind and unseen, for 3 days, or found
   unlocked on 3 days while waiting to be locked (only where the app is on the device); and once when a commit doesn't build or pass its tests (or can't be
   signed here).
-- **Privacy:** device names and UDIDs live only in `~/.claude/bugflow/devices`, never in a repo.
+- **Privacy:** device names and UDIDs live only in `~/.claude/bugflow/devices`, and `apps name`'s names only in the
+  app's state folder, never in a repo.
 
 **State**, in `~/.claude/bugflow`: `devices`, `installs.log` (every install from here: time, app, device, branch,
 commit, build number, and `update` or `hand`), `apps.log` (the updates' events), `devices.seen`, `devices.apps` (the developer builds on
 each device when a pass last looked), and per app `<owner>--<name>/` with
-`app.json`, `checkout/`, `hold-<device>` / `release-<device>`, `waiting-<device>` (since when, for which commit of
+`app.json`, `checkout/`, `hold-<device>` / `release-<device>`, `display-name-<device>` (`apps name`'s name for
+it), `waiting-<device>` (since when, for which commit of
 main and on which days the updates have waited for it to be locked), `unanswered-<device>` (since when a device due
 main hasn't said which build it has, for which commit of main, and why), `first-<device>` (when a device with no install from
 here was first met, for its reminder), `failed-<commit>`, `build.log`, `main-builds` (each build of main: its build
