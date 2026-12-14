@@ -1313,7 +1313,7 @@ class NameTests(Base):
             json.dump({"commit": sh(self.co, "git", "rev-parse", "HEAD"), "version": "42"}, f)
         self.signed, self.installed = [], {}   # the copies signed again; {udid: (display name, build) installed}
 
-        def attempt(args, deadline):
+        def attempt(args, deadline, give_up=None):
             with open(os.path.join(args[-1], "Info.plist"), "rb") as f:
                 info = apps.plistlib.load(f)
             self.installed[args[args.index("--device") + 1]] = (info.get("CFBundleDisplayName"),
@@ -1397,31 +1397,58 @@ class NameTests(Base):
         self.assertIn('couldn\'t make the copy that shows as "Sam\'s 360" (codesign couldn\'t sign it', self.notes[0])
         self.assertIn("Sam's device gets it as built", self.notes[0])
 
-    def test_a_copy_the_device_refuses_installs_the_build_as_it_is(self):
-        # It verified here, and iOS still said no: the device gets the build itself, with a notification.
-        self.name("sam", "Sam")
+    def refuse_copies(self, error, plain_too=False):
+        """devicectl refusing the renamed copy with `error` (the build itself too, with plain_too): what was sent."""
         sent = []
         record = apps.attempt
 
-        def attempt(args, deadline):
+        def attempt(args, deadline, give_up=None):
             sent.append(args[-1])
-            if args[-1] != self.product:
-                return False, "ERROR: The application's signature is invalid (0xe8008001)"
+            if args[-1] != self.product or plain_too:
+                return False, error
             return record(args, deadline)
 
         apps.attempt = attempt
-        self.assertEqual(self.install(["sam"]), {"sam": "installed"})
-        self.assertEqual(len(sent), 2)
-        self.assertEqual(sent[-1], self.product)
-        self.assertEqual(self.installed["00008130-BBBB0000000000000"], ("Demo", "42", self.product))
-        self.assertIn("Sam's device: it refused the copy that shows as \"Sam\"", self.notes[0])
+        return sent
+
+    def test_a_copy_the_device_refuses_installs_the_build_as_it_is(self):
+        # It verified here, and iOS still said no: the device gets the build itself, with a notification. The profile
+        # error says "not found", which isn't a device that wasn't found.
+        for error in ("ERROR: The application's signature is invalid (0xe8008001)",
+                      "ERROR: A valid provisioning profile for this executable was not found. (0xe8008015)"):
+            self.notes.clear()
+            self.installed.clear()
+            self.name("sam", "Sam")
+            sent = self.refuse_copies(error)
+            self.assertEqual(self.install(["sam"]), {"sam": "installed"}, error)
+            self.assertEqual(len(sent), 2)
+            self.assertEqual(self.installed["00008130-BBBB0000000000000"], ("Demo", "42", self.product))
+            self.assertEqual(len(self.notes), 1)
+            self.assertIn("Sam's device: it refused the copy that shows as \"Sam\"", self.notes[0])
+            self.assertIn("so it got the build as it is", self.notes[0])
         self.assertEqual(apps.installs(self.app)[-1]["version"], "42")
+
+    def test_a_refused_copy_and_build_say_so(self):
+        self.name("sam", "Sam")
+        self.refuse_copies("ERROR: The application's signature is invalid (0xe8008001)", plain_too=True)
+        self.assertTrue(self.install(["sam"])["sam"].startswith("NOT installed"))
+        self.assertIn("it tried the build as it is:", self.notes[0])
+
+    def test_a_refusal_isnt_tried_again_until_the_deadline(self):
+        # Asking again won't change iOS's mind: the copy's refusal ends its tries at once, not after the whole wait.
+        calls = []
+        apps.run = lambda cmd, cwd=None, timeout=600: (calls.append(cmd), (1, "Failed (0xe8008015)"))[1]
+        self.assertEqual(self.saved["attempt"](["device", "install"], apps.now() + 600, give_up=apps.refused)[0], False)
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(apps.refused("error 4016: unavailable"))
+        self.assertFalse(apps.refused("Connection reset by peer"))
 
     def test_a_device_that_isnt_there_isnt_sent_the_build_too(self):
         # Not answering says nothing about the copy: no second install, no notification.
         self.name("sam", "Sam")
         sent = []
-        apps.attempt = lambda args, deadline: (sent.append(args[-1]), (False, "error 4016: unavailable"))[1]
+        apps.attempt = lambda args, deadline, give_up=None: (sent.append(args[-1]),
+                                                             (False, "error 4016: unavailable"))[1]
         self.assertEqual(self.install(["sam"]), {"sam": "NOT installed: " + apps.NOT_ANSWERING})
         self.assertEqual(len(sent), 1)
         self.assertEqual(self.notes, [])
