@@ -3,6 +3,7 @@ git is real, in a temporary directory)."""
 import atexit
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1426,6 +1427,8 @@ class NameTests(Base):
             self.assertEqual(len(self.notes), 1)
             self.assertIn("Sam's device: it refused the copy that shows as \"Sam\"", self.notes[0])
             self.assertIn("so it got the build as it is", self.notes[0])
+            self.assertIn(re.search(r"0xe80080\d+", error).group(), self.notes[0])
+            self.assertNotIn(apps.NOT_ANSWERING, self.notes[0])
         self.assertEqual(apps.installs(self.app)[-1]["version"], "42")
 
     def test_a_refused_copy_and_build_say_so(self):
@@ -1433,6 +1436,13 @@ class NameTests(Base):
         self.refuse_copies("ERROR: The application's signature is invalid (0xe8008001)", plain_too=True)
         self.assertTrue(self.install(["sam"])["sam"].startswith("NOT installed"))
         self.assertIn("it tried the build as it is:", self.notes[0])
+        self.assertNotIn(apps.NOT_ANSWERING, self.notes[0])
+
+    def test_a_refusal_is_given_in_the_device_s_words(self):
+        error = "ERROR: A valid provisioning profile for this executable was not found. (0xe8008015)"
+        self.assertEqual(apps.reason(f"Installing...\n{error}\n"), error)
+        self.assertFalse(apps.unreachable(apps.reason(error)))
+        self.assertEqual(apps.reason("ERROR: The device was not found."), apps.NOT_ANSWERING)
 
     def test_a_refusal_isnt_tried_again_until_the_deadline(self):
         # Asking again won't change iOS's mind: the copy's refusal ends its tries at once, not after the whole wait.
