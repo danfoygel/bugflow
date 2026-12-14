@@ -157,6 +157,10 @@ private struct DeviceList: View {
                         GridRow {
                             DeviceIcon(device: device)
                             Text(device.name).scaledFont(.callout)
+                            Text(device.nameText(own: app.ownName ?? app.name) ?? "")
+                                .scaledFont(.callout)
+                                .foregroundStyle(device.pendingName != nil ? .orange : .secondary)
+                                .help(nameHelp(device))
                             Text(device.installed == nil ? "not looked at yet" : app.stateText(device))
                                 .scaledFont(.callout)
                                 .foregroundStyle(device.behind || device.unanswered ? .orange
@@ -175,6 +179,18 @@ private struct DeviceList: View {
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
+    }
+
+    private func nameHelp(_ device: AppDevice) -> String {
+        let own = app.ownName ?? app.name
+        let now = device.shown.map {
+            "It shows \u{201C}\($0)\u{201D} under its icon (as devicectl or the last install from here says)."
+        } ?? "Nothing has said yet which name it shows."
+        guard let pending = device.pendingName else {
+            return device.shown == nil || device.shown == own ? "" : now + " bugflow apps name sets it."
+        }
+        return now + " Its next install puts \u{201C}\(pending)\u{201D} on it"
+            + (device.displayName == nil ? " (its own name: bugflow apps name was cleared)." : " (bugflow apps name).")
     }
 }
 

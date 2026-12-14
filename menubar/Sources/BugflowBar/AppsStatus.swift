@@ -26,7 +26,26 @@ struct AppDevice: Codable, Hashable, Identifiable {
     var branch: String? = nil
     /// Which of the fix commits the menu asked about (`apps status --json --contains`) its build has.
     var contains: [String]? = nil
+    /// The name the app shows under its icon there, as last known (devicectl's last look, or the last install from
+    /// here, whichever is newer); nil when neither has said.
+    var shown: String? = nil
+    /// `bugflow apps name`'s name for it, nil with none.
+    var displayName: String? = nil
+    /// The name its next install brings, when that isn't what it shows (a name set or cleared since its install, or a
+    /// renamed copy that couldn't be made or was refused); nil otherwise.
+    var pendingName: String? = nil
     var id: String { name }
+
+    /// "shows “Sam's 360”" when it shows a name other than the app's own, and "“Sam's 360” at its next install" when
+    /// its next install changes it, or "named “Sam's 360”" when it has a name and nothing has said what it shows yet;
+    /// nil when there's nothing to say.
+    func nameText(own: String) -> String? {
+        var parts: [String] = []
+        if let shown, shown != own { parts.append("shows \u{201C}\(shown)\u{201D}") }
+        if shown == nil, let displayName { parts.append("named \u{201C}\(displayName)\u{201D}") }
+        if let pendingName { parts.append("\u{201C}\(pendingName)\u{201D} at its next install") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
 
     var behind: Bool { installed == true && state == "update" }
     var held: Bool { installed == true && state == "held" }
@@ -64,6 +83,8 @@ struct AppStatus: Codable, Identifiable {
     let commit: String?
     /// Whether main goes to devices by itself (`apps add --to`).
     let updates: Bool
+    /// The name the app shows under its icon by itself, without `bugflow apps name`; nil from a bugflow from before.
+    var ownName: String? = nil
     let devices: [AppDevice]
     let installs: [AppInstall]
     let error: String?
@@ -128,6 +149,7 @@ struct AppStatus: Codable, Identifiable {
         return (failure + devices.map { device in
             var parts = ["\(device.name): \(device.installed == nil ? "not looked at yet" : stateText(device))"]
             if let version = device.version { parts.append("build \(version)") }
+            if let names = device.nameText(own: ownName ?? name) { parts.append(names) }
             parts.append(device.why)
             return parts.joined(separator: " · ")
         }).joined(separator: "\n")

@@ -315,6 +315,32 @@ final class MenuTextTests: XCTestCase {
                   failedWhy: failed.map { _ in why }, buildLog: failed.map { _ in "/h/me--app/build.log" })
     }
 
+    func testDeviceNames() throws {
+        let json = """
+        {"name": "Demo", "repo": "me/app", "checkout": "/x", "bundle_id": "me.app", "main": "main", "commit": "abc",
+         "updates": true, "own_name": "Demo", "installs": [], "error": null, "devices": [
+          {"name": "sam", "state": "current", "why": "", "installed": true, "version": "767", "checked": null,
+           "seen": null, "shown": "Sam's 360", "display_name": "Sam's 360", "pending_name": null},
+          {"name": "lee", "state": "current", "why": "", "installed": true, "version": "767", "checked": null,
+           "seen": null, "shown": "Demo", "display_name": "Lee360", "pending_name": "Lee360"},
+          {"name": "kim", "state": "current", "why": "", "installed": true, "version": "767", "checked": null,
+           "seen": null, "shown": "Demo", "display_name": null, "pending_name": null}]}
+        """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let status = try decoder.decode(AppStatus.self, from: Data(json.utf8))
+        XCTAssertEqual(status.ownName, "Demo")
+        let texts = status.devices.map { $0.nameText(own: "Demo") }
+        XCTAssertEqual(texts, ["shows \u{201C}Sam's 360\u{201D}", "\u{201C}Lee360\u{201D} at its next install", nil])
+        XCTAssertTrue(status.details.contains("sam: up to date · build 767 · shows \u{201C}Sam's 360\u{201D}"))
+        // From a bugflow from before the names: nothing to say.
+        XCTAssertNil(device("lee", "current", installed: true).nameText(own: "App"))
+        // Named, and nothing has said what it shows yet.
+        var lee = device("lee", "current", installed: true)
+        lee.displayName = "Lee360"
+        XCTAssertEqual(lee.nameText(own: "App"), "named \u{201C}Lee360\u{201D}")
+    }
+
     func testAppSummaryWhenMainFailedToBuild() {
         let status = app([device("dan", "update", installed: true), device("sam", "update", installed: true),
                           device("lee", "current", installed: true)], failed: "7f70e65")
