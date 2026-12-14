@@ -402,9 +402,12 @@ def reason(out):
 
 def refused(out):
     """Whether devicectl's output is the device refusing what it was sent: iOS's installer errors (0xe80080..) and its
-    signature, profile and entitlement complaints, whatever else they say ("…profile for this executable was not
-    found" isn't a device that wasn't found)."""
-    return bool(re.search(r"0xe80080|signature|provisioning|entitlement", out, re.I))
+    signature and profile complaints, whatever else they say ("…profile for this executable was not found" isn't a
+    device that wasn't found). Never when the connection itself failed: that's reaching the device, asked again."""
+    return bool(re.search(r"0xe80080[0-9a-f]{2}|ApplicationVerificationFailed|signature (is )?invalid|invalid (code )?"
+                          r"signature|provisioning profile", out, re.I)
+                and not re.search(r"error (4000|4016)\b|unavailable|no device|timed out|timeout|reset by peer|"
+                                  r"NWError|tunnel|disconnected|could not be established", out, re.I))
 
 
 def unreachable(why):
