@@ -610,8 +610,8 @@ stays listed until that checkout's HEAD has its merge commit: red until then ("n
 update", since only [`bugflow update`](#versions) brings it there), then green and off the list.
 The issues the fixer fixes together, in one session and one PR (small fixes that go together: [the fixer](#the-fixer-on-the-mac)), share a box,
 the others pulled up under the newest, from when the fixer lines them up until the PR merges.
-With anything red, **N for you** and **Open all** next to the repo's name open each in its own browser tab. Under the list, how many changes merged in the
-last 30 days are on every device (that isn't held), and the repo's last run.
+With anything red, **N for you** and **Open all** next to the repo's name open each in its own browser tab. With
+nothing listed, the repo is just its name and links.
 While a fixer run is going the ladybug icon fills in, and the list shows a blinking yellow ladybug for each session
 going (device data and local reviews go beside the fixes): beside the latest step on the rows of the issues it's
 working on (every row of a grouped fix's box, even when the session names only its first issue, as its PR's review and
@@ -623,12 +623,12 @@ the end. Above the runs are the sessions still to come: **Queued**, the ones the
 just above it), and **Next check**, approved issues it didn't find, which the next check starts. **View** opens a
 run's stream; **Open** opens its session in the Claude desktop app, to read or continue (finished sessions no longer
 open there on their own). For a repo whose app is registered for [app
-updates](#apps-on-the-familys-devices), a line says how many of its devices have the app and how many need an update
-(its tooltip says where each device stands; while any device needs one, the ladybug icon has an orange dot), and **Installs** opens every install of it from this Mac, newest first:
+updates](#apps-on-the-familys-devices) (while any of its devices needs an update, the ladybug icon has an orange dot),
+**Installs** opens every install of it from this Mac, newest first:
 when, which device, by the updates or by hand, the build number, commit and branch, with each device's state above.
 **Pause fixer**, **Pause installs** and **Pause optimizer**, under the menu's title, stop launchd's fixer runs, app
 updates and [the optimizer](#the-optimizer) (`bugflow pause`): a session or install going finishes, and nothing new
-starts until you click **Resume** (each says, in orange, that it's paused; so does each app's line). Running the fixer
+starts until you click **Resume** (each says, in orange, that it's paused). Running the fixer
 or installing by hand still works; a run by hand doesn't start a paused optimizer. Pause installs shows only with an
 app that gets the updates, and Pause optimizer only with a repo the optimizer is on for (or while either is paused).
 ⌘+ (or ⌘=) makes the text bigger in the menu and every window, ⌘− smaller and ⌘0 puts it back, from 80% to 200%;

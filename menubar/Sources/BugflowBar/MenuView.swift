@@ -260,12 +260,7 @@ struct RepoSection: View {
             } else if repo.items == nil {
                 Text("This bugflow's status has no steps: update the checkout the menubar app runs (bugflow update).")
                     .scaledFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            } else if items.isEmpty {
-                Text(columns == 0 ? "Nothing open."
-                     : "Nothing open: every \(repo.listsMerges ? "change" : "fix") is merged and "
-                       + "\(Devices.everywhere(app, running: repo.running)).")
-                    .scaledFont(.callout).foregroundStyle(.secondary)
-            } else {
+            } else if !items.isEmpty {
                 let reasons = store.runs[repo.checkout]?.running.flatMap(\.reasons) ?? []
                 VStack(alignment: .leading, spacing: 2) {
                     // Those handled together (a grouped fix) in a box: the rows' own padding keeps it off them.
@@ -286,17 +281,6 @@ struct RepoSection: View {
                     }
                 }
             }
-            if let done = repo.fixedAndInstalled(apps: store.apps), done > 0 {
-                Label("\(done) \(repo.listsMerges ? "merged" : "fixed") in the last 30 days and "
-                      + Devices.everywhere(app, running: repo.running), systemImage: "checkmark.circle")
-                    .scaledFont(.caption).foregroundStyle(.secondary)
-            }
-            if let app {
-                AppLine(app: app, paused: store.installsPaused != nil)
-            }
-            if let runs = store.runs[repo.checkout] {
-                LastRun(runs: runs, checkout: repo.checkout)
-            }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
     }
@@ -310,20 +294,6 @@ extension RepoStatus {
     func visible(apps: [AppStatus]) -> [StatusItem] {
         let app = self.app(in: apps)
         return (items ?? []).filter { Devices.waiting($0, app, running: running) }
-    }
-
-    /// Whether what it keeps listed till it's everywhere is every merged change, not just the fixes: bugflow's own
-    /// repo, and an app's whose own PRs (or a bot's) are among its merged items.
-    var listsMerges: Bool { running != nil || (items ?? []).contains { $0.isPR && $0.fixed != nil } }
-
-    /// How many changes merged lately are everywhere they go: on every device, held ones aside (Devices.every says
-    /// so), and for bugflow's own repo, running here (nil with no devices to go to and not bugflow's own).
-    func fixedAndInstalled(apps: [AppStatus]) -> Int? {
-        let app = self.app(in: apps)
-        guard Devices.columns(app, running: running) > 0 else { return nil }
-        return (items ?? []).filter {
-            $0.fixed != nil && Devices.known($0, app) && !Devices.waiting($0, app, running: running)
-        }.count
     }
 }
 
@@ -410,60 +380,5 @@ private struct ItemRow: View {
         if item.fixed != nil { return Devices.caption(devices) }
         if let run { return store.activity[run.session].map { "Fixer: \($0)" } ?? "The fixer is on it" }
         return item.caption
-    }
-}
-
-/// How many of an app's devices have it and how many need main: its tooltip says where each device stands.
-private struct AppLine: View {
-    let app: AppStatus
-    /// Whether the owner paused the app updates.
-    let paused: Bool
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: "iphone")
-                .scaledFont(.caption)
-                .foregroundStyle(app.error != nil ? .red : app.needsAttention ? .orange : .secondary)
-            (Text(app.summary) + (paused && app.updates && app.error == nil ? Text(" · updates paused").foregroundColor(.orange) : Text("")))
-                .scaledFont(.caption)
-                .foregroundStyle(app.error != nil ? .red : .secondary)
-                .lineLimit(2)
-            Spacer(minLength: 0)
-        }
-        .tooltip(app.details)
-    }
-}
-
-private struct LastRun: View {
-    let runs: RepoRuns
-    let checkout: String
-
-    var body: some View {
-        // The latest run when it's not the one going; a run cut short shows too, so it isn't mistaken for a pass.
-        if let run = runs.latest, run.state != .running {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: run.state == .stopped ? "exclamationmark.triangle" : "clock")
-                    .scaledFont(.caption)
-                    .foregroundStyle(run.state == .stopped || (run.exitCode ?? 0) != 0 ? .orange : .secondary)
-                Text(line(run)).scaledFont(.caption).foregroundStyle(.secondary).lineLimit(2)
-                    .tooltip(run.summaryText ?? "")
-                Spacer(minLength: 0)
-                HStack(spacing: 4) {
-                    WatchButton(run: run, checkout: checkout, label: "View")
-                    OpenButton(run: run, checkout: checkout)
-                }
-                .controlSize(.mini)
-            }
-        }
-    }
-
-    private func line(_ run: FixerRun) -> String {
-        var parts = ["Last run \(Format.span(run.started, run.ended))"]
-        parts += run.steps.map(\.name)
-        if let tier = run.tier { parts.append(tier) }
-        if run.state == .stopped { parts.append("stopped without a result") }
-        if let cost = run.cost { parts.append(cost) }
-        if let text = run.summaryText { parts.append(text) }
-        return parts.joined(separator: " · ")
     }
 }

@@ -299,20 +299,6 @@ enum Devices {
         return app.knows(fixed)
     }
 
-    /// Where every listed fix's done once it leaves the list: "every device", or, while one is held (and so doesn't
-    /// keep a fix listed), "every device that isn't held".
-    static func every(_ app: AppStatus?) -> String {
-        targets(app).contains(where: \.held) ? "every device that isn't held" : "every device"
-    }
-
-    /// Where every listed change is once it leaves the list: "on every device", "running here", or both.
-    static func everywhere(_ app: AppStatus?, running: RunningBugflow?) -> String {
-        var parts: [String] = []
-        if !targets(app).isEmpty { parts.append("on " + every(app)) }
-        if running != nil { parts.append("running here") }
-        return parts.joined(separator: " and ")
-    }
-
     /// How many columns a repo's strips have after the steps: its devices', and the bugflow running here's.
     static func columns(_ app: AppStatus?, running: RunningBugflow?) -> Int {
         targets(app).count + (running == nil ? 0 : 1)
