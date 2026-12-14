@@ -1443,6 +1443,14 @@ class NameTests(Base):
         self.assertEqual(apps.reason(f"Installing...\n{error}\n"), error)
         self.assertFalse(apps.unreachable(apps.reason(error)))
         self.assertEqual(apps.reason("ERROR: The device was not found."), apps.NOT_ANSWERING)
+        # A connection that failed is reaching the device, whatever words come with it: asked again, not a refusal.
+        for out in ("ERROR: A connection to this device could not be established. (com.apple.dt.CoreDeviceError "
+                    "error 4000 (0xFA0)) while sending the provisioning profile",
+                    "ERROR: The device is unavailable (com.apple.dt.CoreDeviceError error 4016): invalid signature?",
+                    "ERROR: missing entitlement com.apple.private.coredevice (error 1)"):
+            self.assertFalse(apps.refused(out), out)
+        self.assertEqual(apps.reason("ERROR: The device disconnected immediately after connecting. (com.apple.dt."
+                                     "CoreDeviceError error 4000 (0xFA0)) provisioning profile"), apps.DROPPED)
 
     def test_a_refusal_isnt_tried_again_until_the_deadline(self):
         # Asking again won't change iOS's mind: the copy's refusal ends its tries at once, not after the whole wait.
