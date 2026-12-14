@@ -313,7 +313,9 @@ class Apps(dict):
 
 def developer_names(data):
     """{bundle ID: the name devicectl says it shows under its icon} of the developer builds in `devicectl device info
-    apps` JSON (an `apps name` copy shows that name, any other build its own)."""
+    apps` JSON (an `apps name` copy shows that name, any other build its own). devicectl's `name` is the build's
+    CFBundleDisplayName, as bundle_name() takes it: a renamed copy whose CFBundleName is "Demo" and CFBundleDisplayName
+    "Sam's 360" reported "Sam's 360" on a real phone. Its fallback to CFBundleName with no display name is unchecked."""
     return {a["bundleIdentifier"]: a["name"] for a in data.get("result", {}).get("apps", [])
             if a.get("bundleIdentifier") and a.get("name") and a.get("builtByDeveloper", True) is not False}
 
