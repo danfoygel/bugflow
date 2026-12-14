@@ -396,6 +396,12 @@ def reason(out):
     return (lines[0] if lines else out.strip().splitlines()[-1] if out.strip() else "failed")[:120]
 
 
+def unreachable(why):
+    """Whether reason()'s why is about reaching the device (not answering, dropped, locked, its disk image), not
+    about what was sent to it."""
+    return why in (NOT_ANSWERING, DROPPED) or why.startswith("locked") or "disk image" in why
+
+
 def attempt(args, deadline):
     """devicectl until it works or the deadline passes: (worked, output)."""
     pause = 5
@@ -769,7 +775,9 @@ def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK
     copies = tempfile.mkdtemp(prefix="bugflow-named-")
     try:
         say(f"Installing {app['name']} on {' '.join(n for n, _ in targets)}…")
-        products = named_products(app, product_path(app, src), [n for n, _ in targets], copies, say)
+        plain = product_path(app, src)
+        products = named_products(app, plain, [n for n, _ in targets], copies, say)
+        shown = display_names(app)
         deadline = now() + wait * 60
         results = {}
         log = threading.Lock()
@@ -797,6 +805,12 @@ def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK
 
         def attempt_one(name, udid):
             worked, out = attempt(["device", "install", "app", "--device", udid, products[name]], deadline)
+            if not worked and products[name] != plain and not unreachable(reason(out)):
+                # The device refused the renamed copy itself (its signature, say), where the build would have done:
+                # it gets the build as it is, so a name is never why a device misses an install.
+                notify(f'{app["name"]} on {title(name)}\'s device: it refused the copy that shows as '
+                       f'"{shown.get(name)}" ({reason(out)}), so it gets the build as it is')
+                worked, out = attempt(["device", "install", "app", "--device", udid, plain], max(deadline, now() + 60))
             line = (f"{stamp()} {app['repo'].replace('/', '--')} {name} {branch} {found['commit']} "
                     f"{found['version']} {how}")
             tried = os.path.join(state_dir(app["repo"]), f"tried-{name}")

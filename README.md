@@ -549,8 +549,9 @@ bin/bugflow install                                     # the launchd jobs, bugf
   --preserve-metadata=entitlements,requirements,flags`, the same `codesign` that `xcodebuild` signs with under
   launchd). The extensions in `PlugIns/` aren't touched, and their signatures still hold. Everything else is the
   build's, its build number included, so the install log and every check of which build a device has are as
-  before. When the copy can't be made or signed, the device gets the build as it is, with a notification: a name is
-  never why a device misses an install. A new name shows from the device's next install.
+  before. When the copy can't be made or signed, or the device refuses it where the build would do (not when it's
+  just not answering), the device gets the build as it is, with a notification: a name is never why a device misses
+  an install. A new name shows from the device's next install.
 - **Notifications:** at each install; once a day for a device held, or behind and unseen, for 3 days, or found
   unlocked on 3 days while waiting to be locked (only where the app is on the device); and once when a commit doesn't build or pass its tests (or can't be
   signed here).

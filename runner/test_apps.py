@@ -1361,7 +1361,8 @@ class NameTests(Base):
         with open(os.path.join(self.product, "Info.plist"), "rb") as f:
             self.assertEqual(apps.plistlib.load(f)["CFBundleDisplayName"], "Demo")   # the build itself is untouched
         # The install log, and so every check of which build a device has, is the same as without a name.
-        self.assertEqual([(i["device"], i["version"]) for i in apps.installs(self.app)], [("sam", "42"), ("lee", "42")])
+        self.assertEqual(sorted((i["device"], i["version"]) for i in apps.installs(self.app)),   # at once: any order
+                         [("lee", "42"), ("sam", "42")])
 
     def test_one_copy_per_name(self):
         self.name("sam", "Ours")
@@ -1395,6 +1396,35 @@ class NameTests(Base):
         self.assertEqual(len(self.notes), 1)
         self.assertIn('couldn\'t make the copy that shows as "Sam\'s 360" (codesign couldn\'t sign it', self.notes[0])
         self.assertIn("Sam's device gets it as built", self.notes[0])
+
+    def test_a_copy_the_device_refuses_installs_the_build_as_it_is(self):
+        # It verified here, and iOS still said no: the device gets the build itself, with a notification.
+        self.name("sam", "Sam")
+        sent = []
+        record = apps.attempt
+
+        def attempt(args, deadline):
+            sent.append(args[-1])
+            if args[-1] != self.product:
+                return False, "ERROR: The application's signature is invalid (0xe8008001)"
+            return record(args, deadline)
+
+        apps.attempt = attempt
+        self.assertEqual(self.install(["sam"]), {"sam": "installed"})
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(sent[-1], self.product)
+        self.assertEqual(self.installed["00008130-BBBB0000000000000"], ("Demo", "42", self.product))
+        self.assertIn("Sam's device: it refused the copy that shows as \"Sam\"", self.notes[0])
+        self.assertEqual(apps.installs(self.app)[-1]["version"], "42")
+
+    def test_a_device_that_isnt_there_isnt_sent_the_build_too(self):
+        # Not answering says nothing about the copy: no second install, no notification.
+        self.name("sam", "Sam")
+        sent = []
+        apps.attempt = lambda args, deadline: (sent.append(args[-1]), (False, "error 4016: unavailable"))[1]
+        self.assertEqual(self.install(["sam"]), {"sam": "NOT installed: " + apps.NOT_ANSWERING})
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(self.notes, [])
 
     @unittest.skipUnless(shutil.which("codesign"), "macOS only")
     def test_a_build_signed_ad_hoc_has_no_identity_to_sign_with(self):
