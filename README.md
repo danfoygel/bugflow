@@ -554,7 +554,7 @@ bin/bugflow install                                     # the launchd jobs, bugf
   an install. A new name shows from the device's next install. `bugflow apps` (and `--json`, and each device's row
   in the menubar's App installs) says what each device shows when it isn't the app's own name, going by the newer of
   what `devicectl` last reported and the last install from here, and the name its next install brings when that
-  differs (a name set or cleared since, or a copy that didn't go on): `shown as "Spudge360"`, `"Dad360" from its
+  differs (a name set or cleared since, or a copy that didn't go on): `shown as "Sam's 360"`, `"Lee360" from its
   next install`.
 - **Notifications:** at each install; once a day for a device held, or behind and unseen, for 3 days, or found
   unlocked on 3 days while waiting to be locked (only where the app is on the device); and once when a commit doesn't build or pass its tests (or can't be

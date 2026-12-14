@@ -36,8 +36,8 @@ struct AppDevice: Codable, Hashable, Identifiable {
     var pendingName: String? = nil
     var id: String { name }
 
-    /// "shows “Spudge360”" when it shows a name other than the app's own, and "“Spudge360” at its next install" when
-    /// its next install changes it, or "named “Spudge360”" when it has a name and nothing has said what it shows yet;
+    /// "shows “Sam's 360”" when it shows a name other than the app's own, and "“Sam's 360” at its next install" when
+    /// its next install changes it, or "named “Sam's 360”" when it has a name and nothing has said what it shows yet;
     /// nil when there's nothing to say.
     func nameText(own: String) -> String? {
         var parts: [String] = []
