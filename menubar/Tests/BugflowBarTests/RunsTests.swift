@@ -285,6 +285,38 @@ final class RunsTests: XCTestCase {
         XCTAssertEqual(runs.latest?.logPath, stateDir + "/runs/20261130-080818-\(second).jsonl")
     }
 
+    /// The model a run ran on comes from its stream's init event, once there is one; runs.log's alias until then.
+    func testModelFromStream() throws {
+        let session = "4f719efa-7853-4fad-825b-7cce2dc8d262"
+        try FileManager.default.createDirectory(atPath: stateDir + "/runs", withIntermediateDirectories: true)
+        let stream = stateDir + "/runs/20261130-080818-\(session).jsonl"
+        try #"{"type":"system","subtype":"session_title_changed","title":"x"}"#.write(toFile: stream, atomically: true,
+                                                                                       encoding: .utf8)
+        var runs = try read([
+            "2026-11-30 08:08:18 start \(session) (large: opus, high): #78: approved",
+            "2026-11-30 08:20:00 end   \(session) (exit 0): $1.00 Done.",
+        ])
+        XCTAssertNil(runs.latest?.ranOn)
+        XCTAssertEqual(runs.latest?.modelName, "Opus")
+        try ([#"{"type":"system","subtype":"session_title_changed","title":"x"}"#,
+              #"{"type":"system","subtype":"init","cwd":"/tmp","model":"claude-opus-5-5"}"#,
+              #"{"type":"assistant","message":{"model":"claude-opus-5-5"}}"#].joined(separator: "\n") + "\n")
+            .write(toFile: stream, atomically: true, encoding: .utf8)
+        runs = Runs.read(app: "App", stateDir: stateDir)
+        XCTAssertEqual(runs.latest?.ranOn, "claude-opus-5-5")
+        XCTAssertEqual(runs.latest?.modelName, "Opus 5.5")
+    }
+
+    func testModelName() {
+        XCTAssertEqual(Format.model("claude-opus-5-5"), "Opus 5.5")
+        XCTAssertEqual(Format.model("claude-sonnet-4-5-20250929"), "Sonnet 4.5")
+        XCTAssertEqual(Format.model("claude-3-5-haiku-20241022"), "Haiku 3.5")
+        XCTAssertEqual(Format.model("claude-opus-4-6[1m]"), "Opus 4.6 [1m]")
+        XCTAssertEqual(Format.model("opus[1m]"), "Opus [1m]")
+        XCTAssertEqual(Format.model("sonnet"), "Sonnet")
+        XCTAssertEqual(Format.model("some-custom-model"), "some-custom-model")
+    }
+
     func testDuration() {
         XCTAssertEqual(Format.duration(45), "45s")
         XCTAssertEqual(Format.duration(18 * 60 + 5), "18m")

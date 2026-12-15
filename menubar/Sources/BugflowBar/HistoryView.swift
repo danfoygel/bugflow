@@ -54,8 +54,11 @@ struct HistoryView: View {
                     .width(min: 60, ideal: 90, max: 120)
                 TableColumn("Step") { row in StepLabel(steps: row.steps) }
                     .width(min: 80, ideal: 120, max: 160)
-                TableColumn("Tier") { row in Text(row.tier ?? "–").foregroundStyle(.secondary) }
-                    .width(min: 50, ideal: 90, max: 100)
+                TableColumn("Model") { row in
+                    Text(row.run?.modelName ?? "–").foregroundStyle(.secondary)
+                        .help(row.tier.map { "\($0) tier" } ?? "")
+                }
+                .width(min: 50, ideal: 90, max: 110)
                 TableColumn("Took") { row in
                     if let run = row.run, run.state == .running, run.started != nil {
                         // A run going now: how long it's been at it (the Mac's sleep left out), ticking.
@@ -285,7 +288,7 @@ private struct Detail: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(([run.app] + run.steps.map(\.name) + [Format.span(run.started, run.ended)])
                     .joined(separator: " · ")).scaledFont(.headline)
-                if let settings = [run.model, run.effort].compactMap({ $0 }).nonEmpty {
+                if let settings = [run.tier, run.modelName, run.effort].compactMap({ $0 }).nonEmpty {
                     Text(settings.joined(separator: " · ")).scaledFont(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()

@@ -20,6 +20,9 @@ struct FixerRun: Identifiable, Hashable, Codable {
     /// The model and effort bin/bugflow started the session with (its tier's, from bugflow.json); nil in older logs.
     var model: String? = nil
     var effort: String? = nil
+    /// The model the session ran on, from its stream's init event (Runs.streamModel): the full name, where runs.log
+    /// has the fixer tiers' alias (opus); nil with no stream, or none yet.
+    var ranOn: String? = nil
     let reasons: [String]
     let issues: [Int]
     var logPath: String?
@@ -37,6 +40,8 @@ struct FixerRun: Identifiable, Hashable, Codable {
     var costValue: Double? = nil
 
     var id: String { round == 0 ? session : "\(session)/\(round)" }
+    /// The model, for people: the one it ran on, else the one runs.log says it started with ("Opus 5.5", "Opus").
+    var modelName: String? { (ranOn ?? model).map(Format.model) }
     var cost: String? { costValue.map { String(format: "$%.2f", $0) } }
     /// The end line's figure: the session's total so far.
     var loggedCost: Double? {
@@ -410,7 +415,29 @@ enum Runs {
             }
             runs[i].state = held || side ? .running : .stopped
         }
+        for i in runs.indices { runs[i].ranOn = runs[i].logPath.flatMap(streamModel(logPath:)) }
         return RepoRuns(all: runs, queued: queued, byLaunchd: byLaunchd)
+    }
+
+    /// Each stream's model, once found: it doesn't change.
+    private static var streamModels: [String: String] = [:]
+
+    /// The model a session ran on: its stream's init event's (`{"type":"system","subtype":"init","model":…}`), near the
+    /// top. Nil while the stream has none yet, so a session just started gets it on a later read.
+    static func streamModel(logPath: String) -> String? {
+        if let found = streamModels[logPath] { return found }
+        guard let handle = FileHandle(forReadingAtPath: logPath) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: 65_536) else { return nil }
+        // Any line of what was read: bin/bugflow sends stderr into the stream too, so lines may come before it.
+        for line in data.split(separator: UInt8(ascii: "\n")) {
+            guard let event = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
+                  event["type"] as? String == "system", event["subtype"] as? String == "init",
+                  let model = event["model"] as? String, !model.isEmpty else { continue }
+            streamModels[logPath] = model
+            return model
+        }
+        return nil
     }
 
     /// The sessions the run going now has yet to start: run.lock/queue, a `<tier>\t<reasons>` line each (bin/bugflow
