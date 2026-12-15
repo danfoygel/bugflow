@@ -1826,6 +1826,39 @@ class StatusTests(unittest.TestCase):
             self.assertEqual(fix_step[n], {"key": "fix", "state": "you", "why": f"Waits for #{m}, closed without the "
                                            "fixer's fix: tell triage on this one whether it still waits"})
 
+    def test_a_fix_pr_opened_before_its_fix_ready_is_its_issues(self):
+        # The fixer opens its PR, then posts "Fix ready" and labels the issue pr-open: a status read in between lists
+        # the PR with its issue (by its branch and the fixer label), not alone as the owner's beside it.
+        cfg = bugflow.load(checkout())
+
+        def issue(n, labels, source=None):
+            return dict({"number": n, "title": f"Bug {n}", "url": f"u{n}", "labels": [{"name": x} for x in labels],
+                         "comments": [], "createdAt": f"2026-01-0{n}T00:00:00Z"}, **({"source": source} if source else {}))
+
+        def pr(n, branch, labels=("fixer",)):
+            return {"number": n, "title": f"Fix {n}", "url": f"p{n}", "isDraft": False, "mergeable": "MERGEABLE",
+                    "headRefName": branch, "labels": [{"name": x} for x in labels], "createdAt": "2026-01-09T00:00:00Z",
+                    "commits": [{"committedDate": "2026-01-09T00:00:00Z"}], "comments": []}
+
+        fixing = ["recommend-fix", "approved", "fixing"]
+        issues = [issue(4, fixing), issue(5, fixing), issue(6, ["recommend-fix", "approved"]), issue(7, fixing, "code")]
+        prs = [pr(40, "claude/bug-4-call-button"), pr(50, "claude/bug-5-mine", labels=()),
+               pr(51, "claude/bug-50-other"), pr(60, "claude/bug-6-early"), pr(70, "claude/issue-7-audit"),
+               pr(71, "claude/bug-7-not-this-source")]
+        data = bugflow.status_data(cfg, issues, prs)
+        found = {(i["kind"], i["number"]): i["pr"] for i in data["items"]}
+        # #4's and the code repo's #7's PRs are theirs; the owner's PR on a bug-5 branch (no fixer label), one on
+        # another issue's branch, one for an issue the fixer isn't on and one of the other source's stay alone.
+        self.assertEqual(found, {("issue", 4): 40, ("issue", 5): None, ("issue", 6): None, ("issue", 7): 70,
+                                 ("pr", 50): 50, ("pr", 51): 51, ("pr", 60): 60, ("pr", 71): 71})
+        item = next(i for i in data["items"] if i["number"] == 4)
+        self.assertEqual(item["pr_url"], "https://github.com/me/demo/pull/40")
+        self.assertEqual([(s["key"], s["state"]) for s in item["steps"]][2],
+                         ("fix", "auto"))   # still the fixer's run: it says "Fix ready" before it ends
+        self.assertEqual({p["number"]: p["issue"] for p in data["prs"]}, {40: 4, 50: None, 51: None, 60: None, 70: 7,
+                                                                           71: None})
+        self.assertEqual({i["number"]: i["pr"] for i in data["issues"]}, {4: 40, 5: None, 6: None, 7: 70})
+
     def test_items_step_by_step(self):
         cfg = bugflow.load(checkout())
         fix = comment("me", f"### {bugflow.FIX_READY}\nhttps://github.com/me/demo/pull/7", "2026-01-01T00:00:00Z")
@@ -2779,7 +2812,7 @@ class GraphQLStatusTests(unittest.TestCase):
 
     def test_shaped_as_gh_gives_it(self):
         pr = {"number": 4, "title": "t", "url": "u", "isDraft": False, "mergeable": "MERGEABLE", "createdAt": "c",
-              "headRefOid": "abc", "labels": [{"name": "fixer"}], "comments": [comment("me", "hi", "x")],
+              "headRefOid": "abc", "headRefName": "claude/bug-3-x", "labels": [{"name": "fixer"}], "comments": [comment("me", "hi", "x")],
               "commits": [{"committedDate": "2026-01-01T00:00:00Z"}],
               "statusCheckRollup": [{"__typename": "CheckRun", "name": "test", "status": "COMPLETED",
                                      "conclusion": "SUCCESS", "startedAt": "s", "completedAt": "e",
