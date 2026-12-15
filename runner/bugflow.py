@@ -256,7 +256,7 @@ class Config:
         # says which this config is for: "bugs" (the default) or "code". The code repo's pass is a same-repo setup, but
         # its branches and worktrees say issue-N, not bug-N, so its numbers never meet the bug repository's.
         self.source = source or os.environ.get("BUGFLOW_SOURCE") or "bugs"
-        code_issues = values.get("code_issues")
+        code_issues = applied_code_issues(values)
         self.sources = ["bugs", "code"] if code_issues is not None else ["bugs"]
         if self.source not in self.sources:
             raise ConfigError(f"no source {self.source} (bugflow.json's sources: {', '.join(self.sources)})")
@@ -313,6 +313,20 @@ class Config:
         if values is False:
             return None
         return dict(OPTIMIZE, **(values or {}))
+
+
+def applied_code_issues(values):
+    """bugflow.json's code_issues as it applies: what it says, or by default, in an app whose bug reports have a
+    repository of their own, {"label": "bugflow-optimize"} while the optimizer is on, so the issues the optimizer files
+    in the code repo are reports too (triage plans them, the owner's approval sends them to the fixer); None when the
+    code repo's issues aren't reports (`"code_issues": false`, or the reports are the code repo's own issues)."""
+    found = values.get("code_issues")
+    if found is False:
+        return None
+    if found is not None:
+        return found
+    separate = (values.get("bugs_repo") or values.get("code_repo")) != values.get("code_repo")
+    return {"label": OPTIMIZE_LABEL} if separate and values.get("optimize", {}) is not False else None
 
 
 def size(labels):
@@ -397,10 +411,11 @@ def check_values(values):
             problems.append(f"`{key}` should be owner/name")
     if "bug_label" in values and not (isinstance(values["bug_label"], str) and values["bug_label"].strip()):
         problems.append("`bug_label` should be a label's name")
-    if "code_issues" in values:
+    if "code_issues" in values and values["code_issues"] is not False:
         code_issues = values["code_issues"]
         if not isinstance(code_issues, dict) or set(code_issues) - {"label"}:
-            problems.append('`code_issues` should be {"label": <a label\'s name>} (or {} for every issue)')
+            problems.append('`code_issues` should be {"label": <a label\'s name>} (or {} for every issue, or false '
+                            'for none)')
         elif "label" in code_issues and not (isinstance(code_issues["label"], str) and code_issues["label"].strip()):
             problems.append("`code_issues.label` should be a label's name")
         if (values.get("bugs_repo") or values.get("code_repo")) == values.get("code_repo"):
@@ -2637,7 +2652,7 @@ def code_issues_label(cfg):
     """With code_issues: the label that makes a code repo issue a bug report ("" for every issue); else None."""
     if "code" not in cfg.sources:
         return None
-    return (cfg.values.get("code_issues") or {}).get("label") or ""
+    return (applied_code_issues(cfg.values) or {}).get("label") or ""
 
 
 def code_report_label(cfg):
@@ -3813,7 +3828,8 @@ def optimize_post(cfg, folder, now=None):
             target["labeled"] = True
         # The repo's report label too, when it has one (bugflow labels made it): triage plans the proposal, and the
         # owner's 👍 sends it to the fixer.
-        report = ["--label", target["report"]] if issue and target["report"] else []
+        # Not when that's bugflow-optimize itself (code_issues' default).
+        report = ["--label", target["report"]] if issue and target["report"] not in (None, "", OPTIMIZE_LABEL) else []
 
         def post(labels):
             command = (["issue", "create", "--repo", repo, "--label", OPTIMIZE_LABEL, *labels, "--title", title]

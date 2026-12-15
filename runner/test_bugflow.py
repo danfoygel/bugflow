@@ -270,7 +270,8 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(run("config", work, "bugs_repo")[:2], (0, "me/demo\n"))
         # One source: as before, the bug repository's.
         os.environ.pop("BUGFLOW_SOURCE")
-        self.assertEqual(run("config", checkout(), "bugs_repo")[:2], (0, "me/demo-bugs\n"))
+        self.assertEqual(run("config", checkout(dict(VALUES, code_issues=False)), "bugs_repo")[:2],
+                         (0, "me/demo-bugs\n"))
 
     def test_code_issues_are_a_second_source(self):
         values = dict(VALUES, bug_label="from-app", code_issues={"label": "audit"})
@@ -291,10 +292,24 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(bugflow.load(checkout(values)).bugs_repo, "me/demo")
             self.assertEqual(bugflow.load(checkout(values), source="bugs").bugs_repo, "me/demo-bugs")
             with self.assertRaises(bugflow.ConfigError):
-                bugflow.load(checkout())  # no code_issues: no such source
+                bugflow.load(checkout(dict(VALUES, code_issues=False)))  # code_issues off: no such source
         finally:
             del os.environ["BUGFLOW_SOURCE"]
-        self.assertEqual(bugflow.load(checkout()).sources, ["bugs"])
+        self.assertEqual(bugflow.load(checkout(dict(VALUES, code_issues=False))).sources, ["bugs"])
+
+    def test_the_optimizers_issues_are_reports_by_default(self):
+        # A bug repository of its own and no code_issues: the code repo's bugflow-optimize issues (the optimizer's)
+        # are reports, so they're triaged and reach the fixer, while the optimizer is on.
+        code = bugflow.load(checkout(), source="code")
+        self.assertEqual((code.bugs_repo, code.bug_label, code.ref(5)), ("me/demo", "bugflow-optimize", "demo#5"))
+        self.assertEqual(bugflow.load(checkout()).sources, ["bugs", "code"])
+        self.assertEqual(bugflow.check_values(dict(VALUES, code_issues=False)), [])
+        for values in (dict(VALUES, code_issues=False), dict(VALUES, optimize=False),
+                       {k: v for k, v in VALUES.items() if k != "bugs_repo"}, dict(VALUES, bugs_repo="me/demo")):
+            self.assertEqual(bugflow.load(checkout(values)).sources, ["bugs"], values)
+        # code_issues of its own wins.
+        self.assertEqual(bugflow.load(checkout(dict(VALUES, code_issues={"label": "audit"})), source="code").bug_label,
+                         "audit")
 
     def test_rejects_bad_code_issues(self):
         for broken, problem in [
@@ -1589,7 +1604,7 @@ class UnreachableTests(unittest.TestCase):
 
 class StatusTests(unittest.TestCase):
     def test_groups_and_lines(self):
-        cfg = bugflow.load(checkout())
+        cfg = bugflow.load(checkout(dict(VALUES, code_issues=False)))
         fix = comment("me", f"### {bugflow.FIX_READY}\nhttps://github.com/me/demo/pull/7", "2026-01-01T00:00:00Z")
         issues = [
             {"number": 1, "labels": [{"name": "recommend-fix"}], "comments": []},
@@ -3559,7 +3574,8 @@ class OptimizeTests(unittest.TestCase):
         # A new issue in the code repo is a bug report there too, so triage plans it: code_issues' label, or
         # bug_label when the reports are the code repo's own issues. None where the code repo's issues aren't reports
         # or every one is. In bugflow's repo, bugflow's own, from its main's bugflow.json: never the app's.
-        self.assertIsNone(bugflow.code_report_label(self.cfg))
+        self.assertEqual(bugflow.code_report_label(self.cfg), "bugflow-optimize")  # code_issues' default
+        self.assertIsNone(bugflow.code_report_label(bugflow.load(checkout(dict(VALUES, code_issues=False)))))
         both = bugflow.load(checkout(dict(VALUES, code_issues={"label": "audit"})))
         self.assertEqual(bugflow.code_report_label(both), "audit")
         self.assertEqual(bugflow.code_report_label(bugflow.load(checkout(dict(VALUES, public=False, code_issues={})))),
@@ -3600,6 +3616,15 @@ class OptimizeTests(unittest.TestCase):
         comments = [c for c in posted if c[1:3] == ["issue", "comment"]]
         self.assertEqual(len(comments), 1)
         self.assertNotIn("--label", comments[0])
+        # code_issues' default: its label is bugflow-optimize itself, put on once.
+        posted.clear()
+        folder = tempfile.mkdtemp()
+        os.makedirs(os.path.join(folder, "out"))
+        with open(os.path.join(folder, "out", "issue-1.md"), "w") as f:
+            f.write("# Default\n\nBody.")
+        bugflow.optimize_post(self.cfg, folder)
+        self.assertEqual([[c[i + 1] for i, a in enumerate(c) if a == "--label"] for c in posted
+                          if c[1:3] == ["issue", "create"]], [["bugflow-optimize"]])
         # bugflow's config unread: filed with bugflow-optimize alone, and said, rather than lost; read once a run.
         folder = tempfile.mkdtemp()
         os.makedirs(os.path.join(folder, "out"))

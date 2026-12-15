@@ -27,7 +27,8 @@
 # "Devices" sections of its .github/bugflow.md, at main. With `bug_label` set there, only issues with that label are bug
 # reports: the rest (and PRs, when the code repo's own issues are the bug reports) get no triage and no approval, and
 # an issue is triaged once it's given the label. With `code_issues` there too, the code repo's own issues are bug
-# reports beside the bug repository's: called from the code repo, triage takes those with code_issues' label.
+# reports beside the bug repository's: called from the code repo, triage takes those with code_issues' label. Without
+# code_issues, the optimizer's issues in the code repo (bugflow-optimize) are, while it's on.
 #
 # Secrets: CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`); CODE_REPO_TOKEN, a token that can read the code repo, only
 # if the code repo is private and another repository.
@@ -146,10 +147,14 @@ jobs:
           kind, action = env["GITHUB_EVENT_NAME"], event.get("action", "")
           bug_label = values.get("bug_label") or ""
           # Called from the code repo while the bug reports have a repository of their own: its issues are bug reports
-          # only with bugflow.json's code_issues (and its label, if it names one).
+          # only with bugflow.json's code_issues (and its label, if it names one). Without code_issues, the optimizer's
+          # (bugflow-optimize) are, while it's on; `"code_issues": false`, none (runner/bugflow.py's applied_code_issues).
           second = code == repo and (values.get("bugs_repo") or code) != code
+          code_issues = values.get("code_issues")
+          if code_issues is None and values.get("optimize", {}) is not False:
+              code_issues = {"label": "bugflow-optimize"}
           if second:
-              bug_label = (values.get("code_issues") or {}).get("label") or ""
+              bug_label = (code_issues or {}).get("label") or ""
           labels = {label["name"] for label in (event.get("issue") or {}).get("labels", [])}
           body = (event.get("comment") or {}).get("body") or ""
 
@@ -162,8 +167,8 @@ jobs:
               return any("### 🤖 Triage (Claude)" in (c.get("body") or "") for c in comments)
 
           approve = triage = reopen = False
-          if second and not isinstance(values.get("code_issues"), dict):
-              print(f"Bug reports are in {values['bugs_repo']}, and bugflow.json has no code_issues: no triage here.")
+          if second and not isinstance(code_issues, dict):
+              print(f"Bug reports are in {values['bugs_repo']}, and bugflow.json's code_issues is off: no triage here.")
           elif second and values.get("public") and not bug_label:
               # As runner/bugflow.py's check_values: in a public repo anyone can open an issue, so only labeled ones
               # are reports.

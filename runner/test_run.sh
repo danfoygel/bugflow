@@ -29,7 +29,8 @@ export PATH="$T/fast:$PATH"
 fast_tools "$T/bin"
 cat >"$T/repo/.github/bugflow.json" <<'JSON'
 {"app": "Demo", "code_repo": "me/demo", "bugs_repo": "me/demo-bugs", "owner": "me", "owner_name": "Sam",
- "verify": ["make test"], "fixer": {"model": "sonnet", "budget_usd": 3, "small": {"model": "haiku", "budget_usd": 2}}}
+ "verify": ["make test"], "fixer": {"model": "sonnet", "budget_usd": 3, "small": {"model": "haiku", "budget_usd": 2}},
+ "code_issues": false}
 JSON
 printf '## About\n\nDemo app.\n\n## Devices\n\nRun phones.sh pull.\n' >"$T/repo/.github/bugflow.md"
 cat >"$T/bin/gh" <<SH
@@ -1049,7 +1050,7 @@ git clone -q "$L/origin.git" "$L/repo" 2>/dev/null
 mkdir -p "$L/repo/.github"
 cat >"$L/repo/.github/bugflow.json" <<'JSON'
 {"app": "Demo", "code_repo": "me/demo", "bugs_repo": "me/demo-bugs", "owner": "me", "owner_name": "Sam",
- "verify": ["make test"], "review": {"local": true}}
+ "verify": ["make test"], "review": {"local": true}, "code_issues": false}
 JSON
 printf 'one\n' >"$L/repo/app.txt"
 git -C "$L/repo" add -A && git -C "$L/repo" commit -qm main && git -C "$L/repo" push -q origin HEAD:refs/heads/main
