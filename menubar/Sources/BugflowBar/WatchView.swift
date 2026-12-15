@@ -44,8 +44,10 @@ struct WatchView: View {
     private var latest: FixerRun? { store.runs[target.checkout]?.run(target.session) }
     private var isRunning: Bool { latest?.state == .running && !tail.finished }
     /// The run's progress: what it says, not its tool calls (those are in the Log). The working line under them
-    /// shows it's still busy between messages.
-    private var shown: [StreamEntry] { tail.entries.filter { $0.kind != .tool } }
+    /// shows it's still busy between messages. A subagent's call stays, as the row its (indented) messages go under.
+    private var shown: [StreamEntry] {
+        tail.entries.filter { $0.kind != .tool || $0.toolName == "Agent" || $0.toolName == "Task" }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
