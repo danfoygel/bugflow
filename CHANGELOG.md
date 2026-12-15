@@ -5,6 +5,12 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**A fix PR is listed with its bug report from the moment the fixer opens it.** The fixer opens its PR, then posts
+"Fix ready" and labels the issue `pr-open`; a status read in between (or after a run stopped there) listed the PR on
+its own, as the owner's, beside its issue, until the next read. The status now also reads each PR's branch, and a
+`fixer` PR on a fixing issue's branch (`claude/bug-N-…`, or `claude/issue-N-…` for a code repo issue) is that issue's
+fix already.
+
 **The menubar no longer re-reads a run's stream for its model on every refresh when the stream has none.** A session
 that ended before Claude started has no init event in its stream, so the history's Model column read and parsed up to
 64 KB of it every few seconds. The menubar now remembers the stream's size and reads it again only once it has grown.
