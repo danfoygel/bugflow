@@ -20,7 +20,7 @@ extension WatchTarget {
     init?(run: FixerRun, checkout: String) {
         guard let log = run.logPath else { return nil }
         self.init(session: run.session, app: run.app, checkout: checkout, logPath: log, issues: run.issues,
-                  started: run.started, model: run.model, effort: run.effort, round: run.round)
+                  started: run.started, model: run.ranOn ?? run.model, effort: run.effort, round: run.round)
     }
 }
 
@@ -243,6 +243,21 @@ enum Format {
     static func running(_ seconds: TimeInterval) -> String {
         let s = max(0, Int(seconds))
         return s < 60 ? "\(s)s" : s < 3600 ? "\(s / 60)m \(s % 60)s" : "\(s / 3600)h \(s % 3600 / 60)m \(s % 60)s"
+    }
+
+    /// A model as people name it: "claude-opus-5-5" → "Opus 5.5", "claude-3-5-sonnet-20241022" → "Sonnet 3.5",
+    /// "opus" → "Opus", "claude-opus-4-6[1m]" → "Opus 4.6 [1m]". A name it can't read that way is left as it is.
+    static func model(_ id: String) -> String {
+        var name = id, suffix = ""
+        if let bracket = name.firstIndex(of: "[") { suffix = " " + name[bracket...]; name = String(name[..<bracket]) }
+        if name.hasPrefix("claude-") { name.removeFirst("claude-".count) }
+        var parts = name.split(separator: "-").map(String.init)
+        // A dated snapshot's date: claude-opus-4-5-20251101.
+        if let last = parts.last, last.count == 8, last.allSatisfy(\.isNumber) { parts.removeLast() }
+        let words = parts.filter { !$0.allSatisfy(\.isNumber) }, numbers = parts.filter { $0.allSatisfy(\.isNumber) }
+        guard words.count == 1, words[0].allSatisfy(\.isLetter) else { return id }
+        return ([words[0].capitalized] + (numbers.isEmpty ? [] : [numbers.joined(separator: ".")]))
+            .joined(separator: " ") + suffix
     }
 
     static func ago(_ date: Date?) -> String {

@@ -145,9 +145,10 @@ struct WatchView: View {
         .padding(.horizontal, 16).padding(.vertical, 10)
     }
 
-    /// `opus · high`: from the target, else the run as runs.log has it now.
+    /// `Opus 5.5 · high`: from the target, else the run as runs.log and its stream have it now.
     private var settings: String? {
-        let parts = [target.model ?? run?.model, target.effort ?? run?.effort].compactMap { $0 }
+        let model = run?.ranOn ?? target.model ?? run?.model
+        let parts = [model.map(Format.model), target.effort ?? run?.effort].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
