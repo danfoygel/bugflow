@@ -5,6 +5,12 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**The menubar's fixer runs show the model each run ran on.** The history window's Tier column, which repeated what
+the Step column already says, is now Model: the model from the run's stream ("Opus 5.5", "Sonnet 5.5"), where runs.log
+has only the tier's alias (opus, sonnet) for fixer sessions. A run whose stream is gone shows runs.log's alias
+("Opus"). The tier moves to the column's tooltip and the selected run's detail line, and the watch window's header
+names the model the same way.
+
 **A fix PR's findings from the fixer's own review say so.** When the summary on a fix PR was the fixer's own review
 (marked `bugflow-self-review`), its findings go to the owner with no round on GitHub, but the status said "Review
 findings to fix (the fixer's rounds are done)", as if the fixer had gone through rounds there. It now says "Review
