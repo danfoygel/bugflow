@@ -421,11 +421,16 @@ enum Runs {
 
     /// Each stream's model, once found: it doesn't change.
     private static var streamModels: [String: String] = [:]
+    /// Each stream read with no init event in it, and its size then: it's read again only once it has grown (a session
+    /// that ended before Claude started never will).
+    private static var streamMisses: [String: Int] = [:]
 
     /// The model a session ran on: its stream's init event's (`{"type":"system","subtype":"init","model":…}`), near the
     /// top. Nil while the stream has none yet, so a session just started gets it on a later read.
     static func streamModel(logPath: String) -> String? {
         if let found = streamModels[logPath] { return found }
+        let size = ((try? FileManager.default.attributesOfItem(atPath: logPath))?[.size] as? NSNumber)?.intValue
+        if let size, streamMisses[logPath] == size { return nil }
         guard let handle = FileHandle(forReadingAtPath: logPath) else { return nil }
         defer { try? handle.close() }
         guard let data = try? handle.read(upToCount: 65_536) else { return nil }
@@ -435,8 +440,10 @@ enum Runs {
                   event["type"] as? String == "system", event["subtype"] as? String == "init",
                   let model = event["model"] as? String, !model.isEmpty else { continue }
             streamModels[logPath] = model
+            streamMisses[logPath] = nil
             return model
         }
+        streamMisses[logPath] = size
         return nil
     }
 
