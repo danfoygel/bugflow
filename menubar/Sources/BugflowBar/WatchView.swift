@@ -43,6 +43,9 @@ struct WatchView: View {
     /// streams into it, whichever round the window was opened for.
     private var latest: FixerRun? { store.runs[target.checkout]?.run(target.session) }
     private var isRunning: Bool { latest?.state == .running && !tail.finished }
+    /// The run's progress: what it says, not its tool calls (those are in the Log). The working line under them
+    /// shows it's still busy between messages.
+    private var shown: [StreamEntry] { tail.entries.filter { $0.kind != .tool } }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -56,7 +59,7 @@ struct WatchView: View {
                             EntryRow(entry: prompt)
                         }
                         let marks = roundStarts(tail.entries)
-                        ForEach(tail.entries) { entry in
+                        ForEach(shown) { entry in
                             EntryRow(entry: entry).id(entry.id)
                             if entry.id == 0, let prompt {
                                 EntryRow(entry: prompt)
@@ -82,7 +85,7 @@ struct WatchView: View {
                 .onChange(of: tail.entries.count) {
                     guard follow else { return }
                     withAnimation(.easeOut(duration: 0.2)) {
-                        proxy.scrollTo(isRunning ? -1 : (tail.entries.last?.id ?? 0), anchor: .bottom)
+                        proxy.scrollTo(isRunning ? -1 : (shown.last?.id ?? 0), anchor: .bottom)
                     }
                 }
             }
