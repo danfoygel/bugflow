@@ -5,6 +5,15 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**The menubar no longer re-reads a run's stream for its model on every refresh when the stream has none.** A session
+that ended before Claude started has no init event in its stream, so the history's Model column read and parsed up to
+64 KB of it every few seconds. The menubar now remembers the stream's size and reads it again only once it has grown.
+
+**The menubar's watch window shows a run's progress, not its tool calls.** A fixer run's window now lists what the
+run says as it goes (its prompt, its messages, the subagents it starts, how it ended) and leaves out the row per Bash, Read or Edit call, which
+buried the messages. The working line at the bottom still shows it's busy between messages, and the Log button shows
+the stream file, which has every call, in Finder.
+
 **The menubar's fixer runs show the model each run ran on.** The history window's Tier column, which repeated what
 the Step column already says, is now Model: the model from the run's stream ("Opus 5.5", "Sonnet 5.5"), where runs.log
 has only the tier's alias (opus, sonnet) for fixer sessions. A run whose stream is gone shows runs.log's alias
