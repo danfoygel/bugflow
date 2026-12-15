@@ -1794,13 +1794,33 @@ def issue_groups(cfg, issues):
     return groups, fix_prs
 
 
-def fix_pr_of(cfg, issues):
-    """Each pr-open issue's fix PR, by its issue_ref (a grouped fix's issues share one)."""
+def fix_pr_of(cfg, issues, prs=()):
+    """Each pr-open issue's fix PR, by its issue_ref (a grouped fix's issues share one); with `prs` (the open ones),
+    each fixing issue's too that has one already (opening_fix_prs)."""
     out = {}
     for issue in issues:
         number = "pr-open" in labels_of(issue) and fix_pr(cfg, issue)
         if number:
             out[issue_ref(cfg, issue)] = int(number)
+    out.update((issue_ref(cfg, issue), number) for number, issue in opening_fix_prs(cfg, issues, prs).items())
+    return out
+
+
+def opening_fix_prs(cfg, issues, prs):
+    """The fix PRs of `prs` (the open ones, with headRefName) that the fixer has opened but not said yet (PR number →
+    the issue): it opens one, then posts its "Fix ready" and labels the issue pr-open, and a status read in between
+    (or after a run stopped there) would list the PR alone, as the owner's, beside its issue. One is the fixer's
+    (its `fixer` label) on a fixing issue's branch (claude/bug-N-…, or claude/issue-N-… for a code repo issue: a
+    grouped fix's names its first issue)."""
+    out = {}
+    for issue in issues:
+        labels = labels_of(issue)
+        if "fixing" not in labels or "pr-open" in labels:
+            continue
+        branch = f"claude/{'issue' if issue.get('source') == 'code' else 'bug'}-{issue['number']}-"
+        for pr in prs:
+            if (pr.get("headRefName") or "").startswith(branch) and "fixer" in labels_of(pr):
+                out.setdefault(pr["number"], issue)
     return out
 
 
@@ -2453,7 +2473,7 @@ def items(cfg, issues, prs, fixed, group_of, fix_prs, merged=(), cloud=None, hel
         return cloud_cost(pr["comments"]) if pr else cloud.get(str(number))
 
     open_prs = {pr["number"]: pr for pr in prs}
-    pr_of = fix_pr_of(cfg, issues)
+    pr_of = fix_pr_of(cfg, issues, prs)
     pr_link = f"https://github.com/{cfg.code_repo}/pull/"
     out = []
     closing, tried = closing_out(cfg), closeout_tried(cfg)
@@ -2549,12 +2569,13 @@ def status_held(cfg, waiting, issues, pr_of, open_prs, closed=()):
 def status_data(cfg, issues, prs, fixed=(), merged=(), cloud=None):
     """The status as data (`status --json`): `issues` from gh issue list (number,title,url,labels,comments,
     createdAt; a code repo issue tagged `source` "code", as fetch_status does), `prs` from gh pr view
-    (number,title,url,isDraft,mergeable,commits,comments,labels,statusCheckRollup,headRefOid,createdAt), `fixed` the
-    issues closed lately (fetch_status), `merged` the other PRs merged lately (merged_prs) and `cloud` what the PRs
-    that aren't open cost in the cloud (status_finish's), for `items`."""
+    (number,title,url,isDraft,mergeable,commits,comments,labels,statusCheckRollup,headRefOid,headRefName,createdAt),
+    `fixed` the issues closed lately (fetch_status), `merged` the other PRs merged lately (merged_prs) and `cloud` what
+    the PRs that aren't open cost in the cloud (status_finish's), for `items`."""
     cfg = primary(cfg)
     groups, fix_prs = issue_groups(cfg, issues)
-    pr_of = fix_pr_of(cfg, issues)
+    fix_prs.update(opening_fix_prs(cfg, issues, prs))
+    pr_of = fix_pr_of(cfg, issues, prs)
     held = status_held(cfg, [i for i in issues if issue_ref(cfg, i) in groups["fixer"]], issues, pr_of,
                        {pr["number"] for pr in prs}, fixed)
     groups["waits"] = [ref for ref in groups["fixer"] if ref in held]
@@ -2640,7 +2661,7 @@ LABELS = f"labels(first: {NESTED}) {{nodes {{name}}}}"
 ISSUE_FIELDS = f"number title url createdAt {LABELS} {COMMENTS}"
 # A PR's, in parts asked for at once and put together by number: GitHub works out one query's fields one after the
 # other, and a PR's comments (long reviews), checks and mergeable take it the longest.
-PR_PARTS = (f"number title url isDraft createdAt headRefOid {LABELS} "
+PR_PARTS = (f"number title url isDraft createdAt headRefOid headRefName {LABELS} "
             f"commits(last: {NESTED}) {{nodes {{commit {{committedDate}}}}}} "
             f"reactions(last: {NESTED}, content: THUMBS_UP) {{nodes {{content createdAt user {{login}}}}}}",
             f"number {COMMENTS}",
@@ -2817,7 +2838,7 @@ def status_gh(node, repo, pr=False):
         out["comments"] = comments["nodes"]
     if not pr:
         return out
-    out.update({key: node.get(key) for key in ("isDraft", "mergeable", "headRefOid")})
+    out.update({key: node.get(key) for key in ("isDraft", "mergeable", "headRefOid", "headRefName")})
     out["commits"] = [{"committedDate": c["commit"]["committedDate"]} for c in node["commits"]["nodes"]]
     head = node["head"]["nodes"]
     rollup = head and head[0]["commit"]["statusCheckRollup"]
