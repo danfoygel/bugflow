@@ -429,7 +429,8 @@ enum Runs {
         guard let handle = FileHandle(forReadingAtPath: logPath) else { return nil }
         defer { try? handle.close() }
         guard let data = try? handle.read(upToCount: 65_536) else { return nil }
-        for line in data.split(separator: UInt8(ascii: "\n")).prefix(10) {
+        // Any line of what was read: bin/bugflow sends stderr into the stream too, so lines may come before it.
+        for line in data.split(separator: UInt8(ascii: "\n")) {
             guard let event = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
                   event["type"] as? String == "system", event["subtype"] as? String == "init",
                   let model = event["model"] as? String, !model.isEmpty else { continue }
