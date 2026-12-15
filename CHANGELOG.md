@@ -5,6 +5,12 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**A fix PR's findings from the fixer's own review say so.** When the summary on a fix PR was the fixer's own review
+(marked `bugflow-self-review`), its findings go to the owner with no round on GitHub, but the status said "Review
+findings to fix (the fixer's rounds are done)", as if the fixer had gone through rounds there. It now says "Review
+findings to fix (left after the fixer's own review)"; a PR whose rounds on GitHub are spent still says the rounds
+are done.
+
 **The menubar's repos take less room.** Each repo's section ended with up to four lines of their own: "Nothing open:
 every change is merged and on every device", how many merged in the last 30 days were on every device, how many devices
 have the app, and the last run. They're gone, so a repo with nothing listed is just its name and links: **Installs**
