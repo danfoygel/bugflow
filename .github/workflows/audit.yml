@@ -321,10 +321,9 @@ jobs:
         run: |
           printf '{"summary": "", "findings": []}\n' > "$OUT"
 
+      # No GH_TOKEN in the environment: Claude has no shell to use it with, and it would be one more secret there.
       - name: Audit
         uses: anthropics/claude-code-action@v1
-        env:
-          GH_TOKEN: ${{ github.token }}
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
@@ -571,14 +570,24 @@ jobs:
               if m and (issue["state"] == "open" or issue.get("state_reason") in ("not_planned", "duplicate")):
                   blocked.add(m.group(1))
 
-          # A token in a finding would be one Claude was talked into reading (the runner's environment, say): held back
-          # whole, never filed, and only its id shown. Anthropic, GitHub, AWS, Slack and private-key shapes.
+          # A token in Claude's text would be one it was talked into reading (the runner's environment, say). Checked
+          # before anything else, on every finding as a whole and on the summary: a finding with one is held back,
+          # never filed, and named by its id alone (when that's a slug); a summary with one isn't shown. Anthropic,
+          # GitHub, AWS, Slack and private-key shapes: a backstop, not the boundary (that's Claude's tool rules).
           SECRET = re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}|\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
                               r"|\bAKIA[0-9A-Z]{16}\b|\bxox[abposr]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----")
 
           rank = {"high": 0, "medium": 1, "low": 2}
           category_label = {"security": "security", "functionality": "bug", "performance": "performance"}
-          skipped = [f"malformed: {str(f)[:60]}" for f in findings if not isinstance(f, dict)]
+          def held(f):
+              fid = str(f.get("id", "")).strip().lower() if isinstance(f, dict) else ""
+              shown = f"`{fid}`" if re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", fid) else "a finding without a usable id"
+              print(f"::warning::{shown} looks like it holds a secret: not filed. Check the session.")
+              return f"held back, it looks like it holds a secret: {shown}"
+
+          skipped = [held(f) for f in findings if SECRET.search(json.dumps(f, ensure_ascii=False))]
+          findings = [f for f in findings if not SECRET.search(json.dumps(f, ensure_ascii=False))]
+          skipped += [f"malformed: {str(f)[:60]}" for f in findings if not isinstance(f, dict)]
           findings = [f for f in findings if isinstance(f, dict)]
           findings.sort(key=lambda f: rank.get(str(f.get("severity")), 3))
 
@@ -594,10 +603,6 @@ jobs:
               if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", fid) or not title or not body \
                       or category not in category_label or severity not in rank:
                   skipped.append(f"malformed: {title or fid or '?'}")
-                  continue
-              if SECRET.search(title) or SECRET.search(body):
-                  skipped.append(f"held back, it looks like it holds a secret: `{fid}`")
-                  print(f"::warning::Finding {fid} looks like it holds a secret: not filed. Check the session.")
                   continue
               if fid in blocked or fid in seen:
                   skipped.append(f"already filed: `{fid}`")
@@ -619,7 +624,10 @@ jobs:
               filed.append(f"{url} [{severity}, {category}] {title}")
               numbers.append(url.rsplit("/", 1)[-1])
 
-          summary.write(f"## Audit at {sha[:9]}\n\n{data.get('summary', '')}\n\n")
+          about = str(data.get("summary") or "")
+          if SECRET.search(about):
+              about = "(Claude's summary isn't shown: it looks like it holds a secret. Check the session.)"
+          summary.write(f"## Audit at {sha[:9]}\n\n{about}\n\n")
           summary.write(f"### Filed ({len(filed)})\n" + "".join(f"- {x}\n" for x in filed) + "\n")
           if skipped:
               summary.write(f"### Not filed ({len(skipped)})\n" + "".join(f"- {x}\n" for x in skipped))

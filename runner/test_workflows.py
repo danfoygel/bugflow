@@ -786,6 +786,21 @@ class AuditFileTests(AuditStep):
         self.assertIn("`key`", summary)
         self.assertNotIn(token, summary + done.stdout + done.stderr)
 
+    def test_never_a_secret_in_the_summary_or_log_either(self):
+        # Malformed findings and Claude's own summary reach the page too: checked before anything else.
+        token = "ghs_" + "A1b2C3d4E5f6G7h8I9j0K1l2"
+        findings = [self.finding("x", category="leak", title=f"env: GH_TOKEN={token}"), token,
+                    self.finding(f"id-{token}"), self.finding("fine")]
+        done, outputs = self.file({"summary": f"Found {token} in the environment.", "findings": findings})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([title for title, _, _ in self.created()], ["[medium] Title fine"])
+        with open(self.summary) as f:
+            summary = f.read()
+        self.assertNotIn(token, summary + done.stdout + done.stderr)
+        self.assertIn("held back, it looks like it holds a secret: `x`", summary)
+        self.assertEqual(summary.count("a finding without a usable id"), 2)
+        self.assertIn("Claude's summary isn't shown", summary)
+
     def test_unusable_findings_fail(self):
         for findings in ({"findings": "nope"}, {"findings": {"a": 1}}):
             with self.subTest(findings=findings):

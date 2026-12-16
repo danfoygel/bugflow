@@ -110,7 +110,8 @@ the repo is private before it audits and again before it files.
   (`claude-opus-5-5`, 300).
 - **Safe with its own output:** Claude reads, and writes only a findings file: no shell, no agents, and no token that
   can write. A later job checks the findings and files them, most severe first, up to `max-new`, holding back any
-  that looks like it holds a token (Anthropic, GitHub, AWS, Slack, a private key). A session that runs
+  that looks like it holds a token (Anthropic, GitHub, AWS, Slack, a private key) and keeping it off the summary page:
+  the run's `audit-findings` and `audit-session` artifacts still have it, for 30 and 7 days. A session that runs
   out of turns still has what it wrote by then filed, and its run fails, so the next night audits again.
 - **Never twice:** each issue ends with `<!-- audit-id: <slug> -->`, and Claude reuses an earlier issue's slug for the
   same problem. A slug that's open, or closed as not planned or a duplicate, isn't filed again: close an issue as
