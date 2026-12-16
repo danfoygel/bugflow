@@ -717,8 +717,9 @@ See [CHANGELOG.md](CHANGELOG.md).
 
 The Mac runs the fixer, the app updates and the menubar app from its bugflow checkout, which nothing updates by itself.
 `bugflow update` does: it quits the menubar app, switches the checkout to main and fast-forwards it to origin's (merging
-nothing: a checkout with commits of its own stops there), says what came in, then rebuilds and reopens the app. A pull
-or build that fails leaves the app off, so you notice. Not while a fixer run is going: its bash would go on with the new
+nothing: a checkout with commits of its own stops there), says what came in, then rebuilds and reopens the app. A fetch
+that fails is tried twice more (another fetch moving origin/main at the same moment fails it). A pull or build that
+fails leaves the app off, so you notice. Not while a fixer run is going: its bash would go on with the new
 Python and skill, so `update` says which repo's run and changes nothing (`--force` goes ahead anyway); for the pull,
 launchd's fixer runs and app updates are paused, so none starts under it. `bugflow update --interrupt` stops the run
 instead: it asks the run's session to stop, and a hook ends it at the end of the tool call it's on (between two steps,

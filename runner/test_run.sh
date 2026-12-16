@@ -1645,8 +1645,28 @@ grep -q "couldn't fast-forward .*the menubar app is left off" <<<"$out" || fail 
 [ "$(git -C "$U/bugflow" rev-parse HEAD)" = "$head" ] || fail "update moved a checkout it refused"
 [ "$(cat "$U/calls")" = "pkill -x BugflowBar" ] || fail "update built after a failed pull: $(cat "$U/calls")"
 [ -e "$U/home/fixer.paused" ] && fail "update's failed pull left the fixer paused"
-# A build that fails says the app is left off.
 g -C "$U/bugflow" reset -q --hard origin/main
+# A fetch that fails (another fetch moving origin/main under it) is tried again; one that keeps failing says so, not
+# that the checkout has commits of its own. $U/fetch-fails: how many fetches fail from here.
+mkdir -p "$U/flaky"
+cat >"$U/flaky/git" <<EOF
+#!/bin/bash
+if [ "\$3" = fetch ] && n=\$(cat "$U/fetch-fails") && [ "\$n" -gt 0 ]; then
+    echo \$((n - 1)) >"$U/fetch-fails"; echo "error: fetching ref refs/remotes/origin/main failed" >&2; exit 1
+fi
+exec $(printf %q "$fast_git") "\$@"
+EOF
+chmod +x "$U/flaky/git"
+flaky() { HOME="$U/me" BUGFLOW_HOME="$U/home" BUGFLOW_PATH="$U/flaky:$U/bin" BUGFLOW_FETCH_WAIT=0 \
+    "$U/bugflow/bin/bugflow" update 2>&1; }
+push flaky; echo 2 >"$U/fetch-fails"
+out=$(flaky) || fail "update with a fetch failing twice: $out"
+[ "$(git -C "$U/bugflow" rev-parse HEAD)" = "$(git -C "$U/seed" rev-parse HEAD)" ] || fail "update didn't fetch again"
+: >"$U/calls"; push gone; echo 3 >"$U/fetch-fails"
+out=$(flaky) && fail "update went ahead without a fetch"
+grep -q "couldn't fetch origin's main .*the menubar app is left off" <<<"$out" || fail "update's failed fetch says: $out"
+[ "$(cat "$U/calls")" = "pkill -x BugflowBar" ] || fail "update built after a failed fetch: $(cat "$U/calls")"
+# A build that fails says the app is left off.
 out=$(UPDATE_BUILD_EXIT=1 up) && fail "update ignored a failed build"
 grep -q "didn't build, so it's left off" <<<"$out" || fail "update's failed build says: $out"
 # launchd's jobs: the new version rewrites each installed plist that differs from what it writes (one from before
