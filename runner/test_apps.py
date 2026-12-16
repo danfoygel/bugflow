@@ -583,6 +583,8 @@ class VerdictTests(Base):
         self.assertEqual(self.verdict()[0], "current")
         for path, text in (("project.yml", "resources:\n  - path: README.md\n"),
                            ("Kit/Package.swift", 'resources: [.copy("../.github")]\n'),
+                           # A URL's // isn't a comment: what follows it on the line still counts.
+                           ("Kit/Package.swift", '.package(url: "https://example.com/kit"), .copy("../README.md")\n'),
                            ("Demo.xcodeproj/project.pbxproj", "A = {path = CLAUDE.md; };\n")):
             with self.subTest(path=path):
                 sh(self.co, "git", "reset", "-q", "--hard", self.target)

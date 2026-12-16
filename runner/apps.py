@@ -1147,8 +1147,9 @@ def outside_app(path):
 
 # The files that say what goes into an app: XcodeGen's spec, a Swift package's manifest, Xcode's project.
 PROJECT_FILES = ("project.yml", "Package.swift", "project.pbxproj")
-# A comment in each: YAML's #, Swift's //, the project's /* … */ (which names every file it lists).
-COMMENT = {"project.yml": re.compile(r"(^|\s)#.*"), "Package.swift": re.compile(r"//.*"),
+# A comment in each: YAML's #, Swift's // (not a URL's https://), the project's /* … */ (which names every file it
+# lists).
+COMMENT = {"project.yml": re.compile(r"(^|\s)#.*"), "Package.swift": re.compile(r"(?<!:)//.*"),
            "project.pbxproj": re.compile(r"/\*.*?\*/")}
 
 
