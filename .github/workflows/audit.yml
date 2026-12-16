@@ -735,10 +735,10 @@ jobs:
               || echo "::warning::couldn't start triage for #$n (is .github/workflows/claude-triage.yml there?)"
           done
 
-  # In a public repo, the artifacts go once the findings are filed (or the run failed): anyone could download them,
-  # held-back findings and all. By the visibility now as well as the gate's, so a repo made public during the run (its
-  # session kept, as a private repo's is) loses them too. A job of its own, with `actions: write`, after the one that
-  # reads the findings; a delete that fails, fails the run.
+  # In a public repo, the artifacts (findings, session, the checks' output) go once the findings are filed (or the run
+  # failed): anyone could download them, held-back findings and all. By the visibility now as well as the gate's, so a
+  # repo made public during the run (its session kept, as a private repo's is) loses them too. A job of its own, with
+  # `actions: write`, after the one that reads the findings; a delete that fails, fails the run.
   tidy:
     needs: [changed, audit, file]
     if: ${{ always() && needs.audit.result != 'skipped' && needs.audit.result != '' }}
@@ -762,7 +762,7 @@ jobs:
             echo "::warning::$GITHUB_REPOSITORY is ${visibility:-unreadable} now, private at the start: deleting the artifacts."
           fi
           ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/artifacts" \
-                  --jq '.artifacts[] | select(.name == "audit-findings" or .name == "audit-session") | .id')
+                  --jq '.artifacts[] | select(.name | IN("audit-findings", "audit-session", "audit-checks")) | .id')
           for id in $ids; do
             gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" \
               || { echo "::error::couldn't delete artifact $id: delete it by hand (the run's page)"; failed=1; }
