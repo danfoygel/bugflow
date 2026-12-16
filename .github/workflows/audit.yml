@@ -1,4 +1,4 @@
-# bugflow's audit, called from a private code repo on a schedule (templates/audit.yml). Claude reads the whole repo at
+# bugflow's audit, called from a code repo on a schedule (templates/audit.yml). Claude reads the whole repo at
 # main for security, functionality and performance problems and files each new one as an issue there, labeled `audit`
 # plus `security`, `bug` or `performance`; with the code repo's issues as bug reports (no `bugs_repo`, or `code_issues`
 # in bugflow.json), each also gets the report label and starts a triage, and a 👍 on its plan sends it to the fixer.
@@ -20,7 +20,11 @@
 #   section with the owner's instructions for this audit (what to cover and skip, what's worst for this app, what must
 #   never go into an issue), which win over the general ones here.
 # - Only in a private repo, checked before the audit and again before filing: the issues, artifacts and summaries are a
-#   list of weaknesses with file and line.
+#   list of weaknesses with file and line. A public repo (or an internal one) opts in with `allow-public`, for code
+#   whose weaknesses are public anyway (a published security review, say). There, Claude reads only the issues the
+#   audit opened and only the owner's and bugflow's comments on them (anyone can comment), is told the issues are
+#   public and to keep to bugflow.md's Privacy section, and the run keeps no session record and deletes its findings
+#   artifact once they're filed.
 #
 # Secret: CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`), the same one the review uses.
 
@@ -59,6 +63,11 @@ on:
         required: false
         type: string
         default: ""
+      allow-public:
+        description: Audit a repo that isn't private (its issues, run logs and summaries are public); false refuses
+        required: false
+        type: boolean
+        default: false
       max-new:
         description: The most issues one run files
         required: false
@@ -91,12 +100,15 @@ jobs:
       owner-name: ${{ steps.check.outputs.owner-name }}
       reports: ${{ steps.check.outputs.reports }}
       report-label: ${{ steps.check.outputs.report-label }}
+      public: ${{ steps.check.outputs.public }}
+      owner: ${{ steps.check.outputs.owner }}
     steps:
       - name: Has main changed?
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
           FORCE: ${{ inputs.force }}
+          ALLOW_PUBLIC: ${{ inputs.allow-public }}
         run: |
           python3 - <<'PY'
           import json, os, re, subprocess, sys
@@ -110,12 +122,16 @@ jobs:
 
           # Findings, the session record and denied calls all land in this repo's issues, artifacts and summaries.
           # Fails the run rather than skipping, so main's head isn't taken as audited.
-          # Private, not internal: an internal repo says private too, but everyone in the enterprise can read it.
+          # Private, not internal: an internal repo says private too, but everyone in the enterprise can read it. Any
+          # other visibility only with allow-public; one that can't be read, never.
           visibility = gh("api", f"repos/{repo}", "--jq", ".visibility")
-          if visibility != "private":
+          public = visibility in ("public", "internal")
+          if visibility != "private" and not (public and env.get("ALLOW_PUBLIC") == "true"):
               shown = visibility or "its visibility couldn't be read"
               sys.exit(f"::error::{repo} isn't private ({shown}): not auditing. The audit's issues list weaknesses "
-                       "with file and line.")
+                       "with file and line; `allow-public: true` audits a repo whose weaknesses may be public.")
+          if public:
+              print(f"::notice::{repo} is {visibility}, and allow-public is on: its audit issues are {visibility} too.")
 
           # The caller's workflow (github.workflow_ref is the caller's in a reusable workflow): its last successful
           # run on main is the last audit.
@@ -167,7 +183,9 @@ jobs:
               out.write(f"run={'true' if run else 'false'}\nsince={since}\n"
                         f"app={one_line(values.get('app'), repo.split('/')[-1])}\n"
                         f"owner-name={one_line(values.get('owner_name'), 'the owner')}\n"
-                        f"reports={'true' if reports else 'false'}\nreport-label={one_line(label, '')}\n")
+                        f"reports={'true' if reports else 'false'}\nreport-label={one_line(label, '')}\n"
+                        f"public={'true' if public else 'false'}\n"
+                        f"owner={one_line(values.get('owner'), env.get('GITHUB_REPOSITORY_OWNER', ''))}\n")
           PY
 
   # Evidence for Claude, not a gate: failures here are findings. In a job of its own with no secrets, so the code the
@@ -255,15 +273,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           OUT: ${{ runner.temp }}/audit-in/existing-issues.md
+          PUBLIC: ${{ needs.changed.outputs.public }}
+          OWNER: ${{ needs.changed.outputs.owner }}
         run: |
           python3 - <<'PY'
           import json, os, re, subprocess
           repo = os.environ["GITHUB_REPOSITORY"]
+          # In a public repo anyone can comment, and a collaborator could label someone else's issue: only the issues
+          # the audit opened, and only the owner's and bugflow's comments on them, reach Claude.
+          public = os.environ.get("PUBLIC") == "true"
+          trusted = {os.environ.get("OWNER", "").lower(), "github-actions[bot]"} - {""}
           def api(path):
               out = subprocess.run(["gh", "api", "--paginate", "--slurp", path], capture_output=True, text=True, check=True)
               return [item for page in json.loads(out.stdout) for item in page]
-          issues = [i for i in api(f"repos/{repo}/issues?labels=audit&state=all&per_page=100") if "pull_request" not in i]
-          parts = []
+          def login(item):
+              return ((item.get("user") or {}).get("login") or "").lower()
+          issues = [i for i in api(f"repos/{repo}/issues?labels=audit&state=all&per_page=100") if "pull_request" not in i
+                    and (not public or login(i) == "github-actions[bot]")]
+          parts = ["(A public repo: only the audit's own issues, and only the owner's and bugflow's comments on them.)\n"
+                   ] if public else []
           for i in issues:
               body = i.get("body") or ""
               m = re.search(r"<!-- audit-id: ([a-z0-9-]+) -->", body)
@@ -271,9 +299,11 @@ jobs:
               parts.append(f"## #{i['number']} [{state}] {i['title']}\naudit-id: {m.group(1) if m else 'none'}\n\n"
                            + re.sub(r"<!--.*?-->", "", body, flags=re.S).strip() + "\n")
               for c in api(f"repos/{repo}/issues/{i['number']}/comments?per_page=100") if i.get("comments") else []:
+                  if public and login(c) not in trusted:
+                      continue
                   parts.append(f"> Comment by {c['user']['login']}:\n> " + (c.get("body") or "").replace("\n", "\n> ") + "\n")
           os.makedirs(os.path.dirname(os.environ["OUT"]), exist_ok=True)
-          open(os.environ["OUT"], "w").write("\n".join(parts) if parts else "No audit issues yet.\n")
+          open(os.environ["OUT"], "w").write("\n".join(parts) if issues else "No audit issues yet.\n")
           print(f"{len(issues)} audit issues")
           PY
 
@@ -422,9 +452,10 @@ jobs:
 
             High: a security hole, a privacy leak, lost or corrupted data, or the app failing at what it's for.
             Medium: wrong behaviour a user would notice, or a real performance cost. Low: minor but real. The Audit
-            section may say what each means for this app. The body goes into an issue in this private repo: file
-            paths and code are fine; never put personal data from the code, its fixtures or its docs in it (people's
-            names, contact details, device ids, locations).
+            section may say what each means for this app. The body goes into an issue in this repo: file paths and
+            code are fine; never put personal data from the code, its fixtures or its docs in it (people's names,
+            contact details, device ids, locations).
+            ${{ needs.changed.outputs.public == 'true' && 'This repo is public: anyone can read its issues. Keep to `.github/bugflow.md`''s Privacy section too, and describe a weakness as far as fixing it needs, no further (no step-by-step way to exploit it).' || '' }}
 
       # Cost, turns and time from the action's own record of the session (its last message), at the top of the run's
       # summary page. Runs even when the audit failed, so a run that hit the turn cap or the timeout still shows them.
@@ -474,9 +505,10 @@ jobs:
               summary.write("\n")
           PY
 
-      # The whole session (prompts, tool calls and their output), for working out what a run did. Private to the repo.
+      # The whole session (prompts, tool calls and their output), for working out what a run did. Private to the repo:
+      # none in a public one, where anyone could download it.
       - name: Keep the session
-        if: always() && steps.sha.outcome == 'success'
+        if: always() && steps.sha.outcome == 'success' && needs.changed.outputs.public != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: audit-session
@@ -493,7 +525,9 @@ jobs:
           name: audit-findings
           path: ${{ runner.temp }}/audit-in/findings.json
           if-no-files-found: error
-          retention-days: 30
+          # A day in a public repo (the least GitHub keeps one), and `tidy` deletes it once it's filed: what's filed is
+          # in the issues, and a finding held back for a secret must not stay downloadable.
+          retention-days: ${{ needs.changed.outputs.public == 'true' && 1 || 30 }}
 
   # Opens the issues. Claude's output is data here: checked, deduped against existing audit-ids and capped.
   file:
@@ -508,15 +542,24 @@ jobs:
       filed: ${{ steps.file.outputs.filed }}
     steps:
       # The issues hold security findings with file and line: they must never go into a repo others can read.
+      # Again with allow-public: public or internal then, never a visibility that can't be read.
       - name: Only into a private repo
         env:
           GH_TOKEN: ${{ github.token }}
+          ALLOW_PUBLIC: ${{ inputs.allow-public }}
         run: |
           visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)
-          if [ "$visibility" != private ]; then
-            echo "::error::$GITHUB_REPOSITORY isn't private (visibility=$visibility): not filing audit findings."
-            exit 1
-          fi
+          case "$visibility" in
+            private) ;;
+            public|internal)
+              if [ "$ALLOW_PUBLIC" != true ]; then
+                echo "::error::$GITHUB_REPOSITORY is $visibility, without allow-public: not filing audit findings."
+                exit 1
+              fi ;;
+            *)
+              echo "::error::$GITHUB_REPOSITORY's visibility couldn't be read ($visibility): not filing audit findings."
+              exit 1 ;;
+          esac
 
       - uses: actions/download-artifact@v8
         with:
@@ -675,3 +718,26 @@ jobs:
             gh workflow run claude-triage.yml --repo "$GITHUB_REPOSITORY" --ref main -f issue="$n" \
               || echo "::warning::couldn't start triage for #$n (is .github/workflows/claude-triage.yml there?)"
           done
+
+  # In a public repo, the findings artifact goes once the findings are filed (or the run failed): anyone could download
+  # it, held-back findings and all. A job of its own, with `actions: write`, after the one that reads the findings.
+  tidy:
+    needs: [changed, audit, file]
+    if: ${{ always() && needs.changed.outputs.public == 'true' && needs.audit.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete the findings artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+        run: |
+          ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/artifacts" \
+                  --jq '.artifacts[] | select(.name == "audit-findings" or .name == "audit-session") | .id')
+          for id in $ids; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" \
+              || echo "::warning::couldn't delete artifact $id: it expires in a day"
+          done
+          echo "Deleted: ${ids:-nothing}"
