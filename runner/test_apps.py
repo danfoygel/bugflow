@@ -528,6 +528,49 @@ class VerdictTests(Base):
         self.prs["feature"] = ("OPEN", 7)   # in main even before GitHub says merged
         self.assertEqual(self.verdict()[:2], ("update", f"feature ({self.f}) is in main"))
 
+    def move_main(self, *paths):
+        """A commit on origin's main changing `paths` (folders made as needed), fetched: main's new commit."""
+        for path in paths:
+            os.makedirs(os.path.dirname(os.path.join(self.co, path)), exist_ok=True)
+            with open(os.path.join(self.co, path), "w") as f:
+                f.write(path)
+        sh(self.co, "git", "add", *paths)
+        sh(self.co, "git", "commit", "-qm", "move")
+        sh(self.co, "git", "push", "-q", "origin", "main")
+        sh(self.co, "git", "fetch", "-q")
+        self.target = sh(self.co, "git", "rev-parse", "origin/main")
+        return self.target
+
+    def test_main_moved_only_outside_the_app(self):
+        # A workflow, the README: building main again would install the same app, so the device is current.
+        self.log("sam", "main", self.target, "12")
+        self.move_main(".github/workflows/audit.yml", ".claude/settings.json")
+        self.move_main("README.md", "CLAUDE.md")
+        self.assertEqual(self.verdict()[:2],
+                         ("current", f"has {self.b} (main), and main since changes nothing in the app"))
+        # Markdown below the top may be bundled in the app, as is anything else.
+        build = self.b
+        for path in ("Demo/Help.md", "Demo/App.swift"):
+            with self.subTest(path=path):
+                self.move_main(path)
+                self.assertEqual(self.verdict()[:2], ("update", f"has main at {build[:7]}"))
+                self.log("sam", "main", self.target, "13")
+                build = self.target
+        # A rename into .github/ takes a file out of the app: that's a change to it.
+        sh(self.co, "git", "mv", "Demo/App.swift", ".github/App.swift")
+        sh(self.co, "git", "commit", "-qm", "out")
+        sh(self.co, "git", "push", "-q", "origin", "main")
+        sh(self.co, "git", "fetch", "-q")
+        self.target = sh(self.co, "git", "rev-parse", "origin/main")
+        self.assertEqual(self.verdict()[0], "update")
+
+    def test_outside_the_app(self):
+        for path in (".github/workflows/x.yml", ".claude/settings.json", "README.md", "CHANGELOG.MD"):
+            self.assertTrue(apps.outside_app(path), path)
+        for path in ("Demo/Help.md", "docs/guide.md", ".githubx", "project.yml", "Package.swift", ".github"):
+            self.assertFalse(apps.outside_app(path), path)
+        self.assertFalse(apps.app_unchanged(self.co, "0" * 40, self.b))   # git can't say
+
     def test_detached_build_is_held(self):
         self.log("sam", "HEAD", self.f)
         self.assertEqual(self.verdict()[0], "held")
@@ -618,6 +661,15 @@ class UpdateTests(Base):
         self.run_update()
         self.assertEqual(self.builds, [self.b])                          # built once
         self.assertEqual(self.installs, ["00008130-BBBB0000000000000"])  # sam is current now
+
+    def test_main_moved_only_outside_the_app_builds_nothing(self):
+        self.log("sam", "main", self.target, "42")
+        os.makedirs(os.path.join(self.co, ".github"))
+        commit(self.co, ".github/audit.yml")
+        sh(self.co, "git", "push", "-q", "origin", "main")
+        self.assertFalse(apps.update(self.app, self.known(), False, say=[].append,
+                                     apps_on={"sam": {"at": time.time(), "apps": {"me.demo": "42"}}}))
+        self.assertEqual((self.builds, self.installs), ([], []))
 
     def test_says_whether_it_built_or_installed(self):
         self.log("sam", "main", self.a)
@@ -1723,6 +1775,21 @@ class ReportTests(Base):
         self.assertEqual((sam["branch"], lee["branch"]), ("main", "feature"))
         self.assertEqual([(i["device"], i["branch"], i["version"], i["how"]) for i in entry["installs"]],
                          [("sam", "main", "30", "update"), ("lee", "feature", "31", "hand")])
+
+    def test_a_current_device_has_main_moved_outside_the_app(self):
+        # The menubar asks which devices have a PR that changed only a workflow: the one current has it (there's
+        # nothing to install); one that's behind gets it with its next update.
+        self.log("sam", "main", self.target, "30")
+        self.log("lee", "main", self.a, "31")
+        sh(self.co, "git", "checkout", "-q", "main")
+        os.makedirs(os.path.join(self.co, ".github"))
+        commit(self.co, ".github/audit.yml")
+        sh(self.co, "git", "push", "-q", "origin", "main")
+        sh(self.co, "git", "fetch", "-q")
+        workflow = sh(self.co, "git", "rev-parse", "origin/main")
+        sam, lee = apps.status_json([workflow, self.b])[0]["devices"]
+        self.assertEqual((sam["state"], sam["contains"]), ("current", [workflow, self.b]))
+        self.assertEqual((lee["state"], lee["contains"]), ("update", []))
 
     def test_absent_and_not_looked_at(self):
         self.log("sam", "main", self.a)

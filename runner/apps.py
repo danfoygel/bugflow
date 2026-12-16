@@ -1135,9 +1135,27 @@ def epoch(when):
         return 0
 
 
+# What a commit can change without changing the app that's built: GitHub's settings and workflows, Claude Code's, and
+# the Markdown at the top of the repo (README, CHANGELOG, CLAUDE.md). Markdown anywhere else may be bundled in the app.
+NOT_APP = (".github/", ".claude/")
+
+
+def outside_app(path):
+    """Whether a changed file (its path in the repo) is one NOT_APP says isn't part of the app."""
+    return path.startswith(NOT_APP) or "/" not in path and path.lower().endswith(".md")
+
+
+def app_unchanged(checkout, old, new):
+    """Whether commit `new` builds the same app as `old`: every file that differs between them is outside_app(). False
+    when git can't say."""
+    code, out = git(checkout, "diff", "--name-only", "--no-renames", "-z", old, new, "--")
+    return code == 0 and all(outside_app(path) for path in out.split("\0") if path)
+
+
 def verdict(app, device, target, main):
     """Where a device stands for an app, given main's commit: (state, why, since). state: current, update or held;
-    since: when a hold began (seconds since epoch), else 0.
+    since: when a hold began (seconds since epoch), else 0. Current when its build has main, or is in main's history
+    and every commit since changes nothing in the app (app_unchanged()): building main again would install the same app.
 
     Whatever it can't account for, it holds: a device with no install from here (it may have a build being tested,
     from Xcode or another tool) until `release`; and a build with uncommitted changes, which no merge or PR can say
@@ -1161,6 +1179,10 @@ def verdict(app, device, target, main):
     checkout = app["checkout"]
     if not dirty and git(checkout, "merge-base", "--is-ancestor", target, commit)[0] == 0:
         return "current", f"has {short} ({branch})", 0
+    if not dirty and git(checkout, "merge-base", "--is-ancestor", commit, target)[0] == 0 \
+            and app_unchanged(checkout, commit, target):
+        # main has moved on only outside the app (a workflow, the README): a build of it would be the same app.
+        return "current", f"has {short} ({branch}), and {main} since changes nothing in the app", 0
     if released == " ".join(last[:3]):
         return "update", f"released from {branch}", 0
     if dirty:
@@ -1874,13 +1896,15 @@ def ancestors(checkout, build):
     return _ANCESTORS[key]
 
 
-def containing(checkout, commits, build):
+def containing(checkout, commits, build, main=None):
     """Which of `commits` (full or short SHAs) the commit `build` has (each one it descends from), in `checkout`. The
     menubar asks about every listed fix of every repo at once, hundreds of them: a lookup in the build's ancestors
-    each, not a git call each (a `merge-base --is-ancestor` apiece took the answer to over half a minute)."""
+    each, not a git call each (a `merge-base --is-ancestor` apiece took the answer to over half a minute). `main`: the
+    commit of main, for a device that's current (verdict()'s), which has every commit main has: those its build
+    doesn't change nothing in the app."""
     if not build:
         return []
-    has = ancestors(checkout, build)
+    has = ancestors(checkout, build) | (ancestors(checkout, main) if main else frozenset())
     return [c for c in commits if c in has or len(c) < 40 and any(a.startswith(c) for a in has)]
 
 
@@ -1931,8 +1955,7 @@ def report(app, apps_on, last_seen, known=None, contains=()):
         on_icon, wanted, pending = names_on(app, name, on, own) if has else (None, None, None)
         device = {"name": name, "installed": has, "version": version, "checked": on.get("at") if on else None,
                   "shown": on_icon, "display_name": wanted, "pending_name": pending,
-                  "seen": seen_at, "reachable": reachable, "branch": last[1] if last else None,
-                  "contains": containing(checkout, contains, build_commit(app, name, version)) if has else []}
+                  "seen": seen_at, "reachable": reachable, "branch": last[1] if last else None, "contains": []}
         if has is False:
             device.update(state="absent", why="no developer build of it", since=None)
         else:
@@ -1945,6 +1968,9 @@ def report(app, apps_on, last_seen, known=None, contains=()):
             elif since_wait:
                 state, why, since = "waiting", waiting_why(since_wait), since_wait
             device.update(state=state, why=why, since=since or None)
+            # A current device has all of main, even what its build doesn't (main moved on only outside the app).
+            device["contains"] = containing(checkout, contains, build_commit(app, name, version),
+                                            target if state == "current" else None)
         entry["devices"].append(device)
     return entry
 

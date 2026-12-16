@@ -555,7 +555,10 @@ bin/bugflow install                                     # the launchd jobs, bugf
   profile, and the next try installs it.
 - **When it installs:** `bugflow.apps` makes a pass a minute after one that built or installed, and five minutes
   after one that didn't (a failed install included) (`bugflow install`; launchd starts it every minute, and it's its own job, so a long fix
-  session doesn't hold it up). A device that's behind gets the build when `devicectl` sees it on the network, **only
+  session doesn't hold it up). A commit that changes nothing in the app (only `.github/`, `.claude/`, or Markdown
+  at the top of the repo: README, CHANGELOG, CLAUDE.md) isn't built or installed: a device whose build is in main's
+  history with only such commits since is current, and the menubar counts such a PR as on it already. A device
+  that's behind gets the build when `devicectl` sees it on the network, **only
   if a developer build of the app is on it already**: like an App Store update, it updates what's there and never
   adds an app. A device without the app, or with the App Store's or TestFlight's copy, is left alone without a word,
   so `--to all` is fine for every app. A pass asks a device on the network what's on it, for all apps at once, if
