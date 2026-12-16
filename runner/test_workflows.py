@@ -403,7 +403,9 @@ class ToolScopeTests(unittest.TestCase):
         for rule in allowed:
             if not rule.startswith("Edit("):
                 self.assertRegex(rule, r"^\w+\(/\$\{\{ (github\.workspace \}\}|runner\.temp \}\}/audit-in)/\*\*\)$")
-        for tool in ("Bash", "Agent", "Task", "WebFetch", "Skill"):
+        # The tools a real audit session was offered beyond Read, Glob, Grep, Write and Edit, and the usual others.
+        for tool in ("Bash", "Agent", "Task", "WebFetch", "WebSearch", "Skill", "ToolSearch", "ListAgents", "TaskStop",
+                     "DesignSync", "ReportFindings", "SendMessage", "NotebookEdit"):
             self.assertIn(tool, denied)
 
     def test_no_git_grep(self):

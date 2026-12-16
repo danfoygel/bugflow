@@ -328,14 +328,16 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
           # Read anywhere in the checkout and the inputs folder, write only the findings, and no shell or agents: the
-          # code can hold text written to talk Claude into reading the runner's secrets or writing elsewhere.
+          # code can hold text written to talk Claude into reading the runner's secrets or writing elsewhere. Every
+          # other tool a session is offered is denied by name too (ToolSearch would load more), not left to the
+          # permission mode alone.
           claude_args: |
             --model ${{ inputs.model }}
             --max-turns ${{ inputs.max-turns }}
             --permission-mode default
             --add-dir ${{ runner.temp }}/audit-in
             --allowedTools "Read(/${{ github.workspace }}/**),Read(/${{ runner.temp }}/audit-in/**),Glob(/${{ github.workspace }}/**),Glob(/${{ runner.temp }}/audit-in/**),Grep(/${{ github.workspace }}/**),Grep(/${{ runner.temp }}/audit-in/**),Edit(/${{ runner.temp }}/audit-in/findings.json)"
-            --disallowedTools "Bash,Agent,Task,Workflow,ScheduleWakeup,CronCreate,CronDelete,CronList,Monitor,RemoteTrigger,PushNotification,SendMessage,EnterWorktree,ExitWorktree,WebFetch,WebSearch,NotebookEdit,Skill"
+            --disallowedTools "Bash,Agent,Task,Workflow,ScheduleWakeup,CronCreate,CronDelete,CronList,Monitor,RemoteTrigger,PushNotification,SendMessage,EnterWorktree,ExitWorktree,WebFetch,WebSearch,NotebookEdit,Skill,ToolSearch,ListAgents,TaskStop,DesignSync,ReportFindings"
           prompt: |
             You are the nightly auditor for ${{ needs.changed.outputs.app }}. Your findings become GitHub issues
             that ${{ needs.changed.outputs.owner-name }} reads and has fixed, so every one has to be real, specific
