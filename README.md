@@ -97,9 +97,11 @@ so it checks that the repo is private before it audits and again before it files
 - **A public repo** (or an internal one) opts in with `allow-public: true` in the caller, for code whose weaknesses
   are public anyway, such as one that publishes its own security review. Its issues, run logs and summary page are
   then public. Anyone can comment on a public issue, so Claude reads only the issues the audit opened, and only the
-  owner's and bugflow's comments on them. It's told the issues are public, to keep to `bugflow.md`'s `## Privacy`, and
-  to describe a weakness only as far as fixing it needs. The run keeps no session record, and a last job deletes the
-  findings artifact once they're filed (it would otherwise hold any finding held back for a secret).
+  owner's comments on them (not the bot's: triage's can carry what others wrote). It's told the issues are public, to
+  keep to `bugflow.md`'s `## Privacy`, and to describe a weakness only as far as fixing it needs. The run keeps no
+  session record, shows a refused tool call's name but not its input, and a last job deletes the findings artifact
+  once they're filed (it would otherwise hold any finding held back for a secret); a delete that fails, fails the run.
+  A repo made public while an audit runs gets nothing filed, and its artifacts are deleted.
 
 - **Setting it up:** [`templates/audit.yml`](templates/audit.yml) in the code repo as `.github/workflows/audit.yml`,
   with the `CLAUDE_CODE_OAUTH_TOKEN` secret the review uses. Keep the file's name once it has run: its last successful
