@@ -5,6 +5,11 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**`bugflow update` tries its fetch again, and says when the fetch is what failed.** A fetch of origin's main that
+something else (a worktree of the checkout being made, another fetch) raced failed with "incorrect old value provided",
+and `update` then said the checkout couldn't fast-forward because of "commits of its own?", which it didn't have. The
+fetch is now apart from the fast-forward and tried up to three times, and one that keeps failing says so.
+
 **The optimizer's issues reach the fixer in apps with a bug repository of their own.** It files its proposals in the
 code repo, labeled `bugflow-optimize`, but without `code_issues` the code repo's issues weren't reports there: never
 triaged, never fixed. `code_issues` now defaults to `{"label": "bugflow-optimize"}` in such an app while the optimizer
