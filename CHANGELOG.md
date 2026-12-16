@@ -5,6 +5,11 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**The audit denies the other tools its session is offered by name.** A first real run offered Claude `ToolSearch`,
+`ListAgents`, `TaskStop`, `DesignSync` and `ReportFindings` beside Read, Glob, Grep, Write and Edit. It used none of
+them, and the permission mode should refuse them, but they're now on the deny list too, so that doesn't rest on the
+mode alone (`ToolSearch` could load still more).
+
 **A merge that changes nothing in the app no longer goes to the devices.** The updates counted a device as behind
 whenever main moved, so a PR that changed only a workflow had main rebuilt and installed on every device, quitting the
 app under whoever had it open for the same app, and the menubar kept the PR listed as "next update" until it had. A
