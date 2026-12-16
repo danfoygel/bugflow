@@ -773,6 +773,19 @@ class AuditFileTests(AuditStep):
         self.assertEqual(re.findall(r"<!-- audit-id: ([a-z0-9-]+) -->", body), ["real"])
         self.assertEqual(title, "[medium] A &lt;!-- bugflow-broken-main --> title")
 
+    def test_never_a_secret(self):
+        token = "ghs_" + "A1b2C3d4E5f6G7h8I9j0K1l2"
+        done, outputs = self.file([self.finding("leak", body=f"env: GH_TOKEN={token}"),
+                                   self.finding("key", title="sk-ant-oat01-" + "x" * 20),
+                                   self.finding("fine", body="Uses `ghs_` tokens from the app's installation.")])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([title for title, _, _ in self.created()], ["[medium] Title fine"])
+        with open(self.summary) as f:
+            summary = f.read()
+        self.assertIn("held back, it looks like it holds a secret: `leak`", summary)
+        self.assertIn("`key`", summary)
+        self.assertNotIn(token, summary + done.stdout + done.stderr)
+
     def test_unusable_findings_fail(self):
         for findings in ({"findings": "nope"}, {"findings": {"a": 1}}):
             with self.subTest(findings=findings):

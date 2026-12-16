@@ -571,6 +571,11 @@ jobs:
               if m and (issue["state"] == "open" or issue.get("state_reason") in ("not_planned", "duplicate")):
                   blocked.add(m.group(1))
 
+          # A token in a finding would be one Claude was talked into reading (the runner's environment, say): held back
+          # whole, never filed, and only its id shown. Anthropic, GitHub, AWS, Slack and private-key shapes.
+          SECRET = re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}|\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
+                              r"|\bAKIA[0-9A-Z]{16}\b|\bxox[abposr]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----")
+
           rank = {"high": 0, "medium": 1, "low": 2}
           category_label = {"security": "security", "functionality": "bug", "performance": "performance"}
           skipped = [f"malformed: {str(f)[:60]}" for f in findings if not isinstance(f, dict)]
@@ -589,6 +594,10 @@ jobs:
               if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", fid) or not title or not body \
                       or category not in category_label or severity not in rank:
                   skipped.append(f"malformed: {title or fid or '?'}")
+                  continue
+              if SECRET.search(title) or SECRET.search(body):
+                  skipped.append(f"held back, it looks like it holds a secret: `{fid}`")
+                  print(f"::warning::Finding {fid} looks like it holds a secret: not filed. Check the session.")
                   continue
               if fid in blocked or fid in seen:
                   skipped.append(f"already filed: `{fid}`")
