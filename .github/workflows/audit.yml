@@ -110,10 +110,12 @@ jobs:
 
           # Findings, the session record and denied calls all land in this repo's issues, artifacts and summaries.
           # Fails the run rather than skipping, so main's head isn't taken as audited.
-          private = gh("api", f"repos/{repo}", "--jq", ".private")
-          if private != "true":
-              sys.exit(f"::error::{repo} isn't private (or its visibility couldn't be read): not auditing. The "
-                       "audit's issues list weaknesses with file and line.")
+          # Private, not internal: an internal repo says private too, but everyone in the enterprise can read it.
+          visibility = gh("api", f"repos/{repo}", "--jq", ".visibility")
+          if visibility != "private":
+              shown = visibility or "its visibility couldn't be read"
+              sys.exit(f"::error::{repo} isn't private ({shown}): not auditing. The audit's issues list weaknesses "
+                       "with file and line.")
 
           # The caller's workflow (github.workflow_ref is the caller's in a reusable workflow): its last successful
           # run on main is the last audit.
@@ -311,6 +313,14 @@ jobs:
           } > "$OUT"
           wc -l "$OUT"
 
+      # Claude edits this one file and creates none, and a session that stops before writing anything leaves an empty
+      # list rather than no file.
+      - name: An empty findings file
+        env:
+          OUT: ${{ runner.temp }}/audit-in/findings.json
+        run: |
+          printf '{"summary": "", "findings": []}\n' > "$OUT"
+
       - name: Audit
         uses: anthropics/claude-code-action@v1
         env:
@@ -325,7 +335,7 @@ jobs:
             --max-turns ${{ inputs.max-turns }}
             --permission-mode default
             --add-dir ${{ runner.temp }}/audit-in
-            --allowedTools "Read(/${{ github.workspace }}/**),Read(/${{ runner.temp }}/audit-in/**),Edit(/${{ runner.temp }}/audit-in/findings.json)"
+            --allowedTools "Read(/${{ github.workspace }}/**),Read(/${{ runner.temp }}/audit-in/**),Glob(/${{ github.workspace }}/**),Glob(/${{ runner.temp }}/audit-in/**),Grep(/${{ github.workspace }}/**),Grep(/${{ runner.temp }}/audit-in/**),Edit(/${{ runner.temp }}/audit-in/findings.json)"
             --disallowedTools "Bash,Agent,Task,Workflow,ScheduleWakeup,CronCreate,CronDelete,CronList,Monitor,RemoteTrigger,PushNotification,SendMessage,EnterWorktree,ExitWorktree,WebFetch,WebSearch,NotebookEdit,Skill"
           prompt: |
             You are the nightly auditor for ${{ needs.changed.outputs.app }}. Your findings become GitHub issues
@@ -390,9 +400,9 @@ jobs:
               (e.g. `upload-no-size-limit`).
 
             ## Output
-            Write `${{ runner.temp }}/audit-in/findings.json`, the only file you may write, most severe first. Write
-            it as soon as you start (an empty `findings` list), and update it after each area, so a session that
-            runs out of turns still leaves what it found:
+            Write your findings to `${{ runner.temp }}/audit-in/findings.json`, the only file you may change, most
+            severe first. It's there already, with an empty `findings` list: update it after each area, so a session
+            that runs out of turns still leaves what it found:
 
             ```json
             {
@@ -501,9 +511,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          private=$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)
-          if [ "$private" != true ]; then
-            echo "::error::$GITHUB_REPOSITORY isn't private (private=$private): not filing audit findings."
+          visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)
+          if [ "$visibility" != private ]; then
+            echo "::error::$GITHUB_REPOSITORY isn't private (visibility=$visibility): not filing audit findings."
             exit 1
           fi
 
@@ -570,9 +580,9 @@ jobs:
           filed, numbers, seen = [], [], set()
           for f in findings:
               fid = str(f.get("id", "")).strip().lower()
-              title = str(f.get("title", "")).strip()[:120]
-              # No HTML comments from Claude (shown as text instead): an audit-id of its own in the body would be the
-              # one dedupe reads.
+              # No HTML comments from Claude (shown as text instead), in the title or the body: every marker bugflow
+              # reads (an audit-id for dedupe, broken-main, approvals) is one.
+              title = str(f.get("title", "")).strip()[:120].replace("<!--", "&lt;!--")
               body = str(f.get("body", "")).strip().replace("<!--", "&lt;!--")
               category = str(f.get("category", "")).strip()
               severity = str(f.get("severity", "")).strip()
@@ -617,7 +627,9 @@ jobs:
   # own, so `actions: write` never sits beside the step that reads Claude's findings.
   triage:
     needs: [changed, file]
-    if: needs.file.outputs.filed != '' && needs.changed.outputs.reports == 'true'
+    # Not the implicit success(), which takes in every job upstream: after a failed audit, `file` still files what it
+    # wrote, and those issues need their triage as much as any.
+    if: ${{ !cancelled() && needs.file.result == 'success' && needs.file.outputs.filed != '' && needs.changed.outputs.reports == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

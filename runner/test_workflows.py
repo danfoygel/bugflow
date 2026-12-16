@@ -398,7 +398,11 @@ class ToolScopeTests(unittest.TestCase):
         (_, allowed, denied), = [step for step in self.steps() if step[0] == "audit.yml"]
         self.assertEqual([rule for rule in allowed if rule.startswith("Edit")],
                          ["Edit(/${{ runner.temp }}/audit-in/findings.json)"])
-        self.assertEqual([rule for rule in allowed if not rule.startswith(("Read(", "Edit("))], [])
+        self.assertEqual([rule for rule in allowed if not rule.startswith(("Read(", "Glob(", "Grep(", "Edit("))], [])
+        # Reading reaches the checkout and the inputs folder, nothing else.
+        for rule in allowed:
+            if not rule.startswith("Edit("):
+                self.assertRegex(rule, r"^\w+\(/\$\{\{ (github\.workspace \}\}|runner\.temp \}\}/audit-in)/\*\*\)$")
         for tool in ("Bash", "Agent", "Task", "WebFetch", "Skill"):
             self.assertIn(tool, denied)
 
@@ -632,9 +636,9 @@ class AuditGateTests(AuditStep):
 
     STEP = "Has main changed?"
 
-    def answers(self, private="true", since="abc", config=None):
+    def answers(self, private="private", since="abc", config=None):
         found = [[["repos/me/app/commits/main"], 0, "abc\n"],
-                 [["repos/me/app", ".private"], 0, private + "\n"],
+                 [["repos/me/app", ".visibility"], 0, private + "\n"],
                  [["run", "list"], 0, since + "\n"]]
         if config is not None:
             found.append([["repos/me/app/contents/.github/bugflow.json?ref=main"], 0, json.dumps(config)])
@@ -645,7 +649,8 @@ class AuditGateTests(AuditStep):
                              GITHUB_WORKFLOW_REF="me/app/.github/workflows/nightly.yml@refs/heads/main")
 
     def test_never_in_a_repo_others_can_read(self):
-        for private in ("false", ""):
+        # internal: private to GitHub's API, but the whole enterprise can read it.
+        for private in ("public", "internal", ""):
             with self.subTest(private=private):
                 done, outputs = self.gate(private=private, force="true")
                 self.assertEqual((done.returncode, outputs), (1, {}))
@@ -762,9 +767,11 @@ class AuditFileTests(AuditStep):
         self.assertEqual(summary.count("malformed"), 5)
 
     def test_claudes_own_markers_are_shown_not_kept(self):
-        self.file([self.finding("real", body="text <!-- audit-id: other --> more")])
-        body = self.created()[0][2]
+        self.file([self.finding("real", body="text <!-- audit-id: other --> more",
+                                title="A <!-- bugflow-broken-main --> title")])
+        title, _, body = self.created()[0]
         self.assertEqual(re.findall(r"<!-- audit-id: ([a-z0-9-]+) -->", body), ["real"])
+        self.assertEqual(title, "[medium] A &lt;!-- bugflow-broken-main --> title")
 
     def test_unusable_findings_fail(self):
         for findings in ({"findings": "nope"}, {"findings": {"a": 1}}):
