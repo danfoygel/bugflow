@@ -25,8 +25,8 @@ Each code repo has two files, read from `main` by every part (a PR can't change 
 
 - **`.github/bugflow.json`**: the app's name, `code_repo`, `bugs_repo` (a repository of its own, or left out when the
   bug reports are the code repo's own issues: see below), `bug_label` (optional: only issues with this label are bug
-  reports), `code_issues` (optional, with a `bugs_repo`: the code repo's own issues are reports too, [see
-  below](#bugs-in-both)), `owner` (the GitHub login whose comments count) and `owner_name`, `public`, `verify` (the commands a fix
+  reports), `code_issues` (with a `bugs_repo`: which of the code repo's own issues are reports too, by default the
+  optimizer's, [see below](#bugs-in-both)), `owner` (the GitHub login whose comments count) and `owner_name`, `public`, `verify` (the commands a fix
   must pass: see [verify](#verify)), `checks_after_merge`, `fixer.large` / `fixer.small` / `fixer.housekeeping`, each a `model`, `effort` and
   `budget_usd` (see [the fixer](#the-fixer-on-the-mac)), and `review`: `local` (the fixer's PRs reviewed on the Mac:
   [see below](#local-review-of-the-fixers-prs)) and each of its sessions' `model`, `effort` and `budget_usd` (the
@@ -68,6 +68,11 @@ with that label reports (`{}`: every issue, in a private code repo only: a publi
 can open an issue there), beside the bug repository's. Only collaborators (triage access or more) can label an issue, so
 the label is what keeps strangers' issues out of triage and the fixer: never use one an issue template (`labels:`) or
 another workflow adds to anyone's issue.
+
+Without `code_issues`, an app with a bug repository of its own takes the optimizer's issues in the code repo as reports
+(`{"label": "bugflow-optimize"}`, while [the optimizer](#the-optimizer) is on), so what it files there is triaged and,
+once you approve it, fixed like any report. That needs the triage workflow in the code repo, as below; `"code_issues":
+false` turns it off, and the code repo's issues aren't reports at all.
 
 - Triage: put the triage workflow in the code repo too, as for [bugs in the code repo](#bugs-in-the-code-repo)
   (`claude-triage.yml`, without `code-repo`). Called from the code repo, it triages only the issues with
@@ -394,12 +399,14 @@ what cost, the change, and what it would save; at most three a go in each repo, 
 last 60 days, and nothing from the bug reports themselves (numbers only: in a public repo the issues are public).
 bugflow's repo is public, so its issues don't name the app, its repos or its files either, nor cite an issue or PR by
 number (there a `#12` would link to bugflow's own). An issue in the code repo also gets the label that makes it a
-bug report there (`code_issues`' label, or `bug_label` when the reports are the code repo's own issues), so triage
+bug report there (`code_issues`' label, `bugflow-optimize` itself by default, or `bug_label` when the reports are
+the code repo's own issues), so triage
 plans it like any report and your 👍 sends it to the fixer; nothing is fixed until you approve it (if the repo hasn't
 that label, the issue is filed without it and `check.log` says so: `bugflow labels` makes it). An issue in bugflow's
 repo from another repo's optimizer gets bugflow's own report label, read from bugflow's main `.github/bugflow.json`;
 when that can't be read, it's filed with `bugflow-optimize` alone, `check.log` says so, and it waits for you to add
-the label. With a bug repository of its own and no `code_issues`, the code repo's issues aren't reports at all.
+the label. With a bug repository of its own and `"code_issues": false`, the code repo's issues aren't reports at
+all, so its optimizer issues wait for you.
 
 The session reads text reporters wrote (it's in the streams), so it's read-only, like the local review's sessions:
 Read, Glob and Grep, confined to its inputs, the streams, main in the fixer's worktree (reset first) and this

@@ -62,12 +62,15 @@ Labels in both repos: `BUGFLOW/bin/bugflow labels <checkout>`.
 Copy `BUGFLOW/templates/triage.yml` to the bug repository's `.github/workflows/triage.yml` with `code-repo` set
 (through a temporary clone in the scratchpad, or `gh api -X PUT repos/<bugs_repo>/contents/.github/workflows/triage.yml`).
 Without `bug_label`, take `labeled` out of its issue types (the template's comment says why).
+With a bug repository, copy it to the code repo's `.github/workflows/claude-triage.yml` too, without the `code-repo`
+line, and commit it with step 7's PR: the optimizer's issues there (`bugflow-optimize`) are reports by default, and
+this triages them (unless `"code_issues": false` or `"optimize": false`).
 Bugs in the code repo: no new repository; copy it to the code repo's `.github/workflows/claude-triage.yml` instead,
 without the `code-repo` line, and commit it with step 7's PR. Tell the owner that a 👍 on any bug report (any issue,
 without `bug_label`) approves it for the fixer.
 Bugs in both (the README's "Bugs in both": a bug repository, plus the code repo's own issues with a label, such as a
-nightly audit's): `code_issues` in `bugflow.json`, and the triage workflow in both repos, the code repo's without
-`code-repo`. The label must be one only collaborators add: not one an issue template (`labels:`) or a
+nightly audit's): `code_issues` in `bugflow.json` with that label, and the triage workflow in both repos, the code
+repo's without `code-repo`. The label must be one only collaborators add: not one an issue template (`labels:`) or a
 workflow puts on anyone's issue (check `.github/ISSUE_TEMPLATE/`).
 If the app files reports with BugFiler, its README covers the in-app side and its close-notification workflow.
 
