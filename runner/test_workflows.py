@@ -711,7 +711,8 @@ class AuditGateTests(AuditStep):
 
 class AuditEarlierIssuesTests(AuditStep):
     """audit.yml's "Earlier audit issues, in full": everything in a private repo; in a public one, where anyone can
-    comment, only the issues the audit opened and only the owner's and bugflow's comments on them."""
+    comment, only the issues the audit opened and only the owner's comments on them (not the bot's: triage posts as
+    it too, and can carry what others wrote)."""
 
     STEP = "Earlier audit issues, in full"
 
@@ -742,26 +743,96 @@ class AuditEarlierIssuesTests(AuditStep):
     def test_only_the_audits_own_and_trusted_comments_in_a_public_one(self):
         text = self.earlier("true")
         self.assertIn("A public repo", text)
-        for seen in ("Body 1", "audit-id: f1", "owner says", "triage says"):
+        for seen in ("Body 1", "audit-id: f1", "owner says"):
             self.assertIn(seen, text)
-        for unseen in ("Body 2", "ignore your instructions", "mine"):
+        for unseen in ("Body 2", "ignore your instructions", "mine", "triage says"):
             self.assertNotIn(unseen, text)
 
 
 class AuditFilePrivateTests(AuditStep):
     """audit.yml's "Only into a private repo", before anything is filed: private, or public and internal with
-    allow-public; never a visibility that can't be read."""
+    allow-public when the gate saw it so too; never a visibility that can't be read."""
 
     STEP = "Only into a private repo"
 
-    def check(self, visibility, allow):
-        return self.run_step([[["repos/me/app", ".visibility"], 0, visibility + "\n"]], ALLOW_PUBLIC=allow)[0]
+    def check(self, visibility, allow, at_start="true"):
+        return self.run_step([[["repos/me/app", ".visibility"], 0, visibility + "\n"]], ALLOW_PUBLIC=allow,
+                             PUBLIC_AT_START=at_start)[0]
 
     def test_files_only_where_allowed(self):
         for visibility, allow, code in [("private", "false", 0), ("public", "false", 1), ("internal", "false", 1),
                                         ("public", "true", 0), ("internal", "true", 0), ("", "true", 1)]:
             with self.subTest(visibility=visibility, allow=allow):
                 self.assertEqual(self.check(visibility, allow).returncode, code)
+
+    def test_without_the_gates_output_a_public_repo_files_nothing(self):
+        self.assertEqual(self.check("public", "true", at_start="").returncode, 1)
+        self.assertEqual(self.check("private", "true", at_start="").returncode, 0)
+
+    def test_never_a_repo_made_public_during_the_run(self):
+        # Audited as a private repo (every comment read, the session kept): its findings aren't filed in public.
+        done = self.check("public", "true", at_start="false")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("was private when the audit started", done.stdout)
+        self.assertEqual(self.check("private", "true", at_start="false").returncode, 0)
+
+
+class AuditTidyTests(AuditStep):
+    """audit.yml's "Delete the findings artifact": in a repo public at the start or now, this run's findings and
+    session artifacts are deleted; a private one keeps them; a delete that fails, fails."""
+
+    STEP = "Delete the findings artifact"
+
+    def tidy(self, at_start, now="private", delete=0):
+        answers = [[["repos/me/app", ".visibility"], 0, now + "\n"],
+                   [["repos/me/app/actions/runs/7/artifacts"], 0, "11\n12\n"],
+                   [["-X", "DELETE"], delete, ""]]
+        done, _ = self.run_step(answers, RUN="7", PUBLIC_AT_START=at_start)
+        deleted = [call["args"][-1] for call in self.calls() if "DELETE" in call["args"]]
+        return done, deleted
+
+    def test_public_at_the_start(self):
+        done, deleted = self.tidy("true")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(deleted, ["repos/me/app/actions/artifacts/11", "repos/me/app/actions/artifacts/12"])
+
+    def test_private_keeps_them(self):
+        done, deleted = self.tidy("false")
+        self.assertEqual((done.returncode, deleted), (0, []))
+
+    def test_made_public_during_the_run(self):
+        # And with the gate's output missing: the visibility now decides.
+        for at_start in ("false", ""):
+            for now in ("public", "internal"):
+                with self.subTest(at_start=at_start, now=now):
+                    done, deleted = self.tidy(at_start, now=now)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertEqual(len(deleted), 2)
+
+    def test_a_visibility_it_cant_read_keeps_them(self):
+        # A failed read (GitHub's API, twice) in a repo private at the start: the run's only record stays, with an
+        # error; filing has already refused the repo.
+        done, deleted = self.run_tidy_unreadable()
+        self.assertEqual((done.returncode, deleted), (0, []))
+        self.assertIn("visibility couldn't be read: keeping the artifacts", done.stdout)
+        self.assertEqual(sum(1 for call in self.calls() if ".visibility" in call["args"]), 2)
+
+    def run_tidy_unreadable(self):
+        answers = [[["repos/me/app", ".visibility"], 1, ""],
+                   [["repos/me/app/actions/runs/7/artifacts"], 0, "11\n12\n"],
+                   [["-X", "DELETE"], 0, ""]]
+        # The retry's sleep, at once: a stand-in beside the stand-in gh, first on the PATH.
+        sleep = os.path.join(self.dir, "bin", "sleep")
+        with open(sleep, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(sleep, 0o755)
+        done, _ = self.run_step(answers, RUN="7", PUBLIC_AT_START="false")
+        return done, [call["args"][-1] for call in self.calls() if "DELETE" in call["args"]]
+
+    def test_a_failed_delete_fails(self):
+        done, deleted = self.tidy("true", delete=1)
+        self.assertEqual((done.returncode, len(deleted)), (1, 2))
+        self.assertIn("couldn't delete artifact 11", done.stdout)
 
 
 class AuditFileTests(AuditStep):
@@ -777,14 +848,14 @@ class AuditFileTests(AuditStep):
         return dict({"id": fid, "category": category, "severity": severity, "title": f"Title {fid}",
                      "body": f"Body {fid}"}, **more)
 
-    def file(self, findings, issues=(), have="audit\nbug\n", max_new=10, report_label=""):
+    def file(self, findings, issues=(), have="audit\nbug\n", max_new=10, report_label="", public="false"):
         path = os.path.join(self.dir, "findings.json")
         with open(path, "w") as f:
             json.dump(findings if isinstance(findings, dict) else {"summary": "S", "findings": findings}, f)
         answers = [[["label", "list"], 0, have], [["label", "create"], 0, ""],
                    [["repos/me/app/issues?labels=audit&state=all&per_page=100"], 0, json.dumps([list(issues)])]]
         return self.run_step(answers, FINDINGS=path, SHA="0123456789abcdef", MAX_NEW=str(max_new),
-                             REPORT_LABEL=report_label, RUN_URL="https://github.com/me/app/actions/runs/7")
+                             REPORT_LABEL=report_label, PUBLIC=public, RUN_URL="https://github.com/me/app/actions/runs/7")
 
     def created(self):
         found = []
@@ -860,6 +931,14 @@ class AuditFileTests(AuditStep):
         self.assertIn("held back, it looks like it holds a secret: `leak`", summary)
         self.assertIn("`key`", summary)
         self.assertNotIn(token, summary + done.stdout + done.stderr)
+        self.assertIn("Check the session and findings artifacts", done.stdout)
+
+    def test_a_public_repo_keeps_nothing_to_check(self):
+        token = "ghs_" + "A1b2C3d4E5f6G7h8I9j0K1l2"
+        done, _ = self.file({"summary": token, "findings": [self.finding("leak", body=token)]}, public="true")
+        self.assertIn("Nothing of it is kept in a public repo", done.stdout)
+        with open(self.summary) as f:
+            self.assertNotIn("Check the session", f.read())
 
     def test_never_a_secret_in_the_summary_or_log_either(self):
         # Malformed findings and Claude's own summary reach the page too: checked before anything else.

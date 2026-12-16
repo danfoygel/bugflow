@@ -22,7 +22,7 @@
 # - Only in a private repo, checked before the audit and again before filing: the issues, artifacts and summaries are a
 #   list of weaknesses with file and line. A public repo (or an internal one) opts in with `allow-public`, for code
 #   whose weaknesses are public anyway (a published security review, say). There, Claude reads only the issues the
-#   audit opened and only the owner's and bugflow's comments on them (anyone can comment), is told the issues are
+#   audit opened and only the owner's comments on them (anyone can comment), is told the issues are
 #   public and to keep to bugflow.md's Privacy section, and the run keeps no session record and deletes its findings
 #   artifact once they're filed.
 #
@@ -280,9 +280,10 @@ jobs:
           import json, os, re, subprocess
           repo = os.environ["GITHUB_REPOSITORY"]
           # In a public repo anyone can comment, and a collaborator could label someone else's issue: only the issues
-          # the audit opened, and only the owner's and bugflow's comments on them, reach Claude.
+          # the audit opened, and only the owner's comments on them, reach Claude. Not the bot's: triage posts as
+          # github-actions[bot] too, and its comments can carry what others wrote on the issue.
           public = os.environ.get("PUBLIC") == "true"
-          trusted = {os.environ.get("OWNER", "").lower(), "github-actions[bot]"} - {""}
+          trusted = {os.environ.get("OWNER", "").lower()} - {""}
           def api(path):
               out = subprocess.run(["gh", "api", "--paginate", "--slurp", path], capture_output=True, text=True, check=True)
               return [item for page in json.loads(out.stdout) for item in page]
@@ -290,7 +291,7 @@ jobs:
               return ((item.get("user") or {}).get("login") or "").lower()
           issues = [i for i in api(f"repos/{repo}/issues?labels=audit&state=all&per_page=100") if "pull_request" not in i
                     and (not public or login(i) == "github-actions[bot]")]
-          parts = ["(A public repo: only the audit's own issues, and only the owner's and bugflow's comments on them.)\n"
+          parts = ["(A public repo: only the audit's own issues, and only the owner's comments on them.)\n"
                    ] if public else []
           for i in issues:
               body = i.get("body") or ""
@@ -465,6 +466,7 @@ jobs:
         continue-on-error: true   # a report only: it must never stop the findings being filed
         env:
           EXECUTION: ${{ runner.temp }}/claude-execution-output.json
+          PUBLIC: ${{ needs.changed.outputs.public }}
         run: |
           python3 - <<'PY'
           import json, os
@@ -489,7 +491,9 @@ jobs:
           if denials:
               summary.write("### Denied tool calls\n\n")
               for d in denials:
-                  shown = json.dumps(d.get("tool_input") or {}, ensure_ascii=False)[:200].replace("`", "'")
+                  # In a public repo, which tool only: its input could be what Claude was talked into reaching for.
+                  shown = ("(its input isn't shown in a public repo)" if os.environ.get("PUBLIC") == "true"
+                           else json.dumps(d.get("tool_input") or {}, ensure_ascii=False)[:200].replace("`", "'"))
                   entry = f"{d.get('tool_name', '?')}: {shown}"
                   print("denied:", entry)
                   summary.write(f"- `{entry}`\n")
@@ -542,11 +546,14 @@ jobs:
       filed: ${{ steps.file.outputs.filed }}
     steps:
       # The issues hold security findings with file and line: they must never go into a repo others can read.
-      # Again with allow-public: public or internal then, never a visibility that can't be read.
+      # Again with allow-public: public or internal then, never a visibility that can't be read, and only when the gate
+      # saw it so too. Every public-repo safeguard (what Claude read, what it was told, which artifacts are kept) went
+      # by the gate's reading: a repo made public since was audited as a private one, and gets nothing filed.
       - name: Only into a private repo
         env:
           GH_TOKEN: ${{ github.token }}
           ALLOW_PUBLIC: ${{ inputs.allow-public }}
+          PUBLIC_AT_START: ${{ needs.changed.outputs.public }}
         run: |
           visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)
           case "$visibility" in
@@ -554,6 +561,11 @@ jobs:
             public|internal)
               if [ "$ALLOW_PUBLIC" != true ]; then
                 echo "::error::$GITHUB_REPOSITORY is $visibility, without allow-public: not filing audit findings."
+                exit 1
+              fi
+              if [ "$PUBLIC_AT_START" != true ]; then
+                echo "::error::$GITHUB_REPOSITORY is $visibility now but was private when the audit started, so it was"
+                echo "::error::audited as a private repo: not filing its findings. Run it again."
                 exit 1
               fi ;;
             *)
@@ -571,6 +583,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FINDINGS: ${{ runner.temp }}/audit/findings.json
+          PUBLIC: ${{ needs.changed.outputs.public }}
           SHA: ${{ needs.audit.outputs.sha }}
           MAX_NEW: ${{ inputs.max-new }}
           REPORT_LABEL: ${{ needs.changed.outputs.report-label }}
@@ -583,6 +596,9 @@ jobs:
           max_new = int(os.environ["MAX_NEW"])
           report_label = os.environ.get("REPORT_LABEL", "").strip()
           summary = open(os.environ["GITHUB_STEP_SUMMARY"], "a")
+          # Where to look at what was held back: a public repo keeps neither the session nor the findings.
+          look = ("Nothing of it is kept in a public repo: run the audit again to see it." if os.environ.get("PUBLIC") == "true"
+                  else "Check the session and findings artifacts.")
 
           def gh(*args, input=None):
               return subprocess.run(["gh", *args], input=input, capture_output=True, text=True, check=True).stdout
@@ -627,7 +643,7 @@ jobs:
           def held(f):
               fid = str(f.get("id", "")).strip().lower() if isinstance(f, dict) else ""
               shown = f"`{fid}`" if re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", fid) else "a finding without a usable id"
-              print(f"::warning::{shown} looks like it holds a secret: not filed. Check the session.")
+              print(f"::warning::{shown} looks like it holds a secret: not filed. {look}")
               return f"held back, it looks like it holds a secret: {shown}"
 
           # Each string as Claude wrote it, keys too: not their JSON, where a newline before a token turns into `\n`
@@ -683,7 +699,7 @@ jobs:
 
           about = str(data.get("summary") or "")
           if SECRET.search(about):
-              about = "(Claude's summary isn't shown: it looks like it holds a secret. Check the session.)"
+              about = f"(Claude's summary isn't shown: it looks like it holds a secret. {look})"
           summary.write(f"## Audit at {sha[:9]}\n\n{about}\n\n")
           summary.write(f"### Filed ({len(filed)})\n" + "".join(f"- {x}\n" for x in filed) + "\n")
           if skipped:
@@ -719,11 +735,13 @@ jobs:
               || echo "::warning::couldn't start triage for #$n (is .github/workflows/claude-triage.yml there?)"
           done
 
-  # In a public repo, the findings artifact goes once the findings are filed (or the run failed): anyone could download
-  # it, held-back findings and all. A job of its own, with `actions: write`, after the one that reads the findings.
+  # In a public repo, the artifacts (findings, session, the checks' output) go once the findings are filed (or the run
+  # failed): anyone could download them, held-back findings and all. By the visibility now as well as the gate's, so a
+  # repo made public during the run (its session kept, as a private repo's is) loses them too. A job of its own, with
+  # `actions: write`, after the one that reads the findings; a delete that fails, fails the run.
   tidy:
     needs: [changed, audit, file]
-    if: ${{ always() && needs.changed.outputs.public == 'true' && needs.audit.result != 'skipped' }}
+    if: ${{ always() && needs.audit.result != 'skipped' && needs.audit.result != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -733,11 +751,31 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN: ${{ github.run_id }}
+          PUBLIC_AT_START: ${{ needs.changed.outputs.public }}
         run: |
+          # Private at the start: only a repo seen public or internal now loses them. A read that fails twice (GitHub's
+          # API, not the repo) keeps them, with an error: they're the run's only record, and filing has already
+          # refused a repo whose visibility it couldn't read.
+          if [ "$PUBLIC_AT_START" != true ]; then
+            visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility) \
+              || { sleep 10; visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility); } || visibility=""
+            case "$visibility" in
+              private)
+                echo "Private: the artifacts stay."
+                exit 0 ;;
+              public|internal)
+                echo "::warning::$GITHUB_REPOSITORY is $visibility now, private at the start: deleting the artifacts." ;;
+              *)
+                echo "::error::$GITHUB_REPOSITORY's visibility couldn't be read: keeping the artifacts. If it's public"
+                echo "::error::now, delete this run's artifacts by hand (the run's page)."
+                exit 0 ;;
+            esac
+          fi
           ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/artifacts" \
-                  --jq '.artifacts[] | select(.name == "audit-findings" or .name == "audit-session") | .id')
+                  --jq '.artifacts[] | select(.name | IN("audit-findings", "audit-session", "audit-checks")) | .id')
           for id in $ids; do
             gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" \
-              || echo "::warning::couldn't delete artifact $id: it expires in a day"
+              || { echo "::error::couldn't delete artifact $id: delete it by hand (the run's page)"; failed=1; }
           done
+          [ -z "${failed:-}" ] || exit 1
           echo "Deleted: ${ids:-nothing}"
