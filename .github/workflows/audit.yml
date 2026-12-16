@@ -753,13 +753,23 @@ jobs:
           RUN: ${{ github.run_id }}
           PUBLIC_AT_START: ${{ needs.changed.outputs.public }}
         run: |
+          # Private at the start: only a repo seen public or internal now loses them. A read that fails twice (GitHub's
+          # API, not the repo) keeps them, with an error: they're the run's only record, and filing has already
+          # refused a repo whose visibility it couldn't read.
           if [ "$PUBLIC_AT_START" != true ]; then
-            visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility) || visibility=""
-            if [ "$visibility" = private ]; then
-              echo "Private: the artifacts stay."
-              exit 0
-            fi
-            echo "::warning::$GITHUB_REPOSITORY is ${visibility:-unreadable} now, private at the start: deleting the artifacts."
+            visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility) \
+              || { sleep 10; visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility); } || visibility=""
+            case "$visibility" in
+              private)
+                echo "Private: the artifacts stay."
+                exit 0 ;;
+              public|internal)
+                echo "::warning::$GITHUB_REPOSITORY is $visibility now, private at the start: deleting the artifacts." ;;
+              *)
+                echo "::error::$GITHUB_REPOSITORY's visibility couldn't be read: keeping the artifacts. If it's public"
+                echo "::error::now, delete this run's artifacts by hand (the run's page)."
+                exit 0 ;;
+            esac
           fi
           ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/artifacts" \
                   --jq '.artifacts[] | select(.name | IN("audit-findings", "audit-session", "audit-checks")) | .id')

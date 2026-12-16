@@ -765,6 +765,10 @@ class AuditFilePrivateTests(AuditStep):
             with self.subTest(visibility=visibility, allow=allow):
                 self.assertEqual(self.check(visibility, allow).returncode, code)
 
+    def test_without_the_gates_output_a_public_repo_files_nothing(self):
+        self.assertEqual(self.check("public", "true", at_start="").returncode, 1)
+        self.assertEqual(self.check("private", "true", at_start="").returncode, 0)
+
     def test_never_a_repo_made_public_during_the_run(self):
         # Audited as a private repo (every comment read, the session kept): its findings aren't filed in public.
         done = self.check("public", "true", at_start="false")
@@ -797,11 +801,33 @@ class AuditTidyTests(AuditStep):
         self.assertEqual((done.returncode, deleted), (0, []))
 
     def test_made_public_during_the_run(self):
-        for now in ("public", "internal", ""):
-            with self.subTest(now=now):
-                done, deleted = self.tidy("false", now=now)
-                self.assertEqual(done.returncode, 0, done.stderr)
-                self.assertEqual(len(deleted), 2)
+        # And with the gate's output missing: the visibility now decides.
+        for at_start in ("false", ""):
+            for now in ("public", "internal"):
+                with self.subTest(at_start=at_start, now=now):
+                    done, deleted = self.tidy(at_start, now=now)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertEqual(len(deleted), 2)
+
+    def test_a_visibility_it_cant_read_keeps_them(self):
+        # A failed read (GitHub's API, twice) in a repo private at the start: the run's only record stays, with an
+        # error; filing has already refused the repo.
+        done, deleted = self.run_tidy_unreadable()
+        self.assertEqual((done.returncode, deleted), (0, []))
+        self.assertIn("visibility couldn't be read: keeping the artifacts", done.stdout)
+        self.assertEqual(sum(1 for call in self.calls() if ".visibility" in call["args"]), 2)
+
+    def run_tidy_unreadable(self):
+        answers = [[["repos/me/app", ".visibility"], 1, ""],
+                   [["repos/me/app/actions/runs/7/artifacts"], 0, "11\n12\n"],
+                   [["-X", "DELETE"], 0, ""]]
+        # The retry's sleep, at once: a stand-in beside the stand-in gh, first on the PATH.
+        sleep = os.path.join(self.dir, "bin", "sleep")
+        with open(sleep, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(sleep, 0o755)
+        done, _ = self.run_step(answers, RUN="7", PUBLIC_AT_START="false")
+        return done, [call["args"][-1] for call in self.calls() if "DELETE" in call["args"]]
 
     def test_a_failed_delete_fails(self):
         done, deleted = self.tidy("true", delete=1)
