@@ -2117,7 +2117,16 @@ cmd_update() {
     before=$(git -C "$ROOT" rev-parse --short HEAD) || die "$ROOT isn't a git checkout"
     git -C "$ROOT" switch -q main \
         || die "couldn't switch $ROOT to main (uncommitted changes in the way?); the menubar app is left off"
-    git -C "$ROOT" pull -q --ff-only \
+    # The fetch apart from the merge, so each failure says what it was. Fetched a few times: anything else fetching
+    # this repo at the same moment (the worktrees beside it share its refs, and Claude's app fetches main to make
+    # one) can move origin/main under this fetch, which then fails with "incorrect old value provided".
+    local tries=0
+    until git -C "$ROOT" fetch -q origin main; do
+        tries=$((tries + 1))
+        [ $tries -lt 3 ] || die "couldn't fetch origin's main into $ROOT (offline?); the menubar app is left off"
+        sleep "${BUGFLOW_FETCH_WAIT:-2}"
+    done
+    git -C "$ROOT" merge -q --ff-only origin/main \
         || die "couldn't fast-forward $ROOT to origin/main (commits of its own?); the menubar app is left off"
     # launchd's jobs as the new version writes them, by the new version (this process is still the old one's code),
     # while both are still paused: reloaded, a job starts at once.
