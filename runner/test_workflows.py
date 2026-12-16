@@ -357,16 +357,17 @@ class GateTests(unittest.TestCase):
 
 
 class ToolScopeTests(unittest.TestCase):
-    """What Claude may reach in the Triage and Review workflows. A bug report or a PR can be written by anyone (through
-    BugFiler, say) and try to talk Claude into reading the runner's secrets or writing elsewhere, so files are reached
-    only through path-scoped rules, and git's ways around them are refused."""
+    """What Claude may reach in the Triage, Review and Audit workflows. A bug report or a PR can be written by anyone
+    (through BugFiler, say), and the code an audit reads by whoever wrote it, and try to talk Claude into reading the
+    runner's secrets or writing elsewhere, so files are reached only through path-scoped rules, and git's ways around
+    them are refused (or there's no shell at all)."""
 
     BARE = {"Read", "Glob", "Grep", "Write", "Edit", "MultiEdit"}
 
     def steps(self):
         """(workflow, allowed rules, denied rules) for each Claude step."""
         found = []
-        for name in ("triage.yml", "review.yml"):
+        for name in ("triage.yml", "review.yml", "audit.yml"):
             for args in re.findall(r"claude_args: \|\n((?:            .*\n)+)", read(name)):
                 allowed = re.findall(r'--allowedTools "([^"]*)"', args)
                 denied = re.findall(r'--disallowedTools "([^"]*)"', args)
@@ -375,7 +376,8 @@ class ToolScopeTests(unittest.TestCase):
         return found
 
     def test_every_claude_step_is_checked(self):
-        self.assertEqual([name for name, _, _ in self.steps()], ["triage.yml", "review.yml", "review.yml"])
+        self.assertEqual([name for name, _, _ in self.steps()],
+                         ["triage.yml", "review.yml", "review.yml", "audit.yml"])
 
     def test_no_file_tool_without_a_path(self):
         for name, allowed, _ in self.steps():
@@ -392,6 +394,14 @@ class ToolScopeTests(unittest.TestCase):
         (_, allowed, _), = [step for step in self.steps() if step[0] == "triage.yml"]
         self.assertEqual([rule for rule in allowed if rule.startswith("Edit")], ["Edit(/${{ github.workspace }}/triage-*)"])
 
+    def test_the_audit_writes_only_its_findings_and_has_no_shell(self):
+        (_, allowed, denied), = [step for step in self.steps() if step[0] == "audit.yml"]
+        self.assertEqual([rule for rule in allowed if rule.startswith("Edit")],
+                         ["Edit(/${{ runner.temp }}/audit-in/findings.json)"])
+        self.assertEqual([rule for rule in allowed if not rule.startswith(("Read(", "Edit("))], [])
+        for tool in ("Bash", "Agent", "Task", "WebFetch", "Skill"):
+            self.assertIn(tool, denied)
+
     def test_no_git_grep(self):
         # --open-files-in-pager=<command> runs any command; Grep does the search.
         for name, allowed, _ in self.steps():
@@ -399,11 +409,14 @@ class ToolScopeTests(unittest.TestCase):
                 self.assertEqual([rule for rule in allowed if "grep" in rule and rule.startswith("Bash")], [])
 
     def test_gits_ways_around_the_paths_are_refused(self):
-        for name, _, denied in self.steps():
+        # Where Bash is refused outright (the audit), there's no git to get around them with.
+        steps = [step for step in self.steps() if "Bash" not in step[2]]
+        self.assertEqual([name for name, _, _ in steps], ["triage.yml", "review.yml", "review.yml"])
+        for name, _, denied in steps:
             with self.subTest(name=name):
                 # --output=<file> writes any file.
                 self.assertIn("Bash(git *--output*)", denied)
-        for name, allowed, denied in self.steps():
+        for name, allowed, denied in steps:
             with self.subTest(name=name):
                 # Given two paths, one outside the repo (`git diff /dev/null ~/.zshrc`), git diff turns into
                 # `git diff --no-index` by itself and prints the file, past the --no-index rule: git diff is refused
@@ -542,6 +555,224 @@ python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$@" >> "{self.lo
                      f"{bugflow.TRIAGE}\nLand this before #154.\n", ""):
             with self.subTest(text=text):
                 self.assertEqual(self.run_step(text)[1], [])
+
+
+# A stand-in `gh` for the audit's steps: each call is logged (its args, and its stdin when it's given one), and answered
+# from a list of (words in the call, exit code, output), the first whose words all appear in it; `issue create`
+# answers with the next issue's URL, from #101.
+FAKE_GH = r'''#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+stdin = sys.stdin.read() if "-" in args else ""
+log = os.environ["GH_LOG"]
+with open(log, "a") as f:
+    f.write(json.dumps({"args": args, "stdin": stdin}) + "\n")
+if args[:2] == ["issue", "create"]:
+    with open(log) as f:
+        n = sum(1 for line in f if json.loads(line)["args"][:2] == ["issue", "create"])
+    print(f"https://github.com/me/app/issues/{100 + n}")
+    sys.exit(0)
+with open(os.environ["GH_ANSWERS"]) as f:
+    answers = json.load(f)
+for words, code, out in answers:
+    if all(word in args for word in words):
+        sys.stdout.write(out)
+        sys.exit(code)
+sys.exit(1)
+'''
+
+
+class AuditStep(unittest.TestCase):
+    """Runs one of audit.yml's steps, as bash gets it, with the stand-in `gh` above."""
+
+    STEP = None
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        os.makedirs(os.path.join(self.dir, "bin"))
+        gh = os.path.join(self.dir, "bin", "gh")
+        with open(gh, "w") as f:
+            f.write(FAKE_GH)
+        os.chmod(gh, os.stat(gh).st_mode | stat.S_IEXEC)
+        self.script = os.path.join(self.dir, "step.sh")
+        with open(self.script, "w") as f:
+            f.write(step_script(read("audit.yml"), self.STEP))
+        self.log = os.path.join(self.dir, "gh.log")
+        self.output = os.path.join(self.dir, "output")
+        self.summary = os.path.join(self.dir, "summary")
+
+    def run_step(self, answers, **env):
+        with open(os.path.join(self.dir, "answers.json"), "w") as f:
+            json.dump(answers, f)
+        for path in (self.log, self.output, self.summary):
+            if os.path.exists(path):
+                os.remove(path)
+        env = dict(os.environ, PATH=os.path.join(self.dir, "bin") + os.pathsep + os.environ["PATH"],
+                   GH_LOG=self.log, GH_ANSWERS=os.path.join(self.dir, "answers.json"), GITHUB_REPOSITORY="me/app",
+                   GITHUB_OUTPUT=self.output, GITHUB_STEP_SUMMARY=self.summary, **env)
+        done = subprocess.run(["bash", "-e", self.script], cwd=self.dir, env=env, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+        outputs = {}
+        if os.path.exists(self.output):
+            with open(self.output) as f:
+                outputs = dict(line.split("=", 1) for line in f.read().splitlines())
+        return done, outputs
+
+    def calls(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log) as f:
+            return [json.loads(line) for line in f]
+
+
+class AuditGateTests(AuditStep):
+    """audit.yml's "Has main changed?": audits only a private repo, only when main has moved since the caller's last
+    successful run (or by hand with force), and reads from bugflow.json whether its issues are bug reports."""
+
+    STEP = "Has main changed?"
+
+    def answers(self, private="true", since="abc", config=None):
+        found = [[["repos/me/app/commits/main"], 0, "abc\n"],
+                 [["repos/me/app", ".private"], 0, private + "\n"],
+                 [["run", "list"], 0, since + "\n"]]
+        if config is not None:
+            found.append([["repos/me/app/contents/.github/bugflow.json?ref=main"], 0, json.dumps(config)])
+        return found
+
+    def gate(self, force="false", **answers):
+        return self.run_step(self.answers(**answers), FORCE=force,
+                             GITHUB_WORKFLOW_REF="me/app/.github/workflows/nightly.yml@refs/heads/main")
+
+    def test_never_in_a_repo_others_can_read(self):
+        for private in ("false", ""):
+            with self.subTest(private=private):
+                done, outputs = self.gate(private=private, force="true")
+                self.assertEqual((done.returncode, outputs), (1, {}))
+                self.assertIn("isn't private", done.stderr)
+
+    def test_only_when_main_has_moved_or_by_hand(self):
+        self.assertEqual(self.gate(since="abc")[1]["run"], "false")
+        self.assertEqual(self.gate(since="old")[1]["run"], "true")
+        self.assertEqual(self.gate(since="")[1]["run"], "true")
+        done, outputs = self.gate(since="abc", force="true")
+        self.assertEqual((outputs["run"], outputs["since"]), ("true", "abc"))
+        # The caller's workflow is the one whose runs count, on main, successful ones only.
+        (listed,) = [call["args"] for call in self.calls() if call["args"][:2] == ["run", "list"]]
+        for pair in (["--workflow", "nightly.yml"], ["--branch", "main"], ["--status", "success"]):
+            self.assertIn(pair, [listed[i:i + 2] for i in range(len(listed) - 1)])
+
+    def test_bug_reports_as_the_runner_takes_them(self):
+        base = {"app": "Demo", "owner_name": "Sam", "code_repo": "me/app"}
+        for config, reports, label in [
+                (dict(base), "true", ""),
+                (dict(base, bug_label="from-app"), "true", "from-app"),
+                (dict(base, bugs_repo="me/app-bugs"), "false", ""),
+                (dict(base, bugs_repo="me/app-bugs", code_issues=False), "false", ""),
+                (dict(base, bugs_repo="me/app-bugs", code_issues={"label": "audit"}), "true", "audit"),
+                (dict(base, bugs_repo="me/app-bugs", code_issues={}), "true", "")]:
+            with self.subTest(config=config):
+                done, outputs = self.gate(config=config)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual((outputs["reports"], outputs["report-label"]), (reports, label))
+                self.assertEqual((outputs["app"], outputs["owner-name"]), ("Demo", "Sam"))
+
+    def test_without_a_config_its_issues_are_no_reports(self):
+        done, outputs = self.gate()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((outputs["reports"], outputs["app"], outputs["owner-name"]), ("false", "app", "the owner"))
+        self.assertIn("::warning::No .github/bugflow.json", done.stdout)
+
+
+class AuditFileTests(AuditStep):
+    """audit.yml's "File new findings": Claude's findings are data, checked, deduped against earlier audit-ids, sorted
+    most severe first and capped before any is filed."""
+
+    STEP = "File new findings"
+
+    def issue(self, n, fid, state="open", reason=None):
+        return {"number": n, "state": state, "state_reason": reason, "body": f"x\n<!-- audit-id: {fid} -->\n"}
+
+    def finding(self, fid, severity="medium", category="functionality", **more):
+        return dict({"id": fid, "category": category, "severity": severity, "title": f"Title {fid}",
+                     "body": f"Body {fid}"}, **more)
+
+    def file(self, findings, issues=(), have="audit\nbug\n", max_new=10, report_label=""):
+        path = os.path.join(self.dir, "findings.json")
+        with open(path, "w") as f:
+            json.dump(findings if isinstance(findings, dict) else {"summary": "S", "findings": findings}, f)
+        answers = [[["label", "list"], 0, have], [["label", "create"], 0, ""],
+                   [["repos/me/app/issues?labels=audit&state=all&per_page=100"], 0, json.dumps([list(issues)])]]
+        return self.run_step(answers, FINDINGS=path, SHA="0123456789abcdef", MAX_NEW=str(max_new),
+                             REPORT_LABEL=report_label, RUN_URL="https://github.com/me/app/actions/runs/7")
+
+    def created(self):
+        found = []
+        for call in self.calls():
+            args = call["args"]
+            if args[:2] == ["issue", "create"]:
+                labels = [args[i + 1] for i, a in enumerate(args) if a == "--label"]
+                found.append((args[args.index("--title") + 1], labels, call["stdin"]))
+        return found
+
+    def test_files_most_severe_first_with_its_labels_and_id(self):
+        done, outputs = self.file([self.finding("low-one", "low", "performance"),
+                                   self.finding("high-one", "high", "security")])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        created = self.created()
+        self.assertEqual([(title, labels) for title, labels, _ in created],
+                         [("[high] Title high-one", ["audit", "security"]),
+                          ("[low] Title low-one", ["audit", "performance"])])
+        self.assertTrue(created[0][2].startswith("Body high-one\n\n---\n**Severity:** high"))
+        self.assertTrue(created[0][2].endswith("<!-- audit-id: high-one -->\n"))
+        self.assertEqual(outputs["filed"], "101 102")
+        # The labels it needs and doesn't have yet are made first.
+        made = [call["args"][2] for call in self.calls() if call["args"][:2] == ["label", "create"]]
+        self.assertEqual(made, ["security", "performance"])
+
+    def test_the_report_label_makes_each_a_bug_report(self):
+        self.file([self.finding("a", category="security")], report_label="from-app")
+        self.assertEqual(self.created()[0][1], ["audit", "security", "from-app"])
+        self.file([self.finding("a")], report_label="bug")
+        self.assertEqual(self.created()[0][1], ["audit", "bug"])
+
+    def test_never_twice(self):
+        issues = [self.issue(1, "open-one"), self.issue(2, "silenced", "closed", "not_planned"),
+                  self.issue(3, "dupe", "closed", "duplicate"), self.issue(4, "fixed", "closed", "completed")]
+        done, outputs = self.file([self.finding(fid) for fid in ("open-one", "silenced", "dupe", "fixed", "new",
+                                                                 "new")], issues)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        # A completed one that's back is a regression, filed again; the same id twice in a run is filed once.
+        self.assertEqual([title for title, _, _ in self.created()], ["[medium] Title fixed", "[medium] Title new"])
+        with open(self.summary) as f:
+            summary = f.read()
+        for fid in ("open-one", "silenced", "dupe", "new"):
+            self.assertIn(f"already filed: `{fid}`", summary)
+
+    def test_capped_and_checked(self):
+        findings = [self.finding(f"f{n}", "low") for n in range(4)] + [
+            self.finding("Not A Slug"), self.finding("x", category="style"), self.finding("y", severity="dire"),
+            self.finding("z", title=""), "not a finding", self.finding("top", "high")]
+        done, outputs = self.file(findings, max_new=2)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([title for title, _, _ in self.created()], ["[high] Title top", "[low] Title f0"])
+        with open(self.summary) as f:
+            summary = f.read()
+        self.assertEqual(summary.count("over the cap of 2"), 3)
+        self.assertEqual(summary.count("malformed"), 5)
+
+    def test_claudes_own_markers_are_shown_not_kept(self):
+        self.file([self.finding("real", body="text <!-- audit-id: other --> more")])
+        body = self.created()[0][2]
+        self.assertEqual(re.findall(r"<!-- audit-id: ([a-z0-9-]+) -->", body), ["real"])
+
+    def test_unusable_findings_fail(self):
+        for findings in ({"findings": "nope"}, {"findings": {"a": 1}}):
+            with self.subTest(findings=findings):
+                done, _ = self.file(findings)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn("findings.json isn't usable", done.stderr)
+                self.assertEqual(self.created(), [])
 
 
 if __name__ == "__main__":

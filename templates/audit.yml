@@ -1,0 +1,53 @@
+# bugflow's audit (github.com/danfoygel/bugflow, .github/workflows/audit.yml): each night main has moved, Claude reads
+# the whole code repo for security, functionality and performance problems and files each new one as an issue labeled
+# `audit`. Goes in a private code repo as .github/workflows/audit.yml (any name; keep it once it has run, as the last
+# successful run of this file is the last audit). Only in a private repo: the issues list weaknesses with file and line.
+#
+# The issues are bug reports, triaged by the code repo's claude-triage.yml and fixed once you 👍 a plan, when its issues
+# are reports: the code repo holds the bug reports, or bugflow.json has `"code_issues": {"label": "audit"}` beside a
+# bug repository. What to cover, skip and never write in an issue goes in .github/bugflow.md's "Audit" section.
+#
+# Secret in this repository: CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`), the same one the review uses.
+
+name: Audit
+
+on:
+  schedule:
+    - cron: "17 9 * * *"   # 09:17 UTC; any time, off the hour
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Audit even if main hasn't changed since the last audit
+        type: boolean
+        default: true
+      focus:
+        description: Optional extra focus for this run (a part of the app, a kind of problem)
+        type: string
+        default: ""
+
+concurrency:
+  group: audit
+  cancel-in-progress: false
+
+jobs:
+  bugflow:
+    uses: danfoygel/bugflow/.github/workflows/audit.yml@v1
+    with:
+      force: ${{ github.event_name == 'workflow_dispatch' && inputs.force }}
+      focus: ${{ inputs.focus || '' }}
+      # Optional. Commands, one a line, run at main before the audit with no secrets (a `cd` lasts for its line); Claude
+      # reads their output. Install with scripts off: the runner holds no secrets, but it's third-party code.
+      # checks: |
+      #   cd server && npm ci --ignore-scripts --no-audit --no-fund && npm test
+      #   cd server && npx --no-install tsc --noEmit
+      #   cd server && npm audit
+      # node-version: "24"
+      # Optional. Paths left out of the audit and its diff, one a line (git pathspecs).
+      # skip: |
+      #   research
+      # max-new: 10   # the most issues a run files
+    secrets: inherit
+    permissions:
+      actions: write   # reads the last audit's run; starts triage for each new issue
+      contents: read
+      issues: write
