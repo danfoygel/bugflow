@@ -790,14 +790,18 @@ class AuditFileTests(AuditStep):
         # Malformed findings and Claude's own summary reach the page too: checked before anything else.
         token = "ghs_" + "A1b2C3d4E5f6G7h8I9j0K1l2"
         findings = [self.finding("x", category="leak", title=f"env: GH_TOKEN={token}"), token,
-                    self.finding(f"id-{token}"), self.finding("fine")]
+                    self.finding(f"id-{token}"), self.finding("fine"),
+                    # A token on a line of its own, the usual shape of a pasted environment or file.
+                    self.finding("line", body=f"Environment:\n{token}\nAKIA" + "ABCDEFGHIJKLMNOP"),
+                    self.finding("nested", extra={"notes": [f"\t{token}"]})]
         done, outputs = self.file({"summary": f"Found {token} in the environment.", "findings": findings})
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual([title for title, _, _ in self.created()], ["[medium] Title fine"])
         with open(self.summary) as f:
             summary = f.read()
         self.assertNotIn(token, summary + done.stdout + done.stderr)
-        self.assertIn("held back, it looks like it holds a secret: `x`", summary)
+        for fid in ("x", "line", "nested"):
+            self.assertIn(f"held back, it looks like it holds a secret: `{fid}`", summary)
         self.assertEqual(summary.count("a finding without a usable id"), 2)
         self.assertIn("Claude's summary isn't shown", summary)
 

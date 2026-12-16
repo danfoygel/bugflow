@@ -585,8 +585,20 @@ jobs:
               print(f"::warning::{shown} looks like it holds a secret: not filed. Check the session.")
               return f"held back, it looks like it holds a secret: {shown}"
 
-          skipped = [held(f) for f in findings if SECRET.search(json.dumps(f, ensure_ascii=False))]
-          findings = [f for f in findings if not SECRET.search(json.dumps(f, ensure_ascii=False))]
+          # Each string as Claude wrote it, keys too: not their JSON, where a newline before a token turns into `\n`
+          # and leaves no word boundary in front of it.
+          def texts(x):
+              if isinstance(x, dict):
+                  return [t for k, v in x.items() for t in texts(k) + texts(v)]
+              if isinstance(x, list):
+                  return [t for v in x for t in texts(v)]
+              return [str(x)]
+
+          def secret(x):
+              return any(SECRET.search(t) for t in texts(x))
+
+          skipped = [held(f) for f in findings if secret(f)]
+          findings = [f for f in findings if not secret(f)]
           skipped += [f"malformed: {str(f)[:60]}" for f in findings if not isinstance(f, dict)]
           findings = [f for f in findings if isinstance(f, dict)]
           findings.sort(key=lambda f: rank.get(str(f.get("severity")), 3))
