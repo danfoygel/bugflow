@@ -1145,11 +1145,42 @@ def outside_app(path):
     return path.startswith(NOT_APP) or "/" not in path and path.lower().endswith(".md")
 
 
+# The files that say what goes into an app: XcodeGen's spec, a Swift package's manifest, Xcode's project.
+PROJECT_FILES = ("project.yml", "Package.swift", "project.pbxproj")
+# A comment in each: YAML's #, Swift's // (not a URL's https://), the project's /* … */ (which names every file it
+# lists).
+COMMENT = {"project.yml": re.compile(r"(^|\s)#.*"), "Package.swift": re.compile(r"(?<!:)//.*"),
+           "project.pbxproj": re.compile(r"/\*.*?\*/")}
+
+
+def named_by_project(checkout, commit, paths):
+    """Whether the app's project files at `commit` (PROJECT_FILES, anywhere in the repo) name any of `paths`, or the
+    top folder of one (`.github`, a folder it bundles whole), outside a comment: a project that bundles README.md, or a
+    build script that reads .github/, makes them part of the app after all. True when git can't say."""
+    names = set(paths) | {path.split("/")[0] for path in paths if "/" in path}
+    args = [arg for name in sorted(names) for arg in ("-e", name)]
+    code, out = git(checkout, "grep", "--null", "-F", *args, commit, "--",
+                    *(f":(glob)**/{name}" for name in PROJECT_FILES))
+    if code == 1:
+        return False   # no line names any of them
+    if code != 0:
+        return True
+    for line in out.splitlines():
+        where, _, text = line.partition("\0")   # where: "<commit>:<path>"
+        comment = COMMENT.get(where[len(commit) + 1:].rsplit("/", 1)[-1])
+        if any(name in (comment.sub("", text) if comment else text) for name in names):
+            return True
+    return False
+
+
 def app_unchanged(checkout, old, new):
-    """Whether commit `new` builds the same app as `old`: every file that differs between them is outside_app(). False
-    when git can't say."""
+    """Whether commit `new` builds the same app as `old`: every file that differs between them is outside_app(), and
+    the app's project doesn't name any of them (named_by_project()). False when git can't say."""
     code, out = git(checkout, "diff", "--name-only", "--no-renames", "-z", old, new, "--")
-    return code == 0 and all(outside_app(path) for path in out.split("\0") if path)
+    if code != 0:
+        return False
+    paths = [path for path in out.split("\0") if path]
+    return all(outside_app(path) for path in paths) and not (paths and named_by_project(checkout, new, paths))
 
 
 def verdict(app, device, target, main):

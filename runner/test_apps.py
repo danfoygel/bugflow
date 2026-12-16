@@ -564,6 +564,40 @@ class VerdictTests(Base):
         self.target = sh(self.co, "git", "rev-parse", "origin/main")
         self.assertEqual(self.verdict()[0], "update")
 
+    def test_a_file_the_project_names_is_part_of_the_app(self):
+        # A comment naming it doesn't count; a project that bundles it, or a build script that reads it, does.
+        def project(path, text):
+            os.makedirs(os.path.dirname(os.path.join(self.co, path)) or self.co, exist_ok=True)
+            with open(os.path.join(self.co, path), "w") as f:
+                f.write(text)
+            sh(self.co, "git", "add", path)
+            sh(self.co, "git", "commit", "-qm", path)
+            sh(self.co, "git", "push", "-q", "origin", "main")
+
+        project("project.yml", "# Its notes are in README.md and .github/bugflow.md\ntargets: {}\n")
+        project("Kit/Package.swift", "// See CLAUDE.md\nlet package = 1  // .claude too\n")
+        project("Demo.xcodeproj/project.pbxproj", "A /* README.md in Resources */ = {isa = PBXBuildFile; };\n")
+        build = self.move_main(".github/bugflow.md")
+        self.log("sam", "main", build, "12")
+        self.move_main("README.md", ".github/bugflow.md", "CLAUDE.md", ".claude/settings.json")
+        self.assertEqual(self.verdict()[0], "current")
+        for path, text in (("project.yml", "resources:\n  - path: README.md\n"),
+                           ("Kit/Package.swift", 'resources: [.copy("../.github")]\n'),
+                           # A URL's // isn't a comment: what follows it on the line still counts.
+                           ("Kit/Package.swift", '.package(url: "https://example.com/kit"), .copy("../README.md")\n'),
+                           ("Demo.xcodeproj/project.pbxproj", "A = {path = CLAUDE.md; };\n")):
+            with self.subTest(path=path):
+                sh(self.co, "git", "reset", "-q", "--hard", self.target)
+                with open(os.path.join(self.co, path), "a") as f:
+                    f.write(text)
+                sh(self.co, "git", "commit", "-qam", "names it")
+                named = sh(self.co, "git", "rev-parse", "HEAD")
+                # The project's own change is an app change; the question is the file it names, changed after.
+                self.assertTrue(apps.named_by_project(self.co, named, ["README.md", ".github/bugflow.md",
+                                                                        "CLAUDE.md"]))
+        self.assertFalse(apps.named_by_project(self.co, self.target, ["README.md", ".github/bugflow.md", "CLAUDE.md",
+                                                                       ".claude/settings.json"]))
+
     def test_outside_the_app(self):
         for path in (".github/workflows/x.yml", ".claude/settings.json", "README.md", "CHANGELOG.MD"):
             self.assertTrue(apps.outside_app(path), path)

@@ -564,7 +564,9 @@ bin/bugflow install                                     # the launchd jobs, bugf
   after one that didn't (a failed install included) (`bugflow install`; launchd starts it every minute, and it's its own job, so a long fix
   session doesn't hold it up). A commit that changes nothing in the app (only `.github/`, `.claude/`, or Markdown
   at the top of the repo: README, CHANGELOG, CLAUDE.md) isn't built or installed: a device whose build is in main's
-  history with only such commits since is current, and the menubar counts such a PR as on it already. A device
+  history with only such commits since is current, and the menubar counts such a PR as on it already. A file the
+  app's `project.yml`, a `Package.swift` or the `.xcodeproj` names outside a comment (a bundled README, a build
+  script reading `.github/`) is part of the app after all, and gets the usual build and install. A device
   that's behind gets the build when `devicectl` sees it on the network, **only
   if a developer build of the app is on it already**: like an App Store update, it updates what's there and never
   adds an app. A device without the app, or with the App Store's or TestFlight's copy, is left alone without a word,
