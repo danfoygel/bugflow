@@ -6,7 +6,8 @@
 # - Audits only when main has moved since the caller's last successful run; a manual run with `force` audits anyway.
 #   A failed run doesn't count, so the next one retries.
 # - Claude only reads and writes a findings file: it never holds a token that can write, and has no shell. The `file`
-#   job checks the findings and opens the issues, at most `max-new` a run, most severe first.
+#   job checks the findings and opens the issues, at most `max-new` a run, most severe first: also what a session that
+#   ran out of turns wrote before it stopped (that run still fails, so the next one audits again).
 # - Dedupe: each issue ends with `<!-- audit-id: <slug> -->`. Claude sees every audit issue (open and closed) and reuses
 #   an existing slug for the same problem; a slug that's open, or was closed as not planned or duplicate, is never filed
 #   again. Close an issue as "not planned" to silence that finding for good. One closed as completed whose problem is
@@ -472,7 +473,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # Even when the session failed (out of turns, say): what it wrote by then is still filed, and the run still fails,
+      # so the next night audits again, and dedupe keeps those findings from being filed twice.
       - name: Keep the findings
+        if: always() && steps.sha.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: audit-findings
@@ -483,6 +487,8 @@ jobs:
   # Opens the issues. Claude's output is data here: checked, deduped against existing audit-ids and capped.
   file:
     needs: [changed, audit]
+    # Also after a failed audit, for what it wrote before it stopped; with no findings file, the download fails.
+    if: ${{ !cancelled() && needs.changed.outputs.run == 'true' && needs.audit.outputs.sha != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
