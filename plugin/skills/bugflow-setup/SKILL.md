@@ -5,7 +5,7 @@ description: Set up bugflow (Claude triage of bug reports, an approved-bug fixer
 
 # Set up bugflow for a repo
 
-bugflow has three parts, and a repo can take any of them:
+bugflow has three parts, and a repo can take any of them (and a private code repo, a nightly audit: step 8):
 
 | Part | Runs | Needs |
 |---|---|---|
@@ -109,6 +109,23 @@ PR (its own review is the first test: it runs without app notes until the config
 test issue in the bug repository: triage should comment within a few minutes, and a 👍 reply should be labeled
 `approved` by the fixer's next check (a few minutes, while this Mac is awake), after which the fixer picks it up. Close the test issue (and its PR) when done. For bugs in the code repo,
 the test issue goes there (with `bug_label`, if set), once the PR is merged: triage reads the config from main.
+
+## 8. The audit (optional, private code repo only)
+Offer it for a private code repo: each night main has moved, Claude reads the whole repo for security, functionality
+and performance problems and files each new one as an issue labeled `audit` (README, "The audit"). Never for a public
+repo: the issues list weaknesses with file and line, and the workflow refuses to run there.
+- Copy `BUGFLOW/templates/audit.yml` to the code repo's `.github/workflows/audit.yml`. Fill in `checks` with what an
+  Ubuntu runner can run at main without secrets (unit tests, a type check, `npm audit`; installs with scripts off),
+  with `node-version` or `python-version` if they need one, and `skip` with retired, vendored or research folders.
+  Leave it out when nothing builds on Linux (an iOS app's Swift and Xcode, say): Claude then reasons from the code.
+- Add a `## Audit` section to `.github/bugflow.md`: what the app is for and the failures that matter most, the areas
+  to go through, what isn't a bug here (a platform's limits), what each severity means for this app, and what must
+  never go into an issue (people's names, device ids).
+- To have its issues triaged and fixed: nothing more when the code repo holds the bug reports (each also gets
+  `bug_label`); beside a bug repository, `"code_issues": {"label": "audit"}` in `bugflow.json` and `claude-triage.yml`
+  in the code repo (step 3).
+- Commit them with step 7's PR. Once merged, start it by hand (Actions › Audit › Run workflow) and check the run's
+  summary page: its cost, what it filed, and any tool calls it was refused.
 
 ## Checking an existing setup
 `bugflow config`, `bugflow check` and `bugflow status` for the checkout; `gh workflow list --repo` for both repos;

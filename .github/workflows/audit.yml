@@ -1,0 +1,675 @@
+# bugflow's audit, called from a private code repo on a schedule (templates/audit.yml). Claude reads the whole repo at
+# main for security, functionality and performance problems and files each new one as an issue there, labeled `audit`
+# plus `security`, `bug` or `performance`; with the code repo's issues as bug reports (no `bugs_repo`, or `code_issues`
+# in bugflow.json), each also gets the report label and starts a triage, and a 👍 on its plan sends it to the fixer.
+#
+# - Audits only when main has moved since the caller's last successful run; a manual run with `force` audits anyway.
+#   A failed run doesn't count, so the next one retries.
+# - Claude only reads and writes a findings file: it never holds a token that can write, and has no shell. The `file`
+#   job checks the findings and opens the issues, at most `max-new` a run, most severe first: also what a session that
+#   ran out of turns wrote before it stopped (that run still fails, so the next one audits again).
+# - Dedupe: each issue ends with `<!-- audit-id: <slug> -->`. Claude sees every audit issue (open and closed) and reuses
+#   an existing slug for the same problem; a slug that's open, or was closed as not planned or duplicate, is never filed
+#   again. Close an issue as "not planned" to silence that finding for good. One closed as completed whose problem is
+#   back is filed again as a regression.
+# - `checks`, if given, run first in a job with no secrets (the repo's tests, a type check, a dependency audit), and
+#   Claude reads their output: a failure there is evidence, not a reason to stop. Install with scripts off (npm's
+#   --ignore-scripts, say): it's third-party code, though nothing on that runner holds Claude's token.
+# - What Claude is told about the app comes from the code repo's .github/bugflow.json (`app`, `owner_name`) and its
+#   CLAUDE.md and .github/bugflow.md at main: "About", "Review" and "Risk" for the hazards, and an optional "Audit"
+#   section with the owner's instructions for this audit (what to cover and skip, what's worst for this app, what must
+#   never go into an issue), which win over the general ones here.
+# - Only in a private repo, checked before the audit and again before filing: the issues, artifacts and summaries are a
+#   list of weaknesses with file and line.
+#
+# Secret: CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`), the same one the review uses.
+
+name: bugflow audit
+
+on:
+  workflow_call:
+    inputs:
+      force:
+        description: Audit even if main hasn't changed since the last successful audit
+        required: false
+        type: boolean
+        default: false
+      focus:
+        description: An extra focus for this run, from the owner (a manual run's input)
+        required: false
+        type: string
+        default: ""
+      checks:
+        description: Commands, one a line, run at main before the audit with no secrets; Claude reads their output
+        required: false
+        type: string
+        default: ""
+      node-version:
+        description: Node for the checks (actions/setup-node); empty for the runner's own
+        required: false
+        type: string
+        default: ""
+      python-version:
+        description: Python for the checks (actions/setup-python); empty for the runner's own
+        required: false
+        type: string
+        default: ""
+      skip:
+        description: Paths (git pathspecs), one a line, left out of the audit and of its diff
+        required: false
+        type: string
+        default: ""
+      max-new:
+        description: The most issues one run files
+        required: false
+        type: number
+        default: 10
+      model:
+        required: false
+        type: string
+        default: claude-opus-5-5
+      max-turns:
+        required: false
+        type: number
+        default: 300
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+
+jobs:
+  # Whether to audit, and what the code repo's bugflow.json says about the issues it files.
+  changed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+      since: ${{ steps.check.outputs.since }}
+      app: ${{ steps.check.outputs.app }}
+      owner-name: ${{ steps.check.outputs.owner-name }}
+      reports: ${{ steps.check.outputs.reports }}
+      report-label: ${{ steps.check.outputs.report-label }}
+    steps:
+      - name: Has main changed?
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
+
+          env = os.environ
+          repo = env["GITHUB_REPOSITORY"]
+
+          def gh(*args):
+              done = subprocess.run(["gh", *args], capture_output=True, text=True)
+              return done.stdout.strip() if done.returncode == 0 else None
+
+          # Findings, the session record and denied calls all land in this repo's issues, artifacts and summaries.
+          # Fails the run rather than skipping, so main's head isn't taken as audited.
+          # Private, not internal: an internal repo says private too, but everyone in the enterprise can read it.
+          visibility = gh("api", f"repos/{repo}", "--jq", ".visibility")
+          if visibility != "private":
+              shown = visibility or "its visibility couldn't be read"
+              sys.exit(f"::error::{repo} isn't private ({shown}): not auditing. The audit's issues list weaknesses "
+                       "with file and line.")
+
+          # The caller's workflow (github.workflow_ref is the caller's in a reusable workflow): its last successful
+          # run on main is the last audit.
+          workflow = env["GITHUB_WORKFLOW_REF"].split("@", 1)[0].rsplit("/", 1)[-1]
+          head = gh("api", f"repos/{repo}/commits/main", "--jq", ".sha")
+          if not head:
+              sys.exit(f"::error::Can't read {repo}'s main")
+          since = gh("run", "list", "--repo", repo, "--workflow", workflow, "--branch", "main", "--status", "success",
+                     "--limit", "1", "--json", "headSha", "--jq", '.[0].headSha // ""') or ""
+
+          raw = gh("api", f"repos/{repo}/contents/.github/bugflow.json?ref=main", "-H", "Accept: application/vnd.github.raw")
+          try:
+              values = json.loads(raw) if raw else {}
+              assert isinstance(values, dict)
+          except (ValueError, AssertionError):
+              sys.exit("::error::.github/bugflow.json at main isn't a JSON object")
+          if not values:
+              print("::warning::No .github/bugflow.json at main: the issues are filed, but aren't bug reports.")
+
+          # Whether the code repo's issues are bug reports (as runner/bugflow.py's Config: its own issues when there's
+          # no bug repository, filtered by bug_label; beside one, those with code_issues' label), and the label that
+          # makes one a report. Each new issue gets that label, and starts a triage.
+          code_issues = values.get("code_issues")
+          if not values:
+              reports, label = False, ""
+          elif not values.get("bugs_repo"):
+              reports, label = True, values.get("bug_label") or ""
+          elif isinstance(code_issues, dict):
+              reports, label = True, code_issues.get("label") or ""
+          else:
+              reports, label = False, ""
+              print(f"::notice::Bug reports are in {values['bugs_repo']}, and bugflow.json has no code_issues: the "
+                    'audit\'s issues are filed but not triaged. `"code_issues": {"label": "audit"}` makes them reports.')
+
+          def one_line(value, default):
+              return re.sub(r"\s+", " ", str(value or "")).strip() or default
+
+          if env.get("FORCE") == "true":
+              print("Started with force: auditing.")
+              run = True
+          elif since and since == head:
+              print(f"main is still {head}, audited last time: skipping.")
+              run = False
+          else:
+              print(f"main is {head}, last audited {since or 'never'}: auditing.")
+              run = True
+
+          with open(env["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"run={'true' if run else 'false'}\nsince={since}\n"
+                        f"app={one_line(values.get('app'), repo.split('/')[-1])}\n"
+                        f"owner-name={one_line(values.get('owner_name'), 'the owner')}\n"
+                        f"reports={'true' if reports else 'false'}\nreport-label={one_line(label, '')}\n")
+          PY
+
+  # Evidence for Claude, not a gate: failures here are findings. In a job of its own with no secrets, so the code the
+  # checks install never shares a runner with Claude's token.
+  checks:
+    needs: changed
+    if: needs.changed.outputs.run == 'true' && inputs.checks != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+
+      - if: inputs.node-version != ''
+        uses: actions/setup-node@v5
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - if: inputs.python-version != ''
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      # Each line is a command of its own, run with bash from the checkout's root (a `cd` lasts for its line), its
+      # output in a file that starts with the command and ends with its exit code. Lines starting with # are skipped.
+      - name: Run the checks
+        env:
+          CHECKS: ${{ inputs.checks }}
+          OUT: ${{ runner.temp }}/checks
+        run: |
+          set +e   # record each exit code; a failure here is a finding, not a reason to stop
+          mkdir -p "$OUT"
+          n=0
+          while IFS= read -r command || [ -n "$command" ]; do
+            command="${command#"${command%%[![:space:]]*}"}"
+            case "$command" in ''|'#'*) continue ;; esac
+            n=$((n + 1))
+            file="$OUT/check-$n.txt"
+            { echo "\$ $command"; echo; bash -c "$command" </dev/null 2>&1; echo "exit $?"; } > "$file"
+            echo "::group::$command"; tail -n 5 "$file"; echo "::endgroup::"
+          done <<< "$CHECKS"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: audit-checks
+          path: ${{ runner.temp }}/checks
+          retention-days: 7
+
+  audit:
+    needs: [changed, checks]
+    # Runs without checks (none given, or their job failing to run at all): Claude is told to expect that.
+    if: ${{ !cancelled() && needs.changed.outputs.run == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Record the commit
+        id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # Everything Claude reads besides the checkout goes in one folder, so it needs no shell at all: the step holds
+      # the Claude token, and a shell (even git's --no-index and --contents) can read the environment or any file.
+      - if: needs.checks.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: audit-checks
+          path: ${{ runner.temp }}/audit-in/checks
+
+      - name: Earlier audit issues, in full
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUT: ${{ runner.temp }}/audit-in/existing-issues.md
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          repo = os.environ["GITHUB_REPOSITORY"]
+          def api(path):
+              out = subprocess.run(["gh", "api", "--paginate", "--slurp", path], capture_output=True, text=True, check=True)
+              return [item for page in json.loads(out.stdout) for item in page]
+          issues = [i for i in api(f"repos/{repo}/issues?labels=audit&state=all&per_page=100") if "pull_request" not in i]
+          parts = []
+          for i in issues:
+              body = i.get("body") or ""
+              m = re.search(r"<!-- audit-id: ([a-z0-9-]+) -->", body)
+              state = i["state"] + (f", {i['state_reason']}" if i.get("state_reason") else "")
+              parts.append(f"## #{i['number']} [{state}] {i['title']}\naudit-id: {m.group(1) if m else 'none'}\n\n"
+                           + re.sub(r"<!--.*?-->", "", body, flags=re.S).strip() + "\n")
+              for c in api(f"repos/{repo}/issues/{i['number']}/comments?per_page=100") if i.get("comments") else []:
+                  parts.append(f"> Comment by {c['user']['login']}:\n> " + (c.get("body") or "").replace("\n", "\n> ") + "\n")
+          os.makedirs(os.path.dirname(os.environ["OUT"]), exist_ok=True)
+          open(os.environ["OUT"], "w").write("\n".join(parts) if parts else "No audit issues yet.\n")
+          print(f"{len(issues)} audit issues")
+          PY
+
+      # The paths to skip head the file, as the prompt says; lock files are left out of the diff (not the audit).
+      - name: Changes since the last audit
+        env:
+          SINCE: ${{ needs.changed.outputs.since }}
+          SKIP: ${{ inputs.skip }}
+          OUT: ${{ runner.temp }}/audit-in/changes.md
+        run: |
+          excludes=()
+          skipped=""
+          while IFS= read -r path || [ -n "$path" ]; do
+            path="${path#"${path%%[![:space:]]*}"}"; path="${path%"${path##*[![:space:]]}"}"
+            [ -n "$path" ] || continue
+            excludes+=(":(exclude)$path")
+            skipped="$skipped- \`$path\`"$'\n'
+          done <<< "$SKIP"
+          for lock in package-lock.json yarn.lock pnpm-lock.yaml Package.resolved Cargo.lock poetry.lock uv.lock \
+              Gemfile.lock go.sum composer.lock Podfile.lock; do
+            excludes+=(":(exclude,glob)**/$lock")
+          done
+          {
+            if [ -n "$skipped" ]; then
+              echo "# Skipped"; echo; echo "Left out of the audit and of the diff below:"; echo; printf '%s\n' "$skipped"
+            fi
+            if [ -n "$SINCE" ] && git cat-file -e "$SINCE^{commit}" 2>/dev/null; then
+              echo "# Commits since the last audit ($SINCE)"; echo
+              git log --format='%h %ad %s' --date=short "$SINCE..HEAD"; echo
+              echo "# Diff"; echo; echo '```diff'
+              git diff "$SINCE..HEAD" -- . "${excludes[@]}"
+              echo '```'
+            else
+              echo "# First audit: no earlier audited commit. The last 50 commits:"; echo
+              git log -50 --format='%h %ad %s' --date=short
+            fi
+          } > "$OUT"
+          wc -l "$OUT"
+
+      # Claude edits this one file and creates none, and a session that stops before writing anything leaves an empty
+      # list rather than no file.
+      - name: An empty findings file
+        env:
+          OUT: ${{ runner.temp }}/audit-in/findings.json
+        run: |
+          printf '{"summary": "", "findings": []}\n' > "$OUT"
+
+      # No GH_TOKEN in the environment: Claude has no shell to use it with, and it would be one more secret there.
+      - name: Audit
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          # Read anywhere in the checkout and the inputs folder, write only the findings, and no shell or agents: the
+          # code can hold text written to talk Claude into reading the runner's secrets or writing elsewhere.
+          claude_args: |
+            --model ${{ inputs.model }}
+            --max-turns ${{ inputs.max-turns }}
+            --permission-mode default
+            --add-dir ${{ runner.temp }}/audit-in
+            --allowedTools "Read(/${{ github.workspace }}/**),Read(/${{ runner.temp }}/audit-in/**),Glob(/${{ github.workspace }}/**),Glob(/${{ runner.temp }}/audit-in/**),Grep(/${{ github.workspace }}/**),Grep(/${{ runner.temp }}/audit-in/**),Edit(/${{ runner.temp }}/audit-in/findings.json)"
+            --disallowedTools "Bash,Agent,Task,Workflow,ScheduleWakeup,CronCreate,CronDelete,CronList,Monitor,RemoteTrigger,PushNotification,SendMessage,EnterWorktree,ExitWorktree,WebFetch,WebSearch,NotebookEdit,Skill"
+          prompt: |
+            You are the nightly auditor for ${{ needs.changed.outputs.app }}. Your findings become GitHub issues
+            that ${{ needs.changed.outputs.owner-name }} reads and has fixed, so every one has to be real, specific
+            and worth the time it takes to read.
+
+            The checkout is main at ${{ steps.sha.outputs.sha }}, and it's your working directory. You can read
+            anything in it, but can't build or run it: reason from the code.
+
+            This is one non-interactive session: it ends the moment you stop, and nothing wakes you again. Never stop
+            to wait for anything. You work alone (there are no helper agents), and you finish by writing the findings
+            file below. You have Read, Grep and Glob, in the checkout and in `${{ runner.temp }}/audit-in/`, and no
+            shell: what you'd use git or gh for is already in that folder.
+
+            ## Read first
+            1. `CLAUDE.md` (or the README, if there's none): the layout, the rules the code must keep, and the design
+               docs it points at. Then `.github/bugflow.md`: its About section says what the app is; its Review and
+               Risk sections list the hazards; and its Audit section, if it has one, is the owner's instructions for
+               this audit (what to cover and skip, the areas to go through, what's worst for this app, what must
+               never go into an issue). Where the Audit section and this prompt differ, the Audit section wins. Read
+               the design docs for the parts you're checking, so you judge behaviour against what's intended.
+            2. `${{ runner.temp }}/audit-in/checks/`, if it's there: the output of the repo's checks at this commit
+               (its tests, a type check, a dependency audit), each file starting with the command and ending with
+               its exit code. A failing test, a type error or a vulnerable dependency that's actually reachable is a
+               finding. Without the folder, there were no checks: don't look for it again.
+            3. `${{ runner.temp }}/audit-in/existing-issues.md`: every earlier audit issue, open and closed, in
+               full with its comments and audit-id.
+            4. `${{ runner.temp }}/audit-in/changes.md`: the paths to skip, if any, then the commits and diff since
+               the last audit. Look at the changes closely, but audit the whole codebase, not just them.
+            ${{ inputs.focus && format('5. Extra focus for this run, from {0}: {1}', needs.changed.outputs.owner-name, inputs.focus) || '' }}
+
+            ## Audit
+            Cover the whole codebase but for what changes.md or the Audit section says to skip, and vendored or
+            generated code. Go area by area (the Audit section's areas, or else the app's main parts as CLAUDE.md
+            lays them out), and check each candidate against the code before you keep it.
+
+            - **Security and privacy:** user data going anywhere it shouldn't (network payloads, logs, analytics,
+              error and bug reports); injection; authentication and access checks (who can read or change whose
+              data); crypto misuse (nonce reuse, key handling, signature checks, timing-unsafe compares); input
+              validation, replay and resource exhaustion at every boundary; secrets or tokens in code or logs.
+            - **Functionality:** wrong logic, edge cases, races and concurrency mistakes, error paths that drop
+              data, work that can be missed or done twice, stored formats that newer code can't read from older
+              versions (or the reverse), code that contradicts the docs it's meant to follow.
+            - **Performance:** work on the main or UI thread that can stall it, unbounded growth (memory, storage,
+              records, queues), repeated work in loops or render paths, network, CPU or battery use beyond what the
+              docs intend, polling that never stops.
+
+            The platform's documented limits are not bugs. Style, naming, missing comments and "could be cleaner"
+            are not findings. Neither is a missing test, unless the untested code is wrong.
+
+            ## The bar
+            Report a problem only if you can point at the lines and describe a concrete failure: what inputs or
+            state, what goes wrong, who notices. If you aren't confident it's real, leave it out. Ten precise
+            findings beat forty guesses; zero is a fine result for a night.
+
+            ## Earlier issues
+            - Same problem as an open issue, or one closed as `not_planned` or `duplicate`: don't report it again, at
+              all.
+            - Same problem as an issue closed as `completed` that's back: report it with that issue's audit-id and
+              say in the body that it regressed after #<n>.
+            - Otherwise give it a new audit-id: a short, stable kebab-case slug naming the problem, not the night
+              (e.g. `upload-no-size-limit`).
+
+            ## Output
+            Write your findings to `${{ runner.temp }}/audit-in/findings.json`, the only file you may change, most
+            severe first. It's there already, with an empty `findings` list: update it after each area, so a session
+            that runs out of turns still leaves what it found:
+
+            ```json
+            {
+              "summary": "One paragraph: what you covered and what you found, for the run's summary page.",
+              "findings": [
+                {
+                  "id": "upload-no-size-limit",
+                  "category": "security | functionality | performance",
+                  "severity": "high | medium | low",
+                  "title": "Short and specific, under 80 characters",
+                  "body": "Markdown. **Where:** `path/to/file.ext:123` (and any others). **What happens:** the concrete failure scenario. **Why it matters:** who's affected and how badly. **Suggested fix:** briefly."
+                }
+              ]
+            }
+            ```
+
+            High: a security hole, a privacy leak, lost or corrupted data, or the app failing at what it's for.
+            Medium: wrong behaviour a user would notice, or a real performance cost. Low: minor but real. The Audit
+            section may say what each means for this app. The body goes into an issue in this private repo: file
+            paths and code are fine; never put personal data from the code, its fixtures or its docs in it (people's
+            names, contact details, device ids, locations).
+
+      # Cost, turns and time from the action's own record of the session (its last message), at the top of the run's
+      # summary page. Runs even when the audit failed, so a run that hit the turn cap or the timeout still shows them.
+      # On a subscription token the cost is what the run would cost at API prices, not a charge.
+      - name: Cost
+        if: always() && steps.sha.outcome == 'success'
+        continue-on-error: true   # a report only: it must never stop the findings being filed
+        env:
+          EXECUTION: ${{ runner.temp }}/claude-execution-output.json
+        run: |
+          python3 - <<'PY'
+          import json, os
+          summary = open(os.environ["GITHUB_STEP_SUMMARY"], "a")
+          try:
+              result = next(m for m in reversed(json.load(open(os.environ["EXECUTION"]))) if m.get("type") == "result")
+          except Exception as error:
+              print(f"::warning::No session result to report cost from: {error}")
+              summary.write("## Audit cost\n\nNo session result: the Claude step didn't finish.\n\n")
+              raise SystemExit(0)
+          cost = result.get("total_cost_usd") or 0
+          minutes = (result.get("duration_ms") or 0) / 60000
+          turns = result.get("num_turns") or 0
+          end = result.get("subtype", "?")
+          denials = result.get("permission_denials") or []
+          line = f"${cost:.2f} at API prices · {turns} turns · {minutes:.0f} min · ended: {end}"
+          if denials:
+              line += f" · {len(denials)} tool calls denied"
+          print(line)
+          summary.write("## Audit cost\n\n" + line + "\n\n")
+          # Which calls the allow-list blocked: the first thing to look at when a run ends early.
+          if denials:
+              summary.write("### Denied tool calls\n\n")
+              for d in denials:
+                  shown = json.dumps(d.get("tool_input") or {}, ensure_ascii=False)[:200].replace("`", "'")
+                  entry = f"{d.get('tool_name', '?')}: {shown}"
+                  print("denied:", entry)
+                  summary.write(f"- `{entry}`\n")
+              summary.write("\n")
+          models = result.get("modelUsage") or {}
+          if models:
+              summary.write("| Model | Input | Output | Cache read | Cache write | Cost |\n|---|--:|--:|--:|--:|--:|\n")
+              for name, u in models.items():
+                  n = lambda key: u.get(key) or 0
+                  summary.write(f"| {name} | {n('inputTokens'):,} | {n('outputTokens'):,} | "
+                                f"{n('cacheReadInputTokens'):,} | {n('cacheCreationInputTokens'):,} | "
+                                f"${n('costUSD'):.2f} |\n")
+              summary.write("\n")
+          PY
+
+      # The whole session (prompts, tool calls and their output), for working out what a run did. Private to the repo.
+      - name: Keep the session
+        if: always() && steps.sha.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: audit-session
+          path: ${{ runner.temp }}/claude-execution-output.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # Even when the session failed (out of turns, say): what it wrote by then is still filed, and the run still fails,
+      # so the next night audits again, and dedupe keeps those findings from being filed twice.
+      - name: Keep the findings
+        if: always() && steps.sha.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: audit-findings
+          path: ${{ runner.temp }}/audit-in/findings.json
+          if-no-files-found: error
+          retention-days: 30
+
+  # Opens the issues. Claude's output is data here: checked, deduped against existing audit-ids and capped.
+  file:
+    needs: [changed, audit]
+    # Also after a failed audit, for what it wrote before it stopped; with no findings file, the download fails.
+    if: ${{ !cancelled() && needs.changed.outputs.run == 'true' && needs.audit.outputs.sha != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    outputs:
+      filed: ${{ steps.file.outputs.filed }}
+    steps:
+      # The issues hold security findings with file and line: they must never go into a repo others can read.
+      - name: Only into a private repo
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)
+          if [ "$visibility" != private ]; then
+            echo "::error::$GITHUB_REPOSITORY isn't private (visibility=$visibility): not filing audit findings."
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: audit-findings
+          path: ${{ runner.temp }}/audit
+
+      - name: File new findings
+        id: file
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FINDINGS: ${{ runner.temp }}/audit/findings.json
+          SHA: ${{ needs.audit.outputs.sha }}
+          MAX_NEW: ${{ inputs.max-new }}
+          REPORT_LABEL: ${{ needs.changed.outputs.report-label }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
+
+          repo, sha, run_url = os.environ["GITHUB_REPOSITORY"], os.environ["SHA"], os.environ["RUN_URL"]
+          max_new = int(os.environ["MAX_NEW"])
+          report_label = os.environ.get("REPORT_LABEL", "").strip()
+          summary = open(os.environ["GITHUB_STEP_SUMMARY"], "a")
+
+          def gh(*args, input=None):
+              return subprocess.run(["gh", *args], input=input, capture_output=True, text=True, check=True).stdout
+
+          try:
+              data = json.load(open(os.environ["FINDINGS"]))
+              findings = data.get("findings") or []
+              assert isinstance(findings, list)
+          except Exception as error:
+              sys.exit(f"::error::findings.json isn't usable: {error}")
+
+          labels = {
+              "audit": ("5319e7", "Found by the audit"),
+              "security": ("b60205", "Security or privacy problem"),
+              "performance": ("fbca04", "Performance problem"),
+              "bug": ("d73a4a", "Something isn't working"),
+          }
+          if report_label and report_label not in labels:
+              labels[report_label] = ("ededed", "A bug report for bugflow")
+          have = set(gh("label", "list", "--repo", repo, "--limit", "200", "--json", "name", "--jq", ".[].name").split("\n"))
+          for name, (color, desc) in labels.items():
+              if name not in have:
+                  gh("label", "create", name, "--repo", repo, "--color", color, "--description", desc)
+
+          # audit-ids that block a new issue: open ones, and ones closed as not planned or as a duplicate.
+          issues = json.loads(gh("api", "--paginate", "--slurp", f"repos/{repo}/issues?labels=audit&state=all&per_page=100"))
+          blocked = set()
+          for issue in (i for page in issues for i in page if "pull_request" not in i):
+              m = re.search(r"<!-- audit-id: ([a-z0-9-]+) -->", issue.get("body") or "")
+              if m and (issue["state"] == "open" or issue.get("state_reason") in ("not_planned", "duplicate")):
+                  blocked.add(m.group(1))
+
+          # A token in Claude's text would be one it was talked into reading (the runner's environment, say). Checked
+          # before anything else, on every finding as a whole and on the summary: a finding with one is held back,
+          # never filed, and named by its id alone (when that's a slug); a summary with one isn't shown. Anthropic,
+          # GitHub, AWS, Slack and private-key shapes: a backstop, not the boundary (that's Claude's tool rules).
+          SECRET = re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}|\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
+                              r"|\bAKIA[0-9A-Z]{16}\b|\bxox[abposr]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----")
+
+          rank = {"high": 0, "medium": 1, "low": 2}
+          category_label = {"security": "security", "functionality": "bug", "performance": "performance"}
+          def held(f):
+              fid = str(f.get("id", "")).strip().lower() if isinstance(f, dict) else ""
+              shown = f"`{fid}`" if re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", fid) else "a finding without a usable id"
+              print(f"::warning::{shown} looks like it holds a secret: not filed. Check the session.")
+              return f"held back, it looks like it holds a secret: {shown}"
+
+          # Each string as Claude wrote it, keys too: not their JSON, where a newline before a token turns into `\n`
+          # and leaves no word boundary in front of it.
+          def texts(x):
+              if isinstance(x, dict):
+                  return [t for k, v in x.items() for t in texts(k) + texts(v)]
+              if isinstance(x, list):
+                  return [t for v in x for t in texts(v)]
+              return [str(x)]
+
+          def secret(x):
+              return any(SECRET.search(t) for t in texts(x))
+
+          skipped = [held(f) for f in findings if secret(f)]
+          findings = [f for f in findings if not secret(f)]
+          skipped += [f"malformed: {str(f)[:60]}" for f in findings if not isinstance(f, dict)]
+          findings = [f for f in findings if isinstance(f, dict)]
+          findings.sort(key=lambda f: rank.get(str(f.get("severity")), 3))
+
+          filed, numbers, seen = [], [], set()
+          for f in findings:
+              fid = str(f.get("id", "")).strip().lower()
+              # No HTML comments from Claude (shown as text instead), in the title or the body: every marker bugflow
+              # reads (an audit-id for dedupe, broken-main, approvals) is one.
+              title = str(f.get("title", "")).strip()[:120].replace("<!--", "&lt;!--")
+              body = str(f.get("body", "")).strip().replace("<!--", "&lt;!--")
+              category = str(f.get("category", "")).strip()
+              severity = str(f.get("severity", "")).strip()
+              if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", fid) or not title or not body \
+                      or category not in category_label or severity not in rank:
+                  skipped.append(f"malformed: {title or fid or '?'}")
+                  continue
+              if fid in blocked or fid in seen:
+                  skipped.append(f"already filed: `{fid}`")
+                  continue
+              if len(filed) >= max_new:
+                  skipped.append(f"over the cap of {max_new} a run: `{fid}` ({severity})")
+                  continue
+              seen.add(fid)
+              text =(f"{body}\n\n---\n**Severity:** {severity} · **Category:** {category} · found by the "
+                      f"[audit]({run_url}) at {sha[:9]}. Close as *not planned* to stop it being reported.\n\n"
+                      f"<!-- audit-id: {fid} -->\n")
+              issue_labels = ["audit", category_label[category]]
+              if report_label and report_label not in issue_labels:
+                  issue_labels.append(report_label)
+              args = ["issue", "create", "--repo", repo, "--title", f"[{severity}] {title}", "--body-file", "-"]
+              for name in issue_labels:
+                  args += ["--label", name]
+              url = gh(*args, input=text).strip()
+              filed.append(f"{url} [{severity}, {category}] {title}")
+              numbers.append(url.rsplit("/", 1)[-1])
+
+          about = str(data.get("summary") or "")
+          if SECRET.search(about):
+              about = "(Claude's summary isn't shown: it looks like it holds a secret. Check the session.)"
+          summary.write(f"## Audit at {sha[:9]}\n\n{about}\n\n")
+          summary.write(f"### Filed ({len(filed)})\n" + "".join(f"- {x}\n" for x in filed) + "\n")
+          if skipped:
+              summary.write(f"### Not filed ({len(skipped)})\n" + "".join(f"- {x}\n" for x in skipped))
+          print("\n".join(filed) or "Nothing new.")
+          if skipped:
+              print("Not filed:\n" + "\n".join(skipped))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"filed={' '.join(n for n in numbers if n.isdigit())}\n")
+          PY
+
+  # Each new issue is a bug report when the code repo's issues are (see `changed`), but an issue the `file` job's token
+  # opens starts no workflow, so its triage (the code repo's claude-triage.yml) is started here: a workflow_dispatch is
+  # the one event the token can start, and triage takes a bot's run only for an issue that bot opened. A job of its
+  # own, so `actions: write` never sits beside the step that reads Claude's findings.
+  triage:
+    needs: [changed, file]
+    # Not the implicit success(), which takes in every job upstream: after a failed audit, `file` still files what it
+    # wrote, and those issues need their triage as much as any.
+    if: ${{ !cancelled() && needs.file.result == 'success' && needs.file.outputs.filed != '' && needs.changed.outputs.reports == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start triage for each new issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILED: ${{ needs.file.outputs.filed }}
+        run: |
+          for n in $FILED; do
+            gh workflow run claude-triage.yml --repo "$GITHUB_REPOSITORY" --ref main -f issue="$n" \
+              || echo "::warning::couldn't start triage for #$n (is .github/workflows/claude-triage.yml there?)"
+          done

@@ -49,6 +49,12 @@ what the fixer must never do to a device (install, launch, anything needing the 
 Optional, for the `shipit` skill (`/bugflow:shipit`): how to resolve this repo's usual merge conflicts (a version to
 bump past main's, a numbered list to renumber) and anything a commit needs beyond CLAUDE.md.
 
+## Audit
+
+Optional, for the audit (`templates/audit.yml`, a private code repo only): what the app is for and what's worst for
+it (the failures that matter most), the areas to go through, what to skip (retired or vendored code), what isn't a
+bug here (a platform's limits), what each severity means for this app, and what must never go into an issue.
+
 ## Privacy
 
 Only for a public code repo: what from a bug report must never appear in it (names, usage, device ids, locations,

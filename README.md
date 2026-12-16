@@ -13,6 +13,7 @@ cloud, or bugflow's runner on the Mac (✦ where a Claude session does it).
 |---|---|---|
 | [`triage.yml`](.github/workflows/triage.yml) | reusable workflow, called from the bug repository (or the code repo) | Claude reads the report and the code, posts a plan, labels `recommend-fix` / `-investigate` / `-close` and sizes it `size-small` / `size-large`, retitling the issue when its title no longer fits (not when it's close enough, or someone with write access renamed it); a 👍 or `/approve` from the owner approves it: the runner on the Mac labels it `approved` and `recommend-fix` at its next check, with no Action run for it (never one in a comment BugFiler posted for an app's reporter, [which is theirs](#the-fixer-on-the-mac)). When the answer is on a device, it [hands the report to the fixer](#device-data) for the data first (`needs-device`) |
 | [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs and, separately, rates its risk (`risk-low` / `risk-high`, in a comment that says, for a high one, what the impact is, why, and how to verify and mitigate it); the fixer's PRs are merged by bugflow's runner when low risk, the review looks good and the other checks have passed (never one that changes `.github/` or deletes or skips a test), or, when they change what's on screen, [on your 👍](#screenshots-and-your-); your own never do (or, with `review.local`, the fixer's PRs are [reviewed on the Mac](#local-review-of-the-fixers-prs)) |
+| [`audit.yml`](.github/workflows/audit.yml) | reusable workflow, called from a private code repo on a schedule | [the audit](#the-audit): each night main has moved, Claude reads the whole code repo and files each new security, functionality or performance problem it finds as an issue (`audit`), a bug report for triage and the fixer when the code repo's issues are reports |
 | [`bin/bugflow`](bin/bugflow) | this Mac, from launchd | checks GitHub for work (no tokens spent) and starts Claude headless with the fixer's instructions, a session per job on its tier's model: the ones that write code one at a time per repo, the rest beside them |
 | [`fix-approved-bugs`](plugin/skills/fix-approved-bugs/SKILL.md) | the plugin's skill, and the fixer's instructions | close out merged fixes, address reviews, pull device data for triage, implement approved plans in worktrees |
 | [`bugflow-setup`](plugin/skills/bugflow-setup/SKILL.md) | the plugin's skill | onboards a repo: config, bug repository, labels, workflows, secrets, the fixer |
@@ -35,9 +36,9 @@ Each code repo has two files, read from `main` by every part (a PR can't change 
   `model`, `effort` and `budget_usd` (10, 24, `opus`, `high`, $15), or `false` to turn it off. Start from
   [`templates/bugflow.json`](templates/bugflow.json).
 - **`.github/bugflow.md`**: short notes per prompt, under `## About`, `## Triage`, `## Review`, `## Risk`, `## Fix`
-  and `## Privacy`, and optionally `## Ship` for [`shipit`](#shipping-a-change-shipit) and `## Devices` for
-  [device data](#device-data). The repo's CLAUDE.md stays the source for how the app works. Start from
-  [`templates/bugflow.md`](templates/bugflow.md).
+  and `## Privacy`, and optionally `## Ship` for [`shipit`](#shipping-a-change-shipit), `## Devices` for
+  [device data](#device-data) and `## Audit` for [the audit](#the-audit). The repo's CLAUDE.md stays the source for
+  how the app works. Start from [`templates/bugflow.md`](templates/bugflow.md).
 
 ## Bugs in the code repo itself
 
@@ -63,7 +64,7 @@ line. Everything else works the same, with these differences:
 ## Bugs in both
 
 An app whose reports have a repository of their own can take some of the code repo's own issues as reports too: the
-ones a nightly audit files, say. `"code_issues": {"label": "audit"}` in `bugflow.json` makes the code repo's issues
+ones [the audit](#the-audit) files, say. `"code_issues": {"label": "audit"}` in `bugflow.json` makes the code repo's issues
 with that label reports (`{}`: every issue, in a private code repo only: a public one needs the label, since anyone
 can open an issue there), beside the bug repository's. Only collaborators (triage access or more) can label an issue, so
 the label is what keeps strangers' issues out of triage and the fixer: never use one an issue template (`labels:`) or
@@ -85,6 +86,42 @@ false` turns it off, and the code repo's issues aren't reports at all.
   (`runner/bugflow.py` `jobs`, `check`, `render` and `config` of `bugs_repo`, `bug_label` and the like; `review.py`
   but its self-review) refuses to run unless `BUGFLOW_SOURCE` says which, rather than taking the bug repository's.
 - `bugflow status` and the menubar app list both sources' reports together, the code repo's as `<repo>#N`.
+
+## The audit
+
+[`audit.yml`](.github/workflows/audit.yml) has Claude read the whole code repo on a schedule, for security,
+functionality and performance problems, and file each new one as an issue there, labeled `audit` plus `security`,
+`bug` or `performance`. Only in a private code repo: the issues list weaknesses with file and line, so it checks that
+the repo is private before it audits and again before it files.
+
+- **Setting it up:** [`templates/audit.yml`](templates/audit.yml) in the code repo as `.github/workflows/audit.yml`,
+  with the `CLAUDE_CODE_OAUTH_TOKEN` secret the review uses. Keep the file's name once it has run: its last successful
+  run is the last audit.
+- **When:** each night (the template's cron), but only when main has moved since the last successful run; a failed one
+  doesn't count, so the next night retries. Run it by hand (Actions › Audit) to audit anyway, with an optional focus.
+- **What Claude goes on:** CLAUDE.md, `bugflow.md`'s About, Review and Risk for the hazards, and its `## Audit`: what
+  the app is for and what's worst for it, the areas to go through, what to skip, what isn't a bug here, what each
+  severity means, and what must never go into an issue. It wins where it differs from the general prompt. Claude also
+  gets every earlier audit issue with its comments, and the commits and diff since the last audit.
+- **`checks`** (the caller's input): commands, one a line, run at main first, in a job with no secrets, such as the
+  tests, a type check and a dependency audit of the parts the runner can build; Claude reads their output, and a
+  failure there is a finding, not a reason to stop. `node-version` and `python-version` set up those runtimes. `skip`
+  lists paths left out of the audit and its diff; `max-new` caps the issues a run files (10); `model` and `max-turns`
+  (`claude-opus-5-5`, 300).
+- **Safe with its own output:** Claude reads, and writes only a findings file: no shell, no agents, and no token that
+  can write. A later job checks the findings and files them, most severe first, up to `max-new`, holding back any
+  that looks like it holds a token (Anthropic, GitHub, AWS, Slack, a private key) and keeping it off the summary page:
+  the run's `audit-findings` and `audit-session` artifacts still have it, for 30 and 7 days. A session that runs
+  out of turns still has what it wrote by then filed, and its run fails, so the next night audits again.
+- **Never twice:** each issue ends with `<!-- audit-id: <slug> -->`, and Claude reuses an earlier issue's slug for the
+  same problem. A slug that's open, or closed as not planned or a duplicate, isn't filed again: close an issue as
+  *not planned* to silence it for good. One closed as completed whose problem is back is filed again, as a regression.
+- **Bug reports:** when the code repo's issues are reports (it holds them, with no `bugs_repo`, and each new issue gets
+  `bug_label` too; or `"code_issues": {"label": "audit"}` beside a bug repository), each new issue starts a triage in
+  the code repo's `claude-triage.yml`, and a 👍 on its plan sends it to the fixer. Otherwise they're filed for you to
+  read, and the run's summary says how to make them reports.
+- **Cost:** the run's summary page has what the session cost, its turns and time, and any tool calls it was refused,
+  and keeps the session and the findings as artifacts. A night when main hasn't moved is one short job.
 
 ## Setting up a repo
 
@@ -108,6 +145,8 @@ Then, in the app's checkout, "set up bugflow for this repo" (the `bugflow-setup`
    For a private repository, [fewer Actions minutes](#github-actions-minutes): the repository variable
    `BUGFLOW_REVIEW_LOCAL` in the code repo, and no `labeled` in a bug repository's triage without `bug_label`.
 5. The fixer: `bin/bugflow register <checkout>`, and once per Mac `bin/bugflow install`.
+6. Optionally, in a private code repo, [the audit](#the-audit): [`templates/audit.yml`](templates/audit.yml) as
+   `.github/workflows/audit.yml`.
 
 ### GitHub Actions minutes
 
@@ -669,6 +708,7 @@ the menu (and `menu-paused.png`, as it shows a pause, without pausing anything, 
 | `needs-device` | triage needs data from a device: the fixer pulls it, then triage plans again; add it to retry | `awaiting-approval` | ready but for the owner's 👍, which merges it |
 | `device-unreachable` | no device was on the network for a day, so the runner gave up on its device data; swap it for `needs-device` to retry | | |
 | `bug_label`, if set | a bug report | `bugflow-optimize` | [the optimizer](#the-optimizer)'s: a change that would make the fixer faster, cheaper or better |
+| | | `audit` | filed by [the audit](#the-audit), with `security`, `bug` or `performance` |
 
 ## Versions
 

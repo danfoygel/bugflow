@@ -76,8 +76,9 @@ NOTES = ".github/bugflow.md"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SECTIONS = ("About", "Triage", "Review", "Risk", "Fix", "Privacy")
 # Not every repo has these: `bugflow config` doesn't ask for them. Ship is for plugin/skills/shipit; Devices, how the
-# fixer reads the app's devices, turns on triage's device handoff (needs-device) and goes into the fixer's step 7.
-OPTIONAL_SECTIONS = ("Ship", "Devices")
+# fixer reads the app's devices, turns on triage's device handoff (needs-device) and goes into the fixer's step 7;
+# Audit is the owner's instructions for the audit workflow (.github/workflows/audit.yml), which reads it from main.
+OPTIONAL_SECTIONS = ("Ship", "Devices", "Audit")
 
 # What the fixer's comments carry, so the triage Action ignores them and these checks can tell them from the owner's
 # own (the fixer posts as the owner, through `gh`). The same strings are in the workflows and the fixer's SKILL.md.
