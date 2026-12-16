@@ -13,7 +13,7 @@ cloud, or bugflow's runner on the Mac (✦ where a Claude session does it).
 |---|---|---|
 | [`triage.yml`](.github/workflows/triage.yml) | reusable workflow, called from the bug repository (or the code repo) | Claude reads the report and the code, posts a plan, labels `recommend-fix` / `-investigate` / `-close` and sizes it `size-small` / `size-large`, retitling the issue when its title no longer fits (not when it's close enough, or someone with write access renamed it); a 👍 or `/approve` from the owner approves it: the runner on the Mac labels it `approved` and `recommend-fix` at its next check, with no Action run for it (never one in a comment BugFiler posted for an app's reporter, [which is theirs](#the-fixer-on-the-mac)). When the answer is on a device, it [hands the report to the fixer](#device-data) for the data first (`needs-device`) |
 | [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs and, separately, rates its risk (`risk-low` / `risk-high`, in a comment that says, for a high one, what the impact is, why, and how to verify and mitigate it); the fixer's PRs are merged by bugflow's runner when low risk, the review looks good and the other checks have passed (never one that changes `.github/` or deletes or skips a test), or, when they change what's on screen, [on your 👍](#screenshots-and-your-); your own never do (or, with `review.local`, the fixer's PRs are [reviewed on the Mac](#local-review-of-the-fixers-prs)) |
-| [`audit.yml`](.github/workflows/audit.yml) | reusable workflow, called from a private code repo on a schedule | [the audit](#the-audit): each night main has moved, Claude reads the whole code repo and files each new security, functionality or performance problem it finds as an issue (`audit`), a bug report for triage and the fixer when the code repo's issues are reports |
+| [`audit.yml`](.github/workflows/audit.yml) | reusable workflow, called from a code repo on a schedule (a private one, unless it opts in) | [the audit](#the-audit): each night main has moved, Claude reads the whole code repo and files each new security, functionality or performance problem it finds as an issue (`audit`), a bug report for triage and the fixer when the code repo's issues are reports |
 | [`bin/bugflow`](bin/bugflow) | this Mac, from launchd | checks GitHub for work (no tokens spent) and starts Claude headless with the fixer's instructions, a session per job on its tier's model: the ones that write code one at a time per repo, the rest beside them |
 | [`fix-approved-bugs`](plugin/skills/fix-approved-bugs/SKILL.md) | the plugin's skill, and the fixer's instructions | close out merged fixes, address reviews, pull device data for triage, implement approved plans in worktrees |
 | [`bugflow-setup`](plugin/skills/bugflow-setup/SKILL.md) | the plugin's skill | onboards a repo: config, bug repository, labels, workflows, secrets, the fixer |
@@ -91,8 +91,15 @@ false` turns it off, and the code repo's issues aren't reports at all.
 
 [`audit.yml`](.github/workflows/audit.yml) has Claude read the whole code repo on a schedule, for security,
 functionality and performance problems, and file each new one as an issue there, labeled `audit` plus `security`,
-`bug` or `performance`. Only in a private code repo: the issues list weaknesses with file and line, so it checks that
-the repo is private before it audits and again before it files.
+`bug` or `performance`. Only in a private code repo, unless it opts in: the issues list weaknesses with file and line,
+so it checks that the repo is private before it audits and again before it files.
+
+- **A public repo** (or an internal one) opts in with `allow-public: true` in the caller, for code whose weaknesses
+  are public anyway, such as one that publishes its own security review. Its issues, run logs and summary page are
+  then public. Anyone can comment on a public issue, so Claude reads only the issues the audit opened, and only the
+  owner's and bugflow's comments on them. It's told the issues are public, to keep to `bugflow.md`'s `## Privacy`, and
+  to describe a weakness only as far as fixing it needs. The run keeps no session record, and a last job deletes the
+  findings artifact once they're filed (it would otherwise hold any finding held back for a secret).
 
 - **Setting it up:** [`templates/audit.yml`](templates/audit.yml) in the code repo as `.github/workflows/audit.yml`,
   with the `CLAUDE_CODE_OAUTH_TOKEN` secret the review uses. Keep the file's name once it has run: its last successful
@@ -145,7 +152,7 @@ Then, in the app's checkout, "set up bugflow for this repo" (the `bugflow-setup`
    For a private repository, [fewer Actions minutes](#github-actions-minutes): the repository variable
    `BUGFLOW_REVIEW_LOCAL` in the code repo, and no `labeled` in a bug repository's triage without `bug_label`.
 5. The fixer: `bin/bugflow register <checkout>`, and once per Mac `bin/bugflow install`.
-6. Optionally, in a private code repo, [the audit](#the-audit): [`templates/audit.yml`](templates/audit.yml) as
+6. Optionally, [the audit](#the-audit) (in a private code repo, or a public one that opts in): [`templates/audit.yml`](templates/audit.yml) as
    `.github/workflows/audit.yml`.
 
 ### GitHub Actions minutes

@@ -1,7 +1,8 @@
 # bugflow's audit (github.com/danfoygel/bugflow, .github/workflows/audit.yml): each night main has moved, Claude reads
 # the whole code repo for security, functionality and performance problems and files each new one as an issue labeled
 # `audit`. Goes in a private code repo as .github/workflows/audit.yml (any name; keep it once it has run, as the last
-# successful run of this file is the last audit). Only in a private repo: the issues list weaknesses with file and line.
+# successful run of this file is the last audit). Only in a private repo, as the issues list weaknesses with file and
+# line, unless `allow-public` below opts a public one in.
 #
 # The issues are bug reports, triaged by the code repo's claude-triage.yml and fixed once you 👍 a plan, when its issues
 # are reports: the code repo holds the bug reports, or bugflow.json has `"code_issues": {"label": "audit"}` beside a
@@ -46,6 +47,9 @@ jobs:
       # skip: |
       #   research
       # max-new: 10   # the most issues a run files
+      # Optional. Audit a public (or internal) repo: its issues, run logs and summary page are public. Only for code
+      # whose weaknesses are public anyway (a published security review, say). See the README's "The audit".
+      # allow-public: true
     secrets: inherit
     permissions:
       actions: write   # reads the last audit's run; starts triage for each new issue

@@ -5,7 +5,7 @@ description: Set up bugflow (Claude triage of bug reports, an approved-bug fixer
 
 # Set up bugflow for a repo
 
-bugflow has three parts, and a repo can take any of them (and a private code repo, a nightly audit: step 8):
+bugflow has three parts, and a repo can take any of them (and a code repo, a scheduled audit: step 8):
 
 | Part | Runs | Needs |
 |---|---|---|
@@ -110,10 +110,11 @@ test issue in the bug repository: triage should comment within a few minutes, an
 `approved` by the fixer's next check (a few minutes, while this Mac is awake), after which the fixer picks it up. Close the test issue (and its PR) when done. For bugs in the code repo,
 the test issue goes there (with `bug_label`, if set), once the PR is merged: triage reads the config from main.
 
-## 8. The audit (optional, private code repo only)
+## 8. The audit (optional)
 Offer it for a private code repo: each night main has moved, Claude reads the whole repo for security, functionality
-and performance problems and files each new one as an issue labeled `audit` (README, "The audit"). Never for a public
-repo: the issues list weaknesses with file and line, and the workflow refuses to run there.
+and performance problems and files each new one as an issue labeled `audit` (README, "The audit"). A public repo only
+if the owner chooses it once told its issues, logs and summaries would be public (`allow-public: true`): it fits code
+whose weaknesses are public anyway, such as one with a published security review; give it a `## Privacy` section.
 - Copy `BUGFLOW/templates/audit.yml` to the code repo's `.github/workflows/audit.yml`. Fill in `checks` with what an
   Ubuntu runner can run at main without secrets (unit tests, a type check, `npm audit`; installs with scripts off),
   with `node-version` or `python-version` if they need one, and `skip` with retired, vendored or research folders.
