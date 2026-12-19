@@ -4110,19 +4110,28 @@ def stream_events(path):
 
 
 def last_go(events):
-    """The events of a stream's last go: those after the result before the last one (a resumed session's stream goes
-    on in the same log, a result at the end of each go), up to and with its own result."""
+    """The events of a stream's last go, up to and with its own results: those after the go before it. A resumed
+    session's stream goes on in the same log, each go ending in its results: one, or a run of them back to back when
+    Claude Code waited for background work after the turn ended and then gave the session another turn (result_index
+    0, 1, …, each with the go's running total)."""
     ends = [i for i, event in enumerate(events) if event.get("type") == "result"]
-    start = ends[-2] + 1 if len(ends) > 1 else 0
-    return events[start:ends[-1] + 1] if ends else events[start:]
+    if not ends:
+        return events
+    # Where the go before the last one ended: the result before the last run of results.
+    last = len(ends) - 1
+    while last > 0 and ends[last - 1] == ends[last] - 1:
+        last -= 1
+    start = ends[last - 1] + 1 if last > 0 else 0
+    return events[start:ends[-1] + 1]
 
 
 def cut_short(path):
     """What the stream's last go had going in the background when it ended, as (what, description) pairs: what is
-    "the <subagent type> subagent" or "a background command"; none when nothing was. In a `claude -p` session, ending
-    the turn ends the session, and Claude Code stops whatever it started in the background then (a reviewer started
-    with run_in_background, a build the Bash tool moved there): told "you're notified when it ends", the fixer ended
-    its turn to wait, and the review it was waiting for never came. Only a go that ended as the session chose to
+    "the <subagent type> subagent" or "a background command"; none when nothing was. After the turn ends, `claude -p`
+    waits for what the session started in the background (a reviewer started with run_in_background, a build the Bash
+    tool moved there) and gives it another turn once that's done, but only for so long: a review that ran about ten
+    minutes past the fixer's turn was stopped, the session ended, and nothing was pushed. Only a go that ended as the
+    session chose to
     (success) counts, its tasks stopped after its own last message or never ended at all; one it stopped itself
     (TaskStop), or one stopped at its time limit, while the session went on, doesn't."""
     events = last_go(stream_events(path))
@@ -4153,12 +4162,15 @@ def cut_short(path):
 
 def go_cost(path):
     """What the stream's last go cost, in dollars: a resumed session's total_cost_usd is all it has cost so far, so
-    its last result's less the one before's (0 for a stream without one)."""
-    totals = [float(event.get("total_cost_usd") or 0) for event in stream_events(path)
-              if event.get("type") == "result"]
+    its last result's less the go before's (last_go: a go may end in a run of results, all with its own total)."""
+    events = stream_events(path)
+    go = last_go(events)
+    totals = [float(event.get("total_cost_usd") or 0) for event in go if event.get("type") == "result"]
     if not totals:
         return 0.0
-    return max(totals[-1] - (totals[-2] if len(totals) > 1 else 0.0), 0.0)
+    before = [float(event.get("total_cost_usd") or 0) for event in events[:len(events) - len(go)]
+              if event.get("type") == "result"]
+    return max(totals[-1] - (before[-1] if before else 0.0), 0.0)
 
 
 STOPS = {"error_max_budget_usd": "out of budget", "error_max_turns": "out of turns",

@@ -428,16 +428,11 @@ then verify once more before changing code for it. A failure that's there again 
 never push with it.
 **Waiting.** Run verify, builds and tests in the foreground, with the Bash tool's longest timeout (600000 ms). If one
 runs longer and the tool moves it to the background, you're notified when it ends: wait for that (doing other work
-meanwhile, if there is any). When bugflow's runner started this session (a `claude -p` run), never wait by ending your
-turn: that ends the session, and Claude Code stops whatever you had going in the background with it (a build, step 4b's
-reviewer), so its result never comes. With nothing else left to do, wait in the foreground instead: `sleep 60` with the
-Bash tool, again after each, until the notification comes (it comes with a tool's result), for at most 20 minutes; a
-build still going then is a failure to look into, a review one to push without (step 4b). That's waiting for a
-notification, not polling a build. Never poll for a build: an `until` or `while` loop on its output or its app, `pgrep`
-or a `sleep` waits forever on a build that fails, and `pgrep xcodebuild` also sees other sessions' builds. Never start a
-second build or verify in `$W` while one runs: they share its build folder (verify waits for one already going; a build
-of your own would fail on the locked build database). A single rebuild or test run of your own, when that's all a small
-change needs, is fine.
+meanwhile, if there is any). Never poll for a build: an `until` or `while` loop on its output or its app, `pgrep` or a
+`sleep` waits forever on a build that fails, and `pgrep xcodebuild` also sees other sessions' builds. Never start a
+second build or verify in `$W` while one runs: they share its build folder (verify waits for one already going; a
+build of your own would fail on the locked build database). A single rebuild or test run of your own, when that's all
+a small change needs, is fine.
 
 **Screenshots.** Every fix PR shows the fix working: screenshots of the app built from `$W`, on the screen the report
 was about, now right. Take them as the Fix notes above say; where they don't, the way the project runs (a simulator's
@@ -521,15 +516,12 @@ nothing you do in `$W` meanwhile (verify, code for the shots) reaches it. Then h
 in the background: the Agent tool with `subagent_type: "bugflow-reviewer"` (started by hand, where there's none,
 `general-purpose`), `run_in_background: true`, and that line, exactly as printed, as the whole prompt: nothing else,
 not the plan, not the bug report, not what you think of the change. Go straight on to verify and the screenshots; you're
-notified when it ends (never poll its files). If they're done first, don't end your turn to wait for it: wait in the
-foreground, as step 4's **Waiting** says. Ending your turn in the runner's run stops the reviewer, and the runner then
-resumes you to start the review again, a second review out of the fix's budget. It has only the file tools: it writes
-its inline comments beside the prompt file (`review/comments.json`) and returns its summary as its report (Claude Code
-refuses a subagent's Write of a report file, so there's no `review/summary.md`: the runner takes the summary from your
-session's log). Read both, the report and the file, before you push.
-If either step fails (`self-review` refuses, the reviewer's report has no "🤖 Review (Claude)" summary, or there's no
-report after the 20 minutes **Waiting** allows), never write the answer yourself (no `summary.md` either): push anyway,
-and the runner reviews the push in a session of its own.
+notified when it ends (never poll for it or `sleep` on it). It has only the file tools: it writes its inline comments
+beside the prompt file (`review/comments.json`) and returns its summary as its report (Claude Code refuses a
+subagent's Write of a report file, so there's no `review/summary.md`: the runner takes the summary from your session's
+log). Read both, the report and the file, before you push.
+If either step fails (`self-review` refuses, or the reviewer's report has no "🤖 Review (Claude)" summary), never write
+the answer yourself (no `summary.md` either): push anyway, and the runner reviews the push in a session of its own.
 One review at a time: when you commit again while one is going (a verify failure fixed, say), let it end, then review
 the new commit, naming the one it looked at, as below. That's not a round of fixes; only fixing its findings is.
 Judge each finding as step 1b's item 5 says, and fix the real ones in a commit of their own. Verify again (step 4) when

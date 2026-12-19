@@ -3438,6 +3438,23 @@ class CutShortTests(unittest.TestCase):
         self.assertEqual(bugflow.cut_short(path), [("the general-purpose subagent", "Again")])
         self.assertEqual(bugflow.result("go-cost", self.stream("not json")), "0.00")
 
+    def test_a_go_that_waited_for_its_reviewer(self):
+        # The turn ended with the reviewer going; `claude -p` waited for it and gave the session another turn: the go
+        # ends in two results back to back (result_index 0 and 1), each with the go's running total. Not cut short,
+        # and one go: its cost is less the go before's, not less its own first result's.
+        waited = [self.started("a2"), self.said("Waiting for the review."), self.ended("a2", "completed"),
+                  self.said("Pushed."), self.done(3.5), self.done(3.5)]
+        path = self.stream(self.started("a1"), self.said(), self.ended("a1", "completed"), self.done(1.0),
+                           self.done(1.0), *waited)
+        self.assertEqual(bugflow.cut_short(path), [])
+        self.assertEqual(bugflow.go_cost(path), 2.5)
+        self.assertEqual(len(bugflow.last_go(bugflow.stream_events(path))), len(waited))
+        # A wait that ran out: stopped after the session's last message, a single result.
+        path = self.stream(*waited[:-2], self.done(1.0), self.started("a3", what="Long"), self.said("Waiting."),
+                           self.ended("a3", "stopped"), self.done(4.0))
+        self.assertEqual(bugflow.cut_short(path), [("the general-purpose subagent", "Long")])
+        self.assertEqual(bugflow.go_cost(path), 3.0)
+
 
 class OptimizeTests(unittest.TestCase):
     """The optimizer's settings, when it's due, and its digest of the sessions."""

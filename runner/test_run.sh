@@ -166,6 +166,7 @@ fixer_copy "$T/merge" || fail "fixer_copy merge"
 fixer_copy "$T/grouped" || fail "fixer_copy grouped"
 fixer_copy "$T/device" || fail "fixer_copy device"
 fixer_copy "$T/cut" || fail "fixer_copy cut"
+fixer_copy "$T/cutreview" || fail "fixer_copy cutreview"
 
 # The fixer's runs: a first one, a lock held (side jobs beside a run going), close-outs.
 (
@@ -598,6 +599,51 @@ grep -q 'resumed: its turn ended' "$state/runs.log" && fail "resumed a fix whose
 grep -q 'Your turn ended while' "$T/claude-args" && fail "resumed a fix whose PR is open"
 echo "cut: ok, ${SECONDS}s"
 ) >"$T/cut.out" 2>&1 & part cut
+
+# A review session (step 1b: #3's PR #7 conflicts with main) whose turn ended with its reviewer still going: resumed
+# once while its PR is open (still_wanted finds PR #7 in its reasons), and not once the PR closed meanwhile.
+(
+T="$T/cutreview" && state="$T/home/me--demo"
+export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_OPTIMIZE_DIR="$T/optimize"
+cat >"$T/bin/gh" <<SH
+#!/bin/bash
+echo "\$*" >>"$T/gh-calls"
+fixrest='{"user": {"login": "me"}, "body": "### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/7", "created_at": "2026-01-01T00:00:00Z"}'
+case "\$*" in
+  *"/issues?state=open&labels=pr-open&"*) echo '[{"number": 3, "labels": [], "comments": 1}]' ;;
+  "api repos/me/demo-bugs/issues/3/comments"*) echo "[[\$fixrest]]" ;;
+  *"/issues?"*) echo '[]' ;;
+  "api repos/me/demo-bugs/issues/3 --jq (.state"*) printf 'OPEN\\npr-open\\n' ;;
+  "api repos/me/demo-bugs/issues/3 --jq"*) printf 'pr-open\\n' ;;
+  # Whether the session's PR is still open, as the runner asks once it's ended: pr-state's answer.
+  "api repos/me/demo/pulls/7 --jq .state") cat "$T/pr-state" ;;
+  "api repos/me/demo/pulls/7") echo '{"state": "open", "merged_at": null}' ;;
+  "pr view 7 "*) echo '{"headRefOid": "abc1234def", "headRefName": "claude/bug-3-fix", "state": "OPEN",
+    "mergeable": "CONFLICTING", "labels": [{"name": "fixer"}], "reviews": [], "author": {"login": "me"},
+    "isCrossRepository": false, "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": [],
+    "statusCheckRollup": []}' ;;
+  "api "*) echo '[[]]' ;;
+  *) echo '[]' ;;
+esac
+SH
+"$ROOT/bin/bugflow" register "$T/repo" >/dev/null || fail "register (cutreview)"
+echo open >"$T/pr-state"; echo 'review #3 (' >"$T/cut-short-at"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with a review cut short"
+grep -q 'Your job this run: review #3 (' "$T/claude-args" || fail "no review session: $(cat "$state/runs.log")"
+[ "$(grep -c 'start .*: #3: PR #7 conflicts with main' "$state/runs.log")" = 2 ] \
+    || fail "the review not resumed once: $(cat "$state/runs.log")"
+grep -q '#3: PR #7 conflicts with main (resumed: its turn ended with work going in the background)' \
+    "$state/runs.log" || fail "runs.log review resume line"
+grep -qx 'api repos/me/demo/pulls/7 --jq .state' "$T/gh-calls" || fail "didn't ask whether PR #7 is still open"
+# Its PR closed by the time it ended: not resumed.
+: >"$T/claude-args"; rm -f "$state/runs.log"
+echo closed >"$T/pr-state"; echo 'review #3 (' >"$T/cut-short-at"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run with a review cut short after its PR closed"
+[ "$(grep -c 'start .*: #3: PR #7 conflicts with main' "$state/runs.log")" = 1 ] \
+    || fail "resumed a review whose PR closed: $(cat "$state/runs.log")"
+grep -q 'Your turn ended while' "$T/claude-args" && fail "resumed a review whose PR closed"
+echo "cutreview: ok, ${SECONDS}s"
+) >"$T/cutreview.out" 2>&1 & part cutreview
 
 # launchd's runs, pauses, and the sessions bugflow update stops and the next run resumes: in a $T of their own
 # (fixer_copy), after a first run like the one above, whose jobs the next runs find again.

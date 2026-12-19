@@ -808,9 +808,10 @@ asked to end."
 }
 
 # A fix or review session whose turn ended with work still going in the background (the reviewer step 4b starts with
-# run_in_background, a build the Bash tool moved there: py result cut-short). In `claude -p`, ending the turn ends the
-# session, and Claude Code stops that work then: a fixer that ended its turn to wait for its review ("you're notified
-# when it ends") never got it, and never pushed. Resumed once, in the same log, to do that work again in the
+# run_in_background, a build the Bash tool moved there: py result cut-short). After the turn ends, `claude -p` waits
+# for that work and gives the session another turn once it's done, but only for so long (about ten minutes, in the
+# one run it cut off): then it stops the work and the session ends. A fixer that ended its turn to wait for a review
+# that ran longer never got it, and never pushed. Resumed once, in the same log, to do that work again in the
 # foreground and finish, on what's left of its budget: resume_cut_short <session> <log> <tier> <model> <effort>
 # <budget> <kind> <issue> <reasons>. Only while its issue still wants it, as resume_session asks (still_wanted): not a
 # fix whose PR opened meanwhile (the session saw the job through anyway, a hung command left behind), nor a review
@@ -830,14 +831,14 @@ resume_cut_short() {
     fi
     prompt="Your turn ended while you still had this going in the background:
 - ${going//$'\n'/$'\n'- }
-This is a \`claude -p\` run: ending your turn ends the session, and Claude Code stopped that work as it ended, so
-nothing of it reached you (a reviewer's report, a command's result). bugflow's runner has resumed you to finish. First
+This is a \`claude -p\` run: once your turn ended, Claude Code waited for that work only so long, then stopped it and
+ended the session, so nothing of it reached you (a reviewer's report, a command's result). bugflow's runner has resumed
+you to finish. First
 check where things stand (the worktree, the branch, anything you'd pushed or posted). Then do that work again, in the
 foreground this time, so your turn stays open until it's done: a review stopped this way, run \`bugflow self-review\`
 for the same commit again (step 4b) and start the reviewer with the Agent tool without run_in_background; a command,
 with the Bash tool without run_in_background, its longest timeout. If it turns out to be done already, go on. Then
-finish as your instructions say, and end the way you were asked to end. Don't end your turn again while anything of
-yours is going in the background."
+finish as your instructions say, and end the way you were asked to end."
     echo "$(stamp) start $session ($tier: $model, $effort$(asleep)): $reasons (resumed: its turn ended with work" \
         "going in the background)" >>"$state/runs.log"
     local again; instructions_again "$log"
