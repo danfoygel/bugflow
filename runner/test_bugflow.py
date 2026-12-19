@@ -3385,8 +3385,9 @@ class CutShortTests(unittest.TestCase):
         return {"type": "assistant", "parent_tool_use_id": parent, "message": {"content": [{"type": "text", "text": text}]}}
 
     @staticmethod
-    def done(cost=1.0, subtype="success"):
-        return {"type": "result", "subtype": subtype, "total_cost_usd": cost, "result": "done"}
+    def done(cost=1.0, subtype="success", index=None):
+        event = {"type": "result", "subtype": subtype, "total_cost_usd": cost, "result": "done"}
+        return event if index is None else {**event, "result_index": index}
 
     def test_a_reviewer_stopped_as_the_turn_ended(self):
         # As a fixer's run that was cut short: the reviewer started in the background, verify done, the turn ended
@@ -3439,20 +3440,29 @@ class CutShortTests(unittest.TestCase):
         self.assertEqual(bugflow.result("go-cost", self.stream("not json")), "0.00")
 
     def test_a_go_that_waited_for_its_reviewer(self):
-        # The turn ended with the reviewer going; `claude -p` waited for it and gave the session another turn: the go
-        # ends in two results back to back (result_index 0 and 1), each with the go's running total. Not cut short,
-        # and one go: its cost is less the go before's, not less its own first result's.
-        waited = [self.started("a2"), self.said("Waiting for the review."), self.ended("a2", "completed"),
-                  self.said("Pushed."), self.done(3.5), self.done(3.5)]
-        path = self.stream(self.started("a1"), self.said(), self.ended("a1", "completed"), self.done(1.0),
-                           self.done(1.0), *waited)
-        self.assertEqual(bugflow.cut_short(path), [])
-        self.assertEqual(bugflow.go_cost(path), 2.5)
-        self.assertEqual(len(bugflow.last_go(bugflow.stream_events(path))), len(waited))
-        # A wait that ran out: stopped after the session's last message, a single result.
-        path = self.stream(*waited[:-2], self.done(1.0), self.started("a3", what="Long"), self.said("Waiting."),
-                           self.ended("a3", "stopped"), self.done(4.0))
+        # The turn ended with the reviewer going; `claude -p` waited for it and gave the session another turn: a
+        # result for each turn (result_index 0, then 1), the go's running total in each, the extra turn's events
+        # between them or none. Not cut short, and one go: its cost is less the go before's.
+        def waited(between):
+            extra = [self.said("Pushed.")] if between else []
+            return [self.started("a2"), self.said("Waiting for the review."), self.done(1.5, index=0),
+                    self.ended("a2", "completed"), *extra, self.done(3.5, index=1)]
+        for between in (True, False):
+            go = waited(between)
+            path = self.stream(self.started("a1"), self.said(), self.ended("a1", "completed"), self.done(1.0, index=0),
+                               *go)
+            self.assertEqual(bugflow.cut_short(path), [])
+            self.assertEqual(bugflow.go_cost(path), 2.5)
+            self.assertEqual(len(bugflow.last_go(bugflow.stream_events(path))), len(go))
+        # Its reviewer started in the first turn, stopped once the wait ran out: cut short, in the same go.
+        path = self.stream(self.done(1.0, index=0), self.started("a3", what="Long"), self.said("Waiting."),
+                           self.done(2.0, index=0), self.said("Still waiting."), self.ended("a3", "stopped"),
+                           self.done(4.0, index=1))
         self.assertEqual(bugflow.cut_short(path), [("the general-purpose subagent", "Long")])
+        self.assertEqual(bugflow.go_cost(path), 3.0)
+        # A log from before result_index: each result ends a go.
+        path = self.stream(self.done(1.0), self.started("a4"), self.said(), self.done(4.0))
+        self.assertEqual(bugflow.cut_short(path), [("the general-purpose subagent", "Review the fix")])
         self.assertEqual(bugflow.go_cost(path), 3.0)
 
 
