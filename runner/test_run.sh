@@ -584,8 +584,9 @@ echo 'fix #6 (' >"$T/cut-short-at"; : >"$T/cut-again"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run with a fix cut short twice"
 [ "$(grep -c 'start .*#6: approved' "$state/runs.log")" = 2 ] || fail "resumed again: $(cat "$state/runs.log")"
 [ -e "$T/cut-again" ] && fail "the resume wasn't cut short"
-grep -qF 'ended before it finished: its session ended while the bugflow-reviewer subagent (Review the fix) was still going, which stopped it.' \
+grep -qF 'ended before it finished: its session ended while the bugflow-reviewer subagent was still going, which stopped it.' \
     "$T/gh-calls" || fail "the stopped comment doesn't say how: $(grep -A2 'Fix stopped' "$T/gh-calls")"
+grep -q 'Review the fix' "$T/gh-calls" && fail "the stopped comment has the task's description"
 grep -qF '#6: the fix run stopped: its session ended while the bugflow-reviewer subagent' "$state/check.log" \
     || fail "check.log doesn't say how: $(cat "$state/check.log")"
 # Its PR open by the time it ended (the session saw it through, a hung command left behind): not resumed.

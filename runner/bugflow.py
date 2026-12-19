@@ -4118,13 +4118,13 @@ def last_go(events):
 
 
 def cut_short(path):
-    """What the stream's last go had going in the background when it ended, one each ("the bugflow-reviewer subagent
-    (<its description>)", "a background command (<its description>)"); none when nothing was. In a `claude -p`
-    session, ending the turn ends the session, and Claude Code stops whatever it started in the background then (a
-    reviewer started with run_in_background, a build the Bash tool moved there): told "you're notified when it ends",
-    the fixer ended its turn to wait, and the review it was waiting for never came. Only a go that ended as the session
-    chose to (success) counts, its tasks stopped after its own last message or never ended at all; one it stopped
-    itself (TaskStop), or one stopped at its time limit, while the session went on, doesn't."""
+    """What the stream's last go had going in the background when it ended, as (what, description) pairs: what is
+    "the <subagent type> subagent" or "a background command"; none when nothing was. In a `claude -p` session, ending
+    the turn ends the session, and Claude Code stops whatever it started in the background then (a reviewer started
+    with run_in_background, a build the Bash tool moved there): told "you're notified when it ends", the fixer ended
+    its turn to wait, and the review it was waiting for never came. Only a go that ended as the session chose to
+    (success) counts, its tasks stopped after its own last message or never ended at all; one it stopped itself
+    (TaskStop), or one stopped at its time limit, while the session went on, doesn't."""
     events = last_go(stream_events(path))
     if not events or events[-1].get("type") != "result" or events[-1].get("subtype") != "success":
         return []
@@ -4143,11 +4143,11 @@ def cut_short(path):
         at, status = ended.get(task, (None, None))
         if at is not None and (status != "stopped" or at < last_own):
             continue
-        what = str(event.get("description") or "").replace("\n", " ")[:200] or "no description"
+        description = str(event.get("description") or "").replace("\n", " ")[:200] or "no description"
         if event.get("task_type") == "local_agent":
-            found.append(f"the {event.get('subagent_type') or 'general-purpose'} subagent ({what})")
+            found.append((f"the {event.get('subagent_type') or 'general-purpose'} subagent", description))
         else:
-            found.append(f"a background command ({what})")
+            found.append(("a background command", description))
     return found
 
 
@@ -4167,8 +4167,10 @@ STOPS = {"error_max_budget_usd": "out of budget", "error_max_turns": "out of tur
 
 def how(path):
     """How the stream's session ended, in words for the owner (a fix run that stopped short, unstick's comment): what
-    it left going in the background (cut_short), or its result's kind."""
-    going = cut_short(path)
+    it left going in the background (cut_short, without their descriptions), or its result's kind."""
+    going = list(dict.fromkeys(kind for kind, _ in cut_short(path)))
+    # Only what they were, never their descriptions: the model wrote those, and this goes in a comment on the issue,
+    # which may be public (as the session titles name issues by number only).
     if going:
         return (f"its session ended while {' and '.join(going)} {'was' if len(going) == 1 else 'were'} still going, "
                 f"which stopped {'it' if len(going) == 1 else 'them'}")
@@ -4182,7 +4184,7 @@ def result(what, path):
     if what == "how":
         return how(path)
     if what == "cut-short":
-        return "\n".join(cut_short(path))
+        return "\n".join(f"{kind} ({description})" for kind, description in cut_short(path))
     if what == "go-cost":
         return f"{go_cost(path):.2f}"
     event = result_event(path)

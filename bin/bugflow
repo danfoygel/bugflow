@@ -812,14 +812,15 @@ asked to end."
 # session, and Claude Code stops that work then: a fixer that ended its turn to wait for its review ("you're notified
 # when it ends") never got it, and never pushed. Resumed once, in the same log, to do that work again in the
 # foreground and finish, on what's left of its budget: resume_cut_short <session> <log> <tier> <model> <effort>
-# <budget> <kind> <issue> <reasons>. Not a fix whose issue no longer wants it (its PR opened, say: the session saw the
-# job through anyway, a hung command left behind), nor while GitHub can't say. Sets run_session's code and summary;
-# 0 when it resumed it, 1 when not.
+# <budget> <kind> <issue> <reasons>. Only while its issue still wants it, as resume_session asks (still_wanted): not a
+# fix whose PR opened meanwhile (the session saw the job through anyway, a hung command left behind), nor a review
+# whose PR closed or merged, nor while GitHub can't say. Sets run_session's code and summary; 0 when it resumed it, 1
+# when not.
 resume_cut_short() {
     local session=$1 log=$2 tier=$3 model=$4 effort=$5 budget=$6 kind=$7 issue=$8 reasons=$9 going left prompt
     case $kind in fix|review) ;; *) return 1 ;; esac
     going=$(py result cut-short "$log") && [ -n "$going" ] || return 1
-    if [ "$kind" = fix ]; then still_wanted fix "$issue" "$reasons" || return 1; fi
+    still_wanted "$kind" "$issue" "$reasons" || return 1
     # A resume's --max-budget-usd counts only its own go: the budget less what this one cost.
     left=$(awk -v b="$budget" -v s="$(py result go-cost "$log")" 'BEGIN { printf "%.2f", b - s }')
     if awk -v l="$left" 'BEGIN { exit !(l < 0.01) }'; then

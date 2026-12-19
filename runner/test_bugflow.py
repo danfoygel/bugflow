@@ -3389,16 +3389,17 @@ class CutShortTests(unittest.TestCase):
         return {"type": "result", "subtype": subtype, "total_cost_usd": cost, "result": "done"}
 
     def test_a_reviewer_stopped_as_the_turn_ended(self):
-        # As the fixer's run for screenthyme#210: the reviewer started in the background, verify done, the turn ended
+        # As a fixer's run that was cut short: the reviewer started in the background, verify done, the turn ended
         # to wait, the reviewer read on a while and was stopped.
         path = self.stream(self.said("Reviewing."), self.started("a1", subagent_type="bugflow-reviewer"),
                            self.started("b1", "local_bash", "Run verify"), self.ended("b1", "completed"),
                            self.said(), self.said("Reading…", parent="toolu_1"), "not json",
                            self.ended("a1", "stopped"), self.done(6.09))
-        self.assertEqual(bugflow.cut_short(path), ["the bugflow-reviewer subagent (Review the fix)"])
+        self.assertEqual(bugflow.cut_short(path), [("the bugflow-reviewer subagent", "Review the fix")])
         self.assertEqual(bugflow.result("cut-short", path), "the bugflow-reviewer subagent (Review the fix)")
-        self.assertEqual(bugflow.result("how", path), "its session ended while the bugflow-reviewer subagent "
-                         "(Review the fix) was still going, which stopped it")
+        # For the issue's comment, which may be public: what it was, not the description the model wrote.
+        self.assertEqual(bugflow.result("how", path), "its session ended while the bugflow-reviewer subagent was "
+                         "still going, which stopped it")
         self.assertEqual(bugflow.result("go-cost", path), "6.09")
 
     def test_tasks_that_ended_while_the_session_went_on_dont_count(self):
@@ -3412,10 +3413,11 @@ class CutShortTests(unittest.TestCase):
 
     def test_a_command_never_ended_and_two_at_once(self):
         path = self.stream(self.started("b1", "local_bash", "git push\nand more"), self.started("a1", what=""),
-                           self.said(), self.done())
-        self.assertEqual(bugflow.cut_short(path), ["a background command (git push and more)",
-                                                   "the general-purpose subagent (no description)"])
-        self.assertIn("were still going, which stopped them", bugflow.how(path))
+                           self.started("b2", "local_bash", "Build"), self.said(), self.done())
+        self.assertEqual(bugflow.result("cut-short", path), "a background command (git push and more)\n"
+                         "the general-purpose subagent (no description)\na background command (Build)")
+        self.assertEqual(bugflow.how(path), "its session ended while a background command and the general-purpose "
+                         "subagent were still going, which stopped them")
 
     def test_only_a_session_that_chose_to_end(self):
         # Out of budget: what it had going went with it, but a resume has nothing to spend.
@@ -3433,7 +3435,7 @@ class CutShortTests(unittest.TestCase):
         self.assertEqual(bugflow.go_cost(path), 0.75)
         # Cut short again: the resume's own task, not the first go's.
         path = self.stream(*first, self.started("a2", what="Again"), self.said(), self.done(3.0))
-        self.assertEqual(bugflow.cut_short(path), ["the general-purpose subagent (Again)"])
+        self.assertEqual(bugflow.cut_short(path), [("the general-purpose subagent", "Again")])
         self.assertEqual(bugflow.result("go-cost", self.stream("not json")), "0.00")
 
 
