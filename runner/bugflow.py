@@ -4111,17 +4111,18 @@ def stream_events(path):
 
 def last_go(events):
     """The events of a stream's last go, up to and with its own results: those after the go before it. A resumed
-    session's stream goes on in the same log, each go ending in its results: one, or a run of them back to back when
-    Claude Code waited for background work after the turn ended and then gave the session another turn (result_index
-    0, 1, …, each with the go's running total)."""
+    session's stream goes on in the same log, each go ending in its results. A go whose turn ended with work going in
+    the background has more than one: `claude -p` waits for that work and gives the session another turn, and each
+    turn's result counts on (result_index 0, 1, …, the extra turns' events before theirs, or none between, and
+    total_cost_usd the running total). So a go starts after the result before its result_index 0 (a log from before
+    result_index: before its last result)."""
     ends = [i for i, event in enumerate(events) if event.get("type") == "result"]
     if not ends:
         return events
-    # Where the go before the last one ended: the result before the last run of results.
-    last = len(ends) - 1
-    while last > 0 and ends[last - 1] == ends[last] - 1:
-        last -= 1
-    start = ends[last - 1] + 1 if last > 0 else 0
+    first = len(ends) - 1
+    while first > 0 and (events[ends[first]].get("result_index") or 0) > 0:
+        first -= 1
+    start = ends[first - 1] + 1 if first > 0 else 0
     return events[start:ends[-1] + 1]
 
 
@@ -4162,7 +4163,7 @@ def cut_short(path):
 
 def go_cost(path):
     """What the stream's last go cost, in dollars: a resumed session's total_cost_usd is all it has cost so far, so
-    its last result's less the go before's (last_go: a go may end in a run of results, all with its own total)."""
+    its last result's less the go before's (last_go: a go may have a result for each of its turns)."""
     events = stream_events(path)
     go = last_go(events)
     totals = [float(event.get("total_cost_usd") or 0) for event in go if event.get("type") == "result"]
