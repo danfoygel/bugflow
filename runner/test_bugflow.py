@@ -3362,6 +3362,81 @@ class ResultTests(unittest.TestCase):
         self.assertEqual(bugflow.result("title", empty), "")
 
 
+class CutShortTests(unittest.TestCase):
+    """result cut-short, how and go-cost: what a session's turn left going in the background as it ended."""
+    def stream(self, *events):
+        path = os.path.join(tempfile.mkdtemp(), "run.jsonl")
+        with open(path, "w") as f:
+            for event in events:
+                f.write((event if isinstance(event, str) else json.dumps(event)) + "\n")
+        return path
+
+    @staticmethod
+    def started(task, kind="local_agent", what="Review the fix", **more):
+        return {"type": "system", "subtype": "task_started", "task_id": task, "task_type": kind, "description": what,
+                **more}
+
+    @staticmethod
+    def ended(task, status):
+        return {"type": "system", "subtype": "task_notification", "task_id": task, "status": status}
+
+    @staticmethod
+    def said(text="Waiting for the review.", parent=None):
+        return {"type": "assistant", "parent_tool_use_id": parent, "message": {"content": [{"type": "text", "text": text}]}}
+
+    @staticmethod
+    def done(cost=1.0, subtype="success"):
+        return {"type": "result", "subtype": subtype, "total_cost_usd": cost, "result": "done"}
+
+    def test_a_reviewer_stopped_as_the_turn_ended(self):
+        # As the fixer's run for screenthyme#210: the reviewer started in the background, verify done, the turn ended
+        # to wait, the reviewer read on a while and was stopped.
+        path = self.stream(self.said("Reviewing."), self.started("a1", subagent_type="bugflow-reviewer"),
+                           self.started("b1", "local_bash", "Run verify"), self.ended("b1", "completed"),
+                           self.said(), self.said("Reading…", parent="toolu_1"), "not json",
+                           self.ended("a1", "stopped"), self.done(6.09))
+        self.assertEqual(bugflow.cut_short(path), ["the bugflow-reviewer subagent (Review the fix)"])
+        self.assertEqual(bugflow.result("cut-short", path), "the bugflow-reviewer subagent (Review the fix)")
+        self.assertEqual(bugflow.result("how", path), "its session ended while the bugflow-reviewer subagent "
+                         "(Review the fix) was still going, which stopped it")
+        self.assertEqual(bugflow.result("go-cost", path), "6.09")
+
+    def test_tasks_that_ended_while_the_session_went_on_dont_count(self):
+        # A build stopped at its time limit, then the session went on; one it stopped itself; one done; a reviewer
+        # that reported. Then the session ended with nothing going.
+        path = self.stream(self.started("b1", "local_bash", "Build"), self.ended("b1", "stopped"),
+                           self.started("b2", "local_bash", "Tests"), self.ended("b2", "completed"),
+                           self.started("a1"), self.ended("a1", "completed"), self.said("Done."), self.done())
+        self.assertEqual(bugflow.cut_short(path), [])
+        self.assertEqual(bugflow.result("how", path), "its session ended without finishing its job")
+
+    def test_a_command_never_ended_and_two_at_once(self):
+        path = self.stream(self.started("b1", "local_bash", "git push\nand more"), self.started("a1", what=""),
+                           self.said(), self.done())
+        self.assertEqual(bugflow.cut_short(path), ["a background command (git push and more)",
+                                                   "the general-purpose subagent (no description)"])
+        self.assertIn("were still going, which stopped them", bugflow.how(path))
+
+    def test_only_a_session_that_chose_to_end(self):
+        # Out of budget: what it had going went with it, but a resume has nothing to spend.
+        path = self.stream(self.started("a1"), self.said(), self.done(subtype="error_max_budget_usd"))
+        self.assertEqual(bugflow.cut_short(path), [])
+        self.assertEqual(bugflow.how(path), "out of budget")
+        self.assertEqual(bugflow.how(self.stream(self.said())), "no result")  # killed before its result
+
+    def test_the_last_go_of_a_resumed_session(self):
+        # The first go was cut short; the resume did the review in the foreground and finished. Its cost: the
+        # running total less the first go's.
+        first = [self.started("a1"), self.said(), self.ended("a1", "stopped"), self.done(2.0)]
+        path = self.stream(*first, self.said("Reviewing again."), self.said("Pushed."), self.done(2.75))
+        self.assertEqual(bugflow.cut_short(path), [])
+        self.assertEqual(bugflow.go_cost(path), 0.75)
+        # Cut short again: the resume's own task, not the first go's.
+        path = self.stream(*first, self.started("a2", what="Again"), self.said(), self.done(3.0))
+        self.assertEqual(bugflow.cut_short(path), ["the general-purpose subagent (Again)"])
+        self.assertEqual(bugflow.result("go-cost", self.stream("not json")), "0.00")
+
+
 class OptimizeTests(unittest.TestCase):
     """The optimizer's settings, when it's due, and its digest of the sessions."""
 
