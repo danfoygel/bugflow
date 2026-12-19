@@ -796,7 +796,7 @@ asked to end."
         title=$(py result title "$r_log")
         [ -n "$title" ] && [ -n "$r_started" ] \
             && "$CLAUDE" -p --resume "$r_session" "/rename $r_started · $title" </dev/null >/dev/null 2>&1
-        last_status=$(py result status "$r_log")
+        last_status=$(py result how "$r_log")
     fi
     last_session=$r_session last_log=$r_log last_tier=$r_tier last_model=$r_model last_effort=$r_effort
     last_budget=$r_budget
@@ -805,6 +805,50 @@ asked to end."
         review) local_review "$r_issue" resume ;;
         device) unstick_device "$r_issue" ;;
     esac
+}
+
+# A fix or review session whose turn ended with work still going in the background (the reviewer step 4b starts with
+# run_in_background, a build the Bash tool moved there: py result cut-short). After the turn ends, `claude -p` waits
+# for that work and gives the session another turn once it's done, but only for so long (about ten minutes, in the
+# one run it cut off): then it stops the work and the session ends. A fixer that ended its turn to wait for a review
+# that ran longer never got it, and never pushed. Resumed once, in the same log, to do that work again in the
+# foreground and finish, on what's left of its budget: resume_cut_short <session> <log> <tier> <model> <effort>
+# <budget> <kind> <issue> <reasons>. Only while its issue still wants it, as resume_session asks (still_wanted): not a
+# fix whose PR opened meanwhile (the session saw the job through anyway, a hung command left behind), nor a review
+# whose PR closed or merged, nor while GitHub can't say. Sets run_session's code and summary; 0 when it resumed it, 1
+# when not.
+resume_cut_short() {
+    local session=$1 log=$2 tier=$3 model=$4 effort=$5 budget=$6 kind=$7 issue=$8 reasons=$9 going left prompt
+    case $kind in fix|review) ;; *) return 1 ;; esac
+    going=$(py result cut-short "$log") && [ -n "$going" ] || return 1
+    still_wanted "$kind" "$issue" "$reasons" || return 1
+    # A resume's --max-budget-usd counts only its own go: the budget less what this one cost.
+    left=$(awk -v b="$budget" -v s="$(py result go-cost "$log")" 'BEGIN { printf "%.2f", b - s }')
+    if awk -v l="$left" 'BEGIN { exit !(l < 0.01) }'; then
+        echo "$(stamp) $session: not resumed for what its turn left going in the background, its budget spent" \
+            >>"$state/runs.log"
+        return 1
+    fi
+    prompt="Your turn ended while you still had this going in the background:
+- ${going//$'\n'/$'\n'- }
+This is a \`claude -p\` run: once your turn ended, Claude Code waited for that work only so long, then stopped it and
+ended the session, so nothing of it reached you (a reviewer's report, a command's result). bugflow's runner has resumed
+you to finish. First
+check where things stand (the worktree, the branch, anything you'd pushed or posted). Then do that work again, in the
+foreground this time, so your turn stays open until it's done: a review stopped this way, run \`bugflow self-review\`
+for the same commit again (step 4b) and start the reviewer with the Agent tool without run_in_background; a command,
+with the Bash tool without run_in_background, its longest timeout. If it turns out to be done already, go on. Then
+finish as your instructions say, and end the way you were asked to end."
+    echo "$(stamp) start $session ($tier: $model, $effort$(asleep)): $reasons (resumed: its turn ended with work" \
+        "going in the background)" >>"$state/runs.log"
+    local again; instructions_again "$log"
+    BUGFLOW_SESSION_LOG=$log "$CLAUDE" -p "$prompt" --resume "$session" --model "$model" --effort "$effort" \
+        --settings "$hooks" --permission-mode auto --max-budget-usd "$left" "${SESSION_FLAGS[@]}" \
+        ${reviewer[@]+"${reviewer[@]}"} ${again[@]+"${again[@]}"} --output-format stream-json --verbose \
+        </dev/null >>"$log" 2>&1
+    code=$?
+    summary=$(py result summary "$log")
+    echo "$(stamp) end   $session (exit $code$(asleep)): $summary" >>"$state/runs.log"
 }
 
 # One Claude session: run_session <tier> <job> <reasons> <kind> [<issue>] (kind and issue: run_one's job, for
@@ -859,6 +903,11 @@ characters, by issue number only (no names, no report text), e.g. \`Title: Close
     echo "$(stamp) end   $session (exit $code$(asleep)): $summary" >>"$state/runs.log"
     stopped_for_update "$session" "$log" "$tier" "$model" "$effort" "$budget" "$kind" "$issue" \
         "$(echo "$reasons" | paste -sd ';' -)" "$started" && return 3
+    if resume_cut_short "$session" "$log" "$tier" "$model" "$effort" "$budget" "$kind" "$issue" \
+        "$(echo "$reasons" | paste -sd ';' -)"; then
+        stopped_for_update "$session" "$log" "$tier" "$model" "$effort" "$budget" "$kind" "$issue" \
+            "$(echo "$reasons" | paste -sd ';' -)" "$started" && return 3
+    fi
 
     if login_failed $code "$summary" "$log"; then
         notify "Claude couldn't log in: run claude setup-token (see bugflow's README)" \
@@ -868,7 +917,7 @@ characters, by issue number only (no names, no report text), e.g. \`Title: Close
     title=$(py result title "$log")
     [ -n "$title" ] && "$CLAUDE" -p --resume "$session" "/rename $started · $title" </dev/null >/dev/null 2>&1
 
-    last_status=$(py result status "$log")
+    last_status=$(py result how "$log")
     last_session=$session last_log=$log last_tier=$tier last_model=$model last_effort=$effort last_budget=$budget
     return 0
 }
@@ -1555,10 +1604,10 @@ unstick() {
     grep -qx fixing <<<"$labels" || return 0
     gh issue comment "$issue" --repo "$bugs" --body "<!-- claude-desktop -->
 ### 🛠 Fix stopped (Claude, desktop)
-The fixer's run for this issue ended before it finished ($how), so it's off the fixer's list. Anything it pushed is on a \`claude/$prefix-$lead-…\` branch. Approve again to retry." </dev/null >/dev/null 2>&1
+The fixer's run for this issue ended before it finished: $how. It's off the fixer's list. Anything it pushed is on a \`claude/$prefix-$lead-…\` branch. Approve again to retry." </dev/null >/dev/null 2>&1
     gh issue edit "$issue" --repo "$bugs" --remove-label fixing --remove-label approved </dev/null >/dev/null 2>&1 \
         || echo "$(stamp) couldn't unlabel $refp#$issue after its run stopped" >>"$state/check.log"
-    echo "$(stamp) $refp#$issue: the fix run stopped ($how); unlabeled approved and fixing" >>"$state/check.log"
+    echo "$(stamp) $refp#$issue: the fix run stopped: $how; unlabeled approved and fixing" >>"$state/check.log"
 }
 
 # A device-data run that left its issue labeled needs-device didn't finish (out of budget, say): say so and take the

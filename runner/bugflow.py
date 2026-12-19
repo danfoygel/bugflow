@@ -43,9 +43,11 @@
   bugflow.py unpin-packages <dir>        drop the pins of the owner's own Swift packages from <dir>'s untracked
                                          Package.resolved files, and its builds' package states, so its next build
                                          takes their newest allowed versions (see unpin_packages); a line per file
-  bugflow.py result summary|title|status <log>
+  bugflow.py result summary|title|status|how|cut-short|go-cost <log>
                                          a run's stream (claude -p --output-format stream-json): "$cost last
-                                         words", its "Title: …" line, or how it ended (success, an error kind)
+                                         words", its "Title: …" line, how it ended (success, an error kind; how: in
+                                         words for the owner), what its last go left going in the background as it
+                                         ended (cut_short, a line each), or what that go cost
 
 Every command but `config` alone reads the config from the checkout's origin/main (the working tree's when main has
 none); `config` alone prefers the working tree. Read-only but for `verify`, which runs the repo's own commands, `optimize-due`'s marks, `optimize-inputs`'s files,
@@ -4093,7 +4095,110 @@ def result_event(path):
     return found
 
 
+def stream_events(path):
+    """The stream-json log's events, in order: its lines that are JSON objects."""
+    events = []
+    with open(path, errors="replace") as f:
+        for line in f:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict):
+                events.append(event)
+    return events
+
+
+def last_go(events):
+    """The events of a stream's last go, up to and with its own results: those after the go before it. A resumed
+    session's stream goes on in the same log, each go ending in its results: one, or a run of them back to back when
+    Claude Code waited for background work after the turn ended and then gave the session another turn (result_index
+    0, 1, …, each with the go's running total)."""
+    ends = [i for i, event in enumerate(events) if event.get("type") == "result"]
+    if not ends:
+        return events
+    # Where the go before the last one ended: the result before the last run of results.
+    last = len(ends) - 1
+    while last > 0 and ends[last - 1] == ends[last] - 1:
+        last -= 1
+    start = ends[last - 1] + 1 if last > 0 else 0
+    return events[start:ends[-1] + 1]
+
+
+def cut_short(path):
+    """What the stream's last go had going in the background when it ended, as (what, description) pairs: what is
+    "the <subagent type> subagent" or "a background command"; none when nothing was. After the turn ends, `claude -p`
+    waits for what the session started in the background (a reviewer started with run_in_background, a build the Bash
+    tool moved there) and gives it another turn once that's done, but only for so long: a review that ran about ten
+    minutes past the fixer's turn was stopped, the session ended, and nothing was pushed. Only a go that ended as the
+    session chose to
+    (success) counts, its tasks stopped after its own last message or never ended at all; one it stopped itself
+    (TaskStop), or one stopped at its time limit, while the session went on, doesn't."""
+    events = last_go(stream_events(path))
+    if not events or events[-1].get("type") != "result" or events[-1].get("subtype") != "success":
+        return []
+    last_own = max((i for i, event in enumerate(events)
+                    if event.get("type") == "assistant" and not event.get("parent_tool_use_id")), default=-1)
+    started, ended = {}, {}
+    for i, event in enumerate(events):
+        if event.get("type") != "system" or not event.get("task_id"):
+            continue
+        if event.get("subtype") == "task_started":
+            started[event["task_id"]] = event
+        elif event.get("subtype") == "task_notification":
+            ended[event["task_id"]] = (i, event.get("status"))
+    found = []
+    for task, event in started.items():
+        at, status = ended.get(task, (None, None))
+        if at is not None and (status != "stopped" or at < last_own):
+            continue
+        description = str(event.get("description") or "").replace("\n", " ")[:200] or "no description"
+        if event.get("task_type") == "local_agent":
+            found.append((f"the {event.get('subagent_type') or 'general-purpose'} subagent", description))
+        else:
+            found.append(("a background command", description))
+    return found
+
+
+def go_cost(path):
+    """What the stream's last go cost, in dollars: a resumed session's total_cost_usd is all it has cost so far, so
+    its last result's less the go before's (last_go: a go may end in a run of results, all with its own total)."""
+    events = stream_events(path)
+    go = last_go(events)
+    totals = [float(event.get("total_cost_usd") or 0) for event in go if event.get("type") == "result"]
+    if not totals:
+        return 0.0
+    before = [float(event.get("total_cost_usd") or 0) for event in events[:len(events) - len(go)]
+              if event.get("type") == "result"]
+    return max(totals[-1] - (before[-1] if before else 0.0), 0.0)
+
+
+STOPS = {"error_max_budget_usd": "out of budget", "error_max_turns": "out of turns",
+         "error_during_execution": "its session failed"}
+
+
+def how(path):
+    """How the stream's session ended, in words for the owner (a fix run that stopped short, unstick's comment): what
+    it left going in the background (cut_short, without their descriptions), or its result's kind."""
+    going = list(dict.fromkeys(kind for kind, _ in cut_short(path)))
+    # Only what they were, never their descriptions: the model wrote those, and this goes in a comment on the issue,
+    # which may be public (as the session titles name issues by number only).
+    if going:
+        return (f"its session ended while {' and '.join(going)} {'was' if len(going) == 1 else 'were'} still going, "
+                f"which stopped {'it' if len(going) == 1 else 'them'}")
+    status = result_event(path).get("subtype")
+    if status == "success":
+        return "its session ended without finishing its job"
+    return STOPS.get(status, status or "no result")
+
+
 def result(what, path):
+    if what == "how":
+        return how(path)
+    if what == "cut-short":
+        return "\n".join(f"{kind} ({description})" for kind, description in cut_short(path))
+    if what == "go-cost":
+        return f"{go_cost(path):.2f}"
     event = result_event(path)
     text = (event.get("result") or "").strip()
     if what == "status":

@@ -249,7 +249,14 @@ Each session gets its tier's `model`, `effort` and `budget_usd` from `bugflow.js
 
 A small run that finds the fix bigger than sized relabels it `size-large` and stops; the next run takes it as a
 large one. A fix session that ends with its issue still `fixing` (out of budget, say) leaves a "Fix stopped" comment
-and takes `approved` off, so it waits for the owner instead of retrying at every check.
+saying how it ended and takes `approved` off, so it waits for the owner instead of retrying at every check. One
+exception: a fix or review session whose turn ended with work still going in the background (its self-review's
+reviewer, a build), and that work was stopped. `claude -p` waits for such work after the turn ends and gives the
+session another turn once it's done, but only for so long (about ten minutes): a review that runs longer is stopped,
+the session ends, and nothing is pushed. The runner resumes such a session once, in the same log and on what's left
+of its budget, to do that work again in the foreground and finish. It only does so while the issue still wants it:
+not a fix whose PR opened meanwhile, nor a review whose PR closed. The comment names only what was stopped ("the
+bugflow-reviewer subagent"), never the description the model gave it.
 
 **Small fixes that go together** are one session and one PR. Each PR costs a review, a risk check, a close-out, often
 a merge conflict with the next one to touch the same file, and your 👍 when it changes what's on screen, so a burst
