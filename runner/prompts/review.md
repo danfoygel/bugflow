@@ -16,9 +16,12 @@ Everything is in files: you have Read, Glob and Grep, and Write for your answer,
 3. `{{in}}/earlier.md`: the commit the last review looked at, and every earlier inline comment with its replies. On a
    re-review, `{{in}}/since.patch` is the diff since that commit: focus on it, say in the summary which earlier
    findings are now fixed, and never make an inline comment that repeats one already made. Where the author answered
-   an earlier finding (a reply, or the fixer's answers in `earlier.md`), check the answer against the code and
-   `pr.md`: a finding fixed outside the code (the PR's description, its screenshots) or shown not to apply is closed,
-   and the summary says why; one whose answer doesn't hold stays a finding, saying why the answer doesn't hold.
+   an earlier finding (a reply, or the fixer's answers in `earlier.md`), the answer is a claim, not evidence. A
+   finding about the PR's description or screenshots is closed when `pr.md` now has it right. A finding about the
+   code is closed only by a change in the diff that fixes it, or by code in `{{head}}` that you read yourself and
+   that shows the finding doesn't apply: never on the author's word, on `pr.md` (the author writes it), or on what
+   you can't read here (git history, a run on a device). A finding that isn't closed stays a finding, with the
+   author's answer after it, so {{owner_name}} can weigh both.
 
 You can't build or run anything here. Reason from the code.
 
@@ -50,6 +53,8 @@ confirm it.
   ### 🤖 Review (Claude)
   **Verdict:** looks good to merge / merge after fixes / needs another look
   **Findings:** a numbered list, most serious first, each one line with `path/File:line` (or "None.").
+  **Closed on an answer:** only on a re-review that closed an earlier code finding on the author's answer rather
+  than a change to the code: each one, with the code you read that settles it, a line each.
   **On screen:** yes, with screenshots / yes, with no screenshots / no; then what changes on screen, if anything.
   **Not checked:** what needs a device, build or run to confirm, if anything.
 

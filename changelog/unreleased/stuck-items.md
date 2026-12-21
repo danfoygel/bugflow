@@ -4,7 +4,10 @@ didn't apply. It pushed anyway, and the review posted at the head still said "me
 review" status kept the owner from merging, and a 👍 didn't help either. On one PR, the next round's reviewer raised
 the same finding again because the fixer's reason was only on the issue, so it read as having "no reply". Now
 `bugflow self-review <worktree> <since> -` takes the fixer's answer to each finding on stdin (or from a file) and
-gives it to the next reviewer, which checks each answer against the code and the PR's text: it closes a finding the
-answer settles, and keeps one it doesn't, saying why. `<since>` can be the head itself, so a round where the fixer
+gives it to the next reviewer as a claim to check, never as evidence. An answer closes a finding about the PR's
+description or screenshots once the PR has it right. It closes a code finding only when the reviewer reads code that
+shows the finding doesn't apply, never on the fixer's word, the PR's description or what the reviewer can't read (git
+history, a device run), and the summary lists each one on a **Closed on an answer:** line. Any other finding stays,
+with the fixer's answer beside it, for the owner. `<since>` can be the head itself, so a round where the fixer
 changed no code reviews the same commit again. Step 4b no longer pushes straight after a review whose findings the
 fixer fixed or answered. Within its two rounds, the next review clears them first.

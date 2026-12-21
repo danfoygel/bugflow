@@ -481,9 +481,15 @@ def self_review(cfg, worktree, root, since=None, answers=None):
                   + ("\n".join(f"- `{c['path']}:{c['line']}`: {c['body']}" for c in inline) or "(none)") + "\n")
     if before and answers and answers.strip():
         # As a reply to an inline comment on GitHub is, for the runner's review: the author's word, checked, not taken.
+        # The prompt says what an answer can close: the PR's own text, or code the reviewer reads for itself.
         before += ("\nThe fixer's answers to that review's findings: what it fixed, in a commit or in the PR's "
-                   "description or screenshots, and why it left any as they are. They're its account, so check each "
-                   "against the code and the PR's text:\n\n" + answers.strip()[:ANSWERS_LIMIT] + "\n")
+                   "description or screenshots, and why it left any as they are. They're its account, not evidence: "
+                   "check each against the code and the PR's text, as the prompt says:\n\n"
+                   + answers.strip()[:ANSWERS_LIMIT] + "\n")
+    elif answers and answers.strip():
+        print(f"review.py: your answers aren't given to the reviewer: there's no review of "
+              f"{since[:7] if since else 'that commit'} to answer (its summary wasn't found), so this is a first "
+              "review", file=sys.stderr)
     d = os.path.join(root, f"self-{sha}")
     git(worktree, "worktree", "remove", "--force", os.path.join(d, "head"), check=False)
     shutil.rmtree(d, ignore_errors=True)

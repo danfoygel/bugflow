@@ -962,9 +962,21 @@ class SelfReviewTests(unittest.TestCase):
         earlier = review.read(os.path.join(self.root, f"self-{self.sha()}", "in", "earlier.md"))
         self.assertLess(earlier.index("y was never saved"), earlier.index("y was saved from its first commit"))
         self.assertIn("check each against the code", earlier)
+        # The reviewer is told what an answer can close: never a code finding on the fixer's word or its PR text.
+        prompt = review.read(os.path.join(self.root, f"self-{self.sha()}", "review.prompt"))
+        self.assertIn("the answer is a claim, not evidence", prompt)
+        self.assertIn("never on the author's word, on `pr.md`", prompt)
+        self.assertIn("**Closed on an answer:**", prompt)
         # Answers are to an earlier review: with none named, there's nothing for them to answer.
         with self.assertRaises(review.Skip):
             review.self_review(cfg, self.work, self.root, None, "1. Fixed.")
+        # With one named whose summary isn't found, they'd go nowhere: the fixer is told, not left to think they went.
+        os.remove(os.path.join(self.root, f"self-{first}", "review", "summary.md"))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            review.self_review(cfg, self.work, self.root, first[:7], "1. Fixed.")
+        self.assertIn("your answers aren't given to the reviewer", err.getvalue())
+        self.assertNotIn("1. Fixed.", review.read(os.path.join(self.root, f"self-{self.sha()}", "in", "earlier.md")))
 
     def test_a_round_with_no_commit_reviews_the_same_commit(self):
         """The fixer fixed a finding in the PR's description, or ruled it out, so there's no new commit: the next
