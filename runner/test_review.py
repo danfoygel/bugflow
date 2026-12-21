@@ -712,10 +712,10 @@ class PostFailureTests(unittest.TestCase):
             {"issue": 5, "pr": "9", "sha": "abc1234", "base": "000", "fixer": True, "rounds": 0, "self": True,
              "again": True}))
         self.assertEqual(review.post(self.cfg, self.dir),
-                         "left waiting for Sam's 👍: its review is a re-review of the same commit")
+                         "left waiting for Sam's 👍: its review followed a change to its description, or no code change")
         summary = next(c for c in self.calls if bugflow.SUMMARY in c)
         self.assertIn(bugflow.REREVIEWED_MARK, summary)
-        self.assertIn("A re-review of the same commit", summary)
+        self.assertIn("A re-review after the fixer changed", summary)
         self.assertNotIn("pr merge", "\n".join(self.calls))
         # The merge gate reads the same mark from the PR.
         self.assertEqual(bugflow.thumbs_wait(set(), {"body": summary.split(" <<< ", 1)[1]}), "again")
@@ -986,6 +986,44 @@ class SelfReviewTests(unittest.TestCase):
         self.assertEqual(os.listdir(os.path.join(d, "review")), [])
         self.assertEqual(review.read(os.path.join(d, "head", "app.py")), "x = 1\n")
         self.assertTrue(os.path.exists(os.path.join(d, "again")))
+
+    def test_a_round_that_changed_the_prs_text_is_held(self):
+        """A round that fixed code and also changed the PR's title or description: the next review reads the PR's text
+        as the fixer wrote it, so it's marked `retold` (prepare holds it for the owner's 👍). A change in the PR's
+        comments, which others add, isn't one."""
+        cfg = bugflow.load(self.work)
+        pr = {"number": 9, "title": "Fix x", "body": "Old description", "comments": []}
+        review.gh = lambda *args: ([{"number": 9}] if args[:2] == ("pr", "list") else pr if args[:2] == ("pr", "view")
+                                   else [[]])
+
+        def commit(text):
+            with open(os.path.join(self.work, "app.py"), "w") as f:
+                f.write(text)
+            self.run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "Fix the finding")
+            return self.sha()
+
+        def reviewed(sha):
+            review.write(os.path.join(self.root, f"self-{sha}", "review", "summary.md"),
+                         f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Findings:** 1. app.py:1 x\n")
+
+        first = self.sha()
+        review.self_review(cfg, self.work, self.root)
+        d = os.path.join(self.root, f"self-{first}")
+        self.assertEqual(review.read(os.path.join(d, "in", "told.md")), "# Fix x\n\nOld description\n")
+        self.assertFalse(os.path.exists(os.path.join(d, "retold")))
+        reviewed(first)
+        second = commit("x = 2\n")
+        pr["body"] = "New description"
+        review.self_review(cfg, self.work, self.root, first)
+        d = os.path.join(self.root, f"self-{second}")
+        self.assertTrue(os.path.exists(os.path.join(d, "retold")))
+        self.assertFalse(os.path.exists(os.path.join(d, "again")))
+        # The next round, its text unchanged and a comment added (others write those): not held.
+        reviewed(second)
+        third = commit("x = 3\n")
+        pr["comments"] = [{"author": {"login": "someone"}, "body": "hi", "createdAt": ""}]
+        review.self_review(cfg, self.work, self.root, second)
+        self.assertFalse(os.path.exists(os.path.join(self.root, f"self-{third}", "retold")))
 
     def test_a_reviewed_commit_reviewed_again_unnamed_is_the_same_commit_again(self):
         """Another review of a commit that has one, with no <since>: never a first review that wipes its findings,

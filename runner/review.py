@@ -15,7 +15,8 @@ This is everything around the Claude sessions, with no Claude:
         review in the session looked at, whose findings it has addressed since (its summary from the session's
         stream, $BUGFLOW_SESSION_LOG): the head itself when the fixer changed only the PR's description or
         screenshots, a re-review of the same commit (marked `again`, which holds the fix for the owner's 👍), as is
-        any review of a commit that has one already. Exit 1 when it can't (said on stderr)
+        any review of a commit that has one already. A re-review after the PR's title or description changed (marked
+        `retold`) is held so too: the fixer writes them. Exit 1 when it can't (said on stderr)
 
   review.py prepare <checkout> <issue> <reviews dir> [<fixer log>]
         whether the issue's fix PR has a push to review. If so, a directory for it (printed): head/, a detached checkout
@@ -437,7 +438,8 @@ def prepare(cfg, issue, root, log=None):
                                      f"at {sha[:7]}")
     meta = {"issue": issue, "pr": number, "sha": sha, "base": base, "fixer": "fixer" in labels,
             "rounds": sum(ADDRESSED in body(c) for c in pr["comments"]), "self": reviewed_by_fixer,
-            "again": reviewed_by_fixer and os.path.exists(os.path.join(root, f"self-{sha}", "again"))}
+            "again": reviewed_by_fixer and any(os.path.exists(os.path.join(root, f"self-{sha}", mark))
+                                               for mark in ("again", "retold"))}
     write(os.path.join(d, "meta.json"), json.dumps(meta))
     set_status(cfg, sha, "pending", "Reviewing on the Mac…")
     return d
@@ -494,6 +496,9 @@ def self_review(cfg, worktree, root, since=None):
         before = (f"\nThis session's earlier review, of {since[:7]} (the fixer has worked on its findings since):\n\n"
                   f"{read(os.path.join(own, 'summary.md')).strip()}\n\nIts inline comments:\n"
                   + ("\n".join(f"- `{c['path']}:{c['line']}`: {c['body']}" for c in inline) or "(none)") + "\n")
+    # The PR's own text as the earlier review read it (its title and description, which the fixer writes; not its
+    # comments, which others add): a re-review after it changed is held for the owner, code fixed beside it or not.
+    told = read(os.path.join(root, f"self-{since}", "in", "told.md")) if before else ""
     d = os.path.join(root, f"self-{sha}")
     git(worktree, "worktree", "remove", "--force", os.path.join(d, "head"), check=False)
     shutil.rmtree(d, ignore_errors=True)
@@ -515,6 +520,10 @@ def self_review(cfg, worktree, root, since=None):
                   for c in page]
         last, earlier_text = earlier(cfg, pr, inline, worktree)
         text = pr_text(pr)
+        now = f"# {pr.get('title', '')}\n\n{body(pr).strip()}\n"
+        write(os.path.join(d, "in", "told.md"), now)
+        if told and told != now:
+            write(os.path.join(d, "retold"), "")
     else:
         last, earlier_text = None, "Last reviewed commit: none, a first review\n"
         text = ("# (No PR yet)\n\nThe bug fixer's change, before it opens its PR. Its commits:\n\n"
@@ -671,10 +680,11 @@ def summary_text(cfg, summary, off, sha, own=False, again=False):
             f"- `{c['path']}:{c['line']}`: {c['body'].replace(chr(10), ' ')}" for c in off)
     if own:
         # SELF_MARK: the fixer has weighed these findings already, so they don't start another run of it.
-        # REREVIEWED_MARK: a re-review of the same commit, which waits for the owner's 👍 (bugflow.thumbs_wait).
-        note = (f"{bugflow.REREVIEWED_MARK}\n_A re-review of the same commit: the fixer changed only the PR's "
-                f"description or screenshots since its last review, so it waits for {cfg.owner_name}'s 👍._\n\n"
-                if again else "")
+        # REREVIEWED_MARK: a re-review of the same commit, or after the PR's title or description changed, which
+        # waits for the owner's 👍 (bugflow.thumbs_wait).
+        note = (f"{bugflow.REREVIEWED_MARK}\n_A re-review after the fixer changed the PR's description or "
+                "screenshots, or no code at all, for its last review's findings: the fixer writes that text, so it "
+                f"waits for {cfg.owner_name}'s 👍._\n\n" if again else "")
         return (f"{REVIEW_MARK}\n{SELF_MARK}\n{text}\n**Reviewed:** `{sha}`\n\n{note}"
                 f"_Reviewed in the bug fixer's session before it pushed, by a reviewer that read only the change; the "
                 f"fixer fixed what it judged worth fixing first, and the risk check ran on its own on "
@@ -801,7 +811,8 @@ def post_review(cfg, d, meta):
     if wait:
         return "left " + {"screenshots": "on hold: it changes what's on screen, but shows it in no screenshots",
                           "screen": f"waiting for {cfg.owner_name}'s 👍: it changes what's on screen",
-                          "again": f"waiting for {cfg.owner_name}'s 👍: its review is a re-review of the same commit",
+                          "again": f"waiting for {cfg.owner_name}'s 👍: its review followed a change to its "
+                                   "description, or no code change",
                           "unsure": f"waiting for {cfg.owner_name}'s 👍: the review didn't say whether it changes what's "
                                     "on screen"}[wait]
     why = bugflow.merge_blocker(cfg.owner, pr, inline)
@@ -906,8 +917,9 @@ def ask(cfg, issue):
            and bugflow.when(c["createdAt"]) > bugflow.when(of_head[0]["createdAt"]) for c in pr["comments"]):
         return f"{cfg.ref(issue)}: PR #{number} labeled {bugflow.AWAITING} again (already said so for this commit)"
     what = {"screen": "It changes what's on screen: check the screenshots in its description.",
-            "again": "Its review is a re-review of the same commit, after the bug fixer changed only its description "
-                     "or screenshots: check what the review closed, and the screenshots if it has any."
+            "again": "Its review followed the bug fixer's change to its description or screenshots (or no code "
+                     "change) for an earlier review's findings: check what the review closed, and the screenshots if "
+                     "it has any."
             }.get(bugflow.thumbs_wait(labels, summaries[-1]),
                   "The review didn't say whether it changes what's on screen: check whether it does, and that it's "
                   "right.")

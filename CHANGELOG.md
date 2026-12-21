@@ -12,8 +12,9 @@ kept the owner from merging, and a 👍 didn't help either. Now step 4b has the 
 such a fix (`bugflow self-review <worktree> <head>`; any review of a commit that has one already is the same), and
 never push straight after a review whose findings it fixed. That re-review closes a finding about the description or
 screenshots once the PR has it right; every other finding stands, whatever the PR's text now says. Its summary is
-marked as a re-review, so the fix waits for the owner's 👍 even when it's low risk with nothing on screen: the fixer
-writes the PR's text, so its word there doesn't merge a fix by itself.
+marked as a re-review, as is one after the fixer changed the PR's title or description beside a code fix, so the fix
+waits for the owner's 👍 even when it's low risk with nothing on screen: the fixer writes the PR's text, so its word
+there doesn't merge a fix by itself.
 
 **A fix whose review was stopped before it finished is resumed instead of dropped.** The fixer starts its self-review
 in the background and is told it's notified when the review ends. When the fixer ends its turn to wait, `claude -p`

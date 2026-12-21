@@ -154,8 +154,8 @@ AWAITING = "awaiting-approval"
 # after the bold:
 # its first word, yes or no.
 ON_SCREEN = re.compile(r"^[ \t]*(?:[-*][ \t]+)?\*\*On screen:?\*\*:?[ \t]*(\w*)", re.I | re.M)
-# On the fixer's own review of the same commit again (review.py's summary_text): the fixer changed only the PR's
-# description or screenshots, which it writes, so the fix waits for the owner's 👍 whatever the review says.
+# On the fixer's own re-review of the same commit, or after the PR's title or description changed (review.py's
+# summary_text): the fixer writes that text, so the fix waits for the owner's 👍 whatever the review says.
 REREVIEWED_MARK = "<!-- bugflow-rereviewed -->"
 # The owner's 👍: a comment of only that (any skin tone, :+1: or :thumbsup:), or a 👍 reaction on the PR. Anything
 # more in a comment is feedback for the fixer. The fixer posts as the owner too, so a 👍 made while one of the runner's
@@ -1271,11 +1271,11 @@ def screen_said(summary):
 
 
 def thumbs_wait(labels, summary):
-    """Why a low-risk fixer PR whose review looks good waits for the owner's 👍 rather than merging by itself, or
-    None: "screenshots" when it changes the screen without showing it (labeled `needs-screenshots`, or the review
-    says it's on screen and it has no `screenshots` label), "again" when its review is the fixer's re-review of the
-    same commit (REREVIEWED_MARK), "screen" when it shows it, "unsure" when the review doesn't say and the fixer
-    labeled it neither way (it fails closed). A high-risk one never merges by itself, 👍 or not."""
+    """Why a low-risk fixer PR whose review looks good waits for the owner's 👍 rather than merging by itself, or None:
+    "screenshots" when it changes the screen without showing it (labeled `needs-screenshots`, or the review says it's on
+    screen and it has no `screenshots` label), "again" when its review is the fixer's re-review of the same commit or
+    after a change to the PR's text (REREVIEWED_MARK), "screen" when it shows it, "unsure" when the review doesn't say
+    and the fixer labeled it neither way (it fails closed). A high-risk one never merges by itself, 👍 or not."""
     said = screen_said(summary)
     if NO_SCREENSHOTS in labels or (said and SCREENSHOTS not in labels):
         return "screenshots"
@@ -2222,7 +2222,7 @@ def pr_steps(cfg, pr, issue):
         out["screenshots"] = step("auto", "The fixer adds screenshots")
     elif good and checks == "" and low and "hold" not in labels and pr.get("mergeable") != "CONFLICTING":
         out["screenshots"] = step("you", "👍 to merge: check its screenshots" if wait == "screen"
-                                  else "👍 to merge: its review is a re-review of the same commit" if wait == "again"
+                                  else "👍 to merge: its review followed a change to its description" if wait == "again"
                                   else "👍 to merge: the review didn't say whether it changes the screen")
     else:
         out["screenshots"] = step("todo", "On " + cfg.owner_name + "'s 👍, once it's reviewed and checked")
