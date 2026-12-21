@@ -1451,6 +1451,14 @@ own="$L/work/me--demo/self-$(git -C "$fw" rev-parse HEAD)/review.prompt"
 grep -qF "\`${own%/review.prompt}/head\` is a checkout of the PR's head" "$own" || fail "self-review's prompt names its checkout"
 [ "$(git -C "${own%/review.prompt}/head" rev-parse HEAD)" = "$(git -C "$fw" rev-parse HEAD)" ] \
     || fail "self-review's checkout isn't the branch's head"
+# A round with no commit (the fixer fixed the PR's description): the same commit again, its answers on stdin.
+printf '%s\n**Verdict:** merge after fixes\n**Findings:** 1. The description is stale\n' "### 🤖 Review (Claude)" \
+    >"${own%/review.prompt}/review/summary.md"
+"$ROOT/bin/bugflow" self-review "$fw" HEAD - <<<"1. Fixed in the PR's description." >/dev/null \
+    || fail "self-review with answers"
+grep -qF "Fixed in the PR's description." "${own%/review.prompt}/in/earlier.md" \
+    || fail "self-review's answers didn't reach the reviewer"
+grep -qF "a re-review of the same commit" "$own" || fail "self-review of the same commit isn't a re-review"
 git -C "$fw" switch -q --detach origin/main
 [ -z "${BUGFLOW_TEST_KEEP:-}" ] || cp -R "$L" "$BUGFLOW_TEST_KEEP"
 echo "local: ok, ${SECONDS}s"

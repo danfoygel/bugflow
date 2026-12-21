@@ -391,7 +391,10 @@ of the fixer for each round. Now a round is a few minutes inside the session tha
 
 - **The fixer's review** ([SKILL.md](plugin/skills/fix-approved-bugs/SKILL.md)'s step 4b): `bugflow self-review
   <worktree>` prepares the same inputs and the Review workflow's prompt as the runner's review (the PR's text, or the
-  branch's commit messages before there's a PR; its diff; earlier findings, and a round's own earlier review) under
+  branch's commit messages before there's a PR; its diff; earlier findings, and a round's own earlier review with the
+  fixer's answer to each of its findings, which the reviewer checks against the code and the PR's text rather than
+  raising them again: a round with no commit, when the fixer fixed the PR's description or ruled a finding out, is a
+  review of the same commit) under
   `~/Library/Caches/bugflow/reviews/<repo>/self-<sha>/`, and the fixer starts the `bugflow-reviewer` subagent on it:
   defined by the runner (`--agents`) with only Read, Glob, Grep and Write, on `review`'s model and effort, and told
   nothing but the prompt file, so it judges the change rather than the fixer's account of it. Its cost is the fixer

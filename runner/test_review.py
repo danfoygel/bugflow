@@ -946,6 +946,49 @@ class SelfReviewTests(unittest.TestCase):
         self.assertIn("the first review of this change", review.read(os.path.join(d, "review.prompt")))
         self.assertIn("no summary from a bugflow-reviewer subagent", err.getvalue())
 
+    def test_the_fixers_answers_reach_the_next_round(self):
+        """What the fixer did about each finding goes to the next round's reviewer, to check, not to take on trust."""
+        cfg = bugflow.load(self.work)
+        first = self.sha()
+        review.self_review(cfg, self.work, self.root)
+        review.write(os.path.join(self.root, f"self-{first}", "review", "summary.md"),
+                     f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Findings:** 1. app.py:1 x is wrong\n"
+                     "2. app.py:1 y was never saved\n")
+        with open(os.path.join(self.work, "app.py"), "w") as f:
+            f.write("x = 2\n")
+        self.run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "Review: x")
+        review.self_review(cfg, self.work, self.root, first[:7], "1. Fixed in the next commit.\n"
+                                                                  "2. Left as it is: y was saved from its first commit.\n")
+        earlier = review.read(os.path.join(self.root, f"self-{self.sha()}", "in", "earlier.md"))
+        self.assertLess(earlier.index("y was never saved"), earlier.index("y was saved from its first commit"))
+        self.assertIn("check each against the code", earlier)
+        # Answers are to an earlier review: with none named, there's nothing for them to answer.
+        with self.assertRaises(review.Skip):
+            review.self_review(cfg, self.work, self.root, None, "1. Fixed.")
+
+    def test_a_round_with_no_commit_reviews_the_same_commit(self):
+        """The fixer fixed a finding in the PR's description, or ruled it out, so there's no new commit: the next
+        round reviews the head again, with the last review's findings and the answers, as a re-review."""
+        cfg = bugflow.load(self.work)
+        sha = self.sha()
+        review.self_review(cfg, self.work, self.root)
+        d = os.path.join(self.root, f"self-{sha}")
+        review.write(os.path.join(d, "review", "summary.md"),
+                     f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Findings:** 1. The description is stale\n")
+        review.write(os.path.join(d, "review", "comments.json"),
+                     json.dumps([{"path": "app.py", "line": 1, "body": "x can be None"}]))
+        task = review.self_review(cfg, self.work, self.root, sha[:7], "1. Fixed in the PR's description.\n")
+        self.assertEqual(task, review.REVIEWER_TASK.format(prompt=os.path.join(d, "review.prompt")))
+        earlier = review.read(os.path.join(d, "in", "earlier.md"))
+        self.assertIn("The description is stale", earlier)
+        self.assertIn("`app.py:1`: x can be None", earlier)
+        self.assertIn("Fixed in the PR's description", earlier)
+        self.assertIn("a re-review of the same commit", review.read(os.path.join(d, "review.prompt")))
+        self.assertEqual(review.read(os.path.join(d, "in", "since.patch")), "")
+        # The last review's answer went with its directory: this round's reviewer starts with none.
+        self.assertEqual(os.listdir(os.path.join(d, "review")), [])
+        self.assertEqual(review.read(os.path.join(d, "head", "app.py")), "x = 1\n")
+
     def test_uncommitted_work_is_refused(self):
         with open(os.path.join(self.work, "app.py"), "w") as f:
             f.write("x = 3\n")
@@ -1059,6 +1102,18 @@ class ReviewerWroteTests(unittest.TestCase):
         review.write(os.path.join(self.own, "comments.json"), "[]")
         self.assertIn("comments.json is from another", review.not_the_reviewers(self.log, self.own))
         self.assertEqual(review.read(os.path.join(self.own, "summary.md")), "untouched")
+
+    def test_a_round_with_no_commit_drops_the_last_reviewers_comments(self):
+        """Reviewed again at the same commit (the fixer answered the last review without one): the last reviewer's
+        comments.json went with its directory, so the new reviewer's answer, with none, is taken."""
+        second = self.agent()
+        second["message"]["content"][0]["id"] = "a2"
+        os.remove(os.path.join(self.own, "summary.md"))
+        self.stream(self.agent(), *self.write("comments.json", "[{}]"), self.handback(self.summary),
+                    second, self.handback(self.summary, parent="a2"))
+        self.assertIsNone(review.not_the_reviewers(self.log, self.own))
+        self.assertEqual(review.read(os.path.join(self.own, "summary.md")), self.summary)
+        self.assertFalse(os.path.exists(os.path.join(self.own, "comments.json")))
 
     def test_an_agent_call_with_no_id(self):
         """The session's own text (no parent) isn't the reviewer's, whatever the Agent call lacks."""
