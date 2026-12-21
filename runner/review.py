@@ -60,6 +60,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bugflow  # noqa: E402
@@ -252,7 +253,7 @@ def not_the_reviewers(log, own, public=True):
     isn't taken as the review: the runner reviews the push instead. Anything unexpected in the stream is a reason too
     (unexpected). `public`: for posting on the PR, so a summary naming a path on this Mac isn't taken; self_review's,
     only fed back to the next round's reviewer here, takes it."""
-    agents, pending, writes, handbacks, texts = {}, {}, {}, {}, {}
+    agents, pending, writes, handbacks, texts, wrote = {}, {}, {}, {}, {}, set()
     if not log:
         return "no stream of the session that pushed (a later check picked the push up)"
     try:
@@ -278,6 +279,7 @@ def not_the_reviewers(log, own, public=True):
                 found = pending.pop(part.get("tool_use_id"), None) if part.get("type") == "tool_result" else None
                 if found and found[1] == parent and part.get("is_error") is not True:
                     writes[found[0]] = (found[1], found[2])
+                    wrote.add((found[0], found[1]))  # every one, not only the last: who wrote each file at all
                 continue
             if part.get("type") == "text" and parent in agents:
                 texts[parent] = str(part.get("text") or "")
@@ -336,7 +338,9 @@ def not_the_reviewers(log, own, public=True):
         # Only one started before it with the same prompt (ours, in the order they started): an earlier review of
         # this commit, never a reviewer briefed some other way.
         again = os.path.exists(os.path.join(os.path.dirname(own), "again"))
-        earlier = written is not None and written[0] in ours and ours.index(written[0]) < ours.index(reviewer)
+        # And never when this reviewer wrote it: its own comments gone isn't none.
+        earlier = (written is not None and written[0] in ours and ours.index(written[0]) < ours.index(reviewer)
+                   and (path, reviewer) not in wrote)
         if name == "comments.json" and not os.path.exists(path) and (written is None or (again and earlier)):
             continue
         if written is None:
@@ -445,14 +449,12 @@ def prepare(cfg, issue, root, log=None):
 
 def answers_reached(d):
     """Whether the fixer's answers reached the review in self-<sha> `d`, or one it built on (its `answered` count,
-    carried down the session's reviews). One it can't read counts as yes: it holds the fix for the owner. With no
-    count (a directory from before there was one, or one cut short as it was made), its inputs say: a review of the
-    same commit again, or one given answers, is held."""
-    count = read(os.path.join(d, "answered")).strip()
-    if not count:
-        return os.path.exists(os.path.join(d, "again")) or ANSWERS_HEADING in read(os.path.join(d, "in", "earlier.md"))
+    carried down the session's reviews). Any sign holds the fix for the owner: that count above 0 or unreadable, the
+    same commit reviewed again (`again`), or answers in its inputs, whatever the count says."""
+    if os.path.exists(os.path.join(d, "again")) or ANSWERS_HEADING in read(os.path.join(d, "in", "earlier.md")):
+        return True  # any sign is enough, whatever the count says
     try:
-        return int(count) > 0
+        return int(read(os.path.join(d, "answered")).strip() or 0) > 0
     except ValueError:
         return True
 
@@ -536,13 +538,20 @@ def self_review(cfg, worktree, root, since=None, answers=None):
         # The same commit again: whatever changed since its last review isn't code (the fixer's answers, or its
         # argument in the PR's description), so the fix waits for the owner's 👍 with answers on stdin or without.
         answered = max(answered, 1)
-    # A review of an earlier commit of this branch that answers reached, named as <since> or not: still held, so a
-    # new commit reviewed afresh (no <since>) doesn't drop the hold the answers put on the fix.
+    # A review of this branch that answers reached, named as <since> or not, stays held: a review of one of its
+    # commits (this one too, read before its directory is made again: an answered round stopped short and resumed),
+    # or of the branch itself (held-<branch>, which outlasts a commit amended or rebased away). So a new or amended
+    # commit reviewed afresh (no <since>) doesn't drop the hold the answers put on the fix. A branch name used again
+    # later is held too: that fails safe.
+    held = os.path.join(root, "held-" + urllib.parse.quote(branch, safe=""))
     if not answered:
-        branch_commits = set(git(worktree, "rev-list", f"{base}..{sha}").split()) - {sha}
-        if any(name[len("self-"):] in branch_commits and answers_reached(os.path.join(root, name))
-               for name in os.listdir(root) if name.startswith("self-")):
+        branch_commits = set(git(worktree, "rev-list", f"{base}..{sha}").split())
+        if os.path.exists(held) or any(name[len("self-"):] in branch_commits
+                                       and answers_reached(os.path.join(root, name))
+                                       for name in os.listdir(root) if name.startswith("self-")):
             answered = 1
+    if answered:
+        write(held, f"{sha}\n")
     d = os.path.join(root, f"self-{sha}")
     git(worktree, "worktree", "remove", "--force", os.path.join(d, "head"), check=False)
     shutil.rmtree(d, ignore_errors=True)

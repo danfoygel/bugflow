@@ -1026,20 +1026,30 @@ class SelfReviewTests(unittest.TestCase):
         review.self_review(cfg, self.work, self.root, sha[:7])
         self.assertTrue(review.answers_reached(d))
         self.assertIn("a re-review of the same commit", review.read(os.path.join(d, "review.prompt")))
-        # A first review of a commit is neither.
+        # A first review of it after that (an answered round stopped short and resumed, say) is no same-commit round,
+        # but it stays held: the branch was.
         review.self_review(cfg, self.work, self.root)
         self.assertFalse(os.path.exists(os.path.join(d, "again")))
+        self.assertTrue(review.answers_reached(d))
+        # A branch no answers reached: neither.
+        held = [name for name in os.listdir(self.root) if name.startswith("held-")]
+        self.assertEqual(held, ["held-claude%2Fbug-5-x"])
+        os.remove(os.path.join(self.root, held[0]))
+        review.write(os.path.join(d, "answered"), "0\n")
+        review.self_review(cfg, self.work, self.root)
         self.assertFalse(review.answers_reached(d))
+        self.assertEqual([name for name in os.listdir(self.root) if name.startswith("held-")], [])
+        # Any sign holds it, whatever the count says: one it can't read, the same commit again, answers in its inputs.
         review.write(os.path.join(d, "answered"), "garbled\n")
         self.assertTrue(review.answers_reached(d))
-        # No count at all (a directory from before there was one): its inputs say. Held when it's the same commit
-        # again or its reviewer was given answers, not otherwise.
         os.remove(os.path.join(d, "answered"))
         self.assertFalse(review.answers_reached(d))
         review.write(os.path.join(d, "again"), "")
         self.assertTrue(review.answers_reached(d))
         os.remove(os.path.join(d, "again"))
         review.write(os.path.join(d, "in", "earlier.md"), f"{review.ANSWERS_HEADING}: ...\n1. Left as it is.\n")
+        self.assertTrue(review.answers_reached(d))
+        review.write(os.path.join(d, "answered"), "0\n")
         self.assertTrue(review.answers_reached(d))
 
     def test_a_reviewed_commit_reviewed_again_unnamed_is_held(self):
@@ -1126,15 +1136,18 @@ class SelfReviewTests(unittest.TestCase):
         new = os.path.join(self.root, f"self-{self.sha()}")
         self.assertIn("the first review of this change", review.read(os.path.join(new, "review.prompt")))
         self.assertTrue(review.answers_reached(new))
-        # Another branch's answered review (a commit not on this one) holds nothing here.
-        review.write(os.path.join(d, "answered"), "0\n")
-        os.remove(os.path.join(d, "again"))
-        review.write(os.path.join(d, "in", "earlier.md"), "")
-        other = os.path.join(self.root, "self-" + "0" * 40)
-        os.makedirs(other)
-        review.write(os.path.join(other, "answered"), "2\n")
+        # Amended (or rebased) away: the answered commit isn't on the branch any more, but the branch is held.
+        self.run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--amend", "-m", "Touch, amended")
         review.self_review(cfg, self.work, self.root)
-        self.assertFalse(review.answers_reached(new))
+        self.assertTrue(review.answers_reached(os.path.join(self.root, f"self-{self.sha()}")))
+        # Another branch's answered review (a commit not on this one) holds nothing here.
+        self.run("switch", "-qc", "claude/bug-6-y", "main")
+        with open(os.path.join(self.work, "app.py"), "w") as f:
+            f.write("y = 1\n")
+        self.run("add", "-A")
+        self.run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "Another fix")
+        review.self_review(cfg, self.work, self.root)
+        self.assertFalse(review.answers_reached(os.path.join(self.root, f"self-{self.sha()}")))
 
     def test_uncommitted_work_is_refused(self):
         with open(os.path.join(self.work, "app.py"), "w") as f:
@@ -1267,6 +1280,15 @@ class ReviewerWroteTests(unittest.TestCase):
         briefed = self.agent(prompt=self.prompt + " The fixer says x is fine.")
         self.stream(briefed, *self.write("comments.json", "[{}]"), second, self.handback(self.summary, parent="a2"))
         self.assertIn("more than step 4b's prompt", review.not_the_reviewers(self.log, self.own))
+        # This reviewer wrote it too, before an earlier one still going wrote its own over it: its comments gone
+        # aren't none, whoever wrote last.
+        late = self.call("comments.json", "[{}]")
+        late["message"]["content"][0]["id"] = "wlate"
+        late_result = self.result("comments.json")
+        late_result["message"]["content"][0]["tool_use_id"] = "wlate"
+        self.stream(self.agent(), second, *self.write("comments.json", "[]", parent="a2"), late, late_result,
+                    self.handback(self.summary, parent="a2"))
+        self.assertIn("is from another bugflow-reviewer", review.not_the_reviewers(self.log, self.own))
         self.assertEqual(review.read(os.path.join(self.own, "summary.md")), self.summary)
         self.assertFalse(os.path.exists(os.path.join(self.own, "comments.json")))
         # The last reviewer's own comments, gone from the file: never taken as none.

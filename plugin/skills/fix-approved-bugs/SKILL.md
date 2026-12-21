@@ -524,6 +524,7 @@ If either step fails (`self-review` refuses, or the reviewer's report has no "ðŸ
 the answer yourself (no `summary.md` either): push anyway, and the runner reviews the push in a session of its own.
 One review at a time: when you commit again while one is going (a verify failure fixed, say), let it end, then review
 the new commit, naming the one it looked at, as below. That's not a round of fixes; only acting on its findings is.
+Never amend or rebase a commit a review looked at: commit anew on top of it.
 Judge each finding as step 1b's item 5 says. Fix the real ones in a commit of their own, or, for one about an open
 PR's description or screenshots, there (as step 1b's item 7 says), with no commit. That's a round, and whenever the
 review had findings, the next review follows it, naming the commit the last one looked at (the head itself when you
