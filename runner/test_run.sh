@@ -315,8 +315,12 @@ mkdir -p "$state/claims/closeout"; : >"$state/claims/closeout/side"
 sleep 30 & going=$!; disown $going; echo $going >"$state/claims/closeout/pid"
 [ "$(BUGFLOW_CLOSEOUT_WAIT=0 "$ROOT/bin/bugflow" closeout-wait "$T/repo")" \
     = "A close-out is still going after 0 minutes: go on without it." ] || fail "closeout-wait past the wait"
-( sleep 1; kill $going ) &
-"$ROOT/bin/bugflow" closeout-wait "$T/repo" | grep -q '^The close-out going has ended' || fail "closeout-wait until it ends"
+# Ended once the wait has seen it going (its `sleep 5` between looks): a fixed second was less than bugflow takes to
+# start on a busy machine, which then found none going.
+"$ROOT/bin/bugflow" closeout-wait "$T/repo" >"$T/waited" & waiter=$!
+for _ in $(seq 300); do pgrep -P $waiter -x sleep >/dev/null && break; sleep 0.1; done
+kill $going; wait $waiter
+grep -q '^The close-out going has ended' "$T/waited" || fail "closeout-wait until it ends: $(cat "$T/waited")"
 wait; rm -rf "$state/claims/closeout"
 # The run's own close-out going (the claim without `side`): no side job starts beside it, device data included.
 : >"$T/claude-args"; mkdir -p "$state/claims/closeout"; echo $$ >"$state/claims/closeout/pid"
