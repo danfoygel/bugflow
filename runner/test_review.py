@@ -1032,6 +1032,41 @@ class SelfReviewTests(unittest.TestCase):
         self.assertFalse(review.answers_reached(d))
         review.write(os.path.join(d, "answered"), "garbled\n")
         self.assertTrue(review.answers_reached(d))
+        # No count at all (a directory from before there was one): its inputs say. Held when it's the same commit
+        # again or its reviewer was given answers, not otherwise.
+        os.remove(os.path.join(d, "answered"))
+        self.assertFalse(review.answers_reached(d))
+        review.write(os.path.join(d, "again"), "")
+        self.assertTrue(review.answers_reached(d))
+        os.remove(os.path.join(d, "again"))
+        review.write(os.path.join(d, "in", "earlier.md"), f"{review.ANSWERS_HEADING}: ...\n1. Left as it is.\n")
+        self.assertTrue(review.answers_reached(d))
+
+    def test_a_reviewed_commit_reviewed_again_unnamed_is_held(self):
+        """Another review of a commit that has one, with no <since>: never a first review that wipes the findings
+        (and passes an argument put in the PR's description unheld), but the same commit again, held for the owner."""
+        cfg = bugflow.load(self.work)
+        sha = self.sha()
+        d = os.path.join(self.root, f"self-{sha}")
+        review.self_review(cfg, self.work, self.root)
+        review.write(os.path.join(d, "review", "summary.md"),
+                     f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Findings:** 1. app.py:1 x can be None\n")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            review.self_review(cfg, self.work, self.root)
+        self.assertIn("was reviewed already", err.getvalue())
+        self.assertIn("x can be None", review.read(os.path.join(d, "in", "earlier.md")))
+        self.assertIn("a re-review of the same commit", review.read(os.path.join(d, "review.prompt")))
+        self.assertTrue(os.path.exists(os.path.join(d, "again")))
+        self.assertTrue(review.answers_reached(d))
+        # Answers with it are taken too: it's a re-review.
+        review.write(os.path.join(d, "review", "summary.md"),
+                     f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Findings:** 1. app.py:1 x can be None\n")
+        review.self_review(cfg, self.work, self.root, None, "1. Left as it is: see app.py:1\n")
+        self.assertIn("Left as it is: see app.py:1", review.read(os.path.join(d, "in", "earlier.md")))
+        # One stopped before it gave a verdict (the runner's resume does it again): a first review, as it was.
+        review.self_review(cfg, self.work, self.root)
+        self.assertIn("the first review of this change", review.read(os.path.join(d, "review.prompt")))
 
     def test_answers_reach_at_most_two_rounds(self):
         """Step 4b's two rounds, in code: a third round's answers don't reach its reviewer, so the fixer can't keep

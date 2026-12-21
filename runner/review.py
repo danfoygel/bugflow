@@ -443,9 +443,14 @@ def prepare(cfg, issue, root, log=None):
 
 def answers_reached(d):
     """Whether the fixer's answers reached the review in self-<sha> `d`, or one it built on (its `answered` count,
-    carried down the session's reviews). One it can't read counts as yes: it holds the fix for the owner."""
+    carried down the session's reviews). One it can't read counts as yes: it holds the fix for the owner. With no
+    count (a directory from before there was one, or one cut short as it was made), its inputs say: a review of the
+    same commit again, or one given answers, is held."""
+    count = read(os.path.join(d, "answered")).strip()
+    if not count:
+        return os.path.exists(os.path.join(d, "again")) or ANSWERS_HEADING in read(os.path.join(d, "in", "earlier.md"))
     try:
-        return int(read(os.path.join(d, "answered")).strip() or 0) > 0
+        return int(count) > 0
     except ValueError:
         return True
 
@@ -464,13 +469,26 @@ def self_review(cfg, worktree, root, since=None, answers=None):
     base = git(worktree, "merge-base", "origin/main", sha).strip()
     if base == sha:
         raise Skip(f"{branch} has nothing that main doesn't")
+    os.makedirs(root, exist_ok=True)
+    os.chmod(root, 0o700)
+    session = os.environ.get("BUGFLOW_SESSION_LOG")
+    # This commit was reviewed already (a verdict, in summary.md or the session's stream): another review of it, named
+    # or not, is the same commit again, with that review's findings, and held as one. Never a first review that wipes
+    # them, for an argument put in the PR's description to pass unheld. A review stopped short left no verdict: that's
+    # done again as it was (bin/bugflow's resume).
+    here = os.path.join(root, f"self-{sha}", "review")
+    if since is None or not has_commit(worktree, since) or git(worktree, "rev-parse", since).strip() != sha:
+        if session and os.path.isdir(here) and not verdict(read(os.path.join(here, "summary.md"))):
+            not_the_reviewers(session, here, public=False)
+        if verdict(read(os.path.join(here, "summary.md"))):
+            print(f"review.py: {sha[:7]} was reviewed already, so this is a re-review of the same commit, with that "
+                  f"review's findings: the fix waits for {cfg.owner_name}'s 👍", file=sys.stderr)
+            since = sha
     if answers is not None and not since:
         raise Skip("answers are to an earlier review: name the commit it looked at")
     open_prs = gh("pr", "list", "--repo", cfg.code_repo, "--head", branch, "--state", "open", "--json", "number")
     number = str(open_prs[0]["number"]) if open_prs else None
 
-    os.makedirs(root, exist_ok=True)
-    os.chmod(root, 0o700)
     # An earlier review in this session, of a commit since built on (or of this one, answered without a commit): its
     # findings are what this round addressed. Read before this review's directory is made, which for the same commit
     # is that review's.
@@ -479,7 +497,6 @@ def self_review(cfg, worktree, root, since=None, answers=None):
     # Its reviewer gave the summary as its report, in this session's stream (bin/bugflow's BUGFLOW_SESSION_LOG), not
     # in summary.md: the runner's not_the_reviewers writes it there, as prepare's does once the session has pushed
     # (prepare's checks it again, for a path on this Mac, before it posts it). Why not, for the fixer to see.
-    session = os.environ.get("BUGFLOW_SESSION_LOG")
     if since and session and os.path.isdir(own) and not verdict(read(os.path.join(own, "summary.md"))):
         why = not_the_reviewers(session, own, public=False)
         if why:
@@ -500,7 +517,7 @@ def self_review(cfg, worktree, root, since=None, answers=None):
     if before and answers and answers.strip() and answered < ANSWERED:
         # As a reply to an inline comment on GitHub is, for the runner's review: the author's word, checked, not taken.
         # The prompt says what an answer can close: the PR's own text, or code the reviewer reads for itself.
-        before += ("\nThe fixer's answers to that review's findings: what it fixed, in a commit or in the PR's "
+        before += (f"\n{ANSWERS_HEADING}: what it fixed, in a commit or in the PR's "
                    "description or screenshots, and why it left any as they are. They're its account, not evidence: "
                    "check each against the code and the PR's text, as the prompt says:\n\n"
                    + answers.strip()[:ANSWERS_LIMIT] + "\n")
@@ -624,6 +641,7 @@ leaks = bugflow.leaks
 REVIEWER_TASK = "Review the change as {prompt} says: read it first, and follow it exactly."
 RISK_LIMIT = 20000  # characters of the risk check's analysis posted; GitHub takes 65536 in a comment
 ANSWERS_LIMIT = 20000  # characters of the fixer's answers to a review that the next round's reviewer gets
+ANSWERS_HEADING = "The fixer's answers to that review's findings"  # in earlier.md (answers_reached looks for it)
 ANSWERED = 2  # rounds of answers a session's reviews take (SKILL.md step 4b): past that, they don't reach the reviewer
 
 

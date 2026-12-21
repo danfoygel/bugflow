@@ -661,7 +661,8 @@ echo 0 >"$T/home/runner.next"
 ends=$(grep -c ' end ' "$state/runs.log")
 since=$(date +%s)
 "$ROOT/bin/bugflow" run --wake || fail "background run"
-for _ in $(seq 50); do [ "$(grep -c ' end ' "$state/runs.log")" -ge $((ends + 3)) ] && break; sleep 0.2; done
+# Up to a minute: a slow CI runner (the bash 3.2 job's macOS) can take well past ten seconds for it.
+for _ in $(seq 300); do [ "$(grep -c ' end ' "$state/runs.log")" -ge $((ends + 3)) ] && break; sleep 0.2; done
 [ "$(grep -c ' end ' "$state/runs.log")" -ge $((ends + 3)) ] || fail "background run didn't finish"
 # Its side job (#4's device data) may outlast its run: launchd's run doesn't wait for it.
 for _ in $(seq 25); do [ -d "$state/run.lock" ] || [ -n "$(ls -A "$state/claims")" ] || break; sleep 0.2; done
