@@ -133,7 +133,22 @@ if [ "\$1" = devicectl ]; then
 fi
 echo "\$*" >>"$T/xcrun-calls"
 SH
-chmod +x "$T/bin/gh" "$T/bin/claude" "$T/bin/xcrun"
+# caffeinate, which keeps the Mac awake for each session (bin/bugflow's KEEP_AWAKE), there on Linux too: records a line
+# per call in its folder's parent's `caffeinated`, its flags and the session (the id after --session-id or --resume,
+# and " rename" for a /rename), then runs the command, as caffeinate does.
+cat >"$T/bin/caffeinate" <<'SH'
+#!/bin/bash
+flags=(); while [ $# -gt 0 ] && [ "${1#-}" != "$1" ]; do flags+=("$1"); shift; done
+sid="" prev="" rename=""
+for a in "$@"; do
+  case $prev in --session-id|--resume) sid=$a ;; esac
+  [[ $a == "/rename "* ]] && rename=" rename"
+  prev=$a
+done
+echo "${flags[*]} $sid$rename" >>"$(dirname "$0")/../caffeinated"
+exec "$@"
+SH
+chmod +x "$T/bin/gh" "$T/bin/claude" "$T/bin/xcrun" "$T/bin/caffeinate"
 export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_KEYCHAIN_ITEM=bugflow-test-none
 export BUGFLOW_OPTIMIZE_DIR="$T/optimize" BUGFLOW_REPO=me/bugflow BUGFLOW_FIXING_WAIT=0
 export BUGFLOW_REVIEW_DIR="$T/local/work"
@@ -158,7 +173,7 @@ next_from() { local n; n=$(cat "$T/home/runner.next"); [ "$n" -ge $(($1 + $2)) ]
 # fixer_copy <dir>: another $T, for a part of the fixer's runs below: its repo, and the stand-ins recording there.
 fixer_copy() {
     mkdir -p "$1/bin" "$1/home" && cp -R "$T/repo" "$1/" || return 1
-    for f in gh claude xcrun; do sed "s|$T/|$1/|g" "$T/bin/$f" >"$1/bin/$f" && chmod +x "$1/bin/$f"; done
+    for f in gh claude xcrun caffeinate; do sed "s|$T/|$1/|g" "$T/bin/$f" >"$1/bin/$f" && chmod +x "$1/bin/$f"; done
     fast_tools "$1/bin"
 }
 fixer_copy "$T/resume" || fail "fixer_copy resume"
@@ -215,6 +230,12 @@ for flag in --strict-mcp-config --exclude-dynamic-system-prompt-sections --disab
 done
 grep -q '/rename Demo · .* · PR #9 for #5' "$T/claude-args" || fail rename
 grep -q '{{' "$T/claude-args" && fail "unrendered placeholder"
+# Each session under caffeinate -i -s, so the Mac doesn't sleep while it goes; not the /renames after them.
+while read -r sid; do
+    grep -qx -- "-i -s $sid" "$T/caffeinated" || fail "session $sid not kept awake: $(cat "$T/caffeinated")"
+done < <(grep -A1 -x -- --session-id "$T/claude-args" | grep -vx -e --session-id -e --)
+[ "$(wc -l <"$T/caffeinated")" -eq 3 ] || fail "three sessions kept awake: $(cat "$T/caffeinated")"
+grep -q rename "$T/caffeinated" && fail "a /rename kept the Mac awake"
 # The app's simulator stays up for the next run's fixes, its use noted; shut down once that's half an hour ago, by any
 # run, launchd's paused one too, and only once.
 [ -s "$T/xcrun-calls" ] && fail "shut the simulator down at the run's end: $(cat "$T/xcrun-calls")"
@@ -294,8 +315,12 @@ mkdir -p "$state/claims/closeout"; : >"$state/claims/closeout/side"
 sleep 30 & going=$!; disown $going; echo $going >"$state/claims/closeout/pid"
 [ "$(BUGFLOW_CLOSEOUT_WAIT=0 "$ROOT/bin/bugflow" closeout-wait "$T/repo")" \
     = "A close-out is still going after 0 minutes: go on without it." ] || fail "closeout-wait past the wait"
-( sleep 1; kill $going ) &
-"$ROOT/bin/bugflow" closeout-wait "$T/repo" | grep -q '^The close-out going has ended' || fail "closeout-wait until it ends"
+# Ended once the wait has seen it going (its `sleep 5` between looks): a fixed second was less than bugflow takes to
+# start on a busy machine, which then found none going.
+"$ROOT/bin/bugflow" closeout-wait "$T/repo" >"$T/waited" & waiter=$!
+for _ in $(seq 300); do pgrep -P $waiter -x sleep >/dev/null && break; sleep 0.1; done
+kill $going; wait $waiter
+grep -q '^The close-out going has ended' "$T/waited" || fail "closeout-wait until it ends: $(cat "$T/waited")"
 wait; rm -rf "$state/claims/closeout"
 # The run's own close-out going (the claim without `side`): no side job starts beside it, device data included.
 : >"$T/claude-args"; mkdir -p "$state/claims/closeout"; echo $$ >"$state/claims/closeout/pid"
@@ -1301,6 +1326,7 @@ PY
     echo '{"type": "result", "total_cost_usd": 0.25, "result": "Opened PR #9.\\nTitle: PR #9 for #5"}' ;;
 esac
 SH
+cp "$T/bin/caffeinate" "$L/bin/caffeinate"
 chmod +x "$L/bin/gh" "$L/bin/claude"
 export BUGFLOW_HOME="$L/home" BUGFLOW_PATH="$L/bin" BUGFLOW_CLAUDE="$L/bin/claude"
 "$ROOT/bin/bugflow" register "$L/repo" >/dev/null || fail "register (local)"
@@ -1315,6 +1341,10 @@ second=$(cat "$L/head")
 logged | grep -q " start .* (risk: claude-opus-5-5, high): #5: review of PR #9 at ${second:0:7}" \
     || fail "second risk check in runs.log"
 [ "$(grep -c ' end ' "$state/runs.log")" = 6 ] || fail "six sessions ended (fix, 2 reviews, 2 risk checks, the resume)"
+# The reviews and risk checks kept the Mac awake too, as the fix and its resume did.
+while read -r sid; do
+    grep -qx -- "-i -s $sid" "$L/caffeinated" || fail "session $sid not kept awake: $(cat "$L/caffeinated")"
+done < <(sed -n 's/^.* start \([^ ]*\) (.*/\1/p' "$state/runs.log")
 args=$(cat "$L/claude-args")
 for flag in --restricted --strict-mcp-config --no-session-persistence Read,Glob,Grep,Write dontAsk; do
     grep -qx -- "$flag" <<<"$args" || fail "review sessions lack $flag"
@@ -1471,10 +1501,11 @@ echo "local: ok, ${SECONDS}s"
 K="$T/keep"
 mkdir -p "$K/bin" "$K/home"
 printf '#!/bin/bash\necho "[]"\n' >"$K/bin/gh"
-# The fixer's stand-in claude and xcrun, recording in $K, not in the fixer's runs' $T beside it.
+# The fixer's stand-in claude, xcrun and caffeinate, recording in $K, not in the fixer's runs' $T beside it.
 sed "s|$T/|$K/|g" "$T/bin/claude" >"$K/bin/claude"
 sed "s|$T/|$K/|g" "$T/bin/xcrun" >"$K/bin/xcrun"
-chmod +x "$K/bin/gh" "$K/bin/claude" "$K/bin/xcrun"
+cp "$T/bin/caffeinate" "$K/bin/caffeinate"
+chmod +x "$K/bin/gh" "$K/bin/claude" "$K/bin/xcrun" "$K/bin/caffeinate"
 fast_tools "$K/bin"
 git init -q --bare "$K/origin.git"
 git clone -q "$K/origin.git" "$K/repo" 2>/dev/null
