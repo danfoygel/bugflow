@@ -333,9 +333,11 @@ def not_the_reviewers(log, own, public=True):
         written = writes.get(path)
         # None there, and none from this reviewer: on a round with no commit (self_review's `again` mark), an earlier
         # reviewer's, of the same commit, went with that review's directory when this one's was made.
+        # Only one started before it with the same prompt (ours, in the order they started): an earlier review of
+        # this commit, never a reviewer briefed some other way.
         again = os.path.exists(os.path.join(os.path.dirname(own), "again"))
-        if (name == "comments.json" and not os.path.exists(path)
-                and (written is None or (again and written[0] != reviewer))):
+        earlier = written is not None and written[0] in ours and ours.index(written[0]) < ours.index(reviewer)
+        if name == "comments.json" and not os.path.exists(path) and (written is None or (again and earlier)):
             continue
         if written is None:
             return (f"the session's stream has no successful Write of {name} by a bugflow-reviewer subagent "
@@ -479,7 +481,10 @@ def self_review(cfg, worktree, root, since=None, answers=None):
     here = os.path.join(root, f"self-{sha}", "review")
     if since is None or not has_commit(worktree, since) or git(worktree, "rev-parse", since).strip() != sha:
         if session and os.path.isdir(here) and not verdict(read(os.path.join(here, "summary.md"))):
-            not_the_reviewers(session, here, public=False)
+            why = not_the_reviewers(session, here, public=False)
+            if why:
+                print(f"review.py: no earlier review of {sha[:7]} is taken, so this is a first review of it: {why}",
+                      file=sys.stderr)
         if verdict(read(os.path.join(here, "summary.md"))):
             print(f"review.py: {sha[:7]} was reviewed already, so this is a re-review of the same commit, with that "
                   f"review's findings: the fix waits for {cfg.owner_name}'s 👍", file=sys.stderr)

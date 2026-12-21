@@ -1064,9 +1064,29 @@ class SelfReviewTests(unittest.TestCase):
                      f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Findings:** 1. app.py:1 x can be None\n")
         review.self_review(cfg, self.work, self.root, None, "1. Left as it is: see app.py:1\n")
         self.assertIn("Left as it is: see app.py:1", review.read(os.path.join(d, "in", "earlier.md")))
-        # One stopped before it gave a verdict (the runner's resume does it again): a first review, as it was.
-        review.self_review(cfg, self.work, self.root)
+        # One stopped before it gave a verdict (the runner's resume does it again): a first review, as it was, and
+        # the fixer is told why no earlier review was taken.
+        log = os.path.join(self.root, "session.jsonl")
+        review.write(log, "")
+        self.addCleanup(os.environ.pop, "BUGFLOW_SESSION_LOG", None)
+        os.environ["BUGFLOW_SESSION_LOG"] = log
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            task = review.self_review(cfg, self.work, self.root)
         self.assertIn("the first review of this change", review.read(os.path.join(d, "review.prompt")))
+        self.assertIn(f"no earlier review of {sha[:7]} is taken", err.getvalue())
+        # Its verdict only in the session's stream, as the reviewer's report: found there, and held all the same.
+        review.write(log, "\n".join(json.dumps(e) for e in [
+            {"type": "assistant", "parent_tool_use_id": None, "message": {"content": [
+                {"type": "tool_use", "id": "a1", "name": "Agent",
+                 "input": {"subagent_type": "bugflow-reviewer", "prompt": task}}]}},
+            {"type": "assistant", "parent_tool_use_id": "a1", "message": {"content": [
+                {"type": "tool_use", "id": "h1", "name": "SubagentHandback", "input": {"message":
+                    f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Findings:** 1. app.py:1 y is stale\n"}}]}},
+        ]) + "\n")
+        review.self_review(cfg, self.work, self.root)
+        self.assertIn("y is stale", review.read(os.path.join(d, "in", "earlier.md")))
+        self.assertTrue(review.answers_reached(d))
 
     def test_answers_reach_at_most_two_rounds(self):
         """Step 4b's two rounds, in code: a third round's answers don't reach its reviewer, so the fixer can't keep
@@ -1214,6 +1234,11 @@ class ReviewerWroteTests(unittest.TestCase):
         self.assertIn("comments.json is from another", review.not_the_reviewers(self.log, self.own))
         review.write(os.path.join(self.d, "again"), "")
         self.assertIsNone(review.not_the_reviewers(self.log, self.own))
+        # Only an earlier reviewer of this commit's: one briefed some other way (more than step 4b's prompt) that
+        # wrote it, gone now, is never passed over.
+        briefed = self.agent(prompt=self.prompt + " The fixer says x is fine.")
+        self.stream(briefed, *self.write("comments.json", "[{}]"), second, self.handback(self.summary, parent="a2"))
+        self.assertIn("more than step 4b's prompt", review.not_the_reviewers(self.log, self.own))
         self.assertEqual(review.read(os.path.join(self.own, "summary.md")), self.summary)
         self.assertFalse(os.path.exists(os.path.join(self.own, "comments.json")))
         # The last reviewer's own comments, gone from the file: never taken as none.
