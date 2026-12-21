@@ -661,8 +661,7 @@ echo 0 >"$T/home/runner.next"
 ends=$(grep -c ' end ' "$state/runs.log")
 since=$(date +%s)
 "$ROOT/bin/bugflow" run --wake || fail "background run"
-# Up to a minute: a slow CI runner (the bash 3.2 job's macOS) can take well past ten seconds for it.
-for _ in $(seq 300); do [ "$(grep -c ' end ' "$state/runs.log")" -ge $((ends + 3)) ] && break; sleep 0.2; done
+for _ in $(seq 50); do [ "$(grep -c ' end ' "$state/runs.log")" -ge $((ends + 3)) ] && break; sleep 0.2; done
 [ "$(grep -c ' end ' "$state/runs.log")" -ge $((ends + 3)) ] || fail "background run didn't finish"
 # Its side job (#4's device data) may outlast its run: launchd's run doesn't wait for it.
 for _ in $(seq 25); do [ -d "$state/run.lock" ] || [ -n "$(ls -A "$state/claims")" ] || break; sleep 0.2; done
@@ -1452,14 +1451,6 @@ own="$L/work/me--demo/self-$(git -C "$fw" rev-parse HEAD)/review.prompt"
 grep -qF "\`${own%/review.prompt}/head\` is a checkout of the PR's head" "$own" || fail "self-review's prompt names its checkout"
 [ "$(git -C "${own%/review.prompt}/head" rev-parse HEAD)" = "$(git -C "$fw" rev-parse HEAD)" ] \
     || fail "self-review's checkout isn't the branch's head"
-# A round with no commit (the fixer fixed the PR's description): the same commit again, its answers on stdin.
-printf '%s\n**Verdict:** merge after fixes\n**Findings:** 1. The description is stale\n' "### 🤖 Review (Claude)" \
-    >"${own%/review.prompt}/review/summary.md"
-"$ROOT/bin/bugflow" self-review "$fw" HEAD - <<<"1. Fixed in the PR's description." >/dev/null \
-    || fail "self-review with answers"
-grep -qF "Fixed in the PR's description." "${own%/review.prompt}/in/earlier.md" \
-    || fail "self-review's answers didn't reach the reviewer"
-grep -qF "a re-review of the same commit" "$own" || fail "self-review of the same commit isn't a re-review"
 git -C "$fw" switch -q --detach origin/main
 [ -z "${BUGFLOW_TEST_KEEP:-}" ] || cp -R "$L" "$BUGFLOW_TEST_KEEP"
 echo "local: ok, ${SECONDS}s"

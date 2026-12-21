@@ -154,12 +154,6 @@ AWAITING = "awaiting-approval"
 # after the bold:
 # its first word, yes or no.
 ON_SCREEN = re.compile(r"^[ \t]*(?:[-*][ \t]+)?\*\*On screen:?\*\*:?[ \t]*(\w*)", re.I | re.M)
-# The review's line naming earlier code findings it closed on the author's answer rather than a fix (review.md): what
-# follows it on the line, "None." or nothing to say there were none. Bold or not, as ON_SCREEN's.
-# On a summary the runner posts from the fixer's own review when the fixer's answers reached that review or one it
-# built on (review.py's summary_text): the fix waits for the owner's 👍 whatever the summary itself says.
-ANSWERED_MARK = "<!-- bugflow-answered -->"
-CLOSED_ON_ANSWER = re.compile(r"^[ \t]*(?:[-*][ \t]+)?\**Closed on an answer:?\**:?[ \t]*(.*)$", re.I | re.M)
 # The owner's 👍: a comment of only that (any skin tone, :+1: or :thumbsup:), or a 👍 reaction on the PR. Anything
 # more in a comment is feedback for the fixer. The fixer posts as the owner too, so a 👍 made while one of the runner's
 # sessions was going, for any repo (their runs.log, give or take SESSION_MARGIN), doesn't count when that session may
@@ -1273,28 +1267,15 @@ def screen_said(summary):
     return True if "yes" in words else False if words == {"no"} else None
 
 
-def closed_on_answer(summary):
-    """Whether a review may have closed an earlier finding on the author's answer, not a fix, so the owner reads it
-    before it merges: the fixer's answers reached it (ANSWERED_MARK: it fails closed, not resting on the reviewer to
-    say so), or its **Closed on an answer:** line names one (anything but "None")."""
-    text = body(summary) if summary else ""
-    if ANSWERED_MARK in text:
-        return True
-    return any(found.strip(" \t*.").lower() not in ("none", "n/a") for found in CLOSED_ON_ANSWER.findall(text))
-
-
 def thumbs_wait(labels, summary):
     """Why a low-risk fixer PR whose review looks good waits for the owner's 👍 rather than merging by itself, or
     None: "screenshots" when it changes the screen without showing it (labeled `needs-screenshots`, or the review
-    says it's on screen and it has no `screenshots` label), "answered" when the fixer's answers reached its review,
-    or the review closed a finding on one rather than a fix (closed_on_answer: the fixer may have argued it away,
-    which the owner weighs, not the review alone), "screen" when it shows it, "unsure" when the review doesn't say
-    and the fixer labeled it neither way (it fails closed). A high-risk one never merges by itself, 👍 or not."""
+    says it's on screen and it has no `screenshots` label), "screen" when it shows it, "unsure" when the review
+    doesn't say and the fixer labeled it neither way (it fails closed). A high-risk one never merges by itself, 👍 or
+    not."""
     said = screen_said(summary)
     if NO_SCREENSHOTS in labels or (said and SCREENSHOTS not in labels):
         return "screenshots"
-    if closed_on_answer(summary):
-        return "answered"
     if SCREENSHOTS in labels:
         return "screen"
     return "unsure" if said is None else None
@@ -2236,8 +2217,6 @@ def pr_steps(cfg, pr, issue):
         out["screenshots"] = step("auto", "The fixer adds screenshots")
     elif good and checks == "" and low and "hold" not in labels and pr.get("mergeable") != "CONFLICTING":
         out["screenshots"] = step("you", "👍 to merge: check its screenshots" if wait == "screen"
-                                  else "👍 to merge: read what the fixer answered to its review's findings"
-                                  if wait == "answered"
                                   else "👍 to merge: the review didn't say whether it changes the screen")
     else:
         out["screenshots"] = step("todo", "On " + cfg.owner_name + "'s 👍, once it's reviewed and checked")
