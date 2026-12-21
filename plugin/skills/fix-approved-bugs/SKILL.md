@@ -524,17 +524,21 @@ If either step fails (`self-review` refuses, or the reviewer's report has no "ü
 the answer yourself (no `summary.md` either): push anyway, and the runner reviews the push in a session of its own.
 One review at a time: when you commit again while one is going (a verify failure fixed, say), let it end, then review
 the new commit, naming the one it looked at, as below. That's not a round of fixes; only fixing its findings is.
-Judge each finding as step 1b's item 5 says, and fix the real ones in a commit of their own. Verify again (step 4) when
-the fix changed code, with the next review going beside it, naming the commit the last review looked at:
-`"{{bugflow}}" self-review "$W" <its sha>`, so the reviewer checks what you did about its findings. At most 2 rounds
-of fixes: after the second round's fixes, review once more and fix nothing after it (whatever it still finds stands
-on the PR for {{owner_name}}), then push. So you always push the commit the last review looked at
-(`git -C "$W" rev-parse HEAD` is its sha); anything committed after it gets the runner's own review instead, with
-rounds of its own, which is the slow way this step replaces. Once your run ends, the runner posts that last review on the
-PR as the reviewer wrote it (its summary, inline comments and the "Claude review" status), and a risk check that never
-sees your session rates the fix; a low-risk one merges on that review, so never edit the reviewer's answer. The
-runner takes it only when your session's own log shows the reviewer gave that answer, started with exactly that
-one-line prompt; otherwise it reviews the push itself. The
+Judge each finding as step 1b's item 5 says, and fix the real ones in a commit of their own. One about an open PR's
+description or screenshots you fix there instead (as step 1b's item 7 says), with no commit. Then review again,
+naming the commit the last review looked at: `"{{bugflow}}" self-review "$W" <its sha>` (the head itself when you
+changed no code), so the reviewer checks what you did about its findings; verify again (step 4) beside it when the
+fix changed code. Never push straight after a review whose findings you fixed: only the next review clears them, and
+a review with findings at the head stops the PR for {{owner_name}} (its "Claude review" status fails). A review of
+the same commit again closes only findings about the description or screenshots, and makes the fix wait for
+{{owner_name}}'s üëç. At most 2 rounds of fixes: after the second round's fixes, review once more and fix nothing
+after it (whatever it still finds stands on the PR for {{owner_name}}), then push. So you always push the commit the
+last review looked at (`git -C "$W" rev-parse HEAD` is its sha); anything committed after it gets the runner's own
+review instead, with rounds of its own, which is the slow way this step replaces. Once your run ends, the runner posts
+that last review on the PR as the reviewer wrote it (its summary, inline comments and the "Claude review" status),
+and a risk check that never sees your session rates the fix; a low-risk one merges on that review, so never edit the
+reviewer's answer. The runner takes it only when your session's own log shows the reviewer gave that answer, started
+with exactly that one-line prompt; otherwise it reviews the push itself. The
 reviewer runs on this session's budget: a round is a few minutes, not a new session.
 {{/review.local}}
 ## 5. Open the PR and report back

@@ -15,7 +15,10 @@ Everything is in files: you have Read, Glob and Grep, and Write for your answer,
    change touches.
 3. `{{in}}/earlier.md`: the commit the last review looked at, and every earlier inline comment with its replies. On a
    re-review, `{{in}}/since.patch` is the diff since that commit: focus on it, say in the summary which earlier
-   findings are now fixed, and never make an inline comment that repeats one already made.
+   findings are now fixed, and never make an inline comment that repeats one already made. On a re-review of the
+   same commit (an empty `since.patch`: the author changed only the PR's description or screenshots), a finding
+   about those is closed when `pr.md` now has it right; every other finding stands as it was, whatever the PR's
+   text now says about it.
 
 You can't build or run anything here. Reason from the code.
 

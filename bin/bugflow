@@ -45,7 +45,8 @@
 #                                          prepare the fixer's own review of its branch's head, for a reviewer subagent
 #                                          in its session (runner/review.py self; with review.local): prints the
 #                                          line to give the reviewer as its prompt, naming the review's prompt file.
-#                                          <since>: the commit an earlier round's review looked at
+#                                          <since>: the commit an earlier round's review looked at (the head, when
+#                                          the fixer changed only the PR's description or screenshots)
 #   bugflow open <checkout> <session>      a run's session in the Claude desktop app, to read or continue
 #   bugflow update [--force | --interrupt] bugflow itself: this checkout to origin's main (a fast-forward only), then
 #                                          the menubar app rebuilt and reopened. The app is quit first, so a step that
