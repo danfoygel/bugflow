@@ -367,7 +367,7 @@ def prepare(cfg, issue, root, log=None):
     if not number:
         raise Skip("no Fix ready comment with a PR link")
     pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json",
-            "number,state,isDraft,isCrossRepository,author,headRefOid,labels,title,body,comments")
+            "number,state,isDraft,isCrossRepository,author,headRefOid,headRefName,labels,title,body,comments")
     if pr["state"] != "OPEN" or pr["isDraft"]:
         raise Skip(f"PR #{number} is {'a draft' if pr['isDraft'] else pr['state'].lower()}")
     # Only the owner's, from a branch here: the fixer's always are.
@@ -441,10 +441,24 @@ def prepare(cfg, issue, root, log=None):
                                      f"at {sha[:7]}")
     meta = {"issue": issue, "pr": number, "sha": sha, "base": base, "fixer": "fixer" in labels,
             "rounds": sum(ADDRESSED in body(c) for c in pr["comments"]), "self": reviewed_by_fixer,
-            "answered": reviewed_by_fixer and answers_reached(os.path.dirname(own))}
+            "answered": held_for_owner(root, own, reviewed_by_fixer, labels, pr.get("headRefName"))}
     write(os.path.join(d, "meta.json"), json.dumps(meta))
     set_status(cfg, sha, "pending", "Reviewing on the Mac…")
     return d
+
+
+def held_path(root, branch):
+    """Where a branch's hold is kept (held-<branch>): written by self_review whenever a review of the branch is held,
+    read by later self-reviews of it and by prepare, the runner's own review included."""
+    return os.path.join(root, "held-" + urllib.parse.quote(branch or "", safe=""))
+
+
+def held_for_owner(root, own, reviewed_by_fixer, labels, branch):
+    """Whether a push's review waits for the owner's 👍 for the fixer's answers (prepare's meta `answered`): they
+    reached the fixer's own review of it (`own`, self-<sha>/review, when taken), or any review of its branch, so a
+    fix PR's push whose own review isn't taken (the runner reviews it) is held all the same."""
+    return bool((reviewed_by_fixer and answers_reached(os.path.dirname(own)))
+                or ("fixer" in labels and os.path.exists(held_path(root, branch))))
 
 
 def answers_reached(d):
@@ -543,7 +557,7 @@ def self_review(cfg, worktree, root, since=None, answers=None):
     # or of the branch itself (held-<branch>, which outlasts a commit amended or rebased away). So a new or amended
     # commit reviewed afresh (no <since>) doesn't drop the hold the answers put on the fix. A branch name used again
     # later is held too: that fails safe.
-    held = os.path.join(root, "held-" + urllib.parse.quote(branch, safe=""))
+    held = held_path(root, branch)
     if not answered:
         branch_commits = set(git(worktree, "rev-list", f"{base}..{sha}").split())
         if os.path.exists(held) or any(name[len("self-"):] in branch_commits
@@ -729,18 +743,18 @@ def summary_text(cfg, summary, off, sha, own=False, answered=False):
     if off:
         text += "\n**On lines outside the diff:**\n" + "\n".join(
             f"- `{c['path']}:{c['line']}`: {c['body'].replace(chr(10), ' ')}" for c in off)
+    # ANSWERED_MARK: the fixer's answers reached this review, or one of its branch, so it waits for the owner's 👍
+    # (on the runner's own review of such a branch too).
+    note = (f"{bugflow.ANSWERED_MARK}\n_The bug fixer answered an earlier review's findings in its session, or had a "
+            "commit reviewed again without changing it: read what its reviews made of them, as it waits for "
+            f"{cfg.owner_name}'s 👍._\n\n" if answered else "")
     if own:
         # SELF_MARK: the fixer has weighed these findings already, so they don't start another run of it.
-        # ANSWERED_MARK: the fixer's answers reached this review (or one it built on), so it waits for the owner's 👍.
-        note = (f"{bugflow.ANSWERED_MARK}\n_The bug fixer answered an earlier review's findings in its session, or "
-                "had a commit reviewed again without changing it: read what this review made of them, as it waits "
-                f"for {cfg.owner_name}'s 👍._\n\n"
-                if answered else "")
         return (f"{REVIEW_MARK}\n{SELF_MARK}\n{text}\n**Reviewed:** `{sha}`\n\n{note}"
                 f"_Reviewed in the bug fixer's session before it pushed, by a reviewer that read only the change; the "
                 f"fixer fixed what it judged worth fixing first, and the risk check ran on its own on "
                 f"{cfg.owner_name}'s Mac. Comment `/review` for the Review workflow's._\n")
-    return (f"{REVIEW_MARK}\n{text}\n**Reviewed:** `{sha}`\n\n"
+    return (f"{REVIEW_MARK}\n{text}\n**Reviewed:** `{sha}`\n\n{note}"
             f"_Reviewed on {cfg.owner_name}'s Mac by bugflow after each push from the bug fixer; comment `/review` "
             "for the Review workflow's._\n")
 

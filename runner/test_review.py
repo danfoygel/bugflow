@@ -1446,6 +1446,37 @@ class ClosedOnAnswerTests(unittest.TestCase):
             self.assertEqual(bugflow.thumbs_wait(set(), marked), "answered", none)
 
 
+class HeldForOwnerTests(unittest.TestCase):
+    def test_a_held_branch_holds_the_runners_own_review_too(self):
+        """A push to a branch the fixer's answers reached waits for the owner's 👍 whoever reviews it: the fixer's own
+        review, or the runner's when that isn't taken (step 4b's "push anyway")."""
+        import tempfile
+        root = tempfile.mkdtemp()
+        own = os.path.join(root, "self-abc", "review")
+        os.makedirs(own)
+        branch = "claude/bug-5-x"
+        self.assertFalse(review.held_for_owner(root, own, True, {"fixer"}, branch))
+        review.write(review.held_path(root, branch), "abc\n")
+        self.assertEqual(os.path.basename(review.held_path(root, branch)), "held-claude%2Fbug-5-x")
+        for taken in (True, False):
+            self.assertTrue(review.held_for_owner(root, own, taken, {"fixer"}, branch))
+        # Another branch, or a PR that isn't the fixer's, isn't held by it.
+        self.assertFalse(review.held_for_owner(root, own, False, {"fixer"}, "claude/bug-6-y"))
+        self.assertFalse(review.held_for_owner(root, own, False, set(), branch))
+        # Answers that reached the fixer's own review hold it, but only when that review is the one taken.
+        os.remove(review.held_path(root, branch))
+        review.write(os.path.join(root, "self-abc", "answered"), "1\n")
+        self.assertTrue(review.held_for_owner(root, own, True, {"fixer"}, branch))
+        self.assertFalse(review.held_for_owner(root, own, False, {"fixer"}, branch))
+        # The runner's own summary of a held push is marked, so the merge gate sees it.
+        cfg = bugflow.load(checkout())
+        text = review.summary_text(cfg, f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** no\n",
+                                   [], "abc1234", own=False, answered=True)
+        self.assertIn(bugflow.ANSWERED_MARK, text)
+        self.assertNotIn(bugflow.SELF_MARK, text)
+        self.assertEqual(bugflow.thumbs_wait(set(), {"body": text}), "answered")
+
+
 class PromptTests(unittest.TestCase):
     def test_prompts_fill_completely(self):
         for values, same, public in [(VALUES, False, True), (dict(VALUES, bugs_repo="me/demo"), True, True),

@@ -53,8 +53,9 @@ confirm it.
   ### 🤖 Review (Claude)
   **Verdict:** looks good to merge / merge after fixes / needs another look
   **Findings:** a numbered list, most serious first, each one line with `path/File:line` (or "None.").
-  **Closed on an answer:** only on a re-review that closed an earlier code finding on the author's answer rather
-  than a change to the code: each one, with the code you read that settles it, a line each.
+  **Closed on an answer:** only on a re-review that closed an earlier finding without a change to the code (on the
+  author's answer, or a description or screenshots now right): each one, with what you read that settles it, a line
+  each.
   **On screen:** yes, with screenshots / yes, with no screenshots / no; then what changes on screen, if anything.
   **Not checked:** what needs a device, build or run to confirm, if anything.
 
