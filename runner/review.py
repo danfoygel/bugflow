@@ -5,7 +5,7 @@ subagent in its session (`self`); right after the run that pushed, bin/bugflow's
 runs the risk check, a Claude session of its own (and the review too, for a push whose own review it can't take).
 This is everything around the Claude sessions, with no Claude:
 
-  review.py self <worktree> <reviews dir> [<since>]
+  review.py self <worktree> <reviews dir> [<since> [<answers file> | -]]
         the fixer's own review of its branch's head (everything committed), for a subagent of its session: a directory
         <reviews dir>/self-<sha> with head/, a detached checkout of that commit (so the fixer can go on working in
         its worktree while the review runs), in/ (as prepare's: the PR's text, or the branch's commit messages before there's
@@ -13,7 +13,10 @@ This is everything around the Claude sessions, with no Claude:
         prepare writes there), and review.prompt; it prints the line the fixer gives its reviewer subagent
         as its whole prompt (REVIEWER_TASK, naming review.prompt). <since>: the commit an earlier
         review in the session looked at, whose findings it has addressed since (its summary from the session's
-        stream, $BUGFLOW_SESSION_LOG). Exit 1 when it can't (said on stderr)
+        stream, $BUGFLOW_SESSION_LOG), the head itself when it answered them without a commit. <answers file> (- for
+        stdin): the fixer's answer to each of those findings, fixed (in a commit, the PR's description or its
+        screenshots) or why not, which the reviewer checks rather than raising them again. Exit 1 when it can't (said
+        on stderr)
 
   review.py prepare <checkout> <issue> <reviews dir> [<fixer log>]
         whether the issue's fix PR has a push to review. If so, a directory for it (printed): head/, a detached checkout
@@ -57,6 +60,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bugflow  # noqa: E402
@@ -249,7 +253,7 @@ def not_the_reviewers(log, own, public=True):
     isn't taken as the review: the runner reviews the push instead. Anything unexpected in the stream is a reason too
     (unexpected). `public`: for posting on the PR, so a summary naming a path on this Mac isn't taken; self_review's,
     only fed back to the next round's reviewer here, takes it."""
-    agents, pending, writes, handbacks, texts = {}, {}, {}, {}, {}
+    agents, pending, writes, handbacks, texts, wrote = {}, {}, {}, {}, {}, set()
     if not log:
         return "no stream of the session that pushed (a later check picked the push up)"
     try:
@@ -275,6 +279,7 @@ def not_the_reviewers(log, own, public=True):
                 found = pending.pop(part.get("tool_use_id"), None) if part.get("type") == "tool_result" else None
                 if found and found[1] == parent and part.get("is_error") is not True:
                     writes[found[0]] = (found[1], found[2])
+                    wrote.add((found[0], found[1]))  # every one, not only the last: who wrote each file at all
                 continue
             if part.get("type") == "text" and parent in agents:
                 texts[parent] = str(part.get("text") or "")
@@ -328,9 +333,17 @@ def not_the_reviewers(log, own, public=True):
         if name == "summary.md" and summary:
             continue
         written = writes.get(path)
+        # None there, and none from this reviewer: on a round with no commit (self_review's `again` mark), an earlier
+        # reviewer's, of the same commit, went with that review's directory when this one's was made.
+        # Only one started before it with the same prompt (ours, in the order they started): an earlier review of
+        # this commit, never a reviewer briefed some other way.
+        again = os.path.exists(os.path.join(os.path.dirname(own), "again"))
+        # And never when this reviewer wrote it: its own comments gone isn't none.
+        earlier = (written is not None and written[0] in ours and ours.index(written[0]) < ours.index(reviewer)
+                   and (path, reviewer) not in wrote)
+        if name == "comments.json" and not os.path.exists(path) and (written is None or (again and earlier)):
+            continue
         if written is None:
-            if name == "comments.json" and not os.path.exists(path):
-                continue
             return (f"the session's stream has no successful Write of {name} by a bugflow-reviewer subagent "
                     f"({len(agents)} started)")
         parent, content = written
@@ -354,7 +367,7 @@ def prepare(cfg, issue, root, log=None):
     if not number:
         raise Skip("no Fix ready comment with a PR link")
     pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json",
-            "number,state,isDraft,isCrossRepository,author,headRefOid,labels,title,body,comments")
+            "number,state,isDraft,isCrossRepository,author,headRefOid,headRefName,labels,title,body,comments")
     if pr["state"] != "OPEN" or pr["isDraft"]:
         raise Skip(f"PR #{number} is {'a draft' if pr['isDraft'] else pr['state'].lower()}")
     # Only the owner's, from a branch here: the fixer's always are.
@@ -427,15 +440,44 @@ def prepare(cfg, issue, root, log=None):
     write(os.path.join(d, "reason"), f"{cfg.ref(issue)}: {'risk check' if reviewed_by_fixer else 'review'} of PR #{number} "
                                      f"at {sha[:7]}")
     meta = {"issue": issue, "pr": number, "sha": sha, "base": base, "fixer": "fixer" in labels,
-            "rounds": sum(ADDRESSED in body(c) for c in pr["comments"]), "self": reviewed_by_fixer}
+            "rounds": sum(ADDRESSED in body(c) for c in pr["comments"]), "self": reviewed_by_fixer,
+            "answered": held_for_owner(root, own, reviewed_by_fixer, labels, pr.get("headRefName"))}
     write(os.path.join(d, "meta.json"), json.dumps(meta))
     set_status(cfg, sha, "pending", "Reviewing on the Mac…")
     return d
 
 
-def self_review(cfg, worktree, root, since=None):
+def held_path(root, branch):
+    """Where a branch's hold is kept (held-<branch>): written by self_review whenever a review of the branch is held,
+    read by later self-reviews of it and by prepare, the runner's own review included."""
+    return os.path.join(root, "held-" + urllib.parse.quote(branch or "", safe=""))
+
+
+def held_for_owner(root, own, reviewed_by_fixer, labels, branch):
+    """Whether a push's review waits for the owner's 👍 for the fixer's answers (prepare's meta `answered`): they
+    reached the fixer's own review of it (`own`, self-<sha>/review, when taken), or any review of its branch, so a
+    fix PR's push whose own review isn't taken (the runner reviews it) is held all the same."""
+    return bool((reviewed_by_fixer and answers_reached(os.path.dirname(own)))
+                or ("fixer" in labels and os.path.exists(held_path(root, branch))))
+
+
+def answers_reached(d):
+    """Whether the fixer's answers reached the review in self-<sha> `d`, or one it built on (its `answered` count,
+    carried down the session's reviews). Any sign holds the fix for the owner: that count above 0 or unreadable, the
+    same commit reviewed again (`again`), or answers in its inputs, whatever the count says."""
+    if os.path.exists(os.path.join(d, "again")) or ANSWERS_HEADING in read(os.path.join(d, "in", "earlier.md")):
+        return True  # any sign is enough, whatever the count says
+    try:
+        return int(read(os.path.join(d, "answered")).strip() or 0) > 0
+    except ValueError:
+        return True
+
+
+def self_review(cfg, worktree, root, since=None, answers=None):
     """The fixer's own review of its branch's head in `worktree` (see the module's docstring): the line the fixer
-    gives its reviewer, naming the review's prompt file."""
+    gives its reviewer, naming the review's prompt file. `answers`: the fixer's answer to each finding of the review
+    of `since` (fixed, and where, or why it left it), for this reviewer to check; `since` may be the head itself, when
+    the fixer answered that review without a commit (fixed the PR's description, say, or ruled a finding out)."""
     if git(worktree, "status", "--porcelain").strip():
         raise Skip("the worktree has uncommitted changes: commit everything first, so the review sees what's pushed")
     sha = git(worktree, "rev-parse", "HEAD").strip()
@@ -445,16 +487,94 @@ def self_review(cfg, worktree, root, since=None):
     base = git(worktree, "merge-base", "origin/main", sha).strip()
     if base == sha:
         raise Skip(f"{branch} has nothing that main doesn't")
+    os.makedirs(root, exist_ok=True)
+    os.chmod(root, 0o700)
+    session = os.environ.get("BUGFLOW_SESSION_LOG")
+    # This commit was reviewed already (a verdict, in summary.md or the session's stream): another review of it, named
+    # or not, is the same commit again, with that review's findings, and held as one. Never a first review that wipes
+    # them, for an argument put in the PR's description to pass unheld. A review stopped short left no verdict: that's
+    # done again as it was (bin/bugflow's resume).
+    here = os.path.join(root, f"self-{sha}", "review")
+    if since is None or not has_commit(worktree, since) or git(worktree, "rev-parse", since).strip() != sha:
+        if session and os.path.isdir(here) and not verdict(read(os.path.join(here, "summary.md"))):
+            why = not_the_reviewers(session, here, public=False)
+            if why:
+                print(f"review.py: no earlier review of {sha[:7]} is taken, so this is a first review of it: {why}",
+                      file=sys.stderr)
+        if verdict(read(os.path.join(here, "summary.md"))):
+            print(f"review.py: {sha[:7]} was reviewed already, so this is a re-review of the same commit, with that "
+                  f"review's findings: the fix waits for {cfg.owner_name}'s 👍", file=sys.stderr)
+            since = sha
+    if answers is not None and not since:
+        raise Skip("answers are to an earlier review: name the commit it looked at")
     open_prs = gh("pr", "list", "--repo", cfg.code_repo, "--head", branch, "--state", "open", "--json", "number")
     number = str(open_prs[0]["number"]) if open_prs else None
 
-    os.makedirs(root, exist_ok=True)
-    os.chmod(root, 0o700)
+    # An earlier review in this session, of a commit since built on (or of this one, answered without a commit): its
+    # findings are what this round addressed. Read before this review's directory is made, which for the same commit
+    # is that review's.
+    since = git(worktree, "rev-parse", since).strip() if since and has_commit(worktree, since) else None
+    own = os.path.join(root, f"self-{since}", "review") if since else ""
+    # Its reviewer gave the summary as its report, in this session's stream (bin/bugflow's BUGFLOW_SESSION_LOG), not
+    # in summary.md: the runner's not_the_reviewers writes it there, as prepare's does once the session has pushed
+    # (prepare's checks it again, for a path on this Mac, before it posts it). Why not, for the fixer to see.
+    if since and session and os.path.isdir(own) and not verdict(read(os.path.join(own, "summary.md"))):
+        why = not_the_reviewers(session, own, public=False)
+        if why:
+            print(f"review.py: the review of {since[:7]}'s summary isn't taken for this round, so it's a first review: "
+                  f"{why}", file=sys.stderr)
+    before = ""
+    if since and verdict(read(os.path.join(own, "summary.md"))):
+        inline = findings(os.path.join(own, "comments.json"))
+        before = (f"\nThis session's earlier review, of {since[:7]} (the fixer has worked on its findings since):\n\n"
+                  f"{read(os.path.join(own, 'summary.md')).strip()}\n\nIts inline comments:\n"
+                  + ("\n".join(f"- `{c['path']}:{c['line']}`: {c['body']}" for c in inline) or "(none)") + "\n")
+    # Answered rounds so far, counted down the session's reviews (each self-<sha> keeps its own): at most ANSWERED of
+    # them, as step 4b says, so the fixer can't keep answering until a reviewer gives way.
+    try:
+        answered = int(read(os.path.join(os.path.dirname(own), "answered")).strip() or 0) if since else 0
+    except ValueError:
+        answered = ANSWERED  # can't tell: no more answers, and answers_reached holds the fix for the owner
+    if before and answers and answers.strip() and answered < ANSWERED:
+        # As a reply to an inline comment on GitHub is, for the runner's review: the author's word, checked, not taken.
+        # The prompt says what an answer can close: the PR's own text, or code the reviewer reads for itself.
+        before += (f"\n{ANSWERS_HEADING}: what it fixed, in a commit or in the PR's "
+                   "description or screenshots, and why it left any as they are. They're its account, not evidence: "
+                   "check each against the code and the PR's text, as the prompt says:\n\n"
+                   + answers.strip()[:ANSWERS_LIMIT] + "\n")
+        answered += 1
+    elif answers and answers.strip():
+        why = (f"{ANSWERED} rounds are answered already (step 4b's limit)" if before else
+               f"there's no review of {since[:7] if since else 'that commit'} to answer (its summary wasn't found), "
+               "so this is a first review")
+        print(f"review.py: your answers aren't given to the reviewer: {why}", file=sys.stderr)
+    if since == sha:
+        # The same commit again: whatever changed since its last review isn't code (the fixer's answers, or its
+        # argument in the PR's description), so the fix waits for the owner's 👍 with answers on stdin or without.
+        answered = max(answered, 1)
+    # A review of this branch that answers reached, named as <since> or not, stays held: a review of one of its
+    # commits (this one too, read before its directory is made again: an answered round stopped short and resumed),
+    # or of the branch itself (held-<branch>, which outlasts a commit amended or rebased away). So a new or amended
+    # commit reviewed afresh (no <since>) doesn't drop the hold the answers put on the fix. A branch name used again
+    # later is held too: that fails safe.
+    held = held_path(root, branch)
+    if not answered:
+        branch_commits = set(git(worktree, "rev-list", f"{base}..{sha}").split())
+        if os.path.exists(held) or any(name[len("self-"):] in branch_commits
+                                       and answers_reached(os.path.join(root, name))
+                                       for name in os.listdir(root) if name.startswith("self-")):
+            answered = 1
+    if answered:
+        write(held, f"{sha}\n")
     d = os.path.join(root, f"self-{sha}")
     git(worktree, "worktree", "remove", "--force", os.path.join(d, "head"), check=False)
     shutil.rmtree(d, ignore_errors=True)
     for sub in ("in", "review"):
         os.makedirs(os.path.join(d, sub))
+    write(os.path.join(d, "answered"), f"{answered}\n")
+    if since == sha:
+        # The same commit again: the last review's answer went with its directory (not_the_reviewers' exemption).
+        write(os.path.join(d, "again"), "")
     # The reviewer reads a checkout of its own, not the worktree: the fixer verifies and takes its screenshots there
     # while the review runs (SKILL.md step 4b), with code just for the shots in it for a while. Symlinks as plain
     # files, as prepare's.
@@ -470,30 +590,17 @@ def self_review(cfg, worktree, root, since=None):
         last, earlier_text = None, "Last reviewed commit: none, a first review\n"
         text = ("# (No PR yet)\n\nThe bug fixer's change, before it opens its PR. Its commits:\n\n"
                 + git(worktree, "log", "--format=## %s%n%n%b", f"{base}..{sha}"))
-    # An earlier review in this session, of a commit since built on: its findings are what this round addressed.
-    since = git(worktree, "rev-parse", since).strip() if since and has_commit(worktree, since) else None
-    own = os.path.join(root, f"self-{since}", "review") if since else ""
-    # Its reviewer gave the summary as its report, in this session's stream (bin/bugflow's BUGFLOW_SESSION_LOG), not
-    # in summary.md: the runner's not_the_reviewers writes it there, as prepare's does once the session has pushed
-    # (prepare's checks it again, for a path on this Mac, before it posts it). Why not, for the fixer to see.
-    session = os.environ.get("BUGFLOW_SESSION_LOG")
-    if since and session and os.path.isdir(own) and not verdict(read(os.path.join(own, "summary.md"))):
-        why = not_the_reviewers(session, own, public=False)
-        if why:
-            print(f"review.py: the review of {since[:7]}'s summary isn't taken for this round, so it's a first review: "
-                  f"{why}", file=sys.stderr)
-    if since and verdict(read(os.path.join(own, "summary.md"))):
+    if before:
         last = since
-        before = findings(os.path.join(own, "comments.json"))
-        earlier_text += (f"\nThis session's earlier review, of {since[:7]} (the fixer has worked on its findings "
-                         f"since):\n\n{read(os.path.join(own, 'summary.md')).strip()}\n\nIts inline comments:\n"
-                         + ("\n".join(f"- `{c['path']}:{c['line']}`: {c['body']}" for c in before) or "(none)") + "\n")
+        earlier_text += before
     write(os.path.join(d, "in", "pr.md"), text)
     write(os.path.join(d, "in", "diff.patch"), git(worktree, *diff, base, sha))
     write(os.path.join(d, "in", "earlier.md"), earlier_text)
     if last:
         write(os.path.join(d, "in", "since.patch"), git(worktree, *diff, last, sha))
-    which = (f"a re-review: the last review looked at {last[:7]}" if last
+    which = ("a re-review of the same commit: since the last review the fixer changed no code, only answered its "
+             "findings (in/earlier.md has its answers)" if last == sha
+             else f"a re-review: the last review looked at {last[:7]}" if last
              else "the first review of this change")
     values = dict(context(cfg), pr=f"#{number}" if number else "not opened yet (the fixer reviews before it pushes)",
                   sha=sha, which=which, head=os.path.join(d, "head"), out=os.path.join(d, "review"), **{"in": os.path.join(d, "in")},
@@ -568,6 +675,9 @@ leaks = bugflow.leaks
 # can't drift apart.
 REVIEWER_TASK = "Review the change as {prompt} says: read it first, and follow it exactly."
 RISK_LIMIT = 20000  # characters of the risk check's analysis posted; GitHub takes 65536 in a comment
+ANSWERS_LIMIT = 20000  # characters of the fixer's answers to a review that the next round's reviewer gets
+ANSWERS_HEADING = "The fixer's answers to that review's findings"  # in earlier.md (answers_reached looks for it)
+ANSWERED = 2  # rounds of answers a session's reviews take (SKILL.md step 4b): past that, they don't reach the reviewer
 
 
 def rate(answer):
@@ -626,20 +736,25 @@ def post_inline(cfg, meta, comments):
     return left
 
 
-def summary_text(cfg, summary, off, sha, own=False):
+def summary_text(cfg, summary, off, sha, own=False, answered=False):
     text = re.sub(r"(?m)^\s*\*\*Reviewed:\*\*.*\n?", "", summary).strip()
     if SUMMARY not in text:
         text = f"{SUMMARY}\n{text}"
     if off:
         text += "\n**On lines outside the diff:**\n" + "\n".join(
             f"- `{c['path']}:{c['line']}`: {c['body'].replace(chr(10), ' ')}" for c in off)
+    # ANSWERED_MARK: the fixer's answers reached this review, or one of its branch, so it waits for the owner's 👍
+    # (on the runner's own review of such a branch too).
+    note = (f"{bugflow.ANSWERED_MARK}\n_The bug fixer answered an earlier review's findings in its session, or had a "
+            "commit reviewed again without changing it: read what its reviews made of them, as it waits for "
+            f"{cfg.owner_name}'s 👍._\n\n" if answered else "")
     if own:
         # SELF_MARK: the fixer has weighed these findings already, so they don't start another run of it.
-        return (f"{REVIEW_MARK}\n{SELF_MARK}\n{text}\n**Reviewed:** `{sha}`\n\n"
+        return (f"{REVIEW_MARK}\n{SELF_MARK}\n{text}\n**Reviewed:** `{sha}`\n\n{note}"
                 f"_Reviewed in the bug fixer's session before it pushed, by a reviewer that read only the change; the "
                 f"fixer fixed what it judged worth fixing first, and the risk check ran on its own on "
                 f"{cfg.owner_name}'s Mac. Comment `/review` for the Review workflow's._\n")
-    return (f"{REVIEW_MARK}\n{text}\n**Reviewed:** `{sha}`\n\n"
+    return (f"{REVIEW_MARK}\n{text}\n**Reviewed:** `{sha}`\n\n{note}"
             f"_Reviewed on {cfg.owner_name}'s Mac by bugflow after each push from the bug fixer; comment `/review` "
             "for the Review workflow's._\n")
 
@@ -712,8 +827,8 @@ def post_review(cfg, d, meta):
     lines = diff_lines(read(os.path.join(d, "in", "diff.patch")))
     on = [c for c in comments if c["line"] in lines.get(c["path"], ())]
     off = [c for c in comments if c not in on] + post_inline(cfg, meta, on)
-    gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-",
-            input=summary_text(cfg, summary, off, sha, meta.get("self")))
+    posted = summary_text(cfg, summary, off, sha, meta.get("self"), meta.get("answered"))
+    gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-", input=posted)
     write(os.path.join(marks(cfg), f"done-{sha}"), said + "\n")
     looks_good = said.lower().startswith("looks good")
     set_status(cfg, sha, "success" if looks_good else "failure", said)
@@ -757,10 +872,12 @@ def post_review(cfg, d, meta):
         return f"left {hold}"
     # Something on screen waits for the owner's 👍 (the runner's ask job says so on the PR). The summary was just
     # posted, so no 👍 can be newer than it yet: a 👍 merges it through the merge job.
-    wait = bugflow.thumbs_wait({label["name"] for label in pr["labels"]}, {"body": summary})
+    wait = bugflow.thumbs_wait({label["name"] for label in pr["labels"]}, {"body": posted})
     if wait:
         return "left " + {"screenshots": "on hold: it changes what's on screen, but shows it in no screenshots",
                           "screen": f"waiting for {cfg.owner_name}'s 👍: it changes what's on screen",
+                          "answered": f"waiting for {cfg.owner_name}'s 👍: the fixer answered its review's "
+                                      "findings in its session",
                           "unsure": f"waiting for {cfg.owner_name}'s 👍: the review didn't say whether it changes what's "
                                     "on screen"}[wait]
     why = bugflow.merge_blocker(cfg.owner, pr, inline)
@@ -864,9 +981,13 @@ def ask(cfg, issue):
     if any(WAITING in body(c) and bugflow.from_review(cfg.owner, c)
            and bugflow.when(c["createdAt"]) > bugflow.when(of_head[0]["createdAt"]) for c in pr["comments"]):
         return f"{cfg.ref(issue)}: PR #{number} labeled {bugflow.AWAITING} again (already said so for this commit)"
-    what = ("It changes what's on screen: check the screenshots in its description."
-            if bugflow.thumbs_wait(labels, summaries[-1]) == "screen" else
-            "The review didn't say whether it changes what's on screen: check whether it does, and that it's right.")
+    wait = bugflow.thumbs_wait(labels, summaries[-1])
+    what = {"screen": "It changes what's on screen: check the screenshots in its description.",
+            "answered": "The bug fixer answered its review's findings rather than only fixing them: read what the "
+                        "review made of them (its **Closed on an answer:** line, if any), and check the screenshots if "
+                        "it has any."
+            }.get(wait, "The review didn't say whether it changes what's on screen: check whether it does, and that "
+                        "it's right.")
     gh_text("pr", "comment", number, "--repo", cfg.code_repo, "--body-file", "-",
             input=f"{REVIEW_MARK}\n{WAITING} {cfg.owner_name}'s 👍\n{what} Claude's review looks good and "
                   "its checks have passed. React 👍 to the PR, or comment just 👍, and bugflow merges it within a few "
@@ -920,7 +1041,12 @@ def main(argv):
             return 1
         if argv[1] == "self":
             try:
-                print(self_review(cfg, argv[2], argv[3], argv[4] if len(argv) > 4 else None))
+                answers = None
+                if len(argv) > 5:
+                    if argv[5] != "-" and not os.path.isfile(argv[5]):
+                        raise Skip(f"no answers file {argv[5]}")
+                    answers = sys.stdin.read() if argv[5] == "-" else read(argv[5])
+                print(self_review(cfg, argv[2], argv[3], argv[4] if len(argv) > 4 else None, answers))
             except Skip as why:
                 print(f"bugflow: can't review it yet: {why}", file=sys.stderr)
                 return 1
