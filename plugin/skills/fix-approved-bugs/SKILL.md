@@ -537,8 +537,8 @@ EOF
 ```
 The reviewer checks what you did. It closes a code finding you left as it is only when it reads code that shows the
 finding doesn't apply, never on your word, the PR's description or what it can't read (git history, a device run):
-such a finding stays, with your answer beside it, for {{owner_name}} to weigh, and one it closes on your answer
-makes the fix wait for {{owner_name}}'s 👍. Verify again (step 4) beside the
+such a finding stays, with your answer beside it, for {{owner_name}} to weigh. Any answer at all makes the fix wait
+for {{owner_name}}'s 👍, so fix what you can rather than answering it. Verify again (step 4) beside the
 review when the round changed code. Never push straight after a review with findings you fixed or answered: only
 the next review clears them, and a review with findings at the head stops the PR for {{owner_name}} (its "Claude
 review" status fails, so it can't merge). At most 2 rounds, so at most 3 reviews: the first, and one after each

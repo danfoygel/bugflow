@@ -556,17 +556,24 @@ class VerifyTests(unittest.TestCase):
         self.assertIn("(ran past 0 minutes, stopped)", out)
 
     def test_one_at_a_time_in_a_worktree(self):
+        """A second verify in the same worktree waits for the first. The first's command holds until the test says
+        go, once the second has said whether it waits: no fixed sleep for a slow runner to outlast."""
         import subprocess
         import time
-        path = self.repo(["n=$(ls running-* 2>/dev/null | wc -l); touch running-$$; sleep 0.6; rm running-$$; "
-                          "[ $n -eq 0 ]"])
+        path = self.repo(["n=$(ls running-* 2>/dev/null | wc -l); touch running-$$; "
+                          "while [ ! -e go ]; do sleep 0.05; done; rm running-$$; [ $n -eq 0 ]"])
         command = [sys.executable, "-I", os.path.join(ROOT, "runner", "bugflow.py"), "verify", path]
         first = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
-        time.sleep(0.3)
-        second = subprocess.run(command, capture_output=True, text=True)
+        deadline = time.time() + 30
+        while not any(name.startswith("running-") for name in os.listdir(path)) and time.time() < deadline:
+            time.sleep(0.02)
+        second = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+        said = second.stdout.readline()   # "waiting for it", or, not waiting, its "verify in" line
+        open(os.path.join(path, "go"), "w").close()
         first_out = first.communicate()[0]
-        self.assertEqual((first.returncode, second.returncode), (0, 0), (first_out, second.stdout))
-        self.assertIn("waiting for it", second.stdout)
+        second_out = said + second.communicate()[0]
+        self.assertEqual((first.returncode, second.returncode), (0, 0), (first_out, second_out))
+        self.assertIn("waiting for it", second_out)
 
     def test_a_file_moved_out_counts_for_where_it_was(self):
         import subprocess

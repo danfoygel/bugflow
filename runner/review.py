@@ -331,9 +331,11 @@ def not_the_reviewers(log, own, public=True):
         if name == "summary.md" and summary:
             continue
         written = writes.get(path)
-        # None there, and none from this reviewer: an earlier reviewer's, of the same commit (one the fixer answered
-        # without a commit), went with that review's directory when this one's was made.
-        if name == "comments.json" and not os.path.exists(path) and (written is None or written[0] != reviewer):
+        # None there, and none from this reviewer: on a round with no commit (self_review's `again` mark), an earlier
+        # reviewer's, of the same commit, went with that review's directory when this one's was made.
+        again = os.path.exists(os.path.join(os.path.dirname(own), "again"))
+        if (name == "comments.json" and not os.path.exists(path)
+                and (written is None or (again and written[0] != reviewer))):
             continue
         if written is None:
             return (f"the session's stream has no successful Write of {name} by a bugflow-reviewer subagent "
@@ -432,10 +434,20 @@ def prepare(cfg, issue, root, log=None):
     write(os.path.join(d, "reason"), f"{cfg.ref(issue)}: {'risk check' if reviewed_by_fixer else 'review'} of PR #{number} "
                                      f"at {sha[:7]}")
     meta = {"issue": issue, "pr": number, "sha": sha, "base": base, "fixer": "fixer" in labels,
-            "rounds": sum(ADDRESSED in body(c) for c in pr["comments"]), "self": reviewed_by_fixer}
+            "rounds": sum(ADDRESSED in body(c) for c in pr["comments"]), "self": reviewed_by_fixer,
+            "answered": reviewed_by_fixer and answers_reached(os.path.dirname(own))}
     write(os.path.join(d, "meta.json"), json.dumps(meta))
     set_status(cfg, sha, "pending", "Reviewing on the Mac…")
     return d
+
+
+def answers_reached(d):
+    """Whether the fixer's answers reached the review in self-<sha> `d`, or one it built on (its `answered` count,
+    carried down the session's reviews). One it can't read counts as yes: it holds the fix for the owner."""
+    try:
+        return int(read(os.path.join(d, "answered")).strip() or 0) > 0
+    except ValueError:
+        return True
 
 
 def self_review(cfg, worktree, root, since=None, answers=None):
@@ -484,7 +496,7 @@ def self_review(cfg, worktree, root, since=None, answers=None):
     try:
         answered = int(read(os.path.join(os.path.dirname(own), "answered")).strip() or 0) if since else 0
     except ValueError:
-        answered = ANSWERED
+        answered = ANSWERED  # can't tell: no more answers, and answers_reached holds the fix for the owner
     if before and answers and answers.strip() and answered < ANSWERED:
         # As a reply to an inline comment on GitHub is, for the runner's review: the author's word, checked, not taken.
         # The prompt says what an answer can close: the PR's own text, or code the reviewer reads for itself.
@@ -504,6 +516,9 @@ def self_review(cfg, worktree, root, since=None, answers=None):
     for sub in ("in", "review"):
         os.makedirs(os.path.join(d, sub))
     write(os.path.join(d, "answered"), f"{answered}\n")
+    if since == sha:
+        # The same commit again: the last review's answer went with its directory (not_the_reviewers' exemption).
+        write(os.path.join(d, "again"), "")
     # The reviewer reads a checkout of its own, not the worktree: the fixer verifies and takes its screenshots there
     # while the review runs (SKILL.md step 4b), with code just for the shots in it for a while. Symlinks as plain
     # files, as prepare's.
@@ -664,7 +679,7 @@ def post_inline(cfg, meta, comments):
     return left
 
 
-def summary_text(cfg, summary, off, sha, own=False):
+def summary_text(cfg, summary, off, sha, own=False, answered=False):
     text = re.sub(r"(?m)^\s*\*\*Reviewed:\*\*.*\n?", "", summary).strip()
     if SUMMARY not in text:
         text = f"{SUMMARY}\n{text}"
@@ -673,7 +688,11 @@ def summary_text(cfg, summary, off, sha, own=False):
             f"- `{c['path']}:{c['line']}`: {c['body'].replace(chr(10), ' ')}" for c in off)
     if own:
         # SELF_MARK: the fixer has weighed these findings already, so they don't start another run of it.
-        return (f"{REVIEW_MARK}\n{SELF_MARK}\n{text}\n**Reviewed:** `{sha}`\n\n"
+        # ANSWERED_MARK: the fixer's answers reached this review (or one it built on), so it waits for the owner's 👍.
+        note = (f"{bugflow.ANSWERED_MARK}\n_The bug fixer answered an earlier review's findings in its session: "
+                f"read what this review made of them before you 👍 it, as it waits for {cfg.owner_name}'s 👍._\n\n"
+                if answered else "")
+        return (f"{REVIEW_MARK}\n{SELF_MARK}\n{text}\n**Reviewed:** `{sha}`\n\n{note}"
                 f"_Reviewed in the bug fixer's session before it pushed, by a reviewer that read only the change; the "
                 f"fixer fixed what it judged worth fixing first, and the risk check ran on its own on "
                 f"{cfg.owner_name}'s Mac. Comment `/review` for the Review workflow's._\n")
@@ -750,8 +769,8 @@ def post_review(cfg, d, meta):
     lines = diff_lines(read(os.path.join(d, "in", "diff.patch")))
     on = [c for c in comments if c["line"] in lines.get(c["path"], ())]
     off = [c for c in comments if c not in on] + post_inline(cfg, meta, on)
-    gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-",
-            input=summary_text(cfg, summary, off, sha, meta.get("self")))
+    posted = summary_text(cfg, summary, off, sha, meta.get("self"), meta.get("answered"))
+    gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-", input=posted)
     write(os.path.join(marks(cfg), f"done-{sha}"), said + "\n")
     looks_good = said.lower().startswith("looks good")
     set_status(cfg, sha, "success" if looks_good else "failure", said)
@@ -795,12 +814,12 @@ def post_review(cfg, d, meta):
         return f"left {hold}"
     # Something on screen waits for the owner's 👍 (the runner's ask job says so on the PR). The summary was just
     # posted, so no 👍 can be newer than it yet: a 👍 merges it through the merge job.
-    wait = bugflow.thumbs_wait({label["name"] for label in pr["labels"]}, {"body": summary})
+    wait = bugflow.thumbs_wait({label["name"] for label in pr["labels"]}, {"body": posted})
     if wait:
         return "left " + {"screenshots": "on hold: it changes what's on screen, but shows it in no screenshots",
                           "screen": f"waiting for {cfg.owner_name}'s 👍: it changes what's on screen",
-                          "answered": f"waiting for {cfg.owner_name}'s 👍: its review closed a code finding on the "
-                                      "fixer's answer, not a fix",
+                          "answered": f"waiting for {cfg.owner_name}'s 👍: the fixer answered its review's "
+                                      "findings in its session",
                           "unsure": f"waiting for {cfg.owner_name}'s 👍: the review didn't say whether it changes what's "
                                     "on screen"}[wait]
     why = bugflow.merge_blocker(cfg.owner, pr, inline)
@@ -906,8 +925,9 @@ def ask(cfg, issue):
         return f"{cfg.ref(issue)}: PR #{number} labeled {bugflow.AWAITING} again (already said so for this commit)"
     wait = bugflow.thumbs_wait(labels, summaries[-1])
     what = {"screen": "It changes what's on screen: check the screenshots in its description.",
-            "answered": "Its review closed a code finding on the bug fixer's answer, not a fix (its **Closed on an "
-                        "answer:** line): read the finding and the answer, and check the screenshots if it has any."
+            "answered": "The bug fixer answered its review's findings rather than only fixing them: read what the "
+                        "review made of them (its **Closed on an answer:** line, if any), and check the screenshots if "
+                        "it has any."
             }.get(wait, "The review didn't say whether it changes what's on screen: check whether it does, and that "
                         "it's right.")
     gh_text("pr", "comment", number, "--repo", cfg.code_repo, "--body-file", "-",

@@ -7,8 +7,9 @@ the same finding again because the fixer's reason was only on the issue, so it r
 gives it to the next reviewer as a claim to check, never as evidence. An answer closes a finding about the PR's
 description or screenshots once the PR has it right. It closes a code finding only when the reviewer reads code that
 shows the finding doesn't apply, never on the fixer's word, the PR's description or what the reviewer can't read (git
-history, a device run), and the summary lists each one on a **Closed on an answer:** line. A fix whose review has
-one waits for the owner's 👍, even when it's low risk with nothing on screen. Any other finding stays, with the
+history, a device run), and the summary lists each one on a **Closed on an answer:** line. A fix whose reviews the
+fixer's answers reached waits for the owner's 👍, even when it's low risk with nothing on screen: the runner marks its
+posted summary so, rather than trusting the reviewer to list what it closed. Any other finding stays, with the
 fixer's answer beside it, for the owner, and answers reach at most two rounds' reviews (`self-review` drops them
 after that, and says so). `<since>` can be the head itself, so a round where the fixer
 changed no code reviews the same commit again. Step 4b no longer pushes straight after a review whose findings the

@@ -704,6 +704,20 @@ class PostFailureTests(unittest.TestCase):
                          "left on hold: it changes what's on screen, but shows it in no screenshots")
         self.assertNotIn("pr merge", "\n".join(self.calls))
 
+    def test_a_fix_whose_review_the_fixer_answered_waits_for_a_thumbs_up(self):
+        """The fixer's answers reached its review: the summary is marked, and the fix waits for the owner's 👍 even
+        though it says looks good, low risk, nothing on screen, and names nothing closed on an answer."""
+        import json
+        review.write(os.path.join(self.dir, "meta.json"), json.dumps(
+            {"issue": 5, "pr": "9", "sha": "abc1234", "base": "000", "fixer": True, "rounds": 0, "self": True,
+             "answered": True}))
+        self.assertEqual(review.post(self.cfg, self.dir),
+                         "left waiting for Sam's 👍: the fixer answered its review's findings in its session")
+        summary = next(c for c in self.calls if bugflow.SUMMARY in c)
+        self.assertIn(bugflow.ANSWERED_MARK, summary)
+        self.assertIn("The bug fixer answered an earlier review's findings in its session", summary)
+        self.assertNotIn("pr merge", "\n".join(self.calls))
+
     def test_another_pr_is_rated_but_never_merged(self):
         import json
         review.write(os.path.join(self.dir, "meta.json"), json.dumps(
@@ -1000,6 +1014,15 @@ class SelfReviewTests(unittest.TestCase):
         # The last review's answer went with its directory: this round's reviewer starts with none.
         self.assertEqual(os.listdir(os.path.join(d, "review")), [])
         self.assertEqual(review.read(os.path.join(d, "head", "app.py")), "x = 1\n")
+        # Marked as a round with no commit, and as one the fixer's answers reached (prepare holds it for a 👍).
+        self.assertTrue(os.path.exists(os.path.join(d, "again")))
+        self.assertTrue(review.answers_reached(d))
+        # A first review of a commit is neither.
+        review.self_review(cfg, self.work, self.root)
+        self.assertFalse(os.path.exists(os.path.join(d, "again")))
+        self.assertFalse(review.answers_reached(d))
+        review.write(os.path.join(d, "answered"), "garbled\n")
+        self.assertTrue(review.answers_reached(d))
 
     def test_answers_reach_at_most_two_rounds(self):
         """Step 4b's two rounds, in code: a third round's answers don't reach its reviewer, so the fixer can't keep
@@ -1143,6 +1166,9 @@ class ReviewerWroteTests(unittest.TestCase):
         os.remove(os.path.join(self.own, "summary.md"))
         self.stream(self.agent(), *self.write("comments.json", "[{}]"), self.handback(self.summary),
                     second, self.handback(self.summary, parent="a2"))
+        # Not a round with no commit (no `again` mark): an earlier reviewer's comments gone is never passed over.
+        self.assertIn("comments.json is from another", review.not_the_reviewers(self.log, self.own))
+        review.write(os.path.join(self.d, "again"), "")
         self.assertIsNone(review.not_the_reviewers(self.log, self.own))
         self.assertEqual(review.read(os.path.join(self.own, "summary.md")), self.summary)
         self.assertFalse(os.path.exists(os.path.join(self.own, "comments.json")))
@@ -1296,6 +1322,9 @@ class ClosedOnAnswerTests(unittest.TestCase):
         for none in ("", "**Closed on an answer:** None.\n", "Closed on an answer: none\n"):
             self.assertFalse(bugflow.closed_on_answer(summary(none)), none)
             self.assertIsNone(bugflow.thumbs_wait(set(), summary(none)), none)
+            # The fixer's answers reached the review: held, whatever the reviewer wrote (or left out).
+            marked = {"body": summary(none)["body"] + bugflow.ANSWERED_MARK + "\n"}
+            self.assertEqual(bugflow.thumbs_wait(set(), marked), "answered", none)
 
 
 class PromptTests(unittest.TestCase):
