@@ -537,15 +537,14 @@ EOF
 ```
 The reviewer checks what you did. It closes a code finding you left as it is only when it reads code that shows the
 finding doesn't apply, never on your word, the PR's description or what it can't read (git history, a device run):
-such a finding stays, with your answer beside it, for {{owner_name}} to weigh. Any answer at all makes the fix wait
-for {{owner_name}}'s 👍, so fix what you can rather than answering it. Verify again (step 4) beside the
-review when the round changed code. Never push straight after a review with findings you fixed or answered: only
-the next review clears them, and a review with findings at the head stops the PR for {{owner_name}} (its "Claude
-review" status fails, so it can't merge). At most 2 rounds, so at most 3 reviews: the first, and one after each
-round (`self-review` gives no third round's answers to its reviewer). The third is the last: change nothing after
-it (whatever it still finds stands on the PR for {{owner_name}}), then push. So you always push the commit the last
-review looked at
-(`git -C "$W" rev-parse HEAD` is its sha); anything committed after it gets the runner's own review instead, with
+such a finding stays, with your answer beside it, for {{owner_name}} to weigh. Any answer at all, and any review of the
+same commit again, makes the fix wait for {{owner_name}}'s 👍, so fix what you can rather than answering it. Verify
+again (step 4) beside the review when the round changed code. Never push straight after a review with findings you
+fixed or answered: only the next review clears them, and a review with findings at the head stops the PR for
+{{owner_name}} (its "Claude review" status fails, so it can't merge). At most 2 rounds, so at most 3 reviews: the
+first, and one after each round (`self-review` gives no third round's answers to its reviewer). The third is the
+last: change nothing after it (whatever it still finds stands on the PR for {{owner_name}}), then push. So you always
+push the commit the last review looked at (`git -C "$W" rev-parse HEAD` is its sha); anything committed after it gets the runner's own review instead, with
 rounds of its own, which is the slow way this step replaces. Once your run ends, the runner posts that last review on the
 PR as the reviewer wrote it (its summary, inline comments and the "Claude review" status), and a risk check that never
 sees your session rates the fix; a low-risk one merges on that review, so never edit the reviewer's answer. The

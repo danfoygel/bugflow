@@ -715,7 +715,8 @@ class PostFailureTests(unittest.TestCase):
                          "left waiting for Sam's 👍: the fixer answered its review's findings in its session")
         summary = next(c for c in self.calls if bugflow.SUMMARY in c)
         self.assertIn(bugflow.ANSWERED_MARK, summary)
-        self.assertIn("The bug fixer answered an earlier review's findings in its session", summary)
+        self.assertIn("The bug fixer answered an earlier review's findings in its session, or had a commit reviewed "
+                      "again", summary)
         self.assertNotIn("pr merge", "\n".join(self.calls))
 
     def test_another_pr_is_rated_but_never_merged(self):
@@ -1017,6 +1018,14 @@ class SelfReviewTests(unittest.TestCase):
         # Marked as a round with no commit, and as one the fixer's answers reached (prepare holds it for a 👍).
         self.assertTrue(os.path.exists(os.path.join(d, "again")))
         self.assertTrue(review.answers_reached(d))
+        # With no answers on stdin, the same commit again is held all the same: what changed isn't code (an argument
+        # put in the PR's description, say), so the reviewer's word alone can't let it merge.
+        review.write(os.path.join(d, "review", "summary.md"),
+                     f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Findings:** 1. The description is stale\n")
+        review.write(os.path.join(d, "answered"), "0\n")
+        review.self_review(cfg, self.work, self.root, sha[:7])
+        self.assertTrue(review.answers_reached(d))
+        self.assertIn("a re-review of the same commit", review.read(os.path.join(d, "review.prompt")))
         # A first review of a commit is neither.
         review.self_review(cfg, self.work, self.root)
         self.assertFalse(os.path.exists(os.path.join(d, "again")))

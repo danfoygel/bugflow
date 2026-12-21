@@ -510,6 +510,10 @@ def self_review(cfg, worktree, root, since=None, answers=None):
                f"there's no review of {since[:7] if since else 'that commit'} to answer (its summary wasn't found), "
                "so this is a first review")
         print(f"review.py: your answers aren't given to the reviewer: {why}", file=sys.stderr)
+    if since == sha:
+        # The same commit again: whatever changed since its last review isn't code (the fixer's answers, or its
+        # argument in the PR's description), so the fix waits for the owner's 👍 with answers on stdin or without.
+        answered = max(answered, 1)
     d = os.path.join(root, f"self-{sha}")
     git(worktree, "worktree", "remove", "--force", os.path.join(d, "head"), check=False)
     shutil.rmtree(d, ignore_errors=True)
@@ -689,8 +693,9 @@ def summary_text(cfg, summary, off, sha, own=False, answered=False):
     if own:
         # SELF_MARK: the fixer has weighed these findings already, so they don't start another run of it.
         # ANSWERED_MARK: the fixer's answers reached this review (or one it built on), so it waits for the owner's 👍.
-        note = (f"{bugflow.ANSWERED_MARK}\n_The bug fixer answered an earlier review's findings in its session: "
-                f"read what this review made of them before you 👍 it, as it waits for {cfg.owner_name}'s 👍._\n\n"
+        note = (f"{bugflow.ANSWERED_MARK}\n_The bug fixer answered an earlier review's findings in its session, or "
+                "had a commit reviewed again without changing it: read what this review made of them, as it waits "
+                f"for {cfg.owner_name}'s 👍._\n\n"
                 if answered else "")
         return (f"{REVIEW_MARK}\n{SELF_MARK}\n{text}\n**Reviewed:** `{sha}`\n\n{note}"
                 f"_Reviewed in the bug fixer's session before it pushed, by a reviewer that read only the change; the "
