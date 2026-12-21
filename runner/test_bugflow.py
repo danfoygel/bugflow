@@ -3890,7 +3890,10 @@ class OptimizeTests(unittest.TestCase):
         self.assertIn("| large | 1 | $3.50 | 30 |", text)
         self.assertIn("| housekeeping | 1 | $0.20 | 1 |", text)
         self.assertIn("| small | 1 | $0.50 | 20 |", text)
-        self.assertIn("## 2026-12-04 12:00 · small: sonnet, medium · $0.50 · 20 min · 1 go", text)
+        # Its minutes without the sleep, and the sleep beside them.
+        self.assertIn("## 2026-12-04 12:00 · small: sonnet, medium · $0.50 · 20 min · 40 min asleep · 1 go", text)
+        # No sleep to show: none counted (no figures), or a reboot's.
+        self.assertIn("## 2026-12-04 14:00 · optimize: opus, high · $0.10 · 10 min · 1 go", text)
         self.assertIn("- said at the end: Opened PR #10.", text)
         self.assertIn("| optimize | 1 | $0.10 | 10 |", text)
         self.assertIn("## 2026-12-04 10:00 · large: opus, high · $3.50 · 30 min · 2 goes", text)

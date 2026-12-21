@@ -168,6 +168,15 @@ UPDATE_ID=""
 # Whether this is launchd's run (`run --wake`), which a pause stops; one by hand goes ahead.
 BY_LAUNCHD=0
 export PATH="${BUGFLOW_PATH:+$BUGFLOW_PATH:}$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+# Before every Claude session (a fix, a resume, a local review or risk check, the optimizer): keeps the Mac from
+# sleeping for as long as the session lives. launchd's run in the background isn't user activity, so idle sleep went
+# ahead mid-session, and a session then moved only in the dark wakes, a few seconds every 15 minutes: 20 minutes of
+# work took all night, and a device data pull lost its network and gave up. -i holds off idle sleep; -s system sleep
+# too, on AC power. The session's commands (verify, builds, the simulator) are its children, so they're covered. The
+# assertion goes when the session exits, however it ends. Nothing where there's no caffeinate (not a Mac). Not for the
+# /rename calls, which take a moment.
+KEEP_AWAKE=()
+command -v caffeinate >/dev/null 2>&1 && KEEP_AWAKE=(caffeinate -i -s)
 export BUGFLOW_BIN="$ROOT/bin/bugflow"
 export BUGFLOW_HOME="$HOME_DIR"   # for runner/bugflow.py's and review.py's state
 mkdir -p "$HOME_DIR"
@@ -778,8 +787,8 @@ asked to end."
         echo "$(stamp) start $r_session ($r_tier: $r_model, $r_effort$(asleep)): $r_reasons (resumed after bugflow's update)" \
             >>"$state/runs.log"
         local again; instructions_again "$r_log"
-        BUGFLOW_SESSION_LOG=$r_log "$CLAUDE" -p "$prompt" --resume "$r_session" --model "$r_model" --effort "$r_effort" \
-            --settings "$hooks" \
+        BUGFLOW_SESSION_LOG=$r_log ${KEEP_AWAKE[@]+"${KEEP_AWAKE[@]}"} "$CLAUDE" -p "$prompt" --resume "$r_session" \
+            --model "$r_model" --effort "$r_effort" --settings "$hooks" \
             --permission-mode auto --max-budget-usd "$left" "${SESSION_FLAGS[@]}" ${reviewer[@]+"${reviewer[@]}"} \
             ${again[@]+"${again[@]}"} --output-format stream-json --verbose </dev/null >>"$r_log" 2>&1
         code=$?
@@ -844,8 +853,8 @@ finish as your instructions say, and end the way you were asked to end."
     echo "$(stamp) start $session ($tier: $model, $effort$(asleep)): $reasons (resumed: its turn ended with work" \
         "going in the background)" >>"$state/runs.log"
     local again; instructions_again "$log"
-    BUGFLOW_SESSION_LOG=$log "$CLAUDE" -p "$prompt" --resume "$session" --model "$model" --effort "$effort" \
-        --settings "$hooks" --permission-mode auto --max-budget-usd "$left" "${SESSION_FLAGS[@]}" \
+    BUGFLOW_SESSION_LOG=$log ${KEEP_AWAKE[@]+"${KEEP_AWAKE[@]}"} "$CLAUDE" -p "$prompt" --resume "$session" \
+        --model "$model" --effort "$effort" --settings "$hooks" --permission-mode auto --max-budget-usd "$left" "${SESSION_FLAGS[@]}" \
         ${reviewer[@]+"${reviewer[@]}"} ${again[@]+"${again[@]}"} --output-format stream-json --verbose \
         </dev/null >>"$log" 2>&1
     code=$?
@@ -896,7 +905,8 @@ characters, by issue number only (no names, no report text), e.g. \`Title: Close
     # SESSION_FLAGS, so a setting can't turn that off) until the conversation is compacted, and the resumes pass them
     # too for after that (instructions_again). No MCP servers: the fixer works with Bash,
     # and the owner's connectors (mail, drive, the Xcode server) only made its prompt longer and its tools vary.
-    BUGFLOW_SESSION_LOG=$log "$CLAUDE" -p "$prompt" --model "$model" --effort "$effort" --session-id "$session" \
+    BUGFLOW_SESSION_LOG=$log ${KEEP_AWAKE[@]+"${KEEP_AWAKE[@]}"} "$CLAUDE" -p "$prompt" --model "$model" --effort "$effort" \
+        --session-id "$session" \
         --name "$started · ${issues:-test}" --settings "$hooks" --permission-mode auto --max-budget-usd "$budget" \
         --append-system-prompt "$instructions" "${SESSION_FLAGS[@]}" ${reviewer[@]+"${reviewer[@]}"} \
         --output-format stream-json --verbose </dev/null >"$log" 2>&1
@@ -931,7 +941,8 @@ characters, by issue number only (no names, no report text), e.g. \`Title: Close
 # runner/review.py does.
 check_session() {
     local kind=$1 dir=$2 log=$3 session=$4 model=$5 effort=$6 budget=$7
-    (cd "$dir/head" && "$CLAUDE" -p "$(cat "$dir/$kind.prompt")" --model "$model" --effort "$effort" \
+    (cd "$dir/head" && ${KEEP_AWAKE[@]+"${KEEP_AWAKE[@]}"} "$CLAUDE" -p "$(cat "$dir/$kind.prompt")" \
+        --model "$model" --effort "$effort" \
         --session-id "$session" --no-session-persistence --restricted --strict-mcp-config \
         --tools Read,Glob,Grep,Write --permission-mode dontAsk \
         --allowedTools "Read(/$dir/head/**)" "Read(/$dir/in/**)" "Read(/$dir/$kind/**)" "Edit(/$dir/$kind/**)" \
@@ -1027,8 +1038,8 @@ end with the Finish line."
     sessions_run=1
     echo "$(stamp) start $last_session ($last_tier: $last_model, $last_effort$(asleep)): $reasons" >>"$state/runs.log"
     local again; instructions_again "$last_log"
-    BUGFLOW_SESSION_LOG=$last_log "$CLAUDE" -p "$prompt" --resume "$last_session" --model "$last_model" \
-        --effort "$last_effort" \
+    BUGFLOW_SESSION_LOG=$last_log ${KEEP_AWAKE[@]+"${KEEP_AWAKE[@]}"} "$CLAUDE" -p "$prompt" --resume "$last_session" \
+        --model "$last_model" --effort "$last_effort" \
         --settings "$hooks" --permission-mode auto --max-budget-usd "$last_budget" "${SESSION_FLAGS[@]}" \
         ${reviewer[@]+"${reviewer[@]}"} ${again[@]+"${again[@]}"} --output-format stream-json --verbose \
         </dev/null >>"$last_log" 2>&1
@@ -1180,8 +1191,8 @@ $owner_name is not present to answer questions. Read the digest, look into what 
 instructions call for (or none), and end with the summary and the Title line they ask for."
     printf '%s\n\n%s\n' "$prompt" "$rules" >"${log%.jsonl}.prompt.txt"
     printf '%s\n' "$rules" >"${log%.jsonl}.instructions.txt"
-    "$CLAUDE" -p "$prompt" --model "$model" --effort "$effort" --session-id "$session" \
-        --name "$started · optimize" --settings "$hooks" --max-budget-usd "$budget" --append-system-prompt "$rules" \
+    ${KEEP_AWAKE[@]+"${KEEP_AWAKE[@]}"} "$CLAUDE" -p "$prompt" --model "$model" --effort "$effort" \
+        --session-id "$session" --name "$started · optimize" --settings "$hooks" --max-budget-usd "$budget" --append-system-prompt "$rules" \
         --tools Read,Glob,Grep,Write --permission-mode dontAsk \
         --allowedTools "Read(/$w/**)" "Read(/$dir/**)" "Read(/$state/runs/**)" "Read(/$ROOT/bin/**)" "Read(/$ROOT/runner/**)" "Read(/$ROOT/plugin/**)" "Edit(/$dir/out/**)" \
         --add-dir "$w" "$dir" "$state/runs" "$ROOT/bin" "$ROOT/runner" "$ROOT/plugin" "${SESSION_FLAGS[@]}" --output-format stream-json --verbose \

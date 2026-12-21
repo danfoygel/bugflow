@@ -3889,14 +3889,18 @@ RUN_END = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) end +(\S+) \(exit ([^;)
 ASLEEP = re.compile(r"; asleep (\d+)$")
 
 
-def awake_minutes(start, end, slept_start, slept_end):
-    """A run's minutes from its start and end lines (epoch seconds), less the time the Mac slept in between: the
-    lines' asleep figures, when both have one and they count from the same boot (a later figure that's smaller
-    would be a reboot's)."""
-    seconds = end - start
+def slept_minutes(slept_start, slept_end):
+    """How long the Mac slept during a run: its start and end lines' asleep figures, when both have one and they count
+    from the same boot (a later figure that's smaller would be a reboot's); else 0."""
     if slept_start is not None and slept_end is not None and slept_end >= slept_start:
-        seconds -= slept_end - slept_start
-    return max(0, seconds) / 60
+        return (slept_end - slept_start) / 60
+    return 0
+
+
+def awake_minutes(start, end, slept_start, slept_end):
+    """A run's minutes from its start and end lines (epoch seconds), less the time the Mac slept in between
+    (slept_minutes)."""
+    return max(0, (end - start) / 60 - slept_minutes(slept_start, slept_end))
 
 
 def stamp_epoch(stamp):
@@ -4036,6 +4040,8 @@ def digest(cfg, since, limit=OPTIMIZE_MAX_SESSIONS):
         # Time it was going, not the Mac's sleep: a run started before the lid closed waits until it opens.
         minutes = sum(awake_minutes(start, end, slept, woke)
                       for start, end, _, slept, woke in session["goes"] if end is not None)
+        # And the sleep beside it: a session that slept through its work took hours on the clock for minutes of it.
+        slept = sum(slept_minutes(before, after) for _, end, _, before, after in session["goes"] if end is not None)
         total = totals.setdefault(tier, [0, 0.0, 0.0])
         total[0] += 1
         total[1] += cost
@@ -4044,7 +4050,8 @@ def digest(cfg, since, limit=OPTIMIZE_MAX_SESSIONS):
         ended = ", ".join(r.get("subtype", "?") for r in stats["results"]) or "no result"
         tokens = stats["tokens"]
         block = [f"## {session['start'][:16]} · {session['settings'] or 'untiered'} · ${cost:.2f} · "
-                 f"{minutes:.0f} min · {len(session['goes'])} go{'es' if len(session['goes']) > 1 else ''}",
+                 f"{minutes:.0f} min{f' · {slept:.0f} min asleep' if round(slept) else ''} · "
+                 f"{len(session['goes'])} go{'es' if len(session['goes']) > 1 else ''}",
                  f"- job: {tidy(reasons)[:300]}",
                  f"- ended: {ended}; turns {sum(r.get('num_turns') or 0 for r in stats['results'])}"
                  + (f"; permission denials: {dict(stats['denials'])}" if stats["denials"] else "")]
