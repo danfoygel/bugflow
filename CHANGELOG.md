@@ -5,6 +5,16 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**A fixer that fixes its PR's description or screenshots has that checked before it pushes.** A finding from the
+fixer's own review about the PR's description or screenshots isn't fixed by a commit, so no new review ran after the
+fixer fixed it, and the review posted at the head still said "merge after fixes". That red "Claude review" status
+kept the owner from merging, and a 👍 didn't help either. Now step 4b has the fixer review the same commit again after
+such a fix (`bugflow self-review <worktree> <head>`; any review of a commit that has one already is the same), and
+never push straight after a review whose findings it fixed. That re-review closes a finding about the description or
+screenshots once the PR has it right; every other finding stands, whatever the PR's text now says. Its summary is
+marked as a re-review, so the fix waits for the owner's 👍 even when it's low risk with nothing on screen: the fixer
+writes the PR's text, so its word there doesn't merge a fix by itself.
+
 **A fix whose review was stopped before it finished is resumed instead of dropped.** The fixer starts its self-review
 in the background and is told it's notified when the review ends. When the fixer ends its turn to wait, `claude -p`
 waits for the review and then gives the fixer another turn, but only for so long. A review that ran about ten minutes
