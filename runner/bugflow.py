@@ -157,6 +157,8 @@ ON_SCREEN = re.compile(r"^[ \t]*(?:[-*][ \t]+)?\*\*On screen:?\*\*:?[ \t]*(\w*)"
 # On the fixer's own re-review of the same commit, or after the PR's title or description changed (review.py's
 # summary_text): the fixer writes that text, so the fix waits for the owner's 👍 whatever the review says.
 REREVIEWED_MARK = "<!-- bugflow-rereviewed -->"
+# The same hold as posted while the fixer's answers went to its reviews (#200): a summary on a PR still open holds it.
+ANSWERED_MARK = "<!-- bugflow-answered -->"
 # The owner's 👍: a comment of only that (any skin tone, :+1: or :thumbsup:), or a 👍 reaction on the PR. Anything
 # more in a comment is feedback for the fixer. The fixer posts as the owner too, so a 👍 made while one of the runner's
 # sessions was going, for any repo (their runs.log, give or take SESSION_MARGIN), doesn't count when that session may
@@ -1279,7 +1281,7 @@ def thumbs_wait(labels, summary):
     said = screen_said(summary)
     if NO_SCREENSHOTS in labels or (said and SCREENSHOTS not in labels):
         return "screenshots"
-    if REREVIEWED_MARK in body(summary or {}):
+    if REREVIEWED_MARK in body(summary or {}) or ANSWERED_MARK in body(summary or {}):
         return "again"
     if SCREENSHOTS in labels:
         return "screen"

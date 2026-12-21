@@ -720,6 +720,8 @@ class PostFailureTests(unittest.TestCase):
         # The merge gate reads the same mark from the PR.
         self.assertEqual(bugflow.thumbs_wait(set(), {"body": summary.split(" <<< ", 1)[1]}), "again")
         self.assertEqual(bugflow.thumbs_wait({bugflow.NO_SCREENSHOTS}, {"body": summary}), "screenshots")
+        # The mark posted while #200's answers held fixes still holds a PR open since.
+        self.assertEqual(bugflow.thumbs_wait(set(), {"body": f"{bugflow.SUMMARY}\n{bugflow.ANSWERED_MARK}\n"}), "again")
 
     def test_another_pr_is_rated_but_never_merged(self):
         import json
