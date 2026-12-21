@@ -997,6 +997,17 @@ class SelfReviewTests(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(later, "held")))
         self.assertFalse(os.path.exists(os.path.join(later, "again")))
 
+    def test_a_same_commit_round_is_held_without_its_earlier_summary(self):
+        """The head named as <since> but its review's summary not found (not taken from the session's stream): a first
+        review of it, but still held, as a round with no code change always is."""
+        cfg = bugflow.load(self.work)
+        sha = self.sha()
+        review.self_review(cfg, self.work, self.root)
+        review.self_review(cfg, self.work, self.root, sha)
+        d = os.path.join(self.root, f"self-{sha}")
+        self.assertFalse(os.path.exists(os.path.join(d, "again")))
+        self.assertTrue(os.path.exists(os.path.join(d, "held")))
+
     def test_a_round_that_changed_the_prs_text_is_held(self):
         """A round that fixed code and also changed the PR's title or description: the next review reads the PR's text
         as the fixer wrote it, so it's marked `held` (prepare holds it for the owner's 👍). A change in the PR's

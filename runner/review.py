@@ -507,7 +507,8 @@ def self_review(cfg, worktree, root, since=None):
     # comments, which others add): a re-review after it changed is held for the owner, code fixed beside it or not.
     told = read(os.path.join(root, f"self-{since}", "in", "told.md")) if before else ""
     # A review built on a held one is held too: what that one closed on the fixer's text still stands in it.
-    held = bool(before) and (since == sha or os.path.exists(os.path.join(root, f"self-{since}", "held")))
+    # The head named as <since> is a round with no code change, held whether or not that review's summary is found.
+    held = since == sha or (bool(before) and os.path.exists(os.path.join(root, f"self-{since}", "held")))
     d = os.path.join(root, f"self-{sha}")
     git(worktree, "worktree", "remove", "--force", os.path.join(d, "head"), check=False)
     shutil.rmtree(d, ignore_errors=True)
