@@ -1497,10 +1497,11 @@ echo "local: ok, ${SECONDS}s"
 K="$T/keep"
 mkdir -p "$K/bin" "$K/home"
 printf '#!/bin/bash\necho "[]"\n' >"$K/bin/gh"
-# The fixer's stand-in claude and xcrun, recording in $K, not in the fixer's runs' $T beside it.
+# The fixer's stand-in claude, xcrun and caffeinate, recording in $K, not in the fixer's runs' $T beside it.
 sed "s|$T/|$K/|g" "$T/bin/claude" >"$K/bin/claude"
 sed "s|$T/|$K/|g" "$T/bin/xcrun" >"$K/bin/xcrun"
-chmod +x "$K/bin/gh" "$K/bin/claude" "$K/bin/xcrun"
+cp "$T/bin/caffeinate" "$K/bin/caffeinate"
+chmod +x "$K/bin/gh" "$K/bin/claude" "$K/bin/xcrun" "$K/bin/caffeinate"
 fast_tools "$K/bin"
 git init -q --bare "$K/origin.git"
 git clone -q "$K/origin.git" "$K/repo" 2>/dev/null
