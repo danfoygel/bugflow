@@ -396,9 +396,10 @@ of the fixer for each round. Now a round is a few minutes inside the session tha
   the PR's description or screenshots once `pr.md` has it right, and a code finding only when the reviewer reads code
   that shows it doesn't apply, listed on the summary's **Closed on an answer:** line; anything else stays, with the
   answer beside it, for you. A fix whose reviews the fixer's answers reached, or that had a commit reviewed again
-  without changing it, waits for your 👍 even when it's low risk with nothing on screen (the runner marks its summary so,
-  not trusting the reviewer to list what it closed), and answers reach at most two rounds' reviews. A round with no
-  commit, when the fixer fixed the PR's description or ruled a finding out, is a review of the same commit) under
+  without changing it, waits for your 👍 even when it's low risk with nothing on screen, and so do its later commits (the
+  runner marks its summary so, not trusting the reviewer to list what it closed), and answers reach at most two rounds'
+  reviews. A round with no commit, when the fixer fixed the PR's description or ruled a finding out, is a review of the
+  same commit) under
   `~/Library/Caches/bugflow/reviews/<repo>/self-<sha>/`, and the fixer starts the `bugflow-reviewer` subagent on it:
   defined by the runner (`--agents`) with only Read, Glob, Grep and Write, on `review`'s model and effort, and told
   nothing but the prompt file, so it judges the change rather than the fixer's account of it. Its cost is the fixer

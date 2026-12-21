@@ -1108,6 +1108,34 @@ class SelfReviewTests(unittest.TestCase):
             self.assertEqual("2 rounds are answered already" in err.getvalue(), round > 2)
             self.assertEqual(review.read(os.path.join(d, "answered")), f"{min(round, 2)}\n")
 
+    def test_a_hold_outlasts_a_new_commit_reviewed_afresh(self):
+        """Answers reached a review of an earlier commit of the branch: a new commit reviewed with no <since> is a
+        first review (the findings and answers aren't its), but the fix stays held for the owner."""
+        cfg = bugflow.load(self.work)
+        first = self.sha()
+        d = os.path.join(self.root, f"self-{first}")
+        review.self_review(cfg, self.work, self.root)
+        review.write(os.path.join(d, "review", "summary.md"),
+                     f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Findings:** 1. app.py:1 x can be None\n")
+        review.self_review(cfg, self.work, self.root, first, "1. Left as it is: see app.py:1\n")
+        self.assertTrue(review.answers_reached(d))
+        with open(os.path.join(self.work, "app.py"), "w") as f:
+            f.write("x = 1  # trivial\n")
+        self.run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "Touch")
+        review.self_review(cfg, self.work, self.root)
+        new = os.path.join(self.root, f"self-{self.sha()}")
+        self.assertIn("the first review of this change", review.read(os.path.join(new, "review.prompt")))
+        self.assertTrue(review.answers_reached(new))
+        # Another branch's answered review (a commit not on this one) holds nothing here.
+        review.write(os.path.join(d, "answered"), "0\n")
+        os.remove(os.path.join(d, "again"))
+        review.write(os.path.join(d, "in", "earlier.md"), "")
+        other = os.path.join(self.root, "self-" + "0" * 40)
+        os.makedirs(other)
+        review.write(os.path.join(other, "answered"), "2\n")
+        review.self_review(cfg, self.work, self.root)
+        self.assertFalse(review.answers_reached(new))
+
     def test_uncommitted_work_is_refused(self):
         with open(os.path.join(self.work, "app.py"), "w") as f:
             f.write("x = 3\n")

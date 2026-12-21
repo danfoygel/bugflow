@@ -536,6 +536,13 @@ def self_review(cfg, worktree, root, since=None, answers=None):
         # The same commit again: whatever changed since its last review isn't code (the fixer's answers, or its
         # argument in the PR's description), so the fix waits for the owner's 👍 with answers on stdin or without.
         answered = max(answered, 1)
+    # A review of an earlier commit of this branch that answers reached, named as <since> or not: still held, so a
+    # new commit reviewed afresh (no <since>) doesn't drop the hold the answers put on the fix.
+    if not answered:
+        branch_commits = set(git(worktree, "rev-list", f"{base}..{sha}").split()) - {sha}
+        if any(name[len("self-"):] in branch_commits and answers_reached(os.path.join(root, name))
+               for name in os.listdir(root) if name.startswith("self-")):
+            answered = 1
     d = os.path.join(root, f"self-{sha}")
     git(worktree, "worktree", "remove", "--force", os.path.join(d, "head"), check=False)
     shutil.rmtree(d, ignore_errors=True)
