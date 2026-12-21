@@ -722,6 +722,10 @@ class PostFailureTests(unittest.TestCase):
         self.assertEqual(bugflow.thumbs_wait({bugflow.NO_SCREENSHOTS}, {"body": summary}), "screenshots")
         # The mark posted while #200's answers held fixes still holds a PR open since.
         self.assertEqual(bugflow.thumbs_wait(set(), {"body": f"{bugflow.SUMMARY}\n{bugflow.ANSWERED_MARK}\n"}), "again")
+        closed = f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Closed on an answer:** 1. The description\n"
+        self.assertEqual(bugflow.thumbs_wait(set(), {"body": closed + "**On screen:** no\n"}), "again")
+        self.assertIsNone(bugflow.thumbs_wait(set(), {"body": closed.replace("1. The description", "None.")
+                                                      + "**On screen:** no\n"}))
 
     def test_another_pr_is_rated_but_never_merged(self):
         import json
