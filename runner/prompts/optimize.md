@@ -15,8 +15,8 @@ once you're done.
 All in folders your first message names; you can read nothing else.
 - **The digest** (`digest.md`): every session since the last time you ran, a few lines each: its tier (`large`,
   `small`, `housekeeping`; `review` and `risk` are the local review's sessions; `optimize` is yours), its job, cost,
-  minutes, tokens, tools, slowest and failed tool calls, repeated commands, how it ended and what it said, and the path
-  of its full stream. Totals per tier are at the top, and `check.log`'s and `reviews.log`'s lines from the same stretch
+  minutes (without the Mac's sleep, whose minutes show beside them where it slept), tokens, tools, slowest and failed
+  tool calls, repeated commands, how it ended and what it said, and the path of its full stream. Totals per tier are at the top, and `check.log`'s and `reviews.log`'s lines from the same stretch
   at the end. Paths say `<worktree>` for the fixer's worktree and `<checkout>` for the repo's checkout.
 - **The streams** (`runs/<time>-<session>.jsonl`, one JSON event per line, every go of a session in one file): read
   them only where the digest points at something worth a closer look, with Grep for what you need and Read with an
