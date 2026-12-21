@@ -14,9 +14,10 @@ This is everything around the Claude sessions, with no Claude:
         as its whole prompt (REVIEWER_TASK, naming review.prompt). <since>: the commit an earlier
         review in the session looked at, whose findings it has addressed since (its summary from the session's
         stream, $BUGFLOW_SESSION_LOG): the head itself when the fixer changed only the PR's description or
-        screenshots, a re-review of the same commit (marked `again`, which holds the fix for the owner's 👍), as is
-        any review of a commit that has one already. A re-review after the PR's title or description changed (marked
-        `retold`) is held so too: the fixer writes them. Exit 1 when it can't (said on stderr)
+        screenshots, a re-review of the same commit (marked `again`), as is any review of a commit that has one
+        already. That, a re-review after the PR's title or description changed (the fixer writes them), and every
+        review built on one, are marked `held`: the fix waits for the owner's 👍. Exit 1 when it can't (said on
+        stderr)
 
   review.py prepare <checkout> <issue> <reviews dir> [<fixer log>]
         whether the issue's fix PR has a push to review. If so, a directory for it (printed): head/, a detached checkout
@@ -438,8 +439,7 @@ def prepare(cfg, issue, root, log=None):
                                      f"at {sha[:7]}")
     meta = {"issue": issue, "pr": number, "sha": sha, "base": base, "fixer": "fixer" in labels,
             "rounds": sum(ADDRESSED in body(c) for c in pr["comments"]), "self": reviewed_by_fixer,
-            "again": reviewed_by_fixer and any(os.path.exists(os.path.join(root, f"self-{sha}", mark))
-                                               for mark in ("again", "retold"))}
+            "again": reviewed_by_fixer and os.path.exists(os.path.join(root, f"self-{sha}", "held"))}
     write(os.path.join(d, "meta.json"), json.dumps(meta))
     set_status(cfg, sha, "pending", "Reviewing on the Mac…")
     return d
@@ -499,6 +499,8 @@ def self_review(cfg, worktree, root, since=None):
     # The PR's own text as the earlier review read it (its title and description, which the fixer writes; not its
     # comments, which others add): a re-review after it changed is held for the owner, code fixed beside it or not.
     told = read(os.path.join(root, f"self-{since}", "in", "told.md")) if before else ""
+    # A review built on a held one is held too: what that one closed on the fixer's text still stands in it.
+    held = bool(before) and (since == sha or os.path.exists(os.path.join(root, f"self-{since}", "held")))
     d = os.path.join(root, f"self-{sha}")
     git(worktree, "worktree", "remove", "--force", os.path.join(d, "head"), check=False)
     shutil.rmtree(d, ignore_errors=True)
@@ -509,6 +511,8 @@ def self_review(cfg, worktree, root, since=None):
         # (prepare holds it for the owner's 👍); and the last review's answer went with its directory
         # (not_the_reviewers).
         write(os.path.join(d, "again"), "")
+    if held:
+        write(os.path.join(d, "held"), "")
     # The reviewer reads a checkout of its own, not the worktree: the fixer verifies and takes its screenshots there
     # while the review runs (SKILL.md step 4b), with code just for the shots in it for a while. Symlinks as plain
     # files, as prepare's.
@@ -523,7 +527,7 @@ def self_review(cfg, worktree, root, since=None):
         now = f"# {pr.get('title', '')}\n\n{body(pr).strip()}\n"
         write(os.path.join(d, "in", "told.md"), now)
         if told and told != now:
-            write(os.path.join(d, "retold"), "")
+            write(os.path.join(d, "held"), "")
     else:
         last, earlier_text = None, "Last reviewed commit: none, a first review\n"
         text = ("# (No PR yet)\n\nThe bug fixer's change, before it opens its PR. Its commits:\n\n"

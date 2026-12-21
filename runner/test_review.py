@@ -986,10 +986,20 @@ class SelfReviewTests(unittest.TestCase):
         self.assertEqual(os.listdir(os.path.join(d, "review")), [])
         self.assertEqual(review.read(os.path.join(d, "head", "app.py")), "x = 1\n")
         self.assertTrue(os.path.exists(os.path.join(d, "again")))
+        self.assertTrue(os.path.exists(os.path.join(d, "held")))
+        # A commit after it (a verify failure fixed, say), reviewed naming it: held too, not `again`.
+        review.write(os.path.join(d, "review", "summary.md"), f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n")
+        with open(os.path.join(self.work, "app.py"), "w") as f:
+            f.write("x = 2\n")
+        self.run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "Fix the verify")
+        review.self_review(cfg, self.work, self.root, sha)
+        later = os.path.join(self.root, f"self-{self.sha()}")
+        self.assertTrue(os.path.exists(os.path.join(later, "held")))
+        self.assertFalse(os.path.exists(os.path.join(later, "again")))
 
     def test_a_round_that_changed_the_prs_text_is_held(self):
         """A round that fixed code and also changed the PR's title or description: the next review reads the PR's text
-        as the fixer wrote it, so it's marked `retold` (prepare holds it for the owner's 👍). A change in the PR's
+        as the fixer wrote it, so it's marked `held` (prepare holds it for the owner's 👍). A change in the PR's
         comments, which others add, isn't one."""
         cfg = bugflow.load(self.work)
         pr = {"number": 9, "title": "Fix x", "body": "Old description", "comments": []}
@@ -1010,20 +1020,24 @@ class SelfReviewTests(unittest.TestCase):
         review.self_review(cfg, self.work, self.root)
         d = os.path.join(self.root, f"self-{first}")
         self.assertEqual(review.read(os.path.join(d, "in", "told.md")), "# Fix x\n\nOld description\n")
-        self.assertFalse(os.path.exists(os.path.join(d, "retold")))
+        self.assertFalse(os.path.exists(os.path.join(d, "held")))
         reviewed(first)
         second = commit("x = 2\n")
         pr["body"] = "New description"
         review.self_review(cfg, self.work, self.root, first)
         d = os.path.join(self.root, f"self-{second}")
-        self.assertTrue(os.path.exists(os.path.join(d, "retold")))
+        self.assertTrue(os.path.exists(os.path.join(d, "held")))
         self.assertFalse(os.path.exists(os.path.join(d, "again")))
-        # The next round, its text unchanged and a comment added (others write those): not held.
+        # A round after it, its text unchanged: held all the same, built on a held review.
         reviewed(second)
         third = commit("x = 3\n")
+        review.self_review(cfg, self.work, self.root, second)
+        self.assertTrue(os.path.exists(os.path.join(self.root, f"self-{third}", "held")))
+        # A branch never held, its text unchanged and a comment added (others write those): not held.
+        os.remove(os.path.join(self.root, f"self-{second}", "held"))
         pr["comments"] = [{"author": {"login": "someone"}, "body": "hi", "createdAt": ""}]
         review.self_review(cfg, self.work, self.root, second)
-        self.assertFalse(os.path.exists(os.path.join(self.root, f"self-{third}", "retold")))
+        self.assertFalse(os.path.exists(os.path.join(self.root, f"self-{third}", "held")))
 
     def test_a_reviewed_commit_reviewed_again_unnamed_is_the_same_commit_again(self):
         """Another review of a commit that has one, with no <since>: never a first review that wipes its findings,
@@ -1349,6 +1363,9 @@ class PromptTests(unittest.TestCase):
                 self.assertIn("Demo", text)
                 if name == "review":
                     self.assertIn("/o/comments.json", text)
+                    # A re-review closes a code finding on code, never on the PR's text or the author's word.
+                    self.assertIn("A code finding is fixed\n   only by a change to the code", text)
+                    self.assertIn("never on the\n   author's word, a reply, `pr.md`", text)
                     self.assertEqual("/o/summary.md" in text, not subagent)
                     self.assertEqual("no path on this Mac" in text, subagent)
             context = review.context(cfg)

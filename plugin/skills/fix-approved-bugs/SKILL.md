@@ -531,14 +531,15 @@ code), so the reviewer checks what you did about its findings; verify again (ste
 code. Never push straight after a review whose findings you fixed: only the next review clears them, and a review with
 findings at the head stops the PR for {{owner_name}} (its "Claude review" status fails). A review of the same commit
 again closes only findings about the description or screenshots; it, and any review after you changed the PR's title or
-description, makes the fix wait for {{owner_name}}'s 👍. At most 2 rounds of fixes: after the second round's fixes,
-review once more and fix nothing after it (whatever it still finds stands on the PR for {{owner_name}}), then push. So
-you always push the commit the last review looked at (`git -C "$W" rev-parse HEAD` is its sha); anything committed after
-it gets the runner's own review instead, with rounds of its own, which is the slow way this step replaces. Once your run
-ends, the runner posts that last review on the PR as the reviewer wrote it (its summary, inline comments and the "Claude
-review" status), and a risk check that never sees your session rates the fix; a low-risk one merges on that review, so
-never edit the reviewer's answer. The runner takes it only when your session's own log shows the reviewer gave that
-answer, started with exactly that one-line prompt; otherwise it reviews the push itself. The
+description, and every one after those, makes the fix wait for {{owner_name}}'s 👍. At most 2 rounds of fixes: after the
+second round's fixes, review once more and fix nothing after it (whatever it still finds stands on the PR for
+{{owner_name}}), then push. So you always push the commit the last review looked at (`git -C "$W" rev-parse HEAD` is its
+sha); anything committed after it gets the runner's own review instead, with rounds of its own, which is the slow way
+this step replaces. Once your run ends, the runner posts that last review on the PR as the reviewer wrote it (its
+summary, inline comments and the "Claude review" status), and a risk check that never sees your session rates the fix; a
+low-risk one merges on that review, so never edit the reviewer's answer. The runner takes it only when your session's
+own log shows the reviewer gave that answer, started with exactly that one-line prompt; otherwise it reviews the push
+itself. The
 reviewer runs on this session's budget: a round is a few minutes, not a new session.
 {{/review.local}}
 ## 5. Open the PR and report back
