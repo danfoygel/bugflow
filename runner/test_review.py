@@ -1033,6 +1033,20 @@ class SelfReviewTests(unittest.TestCase):
         third = commit("x = 3\n")
         review.self_review(cfg, self.work, self.root, second)
         self.assertTrue(os.path.exists(os.path.join(self.root, f"self-{third}", "held")))
+        # A later session's first review (no <since>), after the fixer changed the PR's description: it builds on the
+        # last review posted (its commit in the summary on the PR), so it's held.
+        pr["comments"] = [{"author": {"login": "me"}, "createdAt": "",
+                           "body": f"{review.REVIEW_MARK}\n{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n"
+                                   f"**Reviewed:** `{third}`\n"}]
+        os.remove(os.path.join(self.root, f"self-{third}", "held"))
+        fourth = commit("x = 4\n")
+        pr["body"] = "Newer description"
+        review.self_review(cfg, self.work, self.root)
+        self.assertTrue(os.path.exists(os.path.join(self.root, f"self-{fourth}", "held")))
+        # ...and not when the text is as that review read it.
+        review.write(os.path.join(self.root, f"self-{third}", "in", "told.md"), review.told_text(pr))
+        review.self_review(cfg, self.work, self.root)
+        self.assertFalse(os.path.exists(os.path.join(self.root, f"self-{fourth}", "held")))
         # A branch never held, its text unchanged and a comment added (others write those): not held.
         os.remove(os.path.join(self.root, f"self-{second}", "held"))
         pr["comments"] = [{"author": {"login": "someone"}, "body": "hi", "createdAt": ""}]

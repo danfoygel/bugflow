@@ -210,6 +210,12 @@ def earlier(cfg, pr, inline, checkout):
     return last, "\n".join(lines) + "\n"
 
 
+def told_text(pr):
+    """The PR's own text as a review read it: its title and description, which the fixer writes (not its comments,
+    which others add). self_review holds a re-review for the owner when it changed since the review it builds on."""
+    return f"# {pr.get('title', '')}\n\n{body(pr).strip()}\n"
+
+
 def pr_text(pr):
     lines = [f"# {pr.get('title', '')}", "", body(pr).strip() or "(no description)", "", "## Comments"]
     for c in pr["comments"]:
@@ -402,6 +408,7 @@ def prepare(cfg, issue, root, log=None):
               for c in page]
     last, earlier_text = earlier(cfg, pr, inline, checkout)
     write(os.path.join(d, "in", "pr.md"), pr_text(pr))
+    write(os.path.join(d, "in", "told.md"), told_text(pr))
     write(os.path.join(d, "in", "diff.patch"), git(checkout, *diff, base, sha))
     write(os.path.join(d, "in", "earlier.md"), earlier_text)
     if last:
@@ -524,8 +531,17 @@ def self_review(cfg, worktree, root, since=None):
                   for c in page]
         last, earlier_text = earlier(cfg, pr, inline, worktree)
         text = pr_text(pr)
-        now = f"# {pr.get('title', '')}\n\n{body(pr).strip()}\n"
+        now = told_text(pr)
         write(os.path.join(d, "in", "told.md"), now)
+        if not before and last and last != sha:
+            # A later session's first review (a feedback round, say): it builds on the last review posted, whose
+            # inputs are on this Mac when it ran here, the fixer's (self-<last>) or the runner's own (<pr>-<last>).
+            prior = [p for p in (os.path.join(root, f"self-{last}"), os.path.join(root, f"{number}-{last[:12]}"))
+                     if os.path.exists(os.path.join(p, "in", "told.md"))]
+            if prior:
+                told = read(os.path.join(prior[0], "in", "told.md"))
+                if os.path.exists(os.path.join(prior[0], "held")):
+                    write(os.path.join(d, "held"), "")
         if told and told != now:
             write(os.path.join(d, "held"), "")
     else:
