@@ -479,22 +479,31 @@ def self_review(cfg, worktree, root, since=None, answers=None):
         before = (f"\nThis session's earlier review, of {since[:7]} (the fixer has worked on its findings since):\n\n"
                   f"{read(os.path.join(own, 'summary.md')).strip()}\n\nIts inline comments:\n"
                   + ("\n".join(f"- `{c['path']}:{c['line']}`: {c['body']}" for c in inline) or "(none)") + "\n")
-    if before and answers and answers.strip():
+    # Answered rounds so far, counted down the session's reviews (each self-<sha> keeps its own): at most ANSWERED of
+    # them, as step 4b says, so the fixer can't keep answering until a reviewer gives way.
+    try:
+        answered = int(read(os.path.join(os.path.dirname(own), "answered")).strip() or 0) if since else 0
+    except ValueError:
+        answered = ANSWERED
+    if before and answers and answers.strip() and answered < ANSWERED:
         # As a reply to an inline comment on GitHub is, for the runner's review: the author's word, checked, not taken.
         # The prompt says what an answer can close: the PR's own text, or code the reviewer reads for itself.
         before += ("\nThe fixer's answers to that review's findings: what it fixed, in a commit or in the PR's "
                    "description or screenshots, and why it left any as they are. They're its account, not evidence: "
                    "check each against the code and the PR's text, as the prompt says:\n\n"
                    + answers.strip()[:ANSWERS_LIMIT] + "\n")
+        answered += 1
     elif answers and answers.strip():
-        print(f"review.py: your answers aren't given to the reviewer: there's no review of "
-              f"{since[:7] if since else 'that commit'} to answer (its summary wasn't found), so this is a first "
-              "review", file=sys.stderr)
+        why = (f"{ANSWERED} rounds are answered already (step 4b's limit)" if before else
+               f"there's no review of {since[:7] if since else 'that commit'} to answer (its summary wasn't found), "
+               "so this is a first review")
+        print(f"review.py: your answers aren't given to the reviewer: {why}", file=sys.stderr)
     d = os.path.join(root, f"self-{sha}")
     git(worktree, "worktree", "remove", "--force", os.path.join(d, "head"), check=False)
     shutil.rmtree(d, ignore_errors=True)
     for sub in ("in", "review"):
         os.makedirs(os.path.join(d, sub))
+    write(os.path.join(d, "answered"), f"{answered}\n")
     # The reviewer reads a checkout of its own, not the worktree: the fixer verifies and takes its screenshots there
     # while the review runs (SKILL.md step 4b), with code just for the shots in it for a while. Symlinks as plain
     # files, as prepare's.
@@ -596,6 +605,7 @@ leaks = bugflow.leaks
 REVIEWER_TASK = "Review the change as {prompt} says: read it first, and follow it exactly."
 RISK_LIMIT = 20000  # characters of the risk check's analysis posted; GitHub takes 65536 in a comment
 ANSWERS_LIMIT = 20000  # characters of the fixer's answers to a review that the next round's reviewer gets
+ANSWERED = 2  # rounds of answers a session's reviews take (SKILL.md step 4b): past that, they don't reach the reviewer
 
 
 def rate(answer):
@@ -789,6 +799,8 @@ def post_review(cfg, d, meta):
     if wait:
         return "left " + {"screenshots": "on hold: it changes what's on screen, but shows it in no screenshots",
                           "screen": f"waiting for {cfg.owner_name}'s 👍: it changes what's on screen",
+                          "answered": f"waiting for {cfg.owner_name}'s 👍: its review closed a code finding on the "
+                                      "fixer's answer, not a fix",
                           "unsure": f"waiting for {cfg.owner_name}'s 👍: the review didn't say whether it changes what's "
                                     "on screen"}[wait]
     why = bugflow.merge_blocker(cfg.owner, pr, inline)
@@ -892,9 +904,12 @@ def ask(cfg, issue):
     if any(WAITING in body(c) and bugflow.from_review(cfg.owner, c)
            and bugflow.when(c["createdAt"]) > bugflow.when(of_head[0]["createdAt"]) for c in pr["comments"]):
         return f"{cfg.ref(issue)}: PR #{number} labeled {bugflow.AWAITING} again (already said so for this commit)"
-    what = ("It changes what's on screen: check the screenshots in its description."
-            if bugflow.thumbs_wait(labels, summaries[-1]) == "screen" else
-            "The review didn't say whether it changes what's on screen: check whether it does, and that it's right.")
+    wait = bugflow.thumbs_wait(labels, summaries[-1])
+    what = {"screen": "It changes what's on screen: check the screenshots in its description.",
+            "answered": "Its review closed a code finding on the bug fixer's answer, not a fix (its **Closed on an "
+                        "answer:** line): read the finding and the answer, and check the screenshots if it has any."
+            }.get(wait, "The review didn't say whether it changes what's on screen: check whether it does, and that "
+                        "it's right.")
     gh_text("pr", "comment", number, "--repo", cfg.code_repo, "--body-file", "-",
             input=f"{REVIEW_MARK}\n{WAITING} {cfg.owner_name}'s 👍\n{what} Claude's review looks good and "
                   "its checks have passed. React 👍 to the PR, or comment just 👍, and bugflow merges it within a few "

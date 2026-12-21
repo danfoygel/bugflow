@@ -1001,6 +1001,26 @@ class SelfReviewTests(unittest.TestCase):
         self.assertEqual(os.listdir(os.path.join(d, "review")), [])
         self.assertEqual(review.read(os.path.join(d, "head", "app.py")), "x = 1\n")
 
+    def test_answers_reach_at_most_two_rounds(self):
+        """Step 4b's two rounds, in code: a third round's answers don't reach its reviewer, so the fixer can't keep
+        answering until one gives way."""
+        cfg = bugflow.load(self.work)
+        sha = self.sha()
+        d = os.path.join(self.root, f"self-{sha}")
+        summary = f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Findings:** 1. app.py:1 x can be None\n"
+        review.self_review(cfg, self.work, self.root)
+        self.assertEqual(review.read(os.path.join(d, "answered")), "0\n")
+        for round in (1, 2, 3):
+            review.write(os.path.join(d, "review", "summary.md"), summary)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                review.self_review(cfg, self.work, self.root, sha, f"1. Left as it is ({round}): see app.py:1\n")
+            earlier = review.read(os.path.join(d, "in", "earlier.md"))
+            self.assertEqual(f"Left as it is ({round})" in earlier, round <= 2)
+            self.assertIn("x can be None", earlier)
+            self.assertEqual("2 rounds are answered already" in err.getvalue(), round > 2)
+            self.assertEqual(review.read(os.path.join(d, "answered")), f"{min(round, 2)}\n")
+
     def test_uncommitted_work_is_refused(self):
         with open(os.path.join(self.work, "app.py"), "w") as f:
             f.write("x = 3\n")
@@ -1126,6 +1146,10 @@ class ReviewerWroteTests(unittest.TestCase):
         self.assertIsNone(review.not_the_reviewers(self.log, self.own))
         self.assertEqual(review.read(os.path.join(self.own, "summary.md")), self.summary)
         self.assertFalse(os.path.exists(os.path.join(self.own, "comments.json")))
+        # The last reviewer's own comments, gone from the file: never taken as none.
+        self.stream(self.agent(), second, *self.write("comments.json", "[]", parent="a2"),
+                    self.handback(self.summary, parent="a2"))
+        self.assertIn("isn't what the reviewer wrote", review.not_the_reviewers(self.log, self.own))
 
     def test_an_agent_call_with_no_id(self):
         """The session's own text (no parent) isn't the reviewer's, whatever the Agent call lacks."""
@@ -1253,6 +1277,25 @@ class ReviewerWroteTests(unittest.TestCase):
         os.remove(os.path.join(self.own, "comments.json"))
         self.stream(self.agent(), *self.write("summary.md", self.summary), *self.write("comments.json", "[{}]"))
         self.assertFalse(review.reviewer_wrote(self.log, self.own))
+
+
+class ClosedOnAnswerTests(unittest.TestCase):
+    def test_a_code_finding_closed_on_an_answer_waits_for_the_owner(self):
+        """The fixer argued a finding away rather than fixing it: the owner reads it before it merges, so even a
+        low-risk fix with nothing on screen waits for a 👍."""
+        def summary(closed):
+            return {"body": f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Findings:** None.\n{closed}"
+                            "**On screen:** no\n"}
+        answered = summary("**Closed on an answer:**\n- `app.py:1` x can be None: `load` at app.py:9 never passes "
+                           "None\n")
+        self.assertTrue(bugflow.closed_on_answer(answered))
+        self.assertEqual(bugflow.thumbs_wait(set(), answered), "answered")
+        self.assertEqual(bugflow.thumbs_wait({bugflow.SCREENSHOTS}, answered), "answered")
+        # A change on screen with no screenshots is still held for them first.
+        self.assertEqual(bugflow.thumbs_wait({bugflow.NO_SCREENSHOTS}, answered), "screenshots")
+        for none in ("", "**Closed on an answer:** None.\n", "Closed on an answer: none\n"):
+            self.assertFalse(bugflow.closed_on_answer(summary(none)), none)
+            self.assertIsNone(bugflow.thumbs_wait(set(), summary(none)), none)
 
 
 class PromptTests(unittest.TestCase):
