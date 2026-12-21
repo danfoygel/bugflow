@@ -394,21 +394,18 @@ of the fixer for each round. Now a round is a few minutes inside the session tha
 
 - **The fixer's review** ([SKILL.md](plugin/skills/fix-approved-bugs/SKILL.md)'s step 4b): `bugflow self-review
   <worktree>` prepares the same inputs and the Review workflow's prompt as the runner's review (the PR's text, or the
-  branch's commit messages before there's a PR; its diff; earlier findings, and a round's own earlier review with the
-  fixer's answer to each of its findings: a claim the reviewer checks, never evidence. An answer closes a finding about
-  the PR's description or screenshots once `pr.md` has it right, and a code finding only when the reviewer reads code
-  that shows it doesn't apply, listed on the summary's **Closed on an answer:** line; anything else stays, with the
-  answer beside it, for you. A fix whose reviews the fixer's answers reached, or that had a commit reviewed again
-  without changing it, waits for your 👍 even when it's low risk with nothing on screen, and so does the rest of its
-  branch, amended or not (the runner marks its summary so, not trusting the reviewer to list what it closed), and
-  answers reach at most two rounds' reviews. A round with no commit, when the fixer fixed the PR's description or ruled
-  a finding out, is a review of the same commit) under
+  branch's commit messages before there's a PR; its diff; earlier findings, and a round's own earlier review) under
   `~/Library/Caches/bugflow/reviews/<repo>/self-<sha>/`, and the fixer starts the `bugflow-reviewer` subagent on it:
   defined by the runner (`--agents`) with only Read, Glob, Grep and Write, on `review`'s model and effort, and told
   nothing but the prompt file, so it judges the change rather than the fixer's account of it. Its cost is the fixer
   session's, so with `review.local` a fix or review session's budget is its tier's plus `review`'s `budget_usd`. The runner posts its answer only for the exact commit it reviewed, as the reviewer wrote it, marked
   `<!-- bugflow-self-review -->`: the fixer has weighed those findings already, so findings left in it go to you, not
-  back to the fixer. It's taken only when the stream of the session that pushed shows the `bugflow-reviewer` subagent
+  back to the fixer. A finding about the PR's description or screenshots the fixer fixes there, with no commit, and has
+  the same commit reviewed again (`bugflow self-review <worktree> <head>`, as is any review of a commit that has one):
+  that review closes only such findings. Its summary is marked `<!-- bugflow-rereviewed -->`, as is a re-review after
+  the fixer changed the PR's title or description beside a code fix, and any later review built on one, so the fix
+  waits for your 👍 even when it's low risk with nothing on screen. It's taken only when the stream of the session that
+  pushed shows the `bugflow-reviewer` subagent
   gave that answer (its summary as its final report, which the runner writes to `summary.md` since Claude Code refuses
   a subagent's Write of a report file; `comments.json` exactly as a Write after the Agent call that started it, with a
   successful result), started with step 4b's one-line prompt and nothing more, and `reviews.log` says why when it

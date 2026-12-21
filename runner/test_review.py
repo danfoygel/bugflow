@@ -704,20 +704,28 @@ class PostFailureTests(unittest.TestCase):
                          "left on hold: it changes what's on screen, but shows it in no screenshots")
         self.assertNotIn("pr merge", "\n".join(self.calls))
 
-    def test_a_fix_whose_review_the_fixer_answered_waits_for_a_thumbs_up(self):
-        """The fixer's answers reached its review: the summary is marked, and the fix waits for the owner's 👍 even
-        though it says looks good, low risk, nothing on screen, and names nothing closed on an answer."""
+    def test_a_same_commit_re_review_waits_for_a_thumbs_up(self):
+        """The fixer changed only the PR's description or screenshots, which it writes, since its last review: the
+        summary is marked, and the fix waits for the owner's 👍 though it looks good, low risk, nothing on screen."""
         import json
         review.write(os.path.join(self.dir, "meta.json"), json.dumps(
             {"issue": 5, "pr": "9", "sha": "abc1234", "base": "000", "fixer": True, "rounds": 0, "self": True,
-             "answered": True}))
+             "again": True}))
         self.assertEqual(review.post(self.cfg, self.dir),
-                         "left waiting for Sam's 👍: the fixer answered its review's findings in its session")
+                         "left waiting for Sam's 👍: its review followed a change to its description, or no code change")
         summary = next(c for c in self.calls if bugflow.SUMMARY in c)
-        self.assertIn(bugflow.ANSWERED_MARK, summary)
-        self.assertIn("The bug fixer answered an earlier review's findings in its session, or had a commit reviewed "
-                      "again", summary)
+        self.assertIn(bugflow.REREVIEWED_MARK, summary)
+        self.assertIn("A re-review after the fixer changed", summary)
         self.assertNotIn("pr merge", "\n".join(self.calls))
+        # The merge gate reads the same mark from the PR.
+        self.assertEqual(bugflow.thumbs_wait(set(), {"body": summary.split(" <<< ", 1)[1]}), "again")
+        self.assertEqual(bugflow.thumbs_wait({bugflow.NO_SCREENSHOTS}, {"body": summary}), "screenshots")
+        # The mark posted while #200's answers held fixes still holds a PR open since.
+        self.assertEqual(bugflow.thumbs_wait(set(), {"body": f"{bugflow.SUMMARY}\n{bugflow.ANSWERED_MARK}\n"}), "again")
+        closed = f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Closed on an answer:** 1. The description\n"
+        self.assertEqual(bugflow.thumbs_wait(set(), {"body": closed + "**On screen:** no\n"}), "again")
+        self.assertIsNone(bugflow.thumbs_wait(set(), {"body": closed.replace("1. The description", "None.")
+                                                      + "**On screen:** no\n"}))
 
     def test_another_pr_is_rated_but_never_merged(self):
         import json
@@ -961,100 +969,110 @@ class SelfReviewTests(unittest.TestCase):
         self.assertIn("the first review of this change", review.read(os.path.join(d, "review.prompt")))
         self.assertIn("no summary from a bugflow-reviewer subagent", err.getvalue())
 
-    def test_the_fixers_answers_reach_the_next_round(self):
-        """What the fixer did about each finding goes to the next round's reviewer, to check, not to take on trust."""
-        cfg = bugflow.load(self.work)
-        first = self.sha()
-        review.self_review(cfg, self.work, self.root)
-        review.write(os.path.join(self.root, f"self-{first}", "review", "summary.md"),
-                     f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Findings:** 1. app.py:1 x is wrong\n"
-                     "2. app.py:1 y was never saved\n")
-        with open(os.path.join(self.work, "app.py"), "w") as f:
-            f.write("x = 2\n")
-        self.run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "Review: x")
-        review.self_review(cfg, self.work, self.root, first[:7], "1. Fixed in the next commit.\n"
-                                                                  "2. Left as it is: y was saved from its first commit.\n")
-        earlier = review.read(os.path.join(self.root, f"self-{self.sha()}", "in", "earlier.md"))
-        self.assertLess(earlier.index("y was never saved"), earlier.index("y was saved from its first commit"))
-        self.assertIn("check each against the code", earlier)
-        # The reviewer is told what an answer can close: never a code finding on the fixer's word or its PR text.
-        prompt = review.read(os.path.join(self.root, f"self-{self.sha()}", "review.prompt"))
-        self.assertIn("the answer is a claim, not evidence", prompt)
-        self.assertIn("never on the author's word, on `pr.md`", prompt)
-        self.assertIn("**Closed on an answer:**", prompt)
-        # Answers are to an earlier review: with none named, there's nothing for them to answer.
-        with self.assertRaises(review.Skip):
-            review.self_review(cfg, self.work, self.root, None, "1. Fixed.")
-        # With one named whose summary isn't found, they'd go nowhere: the fixer is told, not left to think they went.
-        os.remove(os.path.join(self.root, f"self-{first}", "review", "summary.md"))
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            review.self_review(cfg, self.work, self.root, first[:7], "1. Fixed.")
-        self.assertIn("your answers aren't given to the reviewer", err.getvalue())
-        self.assertNotIn("1. Fixed.", review.read(os.path.join(self.root, f"self-{self.sha()}", "in", "earlier.md")))
-
     def test_a_round_with_no_commit_reviews_the_same_commit(self):
-        """The fixer fixed a finding in the PR's description, or ruled it out, so there's no new commit: the next
-        round reviews the head again, with the last review's findings and the answers, as a re-review."""
+        """The fixer fixed a finding in the PR's description or screenshots, so there's no new commit: the next round
+        reviews the head again, with the last review's findings, as a re-review, marked to wait for the owner."""
         cfg = bugflow.load(self.work)
         sha = self.sha()
         review.self_review(cfg, self.work, self.root)
         d = os.path.join(self.root, f"self-{sha}")
+        self.assertFalse(os.path.exists(os.path.join(d, "again")))
         review.write(os.path.join(d, "review", "summary.md"),
                      f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Findings:** 1. The description is stale\n")
         review.write(os.path.join(d, "review", "comments.json"),
                      json.dumps([{"path": "app.py", "line": 1, "body": "x can be None"}]))
-        task = review.self_review(cfg, self.work, self.root, sha[:7], "1. Fixed in the PR's description.\n")
+        task = review.self_review(cfg, self.work, self.root, sha[:7])
         self.assertEqual(task, review.REVIEWER_TASK.format(prompt=os.path.join(d, "review.prompt")))
         earlier = review.read(os.path.join(d, "in", "earlier.md"))
         self.assertIn("The description is stale", earlier)
         self.assertIn("`app.py:1`: x can be None", earlier)
-        self.assertIn("Fixed in the PR's description", earlier)
         self.assertIn("a re-review of the same commit", review.read(os.path.join(d, "review.prompt")))
         self.assertEqual(review.read(os.path.join(d, "in", "since.patch")), "")
         # The last review's answer went with its directory: this round's reviewer starts with none.
         self.assertEqual(os.listdir(os.path.join(d, "review")), [])
         self.assertEqual(review.read(os.path.join(d, "head", "app.py")), "x = 1\n")
-        # Marked as a round with no commit, and as one the fixer's answers reached (prepare holds it for a 👍).
         self.assertTrue(os.path.exists(os.path.join(d, "again")))
-        self.assertTrue(review.answers_reached(d))
-        # With no answers on stdin, the same commit again is held all the same: what changed isn't code (an argument
-        # put in the PR's description, say), so the reviewer's word alone can't let it merge.
-        review.write(os.path.join(d, "review", "summary.md"),
-                     f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Findings:** 1. The description is stale\n")
-        review.write(os.path.join(d, "answered"), "0\n")
-        review.self_review(cfg, self.work, self.root, sha[:7])
-        self.assertTrue(review.answers_reached(d))
-        self.assertIn("a re-review of the same commit", review.read(os.path.join(d, "review.prompt")))
-        # A first review of it after that (an answered round stopped short and resumed, say) is no same-commit round,
-        # but it stays held: the branch was.
-        review.self_review(cfg, self.work, self.root)
-        self.assertFalse(os.path.exists(os.path.join(d, "again")))
-        self.assertTrue(review.answers_reached(d))
-        # A branch no answers reached: neither.
-        held = [name for name in os.listdir(self.root) if name.startswith("held-")]
-        self.assertEqual(held, ["held-claude%2Fbug-5-x"])
-        os.remove(os.path.join(self.root, held[0]))
-        review.write(os.path.join(d, "answered"), "0\n")
-        review.self_review(cfg, self.work, self.root)
-        self.assertFalse(review.answers_reached(d))
-        self.assertEqual([name for name in os.listdir(self.root) if name.startswith("held-")], [])
-        # Any sign holds it, whatever the count says: one it can't read, the same commit again, answers in its inputs.
-        review.write(os.path.join(d, "answered"), "garbled\n")
-        self.assertTrue(review.answers_reached(d))
-        os.remove(os.path.join(d, "answered"))
-        self.assertFalse(review.answers_reached(d))
-        review.write(os.path.join(d, "again"), "")
-        self.assertTrue(review.answers_reached(d))
-        os.remove(os.path.join(d, "again"))
-        review.write(os.path.join(d, "in", "earlier.md"), f"{review.ANSWERS_HEADING}: ...\n1. Left as it is.\n")
-        self.assertTrue(review.answers_reached(d))
-        review.write(os.path.join(d, "answered"), "0\n")
-        self.assertTrue(review.answers_reached(d))
+        self.assertTrue(os.path.exists(os.path.join(d, "held")))
+        # A commit after it (a verify failure fixed, say), reviewed naming it: held too, not `again`.
+        review.write(os.path.join(d, "review", "summary.md"), f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n")
+        with open(os.path.join(self.work, "app.py"), "w") as f:
+            f.write("x = 2\n")
+        self.run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "Fix the verify")
+        review.self_review(cfg, self.work, self.root, sha)
+        later = os.path.join(self.root, f"self-{self.sha()}")
+        self.assertTrue(os.path.exists(os.path.join(later, "held")))
+        self.assertFalse(os.path.exists(os.path.join(later, "again")))
 
-    def test_a_reviewed_commit_reviewed_again_unnamed_is_held(self):
-        """Another review of a commit that has one, with no <since>: never a first review that wipes the findings
-        (and passes an argument put in the PR's description unheld), but the same commit again, held for the owner."""
+    def test_a_same_commit_round_is_held_without_its_earlier_summary(self):
+        """The head named as <since> but its review's summary not found (not taken from the session's stream): a first
+        review of it, but still held, as a round with no code change always is."""
+        cfg = bugflow.load(self.work)
+        sha = self.sha()
+        review.self_review(cfg, self.work, self.root)
+        review.self_review(cfg, self.work, self.root, sha)
+        d = os.path.join(self.root, f"self-{sha}")
+        self.assertFalse(os.path.exists(os.path.join(d, "again")))
+        self.assertTrue(os.path.exists(os.path.join(d, "held")))
+
+    def test_a_round_that_changed_the_prs_text_is_held(self):
+        """A round that fixed code and also changed the PR's title or description: the next review reads the PR's text
+        as the fixer wrote it, so it's marked `held` (prepare holds it for the owner's 👍). A change in the PR's
+        comments, which others add, isn't one."""
+        cfg = bugflow.load(self.work)
+        pr = {"number": 9, "title": "Fix x", "body": "Old description", "comments": []}
+        review.gh = lambda *args: ([{"number": 9}] if args[:2] == ("pr", "list") else pr if args[:2] == ("pr", "view")
+                                   else [[]])
+
+        def commit(text):
+            with open(os.path.join(self.work, "app.py"), "w") as f:
+                f.write(text)
+            self.run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "Fix the finding")
+            return self.sha()
+
+        def reviewed(sha):
+            review.write(os.path.join(self.root, f"self-{sha}", "review", "summary.md"),
+                         f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Findings:** 1. app.py:1 x\n")
+
+        first = self.sha()
+        review.self_review(cfg, self.work, self.root)
+        d = os.path.join(self.root, f"self-{first}")
+        self.assertEqual(review.read(os.path.join(d, "in", "told.md")), "# Fix x\n\nOld description\n")
+        self.assertFalse(os.path.exists(os.path.join(d, "held")))
+        reviewed(first)
+        second = commit("x = 2\n")
+        pr["body"] = "New description"
+        review.self_review(cfg, self.work, self.root, first)
+        d = os.path.join(self.root, f"self-{second}")
+        self.assertTrue(os.path.exists(os.path.join(d, "held")))
+        self.assertFalse(os.path.exists(os.path.join(d, "again")))
+        # A round after it, its text unchanged: held all the same, built on a held review.
+        reviewed(second)
+        third = commit("x = 3\n")
+        review.self_review(cfg, self.work, self.root, second)
+        self.assertTrue(os.path.exists(os.path.join(self.root, f"self-{third}", "held")))
+        # A later session's first review (no <since>), after the fixer changed the PR's description: it builds on the
+        # last review posted (its commit in the summary on the PR), so it's held.
+        pr["comments"] = [{"author": {"login": "me"}, "createdAt": "",
+                           "body": f"{review.REVIEW_MARK}\n{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n"
+                                   f"**Reviewed:** `{third}`\n"}]
+        os.remove(os.path.join(self.root, f"self-{third}", "held"))
+        fourth = commit("x = 4\n")
+        pr["body"] = "Newer description"
+        review.self_review(cfg, self.work, self.root)
+        self.assertTrue(os.path.exists(os.path.join(self.root, f"self-{fourth}", "held")))
+        # ...and not when the text is as that review read it.
+        review.write(os.path.join(self.root, f"self-{third}", "in", "told.md"), review.told_text(pr))
+        review.self_review(cfg, self.work, self.root)
+        self.assertFalse(os.path.exists(os.path.join(self.root, f"self-{fourth}", "held")))
+        # A branch never held, its text unchanged and a comment added (others write those): not held.
+        os.remove(os.path.join(self.root, f"self-{second}", "held"))
+        pr["comments"] = [{"author": {"login": "someone"}, "body": "hi", "createdAt": ""}]
+        review.self_review(cfg, self.work, self.root, second)
+        self.assertFalse(os.path.exists(os.path.join(self.root, f"self-{third}", "held")))
+
+    def test_a_reviewed_commit_reviewed_again_unnamed_is_the_same_commit_again(self):
+        """Another review of a commit that has one, with no <since>: never a first review that wipes its findings,
+        but the same commit again. One stopped before its verdict is done again as a first review, saying why."""
         cfg = bugflow.load(self.work)
         sha = self.sha()
         d = os.path.join(self.root, f"self-{sha}")
@@ -1066,16 +1084,8 @@ class SelfReviewTests(unittest.TestCase):
             review.self_review(cfg, self.work, self.root)
         self.assertIn("was reviewed already", err.getvalue())
         self.assertIn("x can be None", review.read(os.path.join(d, "in", "earlier.md")))
-        self.assertIn("a re-review of the same commit", review.read(os.path.join(d, "review.prompt")))
         self.assertTrue(os.path.exists(os.path.join(d, "again")))
-        self.assertTrue(review.answers_reached(d))
-        # Answers with it are taken too: it's a re-review.
-        review.write(os.path.join(d, "review", "summary.md"),
-                     f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Findings:** 1. app.py:1 x can be None\n")
-        review.self_review(cfg, self.work, self.root, None, "1. Left as it is: see app.py:1\n")
-        self.assertIn("Left as it is: see app.py:1", review.read(os.path.join(d, "in", "earlier.md")))
-        # One stopped before it gave a verdict (the runner's resume does it again): a first review, as it was, and
-        # the fixer is told why no earlier review was taken.
+        # Stopped before its verdict (its stream has none): a first review, and the fixer is told why.
         log = os.path.join(self.root, "session.jsonl")
         review.write(log, "")
         self.addCleanup(os.environ.pop, "BUGFLOW_SESSION_LOG", None)
@@ -1085,7 +1095,8 @@ class SelfReviewTests(unittest.TestCase):
             task = review.self_review(cfg, self.work, self.root)
         self.assertIn("the first review of this change", review.read(os.path.join(d, "review.prompt")))
         self.assertIn(f"no earlier review of {sha[:7]} is taken", err.getvalue())
-        # Its verdict only in the session's stream, as the reviewer's report: found there, and held all the same.
+        self.assertFalse(os.path.exists(os.path.join(d, "again")))
+        # Its verdict only in the session's stream, as the reviewer's report: found there.
         review.write(log, "\n".join(json.dumps(e) for e in [
             {"type": "assistant", "parent_tool_use_id": None, "message": {"content": [
                 {"type": "tool_use", "id": "a1", "name": "Agent",
@@ -1096,58 +1107,7 @@ class SelfReviewTests(unittest.TestCase):
         ]) + "\n")
         review.self_review(cfg, self.work, self.root)
         self.assertIn("y is stale", review.read(os.path.join(d, "in", "earlier.md")))
-        self.assertTrue(review.answers_reached(d))
-
-    def test_answers_reach_at_most_two_rounds(self):
-        """Step 4b's two rounds, in code: a third round's answers don't reach its reviewer, so the fixer can't keep
-        answering until one gives way."""
-        cfg = bugflow.load(self.work)
-        sha = self.sha()
-        d = os.path.join(self.root, f"self-{sha}")
-        summary = f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Findings:** 1. app.py:1 x can be None\n"
-        review.self_review(cfg, self.work, self.root)
-        self.assertEqual(review.read(os.path.join(d, "answered")), "0\n")
-        for round in (1, 2, 3):
-            review.write(os.path.join(d, "review", "summary.md"), summary)
-            err = io.StringIO()
-            with contextlib.redirect_stderr(err):
-                review.self_review(cfg, self.work, self.root, sha, f"1. Left as it is ({round}): see app.py:1\n")
-            earlier = review.read(os.path.join(d, "in", "earlier.md"))
-            self.assertEqual(f"Left as it is ({round})" in earlier, round <= 2)
-            self.assertIn("x can be None", earlier)
-            self.assertEqual("2 rounds are answered already" in err.getvalue(), round > 2)
-            self.assertEqual(review.read(os.path.join(d, "answered")), f"{min(round, 2)}\n")
-
-    def test_a_hold_outlasts_a_new_commit_reviewed_afresh(self):
-        """Answers reached a review of an earlier commit of the branch: a new commit reviewed with no <since> is a
-        first review (the findings and answers aren't its), but the fix stays held for the owner."""
-        cfg = bugflow.load(self.work)
-        first = self.sha()
-        d = os.path.join(self.root, f"self-{first}")
-        review.self_review(cfg, self.work, self.root)
-        review.write(os.path.join(d, "review", "summary.md"),
-                     f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Findings:** 1. app.py:1 x can be None\n")
-        review.self_review(cfg, self.work, self.root, first, "1. Left as it is: see app.py:1\n")
-        self.assertTrue(review.answers_reached(d))
-        with open(os.path.join(self.work, "app.py"), "w") as f:
-            f.write("x = 1  # trivial\n")
-        self.run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "Touch")
-        review.self_review(cfg, self.work, self.root)
-        new = os.path.join(self.root, f"self-{self.sha()}")
-        self.assertIn("the first review of this change", review.read(os.path.join(new, "review.prompt")))
-        self.assertTrue(review.answers_reached(new))
-        # Amended (or rebased) away: the answered commit isn't on the branch any more, but the branch is held.
-        self.run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--amend", "-m", "Touch, amended")
-        review.self_review(cfg, self.work, self.root)
-        self.assertTrue(review.answers_reached(os.path.join(self.root, f"self-{self.sha()}")))
-        # Another branch's answered review (a commit not on this one) holds nothing here.
-        self.run("switch", "-qc", "claude/bug-6-y", "main")
-        with open(os.path.join(self.work, "app.py"), "w") as f:
-            f.write("y = 1\n")
-        self.run("add", "-A")
-        self.run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "Another fix")
-        review.self_review(cfg, self.work, self.root)
-        self.assertFalse(review.answers_reached(os.path.join(self.root, f"self-{self.sha()}")))
+        self.assertTrue(os.path.exists(os.path.join(d, "again")))
 
     def test_uncommitted_work_is_refused(self):
         with open(os.path.join(self.work, "app.py"), "w") as f:
@@ -1263,25 +1223,24 @@ class ReviewerWroteTests(unittest.TestCase):
         self.assertIn("comments.json is from another", review.not_the_reviewers(self.log, self.own))
         self.assertEqual(review.read(os.path.join(self.own, "summary.md")), "untouched")
 
-    def test_a_round_with_no_commit_drops_the_last_reviewers_comments(self):
-        """Reviewed again at the same commit (the fixer answered the last review without one): the last reviewer's
-        comments.json went with its directory, so the new reviewer's answer, with none, is taken."""
+    def test_a_same_commit_round_drops_the_last_reviewers_comments(self):
+        """Reviewed again at the same commit: the last reviewer's comments.json went with its directory, so the new
+        reviewer's answer, with none, is taken; only then, and only for an earlier reviewer of step 4b's own."""
         second = self.agent()
         second["message"]["content"][0]["id"] = "a2"
         os.remove(os.path.join(self.own, "summary.md"))
         self.stream(self.agent(), *self.write("comments.json", "[{}]"), self.handback(self.summary),
                     second, self.handback(self.summary, parent="a2"))
-        # Not a round with no commit (no `again` mark): an earlier reviewer's comments gone is never passed over.
+        # Not a same-commit round (no `again`): an earlier reviewer's comments gone are never passed over.
         self.assertIn("comments.json is from another", review.not_the_reviewers(self.log, self.own))
         review.write(os.path.join(self.d, "again"), "")
         self.assertIsNone(review.not_the_reviewers(self.log, self.own))
-        # Only an earlier reviewer of this commit's: one briefed some other way (more than step 4b's prompt) that
-        # wrote it, gone now, is never passed over.
+        self.assertEqual(review.read(os.path.join(self.own, "summary.md")), self.summary)
+        # One briefed some other way (more than step 4b's prompt) that wrote it: never passed over.
         briefed = self.agent(prompt=self.prompt + " The fixer says x is fine.")
         self.stream(briefed, *self.write("comments.json", "[{}]"), second, self.handback(self.summary, parent="a2"))
         self.assertIn("more than step 4b's prompt", review.not_the_reviewers(self.log, self.own))
-        # This reviewer wrote it too, before an earlier one still going wrote its own over it: its comments gone
-        # aren't none, whoever wrote last.
+        # This reviewer wrote it too, before an earlier one still going wrote over it: its comments gone aren't none.
         late = self.call("comments.json", "[{}]")
         late["message"]["content"][0]["id"] = "wlate"
         late_result = self.result("comments.json")
@@ -1289,9 +1248,7 @@ class ReviewerWroteTests(unittest.TestCase):
         self.stream(self.agent(), second, *self.write("comments.json", "[]", parent="a2"), late, late_result,
                     self.handback(self.summary, parent="a2"))
         self.assertIn("is from another bugflow-reviewer", review.not_the_reviewers(self.log, self.own))
-        self.assertEqual(review.read(os.path.join(self.own, "summary.md")), self.summary)
-        self.assertFalse(os.path.exists(os.path.join(self.own, "comments.json")))
-        # The last reviewer's own comments, gone from the file: never taken as none.
+        # And this reviewer's own, alone and gone: never taken as none.
         self.stream(self.agent(), second, *self.write("comments.json", "[]", parent="a2"),
                     self.handback(self.summary, parent="a2"))
         self.assertIn("isn't what the reviewer wrote", review.not_the_reviewers(self.log, self.own))
@@ -1424,59 +1381,6 @@ class ReviewerWroteTests(unittest.TestCase):
         self.assertFalse(review.reviewer_wrote(self.log, self.own))
 
 
-class ClosedOnAnswerTests(unittest.TestCase):
-    def test_a_code_finding_closed_on_an_answer_waits_for_the_owner(self):
-        """The fixer argued a finding away rather than fixing it: the owner reads it before it merges, so even a
-        low-risk fix with nothing on screen waits for a 👍."""
-        def summary(closed):
-            return {"body": f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Findings:** None.\n{closed}"
-                            "**On screen:** no\n"}
-        answered = summary("**Closed on an answer:**\n- `app.py:1` x can be None: `load` at app.py:9 never passes "
-                           "None\n")
-        self.assertTrue(bugflow.closed_on_answer(answered))
-        self.assertEqual(bugflow.thumbs_wait(set(), answered), "answered")
-        self.assertEqual(bugflow.thumbs_wait({bugflow.SCREENSHOTS}, answered), "answered")
-        # A change on screen with no screenshots is still held for them first.
-        self.assertEqual(bugflow.thumbs_wait({bugflow.NO_SCREENSHOTS}, answered), "screenshots")
-        for none in ("", "**Closed on an answer:** None.\n", "Closed on an answer: none\n"):
-            self.assertFalse(bugflow.closed_on_answer(summary(none)), none)
-            self.assertIsNone(bugflow.thumbs_wait(set(), summary(none)), none)
-            # The fixer's answers reached the review: held, whatever the reviewer wrote (or left out).
-            marked = {"body": summary(none)["body"] + bugflow.ANSWERED_MARK + "\n"}
-            self.assertEqual(bugflow.thumbs_wait(set(), marked), "answered", none)
-
-
-class HeldForOwnerTests(unittest.TestCase):
-    def test_a_held_branch_holds_the_runners_own_review_too(self):
-        """A push to a branch the fixer's answers reached waits for the owner's 👍 whoever reviews it: the fixer's own
-        review, or the runner's when that isn't taken (step 4b's "push anyway")."""
-        import tempfile
-        root = tempfile.mkdtemp()
-        own = os.path.join(root, "self-abc", "review")
-        os.makedirs(own)
-        branch = "claude/bug-5-x"
-        self.assertFalse(review.held_for_owner(root, own, True, {"fixer"}, branch))
-        review.write(review.held_path(root, branch), "abc\n")
-        self.assertEqual(os.path.basename(review.held_path(root, branch)), "held-claude%2Fbug-5-x")
-        for taken in (True, False):
-            self.assertTrue(review.held_for_owner(root, own, taken, {"fixer"}, branch))
-        # Another branch, or a PR that isn't the fixer's, isn't held by it.
-        self.assertFalse(review.held_for_owner(root, own, False, {"fixer"}, "claude/bug-6-y"))
-        self.assertFalse(review.held_for_owner(root, own, False, set(), branch))
-        # Answers that reached the fixer's own review hold it, but only when that review is the one taken.
-        os.remove(review.held_path(root, branch))
-        review.write(os.path.join(root, "self-abc", "answered"), "1\n")
-        self.assertTrue(review.held_for_owner(root, own, True, {"fixer"}, branch))
-        self.assertFalse(review.held_for_owner(root, own, False, {"fixer"}, branch))
-        # The runner's own summary of a held push is marked, so the merge gate sees it.
-        cfg = bugflow.load(checkout())
-        text = review.summary_text(cfg, f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** no\n",
-                                   [], "abc1234", own=False, answered=True)
-        self.assertIn(bugflow.ANSWERED_MARK, text)
-        self.assertNotIn(bugflow.SELF_MARK, text)
-        self.assertEqual(bugflow.thumbs_wait(set(), {"body": text}), "answered")
-
-
 class PromptTests(unittest.TestCase):
     def test_prompts_fill_completely(self):
         for values, same, public in [(VALUES, False, True), (dict(VALUES, bugs_repo="me/demo"), True, True),
@@ -1490,6 +1394,9 @@ class PromptTests(unittest.TestCase):
                 self.assertIn("Demo", text)
                 if name == "review":
                     self.assertIn("/o/comments.json", text)
+                    # A re-review closes a code finding on code, never on the PR's text or the author's word.
+                    self.assertIn("A code finding is fixed\n   only by a change to the code", text)
+                    self.assertIn("never on the\n   author's word, a reply, `pr.md`", text)
                     self.assertEqual("/o/summary.md" in text, not subagent)
                     self.assertEqual("no path on this Mac" in text, subagent)
             context = review.context(cfg)
