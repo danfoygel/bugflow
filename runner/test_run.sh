@@ -1273,6 +1273,14 @@ case " \$* " in
     # refuses the subagent's Write of summary.md, a report file); or, with self-forged, the answer is the session's
     # own, with no reviewer; with self-stale, the review is of the commit before the one pushed; with self-retold,
     # the review read the PR's text as it was before the session changed it.
+    # With hold-branch (once), it leaves its branch out in the fixer's worktree, as a real fix does (step 4): a commit
+    # on it, pushed, and a warm build folder.
+    if [ -e "$L/hold-branch" ]; then
+      rm "$L/hold-branch"; fw="$L/repo/.claude/worktrees/bugflow-fixer"
+      git -C "\$fw" switch -qc claude/bug-5-held && echo held >"\$fw/held.txt" && git -C "\$fw" add held.txt \\
+        && git -C "\$fw" commit -qm held && git -C "\$fw" push -q origin HEAD 2>/dev/null \\
+        && mkdir -p "\$fw/build" && echo warm >"\$fw/build/cache"
+    fi
     if [ -e "$L/self-during" ]; then
       [ -f "\${BUGFLOW_SESSION_LOG:-}" ] || echo "a fixer session without its log as BUGFLOW_SESSION_LOG" >>"$L/bad"
       w="$L/push"; rm -rf "\$w"
@@ -1337,7 +1345,10 @@ cp "$T/bin/caffeinate" "$L/bin/caffeinate"
 chmod +x "$L/bin/gh" "$L/bin/claude"
 export BUGFLOW_HOME="$L/home" BUGFLOW_PATH="$L/bin" BUGFLOW_CLAUDE="$L/bin/claude"
 "$ROOT/bin/bugflow" register "$L/repo" >/dev/null || fail "register (local)"
+echo build/ >>"$L/repo/.git/info/exclude"
+touch "$L/hold-branch"
 "$ROOT/bin/bugflow" run "$L/repo" || fail "run (local)"
+[ -e "$L/hold-branch" ] && fail "the fix session didn't leave its branch out"
 state="$L/home/me--demo"
 second=$(cat "$L/head")
 [ "$first" != "$second" ] || fail "the resumed fixer didn't push"
@@ -1397,11 +1408,17 @@ grep -q "#5: review of PR #9 at ${second:0:7}: merged" "$state/reviews.log" || f
 # The checkout and the fixer's own worktree, made for the fix session and kept: no review checkouts left behind.
 fw="$L/repo/.claude/worktrees/bugflow-fixer"
 [ "$(git -C "$L/repo" worktree list | wc -l | tr -d ' ')" = 2 ] || fail "review checkouts left behind"
-[ "$(git -C "$fw" rev-parse HEAD)" = "$(git -C "$L/repo" rev-parse origin/main)" ] || fail "fixer worktree at origin/main"
-git -C "$fw" symbolic-ref -q HEAD >/dev/null && fail "fixer worktree on a branch"
+# The fix session's branch put down once it and its local review (and the round it resumed for) were done: detached
+# at the commit it was on, its files untouched (the build folder still warm), so a close-out beside the next run can
+# delete the branch.
+[ "$(git -C "$fw" rev-parse HEAD~1)" = "$(git -C "$L/repo" rev-parse origin/main)" ] || fail "fixer worktree off origin/main"
+[ "$(git -C "$fw" rev-parse HEAD)" = "$(git -C "$L/repo" rev-parse claude/bug-5-held)" ] \
+    || fail "the fixer worktree wasn't left at the fix session's commit"
+git -C "$fw" symbolic-ref -q HEAD >/dev/null && fail "the fix session's branch was left out in the fixer's worktree"
+[ "$(cat "$fw/build/cache")" = warm ] || fail "putting the fix's branch down cleaned the build folder"
+git -C "$L/repo" branch -qD claude/bug-5-held || fail "a close-out couldn't delete the fix's branch"
 # What a session leaves there (a branch out, edits, new files, shot code) is gone before the next session; the build
 # folders (git-ignored) stay, so the next fix's build is warm.
-echo build/ >>"$L/repo/.git/info/exclude"
 git -C "$fw" switch -qc claude/bug-7-left && echo edited >"$fw/app.txt" && echo new >"$fw/new.txt"
 mkdir -p "$fw/build" && echo warm >"$fw/build/cache"
 # The Swift packages its last build resolved (an ignored project's pins, the build folder's state): the owner's own
@@ -1522,10 +1539,16 @@ K="$T/keep"
 mkdir -p "$K/bin" "$K/home"
 printf '#!/bin/bash\necho "[]"\n' >"$K/bin/gh"
 # The fixer's stand-in claude, xcrun and caffeinate, recording in $K, not in the fixer's runs' $T beside it.
-sed "s|$T/|$K/|g" "$T/bin/claude" >"$K/bin/claude"
+sed "s|$T/|$K/|g" "$T/bin/claude" >"$K/bin/claude-stand-in"
+# ...first doing what session-does says in the fixer's worktree, as a session would (not for a /rename).
+cat >"$K/bin/claude" <<SH
+#!/bin/bash
+[ "\$2" != --resume ] && [ -e "$K/session-does" ] && bash "$K/session-does"
+exec "$K/bin/claude-stand-in" "\$@"
+SH
 sed "s|$T/|$K/|g" "$T/bin/xcrun" >"$K/bin/xcrun"
 cp "$T/bin/caffeinate" "$K/bin/caffeinate"
-chmod +x "$K/bin/gh" "$K/bin/claude" "$K/bin/xcrun" "$K/bin/caffeinate"
+chmod +x "$K/bin/gh" "$K/bin/claude" "$K/bin/claude-stand-in" "$K/bin/xcrun" "$K/bin/caffeinate"
 fast_tools "$K/bin"
 git init -q --bare "$K/origin.git"
 git clone -q "$K/origin.git" "$K/repo" 2>/dev/null
@@ -1650,6 +1673,31 @@ chmod 755 "$kw/stuck"
 "$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (reset at last)"
 [ "$(grep -c ' start ' "$kstate/runs.log")" = $((starts + 1)) ] || fail "no session once the reset worked"
 [ ! -e "$kw/stuck" ] || fail "not reset once it could be"
+# A session that leaves a branch out, committed and pushed: put down as the session ends, at the same commit, its
+# ignored build folder kept, so a close-out beside the next run can delete the branch.
+echo build/ >>"$K/repo/.git/info/exclude"
+cat >"$K/session-does" <<SH
+git -C "$kw" switch -qc claude/bug-3-done && echo done >"$kw/done.txt" && git -C "$kw" add done.txt \
+    && git -C "$kw" commit -qm done && git -C "$kw" push -q origin HEAD 2>/dev/null \
+    && mkdir -p "$kw/build" && echo warm >"$kw/build/cache"
+SH
+"$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (a branch left out)"
+git -C "$kw" symbolic-ref -q HEAD >/dev/null && fail "the session's branch was left out in the fixer's worktree"
+[ "$(git -C "$kw" rev-parse HEAD)" = "$(git -C "$K/repo" rev-parse claude/bug-3-done)" ] \
+    || fail "the branch wasn't put down at the session's commit"
+[ "$(cat "$kw/build/cache")" = warm ] || fail "putting the branch down cleaned the build folder"
+git -C "$K/repo" branch -qD claude/bug-3-done || fail "a close-out couldn't delete the session's branch"
+# One that leaves uncommitted work on its branch: left as it is, for the next run to keep before its reset.
+cat >"$K/session-does" <<SH
+git -C "$kw" switch -qc claude/bug-3-dirty && echo dirty >"$kw/app.txt"
+SH
+"$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (uncommitted work on a branch)"
+{ [ "$(git -C "$kw" branch --show-current)" = claude/bug-3-dirty ] && [ "$(cat "$kw/app.txt")" = dirty ]; } \
+    || fail "a worktree with uncommitted work was changed as its session ended"
+rm "$K/session-does"
+"$ROOT/bin/bugflow" run --force "$K/repo" >/dev/null || fail "forced run (after uncommitted work)"
+grep -q "uncommitted work on claude/bug-3-dirty: kept as" "$kstate/check.log" || fail "the uncommitted work wasn't kept"
+git -C "$kw" symbolic-ref -q HEAD >/dev/null && fail "the dirty worktree's branch wasn't put down by the next run"
 echo "keep: ok, ${SECONDS}s"
 ) >"$T/keep.out" 2>&1 & part keep
 

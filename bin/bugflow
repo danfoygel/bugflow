@@ -434,6 +434,20 @@ worktree_ready() {
     fi
     return 1
 }
+# The fixer's worktree off the branch its last session left it on, at the same commit, once that session is done (and
+# its local review, which may resume it): with_lock git release_branch. A close-out beside the next run deletes a
+# merged fix's local branch (SKILL.md's step 1), which git refuses while a worktree has it checked out, and only the
+# next session's fixer_worktree would have put it down, after the close-out had given up on it. No file changes, so
+# the build folders stay warm and a stopped fix's state is still there to look at. Left alone: a worktree with anything
+# uncommitted (the next fixer_worktree keeps it, then resets it), or one whose session was stopped for bugflow's update
+# (resumed where it stood). Always 0.
+release_branch() {
+    local w="$checkout/.claude/worktrees/bugflow-fixer"
+    [ -s "$state/resume" ] && return 0
+    [ -e "$w/.git" ] && [ -z "$(git -C "$w" status --porcelain 2>/dev/null)" ] \
+        && git -C "$w" symbolic-ref -q HEAD >/dev/null 2>&1 && git -C "$w" switch -q --detach >/dev/null 2>&1
+    return 0
+}
 
 # What a session left in worktree $1, kept before fixer_worktree's reset, under refs/bugflow-left/<time>-<commit> (not
 # a branch, and not the stash, which every worktree of the repo shares), and said in check.log: uncommitted work (new
@@ -815,6 +829,9 @@ asked to end."
         review) local_review "$r_issue" resume ;;
         device) unstick_device "$r_issue" ;;
     esac
+    code=$?
+    with_lock git release_branch
+    return $code
 }
 
 # A fix or review session whose turn ended with work still going in the background (the reviewer step 4b starts with
@@ -1347,6 +1364,7 @@ run_source() {
 nothing beside it; step 1b's item 3 note for each PR above still with findings; nothing else)." \
                 "${housekeeping%$'\n'}" housekeeping </dev/null
             code=$?
+            with_lock git release_branch
             claimed=""
             release_closeout
             case $code in 1) return 1 ;; 3) return 3 ;; esac
@@ -1374,6 +1392,7 @@ nothing beside it; step 1b's item 3 note for each PR above still with findings; 
             code=$?
             case $code in 1) return 1 ;; 3) return 3 ;; esac
             if [ $code -eq 0 ]; then local_review "$issue" resume </dev/null || return 1; fi
+            with_lock git release_branch
             continue
         fi
         fixer_worktree || { dequeue; continue; }
@@ -1396,6 +1415,7 @@ they're all labeled fixing already; a $tier run)."
         [ $code -eq 3 ] && return 3
         unstick_fix "$issue" "$reason" "${last_status:-no result}"
         if [ $code -eq 0 ]; then local_review "$issue" resume </dev/null || return 1; fi
+        with_lock git release_branch
     done <<<"$others"
     unclaim
     return 0
