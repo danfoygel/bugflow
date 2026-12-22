@@ -82,6 +82,26 @@ struct RepoStatus: Codable, Identifiable {
         return URL(string: url)
     }
     var pullsURL: URL? { codeRepo.flatMap { URL(string: "https://github.com/\($0)/pulls") } }
+
+    /// An issue's page by its ref as the runner names it: the status's URL when it lists the issue, else #N in the
+    /// bug repository, <code repo's name>#N in the code repo.
+    func issueURL(_ ref: String) -> URL? {
+        if let url = allIssues.first(where: { $0.name == ref })?.url
+            ?? items?.first(where: { !$0.isPR && $0.name == ref })?.url {
+            return URL(string: url)
+        }
+        guard let hash = ref.lastIndex(of: "#"), let number = Int(ref[ref.index(after: hash)...]) else { return nil }
+        guard let repo = ref.hasPrefix("#") ? bugsRepo : codeRepo else { return nil }
+        return URL(string: "https://github.com/\(repo)/issues/\(number)")
+    }
+
+    /// A PR's page in the code repo.
+    func prURL(_ number: Int) -> URL? { codeRepo.flatMap { URL(string: "https://github.com/\($0)/pull/\(number)") } }
+
+    /// The fix PR the status lists for an issue, by its ref.
+    func pr(for ref: String) -> Int? {
+        allIssues.first(where: { $0.name == ref })?.pr ?? items?.first(where: { !$0.isPR && $0.name == ref })?.pr
+    }
 }
 
 /// The bugflow running on this Mac (runner/bugflow.py running_state): the checkout launchd's jobs run, which the

@@ -665,4 +665,34 @@ final class RunsTests: XCTestCase {
         XCTAssertNil(Runs.ref(of: "17 fixes merged since 2026-12-05 23:11"))
         XCTAssertNil(Runs.ref(of: "danfoygel/x#3: approved"))
     }
+
+    /// The PRs reasons name, each once, and which report each names one for.
+    func testPRs() {
+        let reasons = ["#12: PR #9 is merged", "app#3: review of PR #10 has findings (round 2)",
+                       "#14: PR #9 has failing checks", "#15: approved"]
+        XCTAssertEqual(Runs.prList(in: reasons), [9, 10])
+        XCTAssertEqual(Runs.prByRef(in: reasons), ["#12": 9, "app#3": 10, "#14": 9])
+        XCTAssertEqual(Runs.prList(in: ["17 fixes merged since 2026-12-05"]), [])
+    }
+
+    /// A fix's PR: none it names, so a later run's for its issue, else the status's; any other step only its own.
+    func testHistoryRowPRs() {
+        let status = RepoStatus(
+            checkout: "/x", app: "App", codeRepo: "me/app", bugsRepo: "me/bugs", bugLabel: nil, ownerName: nil,
+            error: nil, stateDir: nil, issueGroups: nil, prGroups: nil,
+            issues: [StatusIssue(number: 5, title: "", url: "https://github.com/me/bugs/issues/5", group: "fixer",
+                                 pr: 21, size: nil)],
+            prs: nil)
+        XCTAssertEqual(HistoryRow.prs(named: [], steps: [.fix], issues: ["#4", "#5", "#6"], later: ["#4": 20],
+                                      status: status), [20, 21])
+        XCTAssertEqual(HistoryRow.prs(named: [], steps: [.deviceData], issues: ["#4"], later: ["#4": 20],
+                                      status: status), [])
+        XCTAssertEqual(HistoryRow.prs(named: [7], steps: [.review], issues: ["#4"], later: ["#4": 20],
+                                      status: status), [7])
+        // An issue's page: the status's when listed, else by its ref, a bug repo's or the code repo's.
+        XCTAssertEqual(status.issueURL("#5")?.absoluteString, "https://github.com/me/bugs/issues/5")
+        XCTAssertEqual(status.issueURL("#4")?.absoluteString, "https://github.com/me/bugs/issues/4")
+        XCTAssertEqual(status.issueURL("app#3")?.absoluteString, "https://github.com/me/app/issues/3")
+        XCTAssertEqual(status.prURL(9)?.absoluteString, "https://github.com/me/app/pull/9")
+    }
 }
