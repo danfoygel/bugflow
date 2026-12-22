@@ -62,15 +62,21 @@ final class MenuTextTests: XCTestCase {
     func testNothingTheFixerIsOnWaitsOnTheOwner() {
         let conflicts = item(2, pr: 20, [.done, .done, .done, .done, .done, .done, .skip, .you])
         let status = repo([item(1, [.you, .todo, .todo, .todo, .todo, .todo, .todo, .todo]), conflicts])
-        XCTAssertEqual(status.forOwner(fixing: [2]).map(\.number), [1])
-        let shown = conflicts.shown(fixing: [2])
+        XCTAssertEqual(status.forOwner(fixing: ["#2"]).map(\.number), [1])
+        let shown = conflicts.shown(fixing: ["#2"])
         XCTAssertFalse(shown.needsYou)
         XCTAssertEqual(shown.steps.map(\.state), [.done, .done, .done, .done, .done, .done, .skip, .auto])
-        XCTAssertEqual(conflicts.shown(fixing: [1]), conflicts)
-        // A run names only the bug repository's issues by number: a code repo issue #2 isn't the one it's on.
+        XCTAssertEqual(conflicts.shown(fixing: ["#1"]), conflicts)
+        // A run names a code repo issue <name>#N: a run on the bug report #2 isn't on the code repo's #2, nor the
+        // other way round.
         var own = conflicts
         own.ref = "demo#2"
-        XCTAssertTrue(own.shown(fixing: [2]).needsYou)
+        XCTAssertTrue(own.shown(fixing: ["#2"]).needsYou)
+        XCTAssertFalse(own.shown(fixing: ["demo#2"]).needsYou)
+        XCTAssertEqual(conflicts.shown(fixing: ["demo#2"]), conflicts)
+        // The runs name a fix PR by its issue: an owner's PR #2 is never what a run is on.
+        let pr = item(2, kind: "pr", [.done, .done, .done, .done, .you])
+        XCTAssertEqual(pr.shown(fixing: ["#2"]), pr)
     }
 
     func testAGroupedFixsRowsGoInOneBox() {
@@ -113,14 +119,49 @@ final class MenuTextTests: XCTestCase {
         }
         // A review of the group's PR names its first issue only.
         let review = run("r", "#7: review of PR #50 at abc")
-        XCTAssertEqual(StatusItem.fixing(items, running: [review]), [7, 9])
+        XCTAssertEqual(StatusItem.fixing(items, running: [review]), ["#7", "#9"])
         XCTAssertEqual(StatusItem.run(for: items[0], in: items, running: [review])?.session, "r")
         XCTAssertNil(StatusItem.run(for: items[1], in: items, running: [review]))
         XCTAssertFalse(repo(items).forOwner(fixing: StatusItem.fixing(items, running: [review])).contains {
             $0.number == 9 })
         XCTAssertEqual(StatusItem.fixing(items, running: []), [])
         // A session on #8 alone is on #8 alone.
-        XCTAssertEqual(StatusItem.fixing(items, running: [run("f", "#8: approved")]), [8])
+        XCTAssertEqual(StatusItem.fixing(items, running: [run("f", "#8: approved")]), ["#8"])
+    }
+
+    func testASessionOnACodeRepoIssueIsOnThatRowNotTheBugReportWithItsNumber() {
+        let open: [Light] = [.done, .done, .done, .auto, .you, .todo, .todo]
+        var own = item(9, pr: 90, open)
+        own.ref = "demo#9"
+        var ownMate = item(4, pr: 90, open)
+        ownMate.ref = "demo#4"
+        let bug = item(9, pr: 50, open)
+        let items = [bug, own, ownMate, item(8, open)]
+        func run(_ session: String, _ reason: String) -> FixerRun {
+            FixerRun(app: "App", session: session, started: nil, reasons: [reason],
+                     issues: Runs.issues(in: [reason]), state: .running)
+        }
+        // A run on the code repo's #9 is on its row (and the one sharing its PR), not on the bug report #9.
+        let fix = run("c", "demo#9: review findings on PR #90")
+        XCTAssertEqual(fix.issueRefs, ["demo#9"])
+        XCTAssertEqual(StatusItem.fixing(items, running: [fix]), ["demo#9", "demo#4"])
+        XCTAssertEqual(StatusItem.run(for: own, in: items, running: [fix])?.session, "c")
+        XCTAssertEqual(StatusItem.run(for: ownMate, in: items, running: [fix])?.session, "c")
+        XCTAssertNil(StatusItem.run(for: bug, in: items, running: [fix]))
+        XCTAssertEqual(repo(items).forOwner(fixing: StatusItem.fixing(items, running: [fix])).map(\.name),
+                       ["#9", "#8"])
+        // And a run on the bug report #9 is on its row alone.
+        let other = run("b", "#9: review findings on PR #50")
+        XCTAssertEqual(StatusItem.fixing(items, running: [other]), ["#9"])
+        XCTAssertEqual(StatusItem.run(for: bug, in: items, running: [fix, other])?.session, "b")
+        XCTAssertEqual(StatusItem.run(for: own, in: items, running: [fix, other])?.session, "c")
+        XCTAssertNil(StatusItem.run(for: own, in: items, running: [other]))
+        // A grouped fix of code repo issues names its others as <name>#N too.
+        let pair = [item(7, open), item(3, open)].map { var it = $0; it.ref = "demo#\($0.number)"; return it }
+        let grouped = run("g", "demo#3: approved, with demo#7")
+        XCTAssertEqual(StatusItem.together(pair + [item(7, open)], reasons: grouped.reasons).map { $0.items.map(\.name) },
+                       [["demo#7", "demo#3"], ["#7"]])
+        XCTAssertEqual(StatusItem.fixing(pair + [item(7, open)], running: [grouped]), ["demo#3", "demo#7"])
     }
 
     func testStripLeavesAPRsTriageAndApprovalEmpty() {

@@ -55,13 +55,17 @@ struct StatusItem: Codable, Hashable, Identifiable {
     var isPR: Bool { kind == "pr" }
     /// A bug report in the bug repository, which the fixer's runs name by number (not one of the code repo's own).
     var inBugsRepo: Bool { !isPR && name == "#\(number)" }
+    /// How the fixer's runs name it (runs.log's reasons, Runs.refs): `name`, a bug report's in either repo. Nil for a
+    /// PR: the runs name a fix PR by its issue, and the owner's own PRs not at all.
+    var runRef: String? { isPR ? nil : name }
     var needsYou: Bool { steps.contains { $0.state == .you } }
 
-    /// How the menu shows it, with `fixing` the issues a fixer run is on now: while one is, nothing of it waits on
-    /// the owner (the run may be doing that very thing, merging main in say, and what it pushes changes what's left),
-    /// so each of the owner's steps shows in progress until the run ends and GitHub's side is asked again.
-    func shown(fixing: [Int]) -> StatusItem {
-        guard inBugsRepo, fixing.contains(number) else { return self }
+    /// How the menu shows it, with `fixing` the issues a fixer run is on now, by ref (StatusItem.fixing): while one
+    /// is, nothing of it waits on the owner (the run may be doing that very thing, merging main in say, and what it
+    /// pushes changes what's left), so each of the owner's steps shows in progress until the run ends and GitHub's
+    /// side is asked again.
+    func shown(fixing: Set<String>) -> StatusItem {
+        guard let runRef, fixing.contains(runRef) else { return self }
         var copy = self
         copy.steps = steps.map {
             $0.state == .you ? StatusStep(key: $0.key, state: .auto, why: "The fixer is on it (before it: \($0.why))")
@@ -92,8 +96,8 @@ struct StatusItem: Codable, Hashable, Identifiable {
         let open = items.indices.filter { !items[$0].isPR && items[$0].fixed == nil }
         // Each reason on its own: a close-out's session names every merged fix, none of them with another.
         for reason in reasons {
-            let numbers = Runs.issues(in: [reason])
-            let fixing = open.filter { items[$0].inBugsRepo && numbers.contains(items[$0].number) }
+            let refs = Runs.refs(in: [reason])
+            let fixing = open.filter { items[$0].runRef.map(refs.contains) ?? false }
             for i in fixing.dropFirst() { join(fixing[0], i) }
         }
         var byPR: [String: Int] = [:], byGroup: [String: Int] = [:]
@@ -119,22 +123,22 @@ struct StatusItem: Codable, Hashable, Identifiable {
         var id: String { items[0].id }
     }
 
-    /// The bug reports (by number) the sessions going now are on: those they name, and every other in a box with
-    /// one (together). A grouped fix's later sessions (its PR's review, the fixer's rounds on its findings) name only
-    /// its first issue, and are on all of them.
-    static func fixing(_ items: [StatusItem], running: [FixerRun]) -> [Int] {
-        let named = Set(running.flatMap(\.issues))
+    /// The bug reports the sessions going now are on, by ref (#N, or <code repo's name>#N): those they name, and
+    /// every other in a box with one (together). A grouped fix's later sessions (its PR's review, the fixer's rounds
+    /// on its findings) name only its first issue, and are on all of them.
+    static func fixing(_ items: [StatusItem], running: [FixerRun]) -> Set<String> {
+        let named = Set(running.flatMap(\.issueRefs))
         let boxes = together(items, reasons: running.flatMap(\.reasons))
-        let more = boxes.filter { $0.items.contains { $0.inBugsRepo && named.contains($0.number) } }
-            .flatMap { $0.items.filter(\.inBugsRepo).map(\.number) }
-        return named.union(more).sorted()
+        let more = boxes.filter { $0.items.contains { $0.runRef.map(named.contains) ?? false } }
+            .flatMap { $0.items.compactMap(\.runRef) }
+        return named.union(more)
     }
 
     /// The latest session going now that's on this item: one that names it (a bug report), or another in its box.
     static func run(for item: StatusItem, in items: [StatusItem], running: [FixerRun]) -> FixerRun? {
         let box = together(items, reasons: running.flatMap(\.reasons)).first { $0.items.contains { $0.id == item.id } }
-        let mates = (box?.items ?? [item]).filter(\.inBugsRepo).map(\.number)
-        return running.last { run in run.issues.contains { mates.contains($0) } }
+        let mates = Set((box?.items ?? [item]).compactMap(\.runRef))
+        return running.last { run in run.issueRefs.contains { mates.contains($0) } }
     }
 }
 
