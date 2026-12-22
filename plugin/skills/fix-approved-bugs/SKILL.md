@@ -495,9 +495,9 @@ Save the shots in a temporary directory, Read each one back, and keep only shots
 Only a change with nothing anywhere on screen (a build script, a job with no output you can see) has no screenshot:
 show its effect another way in the PR (the command's output, a log line) and say why there's no screenshot.
 **A change on screen MUST have them.** Missing sample data, or a state reached only at run time, is never a reason to
-skip them: write a `BUGFLOW-SHOT` way in for it first (above). Only if you can't get a screenshot or recording that
-shows the change even then, because the simulator truly can't get past it (a device, account or entitlement you can't
-reach, or a build or launch failure), don't leave them out quietly and don't show something else instead: open the PR anyway, labeled
+skip them: write a `BUGFLOW-SHOT` way in for it first (above). If you still can't get a screenshot or recording that
+shows the change, for whatever reason (a device, account or entitlement you can't reach, a build or launch failure,
+a capture the Mac refuses), don't leave them out quietly and don't show something else instead: open the PR anyway, labeled
 `needs-screenshots` in place of `screenshots`, with a **Screenshots** section saying what you tried and why it didn't
 work. Then comment on the PR (`gh pr comment <url> --body-file <file>`):
 ```
