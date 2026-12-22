@@ -66,8 +66,9 @@ struct RepoStatus: Codable, Identifiable {
     var allPRs: [StatusPR] { prs ?? [] }
 
     /// The items waiting on the owner (a step of theirs is red), in the menu's order, with `fixing` the issues a
-    /// fixer run is on now (none of those waits on the owner: StatusItem.shown). Their links are the pages to open.
-    func forOwner(fixing: [Int]) -> [StatusItem] { (items ?? []).filter { $0.shown(fixing: fixing).needsYou } }
+    /// fixer run is on now, by ref (none of those waits on the owner: StatusItem.shown). Their links are the pages to
+    /// open.
+    func forOwner(fixing: Set<String>) -> [StatusItem] { (items ?? []).filter { $0.shown(fixing: fixing).needsYou } }
 
     func issueGroup(_ key: String) -> StatusGroup? { issueGroups?.first { $0.key == key } }
     func prGroup(_ key: String) -> StatusGroup? { prGroups?.first { $0.key == key } }

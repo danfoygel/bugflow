@@ -26,7 +26,7 @@ struct MenuView: View {
                     // repo can have several.
                     ForEach(store.repos) { repo in
                         ForEach(store.runs[repo.checkout]?.running ?? []) { run in
-                            if !repo.visible(apps: store.apps).contains(where: { $0.inBugsRepo && run.issues.contains($0.number) }) {
+                            if !repo.visible(apps: store.apps).contains(where: { $0.runRef.map(run.issueRefs.contains) ?? false }) {
                                 RunningCard(run: run, checkout: repo.checkout)
                                 Divider()
                             }
