@@ -829,9 +829,6 @@ asked to end."
         review) local_review "$r_issue" resume ;;
         device) unstick_device "$r_issue" ;;
     esac
-    code=$?
-    with_lock git release_branch
-    return $code
 }
 
 # A fix or review session whose turn ended with work still going in the background (the reviewer step 4b starts with
@@ -1135,7 +1132,11 @@ run_one() {
             # Its fixing label, if GitHub refused it before the session was stopped: still_wanted looks for it.
             retry_fixing
             resume_session </dev/null
-            return
+            code=$?
+            # However it ended (finished, given up, or no longer wanted): release_branch leaves it be while it's
+            # still to resume.
+            with_lock git release_branch
+            return $code
         fi
         session_env || return 1
         other_resume </dev/null && { worked=1; return 0; }
