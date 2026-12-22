@@ -399,7 +399,7 @@ owner's own repos are often beside `{{checkout}}`. Look there; never search the 
 disk (`find /`, `grep -r` from `/` or `~`), which takes minutes.
 **A small run** is for a contained fix, on a lighter model. If the work turns out bigger than that (more files or new
 structure than the plan suggests, stored data or concurrency to get right, or failures you can't see the way
-through), stop rather than push on: push nothing, put `$W` back and delete the local branch (`git -C "$W" reset --hard
+through; shot-only code for the screenshots is part of a small run, not a sign the work is bigger), stop rather than push on: push nothing, put `$W` back and delete the local branch (`git -C "$W" reset --hard
 --quiet && git -C "$W" switch --quiet --detach origin/main && git -C {{checkout}} branch -D <branch>`), comment
 `### ⬆️ Needs a larger run (Claude, desktop)` with a sentence or two on why, and
 `gh issue edit N --repo {{bugs_repo}} --remove-label size-small --add-label size-large --remove-label fixing`, keeping
@@ -439,8 +439,9 @@ was about, now right. Take them as the Fix notes above say; where they don't, th
 `xcrun simctl io <device> screenshot`, `screencapture -l <window id>` for a Mac window, a headless browser for a web
 page). Keep it quick, since builds are most of a fix's time:
 - Reach the screen the way the Fix notes give (a launch argument that opens it with sample data, a preview, a story).
-  Write your own way in (a temporary launch switch, made-up data, a scroll to the part that matters) only where they
-  give none, and then say in your issue comment what would have saved you the trouble.
+  Where they give none, write your own way in (a temporary launch switch, made-up data, a scroll to the part that
+  matters), always, and before you give up on the shots; then say in your issue comment what would have saved you the
+  trouble.
 - Take the after shots from `$W` itself, with the build the verify step already made (same build folder or derived
   data), so only what you change rebuilds; never from a copy of `$W`, which builds from nothing. Shot-only code must
   never reach the branch:
@@ -493,9 +494,10 @@ Save the shots in a temporary directory, Read each one back, and keep only shots
 - Use test or sample data on screen, never the reporter's own screenshots or data.
 Only a change with nothing anywhere on screen (a build script, a job with no output you can see) has no screenshot:
 show its effect another way in the PR (the command's output, a log line) and say why there's no screenshot.
-**A change on screen MUST have them.** If you can't get a screenshot or recording that shows it, for whatever reason
-(the screen needs data, an account or a device you can't reach, it won't build or launch for the simulator, the state
-can't be reached), don't leave them out quietly and don't show something else instead: open the PR anyway, labeled
+**A change on screen MUST have them.** Missing sample data, or a state reached only at run time, is never a reason to
+skip them: write a `BUGFLOW-SHOT` way in for it first (above). If you still can't get a screenshot or recording that
+shows the change, for whatever reason (a device, account or entitlement you can't reach, a build or launch failure,
+a capture the Mac refuses), don't leave them out quietly and don't show something else instead: open the PR anyway, labeled
 `needs-screenshots` in place of `screenshots`, with a **Screenshots** section saying what you tried and why it didn't
 work. Then comment on the PR (`gh pr comment <url> --body-file <file>`):
 ```
