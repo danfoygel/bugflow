@@ -507,6 +507,27 @@ final class RunsTests: XCTestCase {
         XCTAssertNil(ItemCost.of("#9", in: runs.all, cloud: [:]))
     }
 
+    /// A run going now counts in its report's cost with its estimate so far, marked as one, until it ends.
+    func testItemCostWithRunGoing() throws {
+        var runs = try read([
+            "2026-12-08 17:48:53 start fix1 (large: opus, high): app#231: approved",
+            "2026-12-08 18:01:27 end   fix1 (exit 0): $3.01 I opened PR #210.",
+            "2026-12-08 18:03:00 start fix1 (large: opus, high): app#231: review of PR #210 has findings (round 1)",
+        ]).all
+        runs[1].state = .running
+        let cloud = ["triage": CloudCost(cost: 0.34, runs: 1)]
+        var cost = try XCTUnwrap(ItemCost.of("app#231", in: runs, cloud: cloud))
+        XCTAssertEqual(cost.text, "$3.35")
+        XCTAssertTrue(cost.help.contains("A run going now counts once it ends"))
+        runs[1].costSoFar = 1.2
+        cost = try XCTUnwrap(ItemCost.of("app#231", in: runs, cloud: cloud))
+        XCTAssertEqual(cost.text, "~$4.55")
+        XCTAssertTrue(cost.help.contains("Address review, going now: ~$1.20 so far"))
+        XCTAssertFalse(cost.help.contains("counts once it ends"))
+        // Going alone, with nothing finished or on GitHub yet.
+        XCTAssertEqual(ItemCost.of("app#231", in: [runs[1]])?.text, "~$1.20")
+    }
+
     /// `bugflow status --json`'s cloud cost, under an item's `cloud`; none from a bugflow from before it said.
     func testItemCloudDecodes() throws {
         let decoder = JSONDecoder()
@@ -547,6 +568,95 @@ final class RunsTests: XCTestCase {
         XCTAssertEqual(queue.map(\.reasons), [["app#9: approved"], ["#12: approved, with #14"], ["#9: approved"],
                                               ["app#20: approved"]])
         XCTAssertEqual(queue.map(\.state), [.linedUp, .linedUp, .nextCheck, .nextCheck])
+    }
+
+    /// The reports a run is on, in its reasons' order: a code repo issue's ref as much as a bug repo one's, and a
+    /// grouped fix's others; a reason naming none (the optimizer's) adds nothing.
+    func testIssueRefs() throws {
+        let runs = try read([
+            "2026-12-21 13:04:34 start 23e4eb17 (large: opus, high): app#231: approved",
+            "2026-12-21 13:05:00 start 1fdf8861 (small: sonnet, medium): #12: approved, with #14, app#3;#14: PR #9 is merged",
+            "2026-12-21 13:06:00 start 9ad75108 (optimize: opus, high): 17 fixes merged since 2026-12-05",
+        ])
+        XCTAssertEqual(runs.all.map(\.issueRefs), [["app#231"], ["#12", "#14", "app#3"], []])
+        XCTAssertEqual(runs.all[0].issues, [])
+        let queued = QueuedRun(app: "App", tier: "small", reasons: ["app#9: approved"], issues: [], state: .linedUp)
+        XCTAssertEqual(queued.issueRefs, ["app#9"])
+    }
+
+    func testModelPrice() {
+        XCTAssertEqual(ModelPrice.of(model: "claude-opus-5-5"), ModelPrice(input: 4, output: 20, cacheRead: 0.2))
+        XCTAssertEqual(ModelPrice.of(model: "claude-opus-5"), ModelPrice(input: 5, output: 25, cacheRead: 0.5))
+        XCTAssertEqual(ModelPrice.of(model: "claude-sonnet-5-5"), ModelPrice(input: 2, output: 10, cacheRead: 0.1))
+        XCTAssertEqual(ModelPrice.of(model: "claude-fable-5-2"), ModelPrice(input: 8, output: 40, cacheRead: 0.2))
+        XCTAssertNil(ModelPrice.of(model: "some-other-model"))
+    }
+
+    /// Stream lines for StreamCost: an init, one response in two events (its usage repeated, a block each), and
+    /// thinking. Opus 5.5: input 2 × $4, cache reads 10,000 × $0.20, an hour's cache writes 1,000 × $8; output 5
+    /// tokens, then 300 characters of text and 20 of a tool call at 3 to a token, and 50 thinking tokens, at $20.
+    private let streamLines = [
+        #"{"type":"system","subtype":"init","model":"claude-opus-5-5"}"#,
+        #"{"type":"assistant","message":{"id":"msg_1","model":"claude-opus-5-5","content":[{"type":"text","text":"\#(String(repeating: "a", count: 300))"}],"usage":{"input_tokens":2,"cache_read_input_tokens":10000,"cache_creation_input_tokens":1000,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":1000},"output_tokens":5}}}"#,
+        #"{"type":"system","subtype":"thinking_tokens","estimated_tokens":50,"estimated_tokens_delta":50}"#,
+        #"{"type":"assistant","message":{"id":"msg_1","model":"claude-opus-5-5","content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}],"usage":{"input_tokens":2,"cache_read_input_tokens":10000,"cache_creation_input_tokens":1000,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":1000},"output_tokens":5}}}"#,
+    ]
+    private let streamEstimate: Double = (8 + 2000 + 8000 + (5 + 320 / 3.0 + 50) * 20) / 1e6
+
+    func testStreamCost() {
+        var tally = StreamCost()
+        XCTAssertNil(tally.soFar(before: nil))
+        for line in streamLines { tally.add(Data(line.utf8)) }
+        XCTAssertEqual(tally.responses.count, 1)
+        XCTAssertEqual(try XCTUnwrap(tally.soFar(before: nil)), streamEstimate, accuracy: 1e-9)
+        // A usage with no breakdown of its cache writes: five minutes' price.
+        XCTAssertEqual(StreamCost.inputCost(["cache_creation_input_tokens": 1000], ModelPrice.of(model: "claude-opus-5-5")!),
+                       1000 * 4 * 1.25 / 1e6, accuracy: 1e-12)
+    }
+
+    /// A resumed round's stream goes on after the rounds before it: what it's cost is the session's total at its last
+    /// result, less what runs.log's end lines gave the rounds before, plus the estimate since.
+    func testStreamCostAfterResult() {
+        var tally = StreamCost()
+        for line in streamLines + [#"{"type":"result","subtype":"success","total_cost_usd":1.2}"#] {
+            tally.add(Data(line.utf8))
+        }
+        XCTAssertEqual(tally.soFar(before: 1.2), 0)
+        // A turn that ended mid-round (a background task's notice started another): its total counts.
+        tally.lastTotal = 1.5
+        XCTAssertEqual(try XCTUnwrap(tally.soFar(before: 1.2)), 0.3, accuracy: 1e-9)
+        for line in streamLines { tally.add(Data(line.utf8)) }
+        XCTAssertEqual(try XCTUnwrap(tally.soFar(before: 1.2)), 0.3 + streamEstimate, accuracy: 1e-9)
+    }
+
+    /// A run going now shows its cost so far, from its stream, read on as it grows (a line still being written waits);
+    /// once its end line is in, the line's figure.
+    func testRunningCost() throws {
+        let session = "23e4eb17-0e3d-42f6-aeb9-4b3dbe9e2252"
+        try FileManager.default.createDirectory(atPath: stateDir + "/runs", withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: stateDir + "/run.lock", withIntermediateDirectories: true)
+        try "\(getpid())\n".write(toFile: stateDir + "/run.lock/pid", atomically: true, encoding: .utf8)
+        let stream = stateDir + "/runs/20261221-130434-\(session).jsonl"
+        let start = "2026-12-21 13:04:34 start \(session) (large: opus, high): app#231: approved"
+        let partial: String = streamLines[0] + "\n" + String(streamLines[1].prefix(40))
+        try partial.write(toFile: stream, atomically: true, encoding: .utf8)
+        var runs = try read([start])
+        XCTAssertEqual(runs.latest?.state, .running)
+        XCTAssertNil(runs.latest?.costSoFar)
+        XCTAssertNil(runs.latest?.costShown)
+
+        let handle = try XCTUnwrap(FileHandle(forWritingAtPath: stream))
+        handle.seekToEndOfFile()
+        let rest: String = String(streamLines[1].dropFirst(40)) + "\n" + streamLines[2...].joined(separator: "\n") + "\n"
+        handle.write(Data(rest.utf8))
+        try handle.close()
+        runs = Runs.read(app: "App", stateDir: stateDir)
+        XCTAssertEqual(try XCTUnwrap(runs.latest?.costSoFar), streamEstimate, accuracy: 1e-9)
+        XCTAssertEqual(runs.latest?.costShown, String(format: "~$%.2f", streamEstimate))
+        XCTAssertNil(runs.latest?.cost)
+
+        runs = try read([start, "2026-12-21 13:20:00 end   \(session) (exit 0): $1.40 Opened PR #232."])
+        XCTAssertEqual(runs.latest?.costShown, "$1.40")
     }
 
     func testRef() {

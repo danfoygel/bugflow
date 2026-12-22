@@ -38,11 +38,19 @@ struct FixerRun: Identifiable, Hashable, Codable {
     /// What this run cost, for its row and the totals: the end line's figure, less what the session had cost by its
     /// previous round's end (Runs.parse). Claude's result gives a resumed session's total so far, not the round's.
     var costValue: Double? = nil
+    /// A run going now's cost so far, estimated from its stream (StreamCost): its end line's figure replaces it.
+    var costSoFar: Double? = nil
 
     var id: String { round == 0 ? session : "\(session)/\(round)" }
     /// The model, for people: the one it ran on, else the one runs.log says it started with ("Opus 5.5", "Opus").
     var modelName: String? { (ranOn ?? model).map(Format.model) }
     var cost: String? { costValue.map { String(format: "$%.2f", $0) } }
+    /// The cost column's figure: the end line's, or for a run going now, its estimate so far, marked as one.
+    var costShown: String? {
+        if let cost { return cost }
+        guard state == .running, let costSoFar else { return nil }
+        return "~" + String(format: "$%.2f", costSoFar)
+    }
     /// The end line's figure: the session's total so far.
     var loggedCost: Double? {
         summary.flatMap { $0.hasPrefix("$") ? Double($0.split(separator: " ").first?.dropFirst() ?? "") : nil }
@@ -69,6 +77,9 @@ struct FixerRun: Identifiable, Hashable, Codable {
         for ref in reasons.compactMap(Runs.ref(of:)) where !out.contains(ref) { out.append(ref) }
         return out
     }
+    /// Every report it's on, as the status names them (Runs.refList): unlike `issues`, a code repo issue too, and
+    /// unlike `refs`, a grouped fix's others.
+    var issueRefs: [String] { Runs.refList(in: reasons) }
     /// The step it took for one of its reports: its tier's, or that report's reasons' (a session from before per-job
     /// sessions could take several reports, each with a step of its own).
     func step(for ref: String) -> RunStep? {
@@ -93,6 +104,7 @@ struct QueuedRun: Hashable {
     let state: State
 
     var steps: [RunStep] { RunStep.of(tier: tier, reasons: reasons) }
+    var issueRefs: [String] { Runs.refList(in: reasons) }
 }
 
 /// What a report or a PR has cost, step by step, and how long its runs took, for its row's total and that total's
@@ -132,11 +144,17 @@ struct ItemCost: Equatable {
     var cutShort = 0
     /// Whether a run of it is going now: its figure comes when it ends.
     var going = false
+    /// The runs going now, each step's, with what they've cost so far (FixerRun.costSoFar, an estimate): in the
+    /// total until their end lines give the figures.
+    var goingParts: [Part] = []
     /// Whether a figure is a share of a run that took several reports (before per-job sessions), split evenly.
     var shared = false
 
-    var total: Double { cloud.reduce(0) { $0 + $1.cost } + parts.reduce(0) { $0 + $1.cost } }
-    var text: String { Self.dollars(total) }
+    var total: Double {
+        cloud.reduce(0) { $0 + $1.cost } + parts.reduce(0) { $0 + $1.cost } + goingParts.reduce(0) { $0 + $1.cost }
+    }
+    /// The total, marked as an estimate while it has one of a run going now in it.
+    var text: String { (goingParts.isEmpty ? "" : "~") + Self.dollars(total) }
     /// How long its runs took in all: each run's time added up, so runs that went side by side (a review and its risk
     /// check) each count.
     var seconds: TimeInterval { cloud.reduce(0) { $0 + ($1.seconds ?? 0) } + parts.reduce(0) { $0 + $1.seconds } }
@@ -160,7 +178,16 @@ struct ItemCost: Equatable {
             let refs = run.refs
             guard refs.contains(ref) else { continue }
             switch run.state {
-            case .running: cost.going = true
+            case .running:
+                cost.going = true
+                guard let value = run.costSoFar, let step = run.step(for: ref) else { continue }
+                let share = value / Double(refs.count)
+                if let i = cost.goingParts.firstIndex(where: { $0.step == step }) {
+                    cost.goingParts[i].runs += 1
+                    cost.goingParts[i].cost += share
+                } else {
+                    cost.goingParts.append(Part(step: step, runs: 1, cost: share))
+                }
             case .stopped: cost.cutShort += 1
             case .finished:
                 guard let value = run.costValue, let step = run.step(for: ref) else { continue }
@@ -176,7 +203,7 @@ struct ItemCost: Equatable {
                 }
             }
         }
-        guard !cost.cloud.isEmpty || !cost.parts.isEmpty else { return nil }
+        guard !cost.cloud.isEmpty || !cost.parts.isEmpty || !cost.goingParts.isEmpty else { return nil }
         // A step `order` doesn't list yet goes last rather than trapping.
         let rank = { (step: RunStep) in order.firstIndex(of: step) ?? order.count }
         cost.parts.sort { rank($0.step) < rank($1.step) }
@@ -196,7 +223,14 @@ struct ItemCost: Equatable {
             "\($0.name) (GitHub)\($0.runs > 1 ? " ×\($0.runs)" : ""): \(Self.figures($0.cost, $0.seconds))"
         }
         lines += parts.map { "\($0.step.name)\($0.runs > 1 ? " ×\($0.runs)" : ""): \(Self.figures($0.cost, $0.seconds))" }
-        if going { lines.append("A run going now counts once it ends") }
+        lines += goingParts.map {
+            "\($0.step.name), going now\($0.runs > 1 ? " ×\($0.runs)" : ""): ~\(Self.dollars($0.cost)) so far"
+        }
+        if !goingParts.isEmpty {
+            lines.append("A run going now is estimated from its stream: its own figure replaces it when it ends")
+        } else if going {
+            lines.append("A run going now counts once it ends")
+        }
         if cutShort > 0 {
             lines.append(cutShort == 1 ? "1 run cut short isn't counted: it left no cost"
                          : "\(cutShort) runs cut short aren't counted: they left no cost")
@@ -416,6 +450,13 @@ enum Runs {
             runs[i].state = held || side ? .running : .stopped
         }
         for i in runs.indices { runs[i].ranOn = runs[i].logPath.flatMap(streamModel(logPath:)) }
+        // A run going now: what it's cost so far. A resumed round's stream has the rounds before it, whose end lines
+        // say what they came to.
+        for i in runs.indices where runs[i].state == .running {
+            guard let log = runs[i].logPath else { continue }
+            let before = runs[..<i].last { $0.session == runs[i].session && $0.loggedCost != nil }?.loggedCost
+            runs[i].costSoFar = StreamCost.read(logPath: log).soFar(before: before)
+        }
         return RepoRuns(all: runs, queued: queued, byLaunchd: byLaunchd)
     }
 
@@ -463,14 +504,22 @@ enum Runs {
 
     /// The reports reasons are about, as the status names them (StatusIssue.name): each reason's ref, and a grouped
     /// fix's others (`<ref>: approved, with <ref>, <ref>`). Unlike issues(in:), a code repo issue's too (`<name>#N`).
-    static func refs(in reasons: [String]) -> Set<String> {
-        Set(reasons.flatMap { reason -> [String] in
-            guard let lead = ref(of: reason) else { return [] }
-            guard let with = reason.range(of: ": approved, with ") else { return [lead] }
-            return [lead] + reason[with.upperBound...].split(separator: ",").compactMap {
-                ref(of: $0.trimmingCharacters(in: .whitespaces) + ":")
+    static func refs(in reasons: [String]) -> Set<String> { Set(refList(in: reasons)) }
+
+    /// The same, in the order the reasons name them, each once.
+    static func refList(in reasons: [String]) -> [String] {
+        var out: [String] = []
+        for reason in reasons {
+            guard let lead = ref(of: reason) else { continue }
+            var found = [lead]
+            if let with = reason.range(of: ": approved, with ") {
+                found += reason[with.upperBound...].split(separator: ",").compactMap {
+                    ref(of: $0.trimmingCharacters(in: .whitespaces) + ":")
+                }
             }
-        })
+            for ref in found where !out.contains(ref) { out.append(ref) }
+        }
+        return out
     }
 
     static func reasonList(_ text: String) -> [String] {
