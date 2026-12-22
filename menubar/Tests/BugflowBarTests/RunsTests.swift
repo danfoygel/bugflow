@@ -701,6 +701,13 @@ final class RunsTests: XCTestCase {
             run("#6: approved, with #4"),                         // #4's #10 is taken, #6 has none
         ]
         XCTAssertEqual(HistoryRow.prs(of: runs, status: status), [[21], [], [11], [11], [11], [], [], [10], [10], []])
+        // One session's rounds, resumed after bugflow's update: one fix, each round with its PR.
+        let rounds = [1, 0].map { round in
+            FixerRun(app: "App", session: "s7", round: round, started: nil, tier: "large", reasons: ["#7: approved"],
+                     issues: [], logPath: nil, state: .finished)
+        }
+        XCTAssertEqual(HistoryRow.prs(of: [run("#7: review of PR #12 has findings (round 1)", tier: "review")] + rounds,
+                                      status: status), [[12], [12], [12]])
         // An issue's page: the status's when listed, else by its ref, a bug repo's or the code repo's.
         XCTAssertEqual(status.issueURL("#5")?.absoluteString, "https://github.com/me/bugs/issues/5")
         XCTAssertEqual(status.issueURL("#4")?.absoluteString, "https://github.com/me/bugs/issues/4")

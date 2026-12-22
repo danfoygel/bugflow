@@ -90,7 +90,8 @@ struct HistoryView: View {
                 TableColumn("Issues") { row in
                     let status = store.repos.first { $0.checkout == row.checkout }
                     RefLinks(links: row.issues.map { ref in
-                        (ref, status?.issueURL(ref), store.title(of: ref, in: row.checkout).map { "\(ref): \($0)" } ?? ref)
+                        // Just the number: the link goes to the right repo, the tooltip names it.
+                        (ref.lastIndex(of: "#").map { String(ref[$0...]) } ?? ref, status?.issueURL(ref), store.title(of: ref, in: row.checkout).map { "\(ref): \($0)" } ?? ref)
                     })
                 }
                 .width(min: 60, ideal: 125, max: 170)
@@ -101,7 +102,7 @@ struct HistoryView: View {
                         return ("#\(number)", status?.prURL(number), title.map { "PR #\(number): \($0)" } ?? "PR #\(number)")
                     })
                 }
-                .width(min: 50, ideal: 70, max: 120)
+                .width(min: 50, ideal: 90, max: 170)
                 TableColumn("Result") { row in
                     switch row.item {
                     case .run(let run):
@@ -220,19 +221,22 @@ struct HistoryRow: Identifiable {
     /// issues (its review or close-out), or for the latest fix on an issue no later run named one for, the PR the
     /// status lists. A PR goes to the one fix just before the run naming it: an earlier fix on the same issue (one
     /// that opened none, or whose PR was closed and the issue fixed again) has its own PR or none. A stopped fix has
-    /// none.
+    /// none. A session's rounds (one resumed after bugflow's update, say) are one fix: each has its latest round's.
     static func prs(of runs: [FixerRun], status: RepoStatus?) -> [[Int]] {
         // By ref: the PR the closest later run named that no fix has taken yet, and the issues a fix has taken one
-        // for, or the status's.
-        var later: [String: Int] = [:], taken: Set<String> = []
+        // for, or the status's; by session, the PRs its latest round took.
+        var later: [String: Int] = [:], taken: Set<String> = [], bySession: [String: [Int]] = [:]
         return runs.map { run in
             var out = run.prNumbers
-            if out.isEmpty, run.steps.contains(.fix), run.state != .stopped {
+            if out.isEmpty, run.steps.contains(.fix), let theirs = bySession[run.session] {
+                out = theirs
+            } else if out.isEmpty, run.steps.contains(.fix), run.state != .stopped {
                 for ref in run.issueRefs {
                     let number = later.removeValue(forKey: ref) ?? (taken.contains(ref) ? nil : status?.pr(for: ref))
                     taken.insert(ref)
                     if let number, !out.contains(number) { out.append(number) }
                 }
+                bySession[run.session] = out
             }
             for (ref, number) in Runs.prByRef(in: run.reasons) {
                 later[ref] = number
@@ -243,25 +247,45 @@ struct HistoryRow: Identifiable {
     }
 }
 
-/// A cell's refs, each a link to its page on GitHub (plain text where there's none), its tooltip the title.
+/// A cell's refs, each a link to its page on GitHub (plain text where there's none), its tooltip the title. Each
+/// stays whole on one line: when they don't all fit the column, as many as do, then "+N" for the rest, its tooltip
+/// theirs.
 private struct RefLinks: View {
     let links: [(text: String, url: URL?, help: String)]
 
     var body: some View {
-        HStack(spacing: 6) {
-            ForEach(links.indices, id: \.self) { i in
-                let link = links[i]
-                Group {
-                    if let url = link.url {
-                        Link(link.text, destination: url)
-                    } else {
-                        Text(link.text).foregroundStyle(.secondary)
-                    }
-                }
-                .help(link.help)
+        ViewThatFits(in: .horizontal) {
+            ForEach((1...max(links.count, 1)).reversed(), id: \.self) { shown in
+                row(shown)
+            }
+            // Not even the first and a "+N": the first alone, clipped where the column ends (a Link wraps, whatever
+            // its line limit).
+            if let first = links.first {
+                ref(first).fixedSize().frame(maxWidth: .infinity, alignment: .leading).clipped()
             }
         }
         .lineLimit(1)
+    }
+
+    private func row(_ shown: Int) -> some View {
+        HStack(spacing: 6) {
+            ForEach(0..<min(shown, links.count), id: \.self) { i in ref(links[i]).fixedSize() }
+            if shown < links.count {
+                Text("+\(links.count - shown)").foregroundStyle(.secondary).fixedSize()
+                    .help(links[shown...].map(\.help).joined(separator: "\n"))
+            }
+        }
+    }
+
+    @ViewBuilder private func ref(_ link: (text: String, url: URL?, help: String)) -> some View {
+        Group {
+            if let url = link.url {
+                Link(link.text, destination: url)
+            } else {
+                Text(link.text).foregroundStyle(.secondary)
+            }
+        }
+        .help(link.help)
     }
 }
 
