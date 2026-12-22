@@ -5,6 +5,20 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**The menubar's runs window links each run's issues and PRs.** Its Issues column showed the issues as plain text, and
+nothing showed the PR a run was on. Now each issue is a link to its page on GitHub, and a new PRs column links the code
+repo's PRs a run is on: those its reasons name (a review, a risk check, a close-out), and for a fix, the PR it opened,
+taken from a later run on the same issue, or from the status while the issue is open. Each link's tooltip is the
+issue's or PR's title when the status lists it.
+
+**Close-outs can delete a merged fix's local branch again.** The fixer's worktree kept its last session's branch
+checked out until the next session reset it, so a close-out in between couldn't delete the branch (git refuses while a
+worktree has it out), and local fix branches piled up. Now the runner detaches the worktree at the same commit as soon
+as a review, fix or housekeeping session (and its local review) is done, leaving its files and build folders as they
+are, unless it has uncommitted work or was stopped for an update. The fixer skill's step 1 also deletes the fix
+branches left behind so far: those whose PR merged or closed, that no worktree has out and that have nothing that
+isn't on GitHub.
+
 **The fixer no longer skips screenshots for want of sample data.** The fixer skill's wording on screenshots said both
 to write your own way in to a screen and that missing data or an unreachable state was a reason to hold the PR with
 `needs-screenshots`, which a lighter model could read as permission to skip them. Now it always writes a
