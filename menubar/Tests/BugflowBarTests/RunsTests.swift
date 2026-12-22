@@ -675,7 +675,8 @@ final class RunsTests: XCTestCase {
         XCTAssertEqual(Runs.prList(in: ["17 fixes merged since 2026-12-05"]), [])
     }
 
-    /// A fix's PR: none it names, so a later run's for its issue, else the status's; any other step only its own.
+    /// A fix's PR: none it names, so the one the run after it named for its issue, else the status's; any other
+    /// step only its own. Each PR goes to one fix: an earlier fix on the issue, or a stopped one, doesn't borrow it.
     func testHistoryRowPRs() {
         let status = RepoStatus(
             checkout: "/x", app: "App", codeRepo: "me/app", bugsRepo: "me/bugs", bugLabel: nil, ownerName: nil,
@@ -683,12 +684,23 @@ final class RunsTests: XCTestCase {
             issues: [StatusIssue(number: 5, title: "", url: "https://github.com/me/bugs/issues/5", group: "fixer",
                                  pr: 21, size: nil)],
             prs: nil)
-        XCTAssertEqual(HistoryRow.prs(named: [], steps: [.fix], issues: ["#4", "#5", "#6"], later: ["#4": 20],
-                                      status: status), [20, 21])
-        XCTAssertEqual(HistoryRow.prs(named: [], steps: [.deviceData], issues: ["#4"], later: ["#4": 20],
-                                      status: status), [])
-        XCTAssertEqual(HistoryRow.prs(named: [7], steps: [.review], issues: ["#4"], later: ["#4": 20],
-                                      status: status), [7])
+        func run(_ reasons: String, tier: String = "small", state: FixerRun.State = .finished) -> FixerRun {
+            FixerRun(app: "App", session: UUID().uuidString, started: nil, tier: tier,
+                     reasons: Runs.reasonList(reasons), issues: [], logPath: nil, state: state)
+        }
+        let runs = [  // newest first
+            run("#5: approved"),                                  // the status's PR
+            run("#5: approved"),                                  // an earlier fix: the status's PR is taken
+            run("#4: PR #11 is merged", tier: "housekeeping"),
+            run("#4: review of PR #11 has findings (round 1)", tier: "review"),
+            run("#4: approved"),                                  // opened #11
+            run("#4: approved", state: .stopped),                 // stopped: none
+            run("#4: approved"),                                  // opened none: #11 is taken
+            run("#4: PR #10 is closed", tier: "housekeeping"),
+            run("#4: approved"),                                  // opened #10
+            run("#6: approved, with #4"),                         // #4's #10 is taken, #6 has none
+        ]
+        XCTAssertEqual(HistoryRow.prs(of: runs, status: status), [[21], [], [11], [11], [11], [], [], [10], [10], []])
         // An issue's page: the status's when listed, else by its ref, a bug repo's or the code repo's.
         XCTAssertEqual(status.issueURL("#5")?.absoluteString, "https://github.com/me/bugs/issues/5")
         XCTAssertEqual(status.issueURL("#4")?.absoluteString, "https://github.com/me/bugs/issues/4")
