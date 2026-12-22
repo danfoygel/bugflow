@@ -299,6 +299,11 @@ final class Store: ObservableObject {
         repos.first { $0.checkout == checkout }?.allIssues.first { $0.inBugsRepo && $0.number == issue }?.title
     }
 
+    /// An issue's title by its ref as the runner names it (#N, or <code repo's name>#N), when the status lists it.
+    func title(of ref: String, in checkout: String) -> String? {
+        repos.first { $0.checkout == checkout }?.allIssues.first { $0.name == ref }?.title
+    }
+
     /// The bug reports (by ref) the sessions going in a checkout are on: the run's, and side jobs' beside it, each
     /// with the others in its box (StatusItem.fixing).
     func fixing(in checkout: String) -> Set<String> {

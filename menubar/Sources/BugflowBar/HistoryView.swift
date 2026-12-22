@@ -70,12 +70,23 @@ struct HistoryView: View {
                     }
                 }
                 .width(min: 40, ideal: 60, max: 80)
-                TableColumn("Cost") { row in Text(row.run?.cost ?? "–").monospacedDigit() }
-                    .width(min: 40, ideal: 50, max: 60)
-                TableColumn("Issues") { row in
-                    Text(row.issues.map { "#\($0)" }.joined(separator: " ")).foregroundStyle(.secondary)
+                TableColumn("Cost") { row in
+                    if let run = row.run, run.cost == nil, let soFar = run.costShown {
+                        // A run going now: its estimate so far, until its end line gives the figure.
+                        Text(soFar).monospacedDigit().foregroundStyle(.secondary)
+                            .help("So far, estimated from the session's stream: its own figure replaces it when it ends")
+                    } else {
+                        Text(row.run?.cost ?? "–").monospacedDigit()
+                    }
                 }
-                .width(min: 50, ideal: 80, max: 120)
+                .width(min: 40, ideal: 55, max: 70)
+                TableColumn("Issues") { row in
+                    Text(row.issues.joined(separator: " ")).foregroundStyle(.secondary)
+                        .help(row.issues.map { ref in
+                            store.title(of: ref, in: row.checkout).map { "\(ref): \($0)" } ?? ref
+                        }.joined(separator: "\n"))
+                }
+                .width(min: 60, ideal: 125, max: 170)
                 TableColumn("Result") { row in
                     switch row.item {
                     case .run(let run):
@@ -180,10 +191,11 @@ struct HistoryRow: Identifiable {
         case .queued(let queued): return queued.tier
         }
     }
-    var issues: [Int] {
+    /// The reports it's on, as the status names them: #N, or <code repo's name>#N for a code repo issue.
+    var issues: [String] {
         switch item {
-        case .run(let run): return run.issues
-        case .queued(let queued): return queued.issues
+        case .run(let run): return run.issueRefs
+        case .queued(let queued): return queued.issueRefs
         }
     }
 }

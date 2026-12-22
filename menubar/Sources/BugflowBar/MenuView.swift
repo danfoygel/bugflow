@@ -162,18 +162,18 @@ struct RunningCard: View {
             HStack {
                 RunningBug()
                 TimelineView(.periodic(from: .now, by: 30)) { context in
-                    Text("\(run.app) fixer · running since \(Format.when(run.started)) (\(Format.elapsed(run.elapsed(now: context.date) ?? 0)))")
+                    Text(header(now: context.date))
                         .scaledFont(.subheadline, weight: .semibold)
                 }
                 Spacer()
                 WatchButton(run: run, checkout: checkout)
                     .controlSize(.small)
             }
-            if run.issues.isEmpty {
+            if run.issueRefs.isEmpty {
                 Text(run.reasons.joined(separator: "; ")).scaledFont(.callout).foregroundStyle(.secondary)
             }
-            ForEach(run.issues, id: \.self) { number in
-                IssueLine(number: number, title: store.title(of: number, in: checkout) ?? reason(for: number))
+            ForEach(run.issueRefs, id: \.self) { ref in
+                IssueLine(ref: ref, title: store.title(of: ref, in: checkout) ?? reason(for: ref))
             }
             if let now = store.activity[run.session] {
                 Label(now, systemImage: "ellipsis.circle")
@@ -192,18 +192,24 @@ struct RunningCard: View {
         .background(Color.orange.opacity(0.08))
     }
 
-    private func reason(for number: Int) -> String {
-        run.reasons.first { $0.hasPrefix("#\(number):") }.map { String($0.dropFirst("#\(number): ".count)) } ?? ""
+    /// "<app> fixer · running since <time> (<how long>, <cost so far>)".
+    private func header(now: Date) -> String {
+        let figures = [Format.elapsed(run.elapsed(now: now) ?? 0)] + [run.costShown].compactMap { $0 }
+        return "\(run.app) fixer · running since \(Format.when(run.started)) (\(figures.joined(separator: ", ")))"
+    }
+
+    private func reason(for ref: String) -> String {
+        run.reasons.first { $0.hasPrefix("\(ref):") }.map { String($0.dropFirst("\(ref): ".count)) } ?? ""
     }
 }
 
 private struct IssueLine: View {
-    let number: Int
+    let ref: String
     let title: String
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text("#\(number)").scaledFont(.callout, digits: true).foregroundStyle(.secondary)
+            Text(ref).scaledFont(.callout, digits: true).foregroundStyle(.secondary)
             Text(title).scaledFont(.callout).lineLimit(1)
         }
     }

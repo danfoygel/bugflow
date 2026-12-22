@@ -674,7 +674,12 @@ end). The time is each run's added up, so a review and its risk check side by si
 both down by step (triage, review and risk check on GitHub; fix, review, risk check, address review, close-out and
 device data on this Mac). A merged PR's figure is the one last seen while it was open (`status.cache`), as its
 comments aren't read once it's merged. Approval runs no Claude and costs nothing; runs on GitHub from before the
-workflows recorded their cost, or their time, aren't counted in it. A click opens the issue, or its PR when what's red is there. For an app with [updates](#apps-on-the-familys-devices),
+workflows recorded their cost, or their time, aren't counted in it. While a fixer run on it is going, the figure
+includes that run's cost so far, marked `~` ("~$4.63"): Claude Code gives a session's cost only when it ends, so the
+menu estimates it from the session's stream (each response's input and cache tokens at its model's list price, its
+output from the length of its text and tool calls and the stream's thinking-token counts), and the end line's figure
+replaces it. It's usually within a few percent, and reads 15 to 25% low for a session with subagents, whose responses
+are only partly in the stream. A click opens the issue, or its PR when what's red is there. For an app with [updates](#apps-on-the-familys-devices),
 the strip ends with a light for each device that has the app, marked with the device's short name: once a fix is
 merged it stays listed, green on each device whose build has the merge commit, yellow on one the updates will get to (blinking only while it's being installed on),
 red on one only you can (not answering), and grayed out on a held one, until every device that isn't held has it. So
@@ -691,11 +696,13 @@ under it in red.
 While a fixer run is going the ladybug icon fills in, and the list shows a blinking yellow ladybug for each session
 going (device data and local reviews go beside the fixes): beside the latest step on the rows of the issues it's
 working on (every row of a grouped fix's box, even when the session names only its first issue, as its PR's review and
-the fixer's rounds on it do; none of the box's steps shows red while it goes), or on a card of its own at the top when it's on none of them; **Watch** opens a window that follows the run's stream live (its prompt,
+the fixer's rounds on it do; none of the box's steps shows red while it goes), or on a card of its own at the top when it's on none of them, whose header gives how long it's been going and its
+cost so far (`~`, as above); **Watch** opens a window that follows the run's stream live (its prompt,
 messages, the subagents it starts and the result; every tool call is in the Log). Each repo's **Runs** opens every fixer run it has had,
 newest first (or every repo's, with their total cost): when, which step of the state machine (close out,
-address review, fix, device data, review, risk check, optimize), which tier, how long, what it cost, and what it said at
-the end. Above the runs are the sessions still to come: **Queued**, the ones the run going now has lined up (the next
+address review, fix, device data, review, risk check, optimize), which tier, how long, what it cost (for a run going
+now, its estimate so far, marked `~` as above), the issues it's on (`#N`, or `<app>#N` for one of the code repo's own
+issues, with titles in the tooltip), and what it said at the end. Above the runs are the sessions still to come: **Queued**, the ones the run going now has lined up (the next
 just above it), and **Next check**, approved issues it didn't find, which the next check starts. **View** opens a
 run's stream; **Open** opens its session in the Claude desktop app, to read or continue (finished sessions no longer
 open there on their own). For a repo whose app is registered for [app
