@@ -356,10 +356,13 @@ private struct ItemRow: View {
                 if run != nil {
                     RunningBug(style: .caption)
                 }
+                // One line, cut off when it's long ("Conflicts with main: run shipit in its session · …"): the
+                // tooltip has it all.
                 Text(captionText(run: run))
                     .scaledFont(.caption)
                     .foregroundStyle(needsYou ? AnyShapeStyle(Color.light(.you)) : AnyShapeStyle(.secondary))
                     .lineLimit(1)
+                    .tooltip(captionText(run: run))
                 if let run {
                     WatchButton(run: run, checkout: checkout, label: "Watch")
                         .controlSize(.mini)

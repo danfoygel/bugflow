@@ -2045,13 +2045,14 @@ class StatusTests(unittest.TestCase):
         def own(pr):
             return states(10, "pr", bugflow.status_data(cfg, issues, [pr], closed)["items"])
 
-        self.assertEqual(own(theirs), ("-d-sy", "Conflicts with main"))
+        # bugflow merges main only into the fixer's PRs: the owner's own says to run shipit in its session.
+        self.assertEqual(own(theirs), ("-d-sy", "Conflicts with main: run shipit in its session"))
         self.assertEqual(own(dict(theirs, mergeable="MERGEABLE")), ("ad-s-", "Claude reviews the latest push"))
         # The owner's own is rated too: a high rating is theirs to read, beside the merge that's theirs anyway.
         reviewed = dict(theirs, mergeable="MERGEABLE", commits=pr7["commits"])
         self.assertEqual(own(dict(reviewed, comments=[summary, risky])), ("ddysy", "High risk: read why on the PR"))
         self.assertEqual(own(dict(reviewed, comments=[summary, risky], mergeable="CONFLICTING")),
-                         ("ddysy", "Conflicts with main · High risk: read why on the PR"))
+                         ("ddysy", "Conflicts with main: run shipit in its session · High risk: read why on the PR"))
         self.assertEqual(own(dict(reviewed, comments=[summary, rating])), ("dddsy", "Ready: merge it"))
         bad = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes", "2026-01-03T00:00:00Z")
         self.assertEqual(states_of(dict(pr7, comments=[bad]))[1],
@@ -2410,7 +2411,8 @@ class AutofixTests(unittest.TestCase):
         self.assertEqual(seen(stalled)[:3], ("yadst", "Review findings to fix: its Claude session seems idle",
                                              "failing"))
         conflicting = dict(pr, mergeable="CONFLICTING", commits=[{"committedDate": "2026-01-04T00:00:00Z"}])
-        self.assertEqual(seen(conflicting), ("tdtsy", "Conflicts with main", "conflicts", ""))
+        self.assertEqual(seen(conflicting),
+                         ("tdtsy", "Conflicts with main: run shipit in its session", "conflicts", ""))
         recent = (datetime.now(timezone.utc) - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.assertEqual(seen(dict(conflicting, autofix=dict(working, active=recent))),
                          ("tdtsa", "Its Claude session's Auto-fix merges main in", "autofix", "conflicts with main"))

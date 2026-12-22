@@ -664,6 +664,8 @@ a Claude Code session in the desktop app has Auto-fix on for it: bugflow reads t
 (`~/Library/Application Support/Claude/claude-code-sessions`), and counts a session that isn't archived, was touched in
 the last week, and whose last turn didn't end waiting for you, while the app is running. Findings or failing checks it
 hasn't been active since, 30 minutes after they came, are red again, and so are conflicts once it's been idle for a day.
+bugflow merges main only into the fixer's PRs, so your own PR's conflicts with main stay yours: its line says to run
+[`shipit`](#shipping-a-change-shipit) in its session ("Conflicts with main: run shipit in its session").
 The app's files are its own, not a documented format: if they change, these are simply red, as before. Each step's
 tooltip names where it stands ("Reviewing", "Reviewed", "Merge, left to bugflow", "Merge, waiting on you") and says why,
 and the line under the title says what it waits on; at its right end, a row shows what it has cost in all and how long
