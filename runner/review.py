@@ -26,8 +26,10 @@ This is everything around the Claude sessions, with no Claude:
         writes its answer; reason, for runs.log. When the fixer reviewed that commit itself (self-<sha> has its
         prompt, and <fixer log>, the stream of the session that pushed, shows the bugflow-reviewer subagent gave
         that answer, its summary as its report and comments.json as it is, started with step 4b's prompt and nothing
-        else: reviewer_wrote), the summary is written to self-<sha>/review and the answer copied to review/, and
-        `self` is there: only the risk check runs; why it isn't taken goes on stderr. <reviews dir> is
+        else: reviewer_wrote), and the PR's title and description are still what it read (self-<sha>/in/told.md;
+        changed, the runner reviews the push, held for the owner's 👍), the summary is written to self-<sha>/review
+        and the answer copied to review/, and `self` is there: only the risk check runs; why it isn't taken goes on
+        stderr. <reviews dir> is
         outside ~/.claude, where Claude Code guards writes (bin/bugflow's REVIEW_DIR); the done-<sha> and failed-<sha>
         marks go in the repo's state directory. Sets the "Claude review" status pending. Exit 1 when there's nothing to review (said on stderr), 2 when GitHub can't
         be read
@@ -429,11 +431,18 @@ def prepare(cfg, issue, root, log=None):
     # not, goes in reviews.log (bin/bugflow), so a stream format that never matches (a reviewer whose summary Claude
     # Code stopped it from writing, say) shows rather than only costing a second review every time.
     own = os.path.join(root, f"self-{sha}", "review")
-    reviewed_by_fixer = False
+    reviewed_by_fixer = retold = False
     if "fixer" in labels and os.path.isdir(own):
         why = not_the_reviewers(log, own)
         if not why and not verdict(read(os.path.join(own, "summary.md"))):
             why = "its summary has no verdict"
+        # The PR's title or description as that review read it (self_review's told.md, there once the PR is open),
+        # changed since: the fixer rewrote it after the review (for its findings, often), so the review is of text
+        # that's gone, findings and all. Posted, it would leave the PR for the owner over findings already dealt with;
+        # this reviews the push with the text as it is, held for the owner's 👍 as self_review holds such a round.
+        told = os.path.join(root, f"self-{sha}", "in", "told.md")
+        if not why and os.path.exists(told) and read(told) != told_text(pr):
+            why, retold = "the PR's title or description changed after it", True
         if why:
             print(f"{cfg.ref(issue)}: PR #{number} at {sha[:7]}: the fixer's own review isn't taken: {why}", file=sys.stderr)
         reviewed_by_fixer = not why
@@ -446,7 +455,7 @@ def prepare(cfg, issue, root, log=None):
                                      f"at {sha[:7]}")
     meta = {"issue": issue, "pr": number, "sha": sha, "base": base, "fixer": "fixer" in labels,
             "rounds": sum(ADDRESSED in body(c) for c in pr["comments"]), "self": reviewed_by_fixer,
-            "again": reviewed_by_fixer and os.path.exists(os.path.join(root, f"self-{sha}", "held"))}
+            "again": retold or (reviewed_by_fixer and os.path.exists(os.path.join(root, f"self-{sha}", "held")))}
     write(os.path.join(d, "meta.json"), json.dumps(meta))
     set_status(cfg, sha, "pending", "Reviewing on the Mac…")
     return d
@@ -710,7 +719,12 @@ def summary_text(cfg, summary, off, sha, own=False, again=False):
                 f"_Reviewed in the bug fixer's session before it pushed, by a reviewer that read only the change; the "
                 f"fixer fixed what it judged worth fixing first, and the risk check ran on its own on "
                 f"{cfg.owner_name}'s Mac. Comment `/review` for the Review workflow's._\n")
-    return (f"{REVIEW_MARK}\n{text}\n**Reviewed:** `{sha}`\n\n"
+    # In place of the fixer's own review, which read the PR's title or description before the fixer changed it
+    # (prepare's `retold`): held as that review's re-review would have been.
+    note = (f"{bugflow.REREVIEWED_MARK}\n_The bug fixer changed the PR's title or description after its own review "
+            f"read it, so this review is of the text as it is now; the fixer writes that text, so it waits for "
+            f"{cfg.owner_name}'s 👍._\n\n" if again else "")
+    return (f"{REVIEW_MARK}\n{text}\n**Reviewed:** `{sha}`\n\n{note}"
             f"_Reviewed on {cfg.owner_name}'s Mac by bugflow after each push from the bug fixer; comment `/review` "
             "for the Review workflow's._\n")
 
