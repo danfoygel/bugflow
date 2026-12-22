@@ -5,6 +5,15 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**A fix whose PR text changed after the fixer's own review gets a fresh review instead of stalling.** When the fixer
+updated a PR's description or screenshots after its last self-review (for that review's own findings, say), the runner
+still posted that review, findings and all. A review with findings that the fixer had already weighed went to the
+owner ("Review still has findings … Left to Dan"), and the owner's 👍 couldn't merge it, because the latest review
+didn't look good. Now, before posting the fixer's own review, the runner compares the PR's title and description with
+what that review read. If they've changed, it reviews the push itself with the current text, and holds the fix for the
+owner's 👍, the same as a re-review after the fixer edits the text. The fixer's skill also says to edit the PR text
+before its last review, never after.
+
 **A fixer run on one of the code repo's own issues shows on that issue's row.** The menu matched runs going now to
 rows by bug-repo issue number, so a run on a code repo issue (`<app>#N` in runs.log) got a card of its own above the
 repos while its row had no Watch button or "Fixer: …" line, and that row's red steps still counted in "N for you". Now
