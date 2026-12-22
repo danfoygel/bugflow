@@ -5,6 +5,12 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**A fixer run on one of the code repo's own issues shows on that issue's row.** The menu matched runs going now to
+rows by bug-repo issue number, so a run on a code repo issue (`<app>#N` in runs.log) got a card of its own above the
+repos while its row had no Watch button or "Fixer: …" line, and that row's red steps still counted in "N for you". Now
+runs and rows are matched by the ref the status names them by (`#N` or `<app>#N`, a grouped fix's others included):
+the code repo's #9 and the bug repo's #9 are told apart, and bug-repo issues show as before.
+
 **The menubar shows what a run going now is on and what it's cost so far.** The runs window's Issues column was
 blank for a run on one of the code repo's own issues (`app#231`): it listed only the bug repo's `#N`. It now lists
 every issue a run or a queued session is on, as the runner names them, with each one's title in its tooltip, and the
