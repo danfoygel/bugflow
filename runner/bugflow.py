@@ -91,6 +91,7 @@ STILL_FINDINGS = "Review still has findings (Claude, desktop)"
 MERGED_MAIN = "🛠 Merged main (Claude, desktop)"
 CONFLICTS_LEFT = "Conflicts not resolved (Claude, desktop)"
 CONFLICTS = "Conflicts with main"  # what the menubar says of a PR that does
+SHIPIT = ": run shipit in its session"  # and, of the owner's own, what to do about it
 CHECKS_FIXED = "🛠 Checks fixed (Claude, desktop)"
 CHECKS_LEFT = "Checks not fixed (Claude, desktop)"
 CHECKS_ROUNDS = 3  # "Checks fixed" comments on a PR before its failing checks are the owner's
@@ -2128,15 +2129,17 @@ def step(state, why="", going=False, by=None):
 def caption(steps, conflicting=False):
     """What an item waits on, in a line: its first step waiting on the owner, else its first step in progress. With
     `conflicting` (its PR conflicts with main), led by that, unless the line is already the merge step's (which says
-    who merges main in): a line from an earlier step (a high risk rating, say) would hide it. A device data step
-    leads only when no other step waits the same way."""
+    who merges main in): a line from an earlier step (a high risk rating, say) would hide it. On the owner's own PR
+    with no Claude session at them, that says what to do about them (SHIPIT). A device data step leads only when no
+    other step waits the same way."""
+    conflicts = CONFLICTS + SHIPIT if any(s["why"] == CONFLICTS + SHIPIT for s in steps) else CONFLICTS
     for state in ("you", "auto"):
         # A device not reached is the owner's to retry, but not the line: what triage made of the report is.
         found = sorted((s for s in steps if s["state"] == state and s["why"]), key=lambda s: s.get("key") == "device")
         if found:
-            lead = CONFLICTS + " · " if conflicting and found[0].get("key") != "merge" else ""
+            lead = conflicts + " · " if conflicting and found[0].get("key") != "merge" else ""
             return lead + found[0]["why"]
-    return CONFLICTS if conflicting else ""
+    return conflicts if conflicting else ""
 
 
 def pr_steps(cfg, pr, issue):
@@ -2239,7 +2242,8 @@ def pr_steps(cfg, pr, issue):
         elif autofix(pr, conflicts_since()):
             out["merge"] = step("auto", "Its Claude session's Auto-fix merges main in", by="session")
         else:
-            out["merge"] = step("you", CONFLICTS + left_by_autofix(pr))
+            # bugflow merges main only into the fixer's PRs: the owner's own are theirs, with shipit in its session.
+            out["merge"] = step("you", CONFLICTS + (left_by_autofix(pr) or ("" if fixer else SHIPIT)))
     elif not good or checks != "" or pr.get("isDraft"):
         out["merge"] = step("todo", "Once it's reviewed and its checks pass")
     elif not fixer:

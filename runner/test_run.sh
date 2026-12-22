@@ -162,7 +162,9 @@ parts=()
 part() { parts+=("$1:$!"); }
 fail() { echo "FAIL: $*"; exit 1; }
 # runs.log without its lines' asleep figures (bin/bugflow's asleep), which vary: for matching a line's parentheses.
-logged() { sed -E 's/; asleep [0-9]+\)/)/' "$state/runs.log"; }
+# Piped into `grep -q`, which stops at its match: sed can still be writing then, and fails on the closed pipe, which
+# pipefail would take for the match's. A runs.log that isn't there still fails the grep.
+logged() { sed -E 's/; asleep [0-9]+\)/)/' "$state/runs.log" 2>/dev/null || true; }
 # next_in <min> <max>: the next `run --wake` is that many seconds from now.
 next_in() { local d=$(($(cat "$T/home/runner.next") - $(date +%s))); [ "$d" -ge "$1" ] && [ "$d" -le "$2" ]; }
 # next_from <since> <seconds>: the next `run --wake` is that many seconds after a moment between <since> and now. For a
