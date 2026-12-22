@@ -5,6 +5,11 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**The menubar says to run shipit when your own PR conflicts with main.** bugflow merges main only into the fixer's
+PRs, so a conflict on one of your own PRs stays yours, but its line said only "Conflicts with main", which read as
+something the fixer would get to. It now says "Conflicts with main: run shipit in its session", ahead of anything else
+the PR waits on (its review findings, say). That line is cut off when it's long, so its tooltip now shows all of it.
+
 **A fix whose PR text changed after the fixer's own review gets a fresh review instead of stalling.** When the fixer
 updated a PR's description or screenshots after its last self-review (for that review's own findings, say), the runner
 still posted that review, findings and all. A review with findings that the fixer had already weighed went to the
