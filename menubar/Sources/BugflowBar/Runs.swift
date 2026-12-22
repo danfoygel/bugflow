@@ -80,6 +80,8 @@ struct FixerRun: Identifiable, Hashable, Codable {
     /// Every report it's on, as the status names them (Runs.refList): unlike `issues`, a code repo issue too, and
     /// unlike `refs`, a grouped fix's others.
     var issueRefs: [String] { Runs.refList(in: reasons) }
+    /// The code repo's PRs its reasons name (Runs.prList).
+    var prNumbers: [Int] { Runs.prList(in: reasons) }
     /// The step it took for one of its reports: its tier's, or that report's reasons' (a session from before per-job
     /// sessions could take several reports, each with a step of its own).
     func step(for ref: String) -> RunStep? {
@@ -105,6 +107,7 @@ struct QueuedRun: Hashable {
 
     var steps: [RunStep] { RunStep.of(tier: tier, reasons: reasons) }
     var issueRefs: [String] { Runs.refList(in: reasons) }
+    var prNumbers: [Int] { Runs.prList(in: reasons) }
 }
 
 /// What a report or a PR has cost, step by step, and how long its runs took, for its row's total and that total's
@@ -518,6 +521,29 @@ enum Runs {
                 }
             }
             for ref in found where !out.contains(ref) { out.append(ref) }
+        }
+        return out
+    }
+
+    /// The code repo's PRs reasons name (`PR #N`), in the order they name them, each once.
+    static func prList(in reasons: [String]) -> [Int] {
+        var out: [Int] = []
+        for reason in reasons {
+            var rest = reason[...]
+            while let found = rest.range(of: "PR #") {
+                let digits = rest[found.upperBound...].prefix(while: \.isNumber)
+                if let number = Int(digits), !out.contains(number) { out.append(number) }
+                rest = rest[found.upperBound...]
+            }
+        }
+        return out
+    }
+
+    /// The PR each reason names for its report (`<ref>: … PR #N …`), by ref.
+    static func prByRef(in reasons: [String]) -> [String: Int] {
+        var out: [String: Int] = [:]
+        for reason in reasons {
+            if let ref = ref(of: reason), let number = prList(in: [reason]).first { out[ref] = number }
         }
         return out
     }

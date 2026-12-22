@@ -15,11 +15,18 @@ struct HistoryView: View {
         let shown = store.repos.filter { repo.isEmpty || $0.checkout == repo }
         // The last to start at the top, so the next one sits just above the run going now.
         let queued = shown.flatMap { status in
-            queue(status).reversed().map { HistoryRow(checkout: status.checkout, item: .queued($0)) }
+            // Yet to start: only the PRs its reasons name (a fix has opened none yet).
+            queue(status).reversed().map { queued in
+                HistoryRow(checkout: status.checkout, item: .queued(queued), prs: queued.prNumbers)
+            }
         }
         let runs = shown
             .flatMap { status in
-                (store.runs[status.checkout]?.all ?? []).map { HistoryRow(checkout: status.checkout, item: .run($0)) }
+                let all = (store.runs[status.checkout]?.all ?? [])
+                    .sorted { ($0.started ?? .distantPast) > ($1.started ?? .distantPast) }
+                return zip(all, HistoryRow.prs(of: all, status: status)).map { run, prs in
+                    HistoryRow(checkout: status.checkout, item: .run(run), prs: prs)
+                }
             }
             .sorted { ($0.run?.started ?? .distantPast) > ($1.run?.started ?? .distantPast) }
         return queued + runs
@@ -81,12 +88,20 @@ struct HistoryView: View {
                 }
                 .width(min: 40, ideal: 55, max: 70)
                 TableColumn("Issues") { row in
-                    Text(row.issues.joined(separator: " ")).foregroundStyle(.secondary)
-                        .help(row.issues.map { ref in
-                            store.title(of: ref, in: row.checkout).map { "\(ref): \($0)" } ?? ref
-                        }.joined(separator: "\n"))
+                    let status = store.repos.first { $0.checkout == row.checkout }
+                    RefLinks(links: row.issues.map { ref in
+                        (ref, status?.issueURL(ref), store.title(of: ref, in: row.checkout).map { "\(ref): \($0)" } ?? ref)
+                    })
                 }
                 .width(min: 60, ideal: 125, max: 170)
+                TableColumn("PRs") { row in
+                    let status = store.repos.first { $0.checkout == row.checkout }
+                    RefLinks(links: row.prs.map { number in
+                        let title = status?.allPRs.first { $0.number == number }?.title
+                        return ("#\(number)", status?.prURL(number), title.map { "PR #\(number): \($0)" } ?? "PR #\(number)")
+                    })
+                }
+                .width(min: 50, ideal: 70, max: 120)
                 TableColumn("Result") { row in
                     switch row.item {
                     case .run(let run):
@@ -165,6 +180,8 @@ struct HistoryRow: Identifiable {
 
     let checkout: String
     let item: Item
+    /// The code repo's PRs it's on (HistoryRow.prs).
+    var prs: [Int] = []
 
     var id: String {
         switch item {
@@ -197,6 +214,54 @@ struct HistoryRow: Identifiable {
         case .run(let run): return run.issueRefs
         case .queued(let queued): return queued.issueRefs
         }
+    }
+    /// The code repo's PRs each of a repo's runs (newest first) is on: those its reasons name, else, for a fix (whose
+    /// reasons name only its issues: the PR is what it opens), the PR the first run after it named for each of its
+    /// issues (its review or close-out), or for the latest fix on an issue no later run named one for, the PR the
+    /// status lists. A PR goes to the one fix just before the run naming it: an earlier fix on the same issue (one
+    /// that opened none, or whose PR was closed and the issue fixed again) has its own PR or none. A stopped fix has
+    /// none.
+    static func prs(of runs: [FixerRun], status: RepoStatus?) -> [[Int]] {
+        // By ref: the PR the closest later run named that no fix has taken yet, and the issues a fix has taken one
+        // for, or the status's.
+        var later: [String: Int] = [:], taken: Set<String> = []
+        return runs.map { run in
+            var out = run.prNumbers
+            if out.isEmpty, run.steps.contains(.fix), run.state != .stopped {
+                for ref in run.issueRefs {
+                    let number = later.removeValue(forKey: ref) ?? (taken.contains(ref) ? nil : status?.pr(for: ref))
+                    taken.insert(ref)
+                    if let number, !out.contains(number) { out.append(number) }
+                }
+            }
+            for (ref, number) in Runs.prByRef(in: run.reasons) {
+                later[ref] = number
+                taken.remove(ref)
+            }
+            return out
+        }
+    }
+}
+
+/// A cell's refs, each a link to its page on GitHub (plain text where there's none), its tooltip the title.
+private struct RefLinks: View {
+    let links: [(text: String, url: URL?, help: String)]
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(links.indices, id: \.self) { i in
+                let link = links[i]
+                Group {
+                    if let url = link.url {
+                        Link(link.text, destination: url)
+                    } else {
+                        Text(link.text).foregroundStyle(.secondary)
+                    }
+                }
+                .help(link.help)
+            }
+        }
+        .lineLimit(1)
     }
 }
 
