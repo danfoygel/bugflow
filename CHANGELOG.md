@@ -5,23 +5,25 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
-**The fixer's next review hears what it did about the last one's findings.** A fixer that dealt with a finding without a
-new commit left its PR stuck. It might have updated the PR's description and screenshots, or shown that the finding
-didn't apply. It pushed anyway, and the review posted at the head still said "merge after fixes". That red "Claude
-review" status kept the owner from merging, and a 👍 didn't help either. On one PR, the next round's reviewer raised the
-same finding again because the fixer's reason was only on the issue, so it read as having "no reply". Now `bugflow
-self-review <worktree> <since> -` takes the fixer's answer to each finding on stdin (or from a file) and gives it to the
-next reviewer as a claim to check, never as evidence. An answer closes a finding about the PR's description or
-screenshots once the PR has it right. It closes a code finding only when the reviewer reads code that shows the finding
-doesn't apply, never on the fixer's word, the PR's description or what the reviewer can't read (git history, a device
-run), and the summary lists each one on a **Closed on an answer:** line. A fix whose reviews the fixer's answers
-reached, or that had a commit reviewed again without changing it, waits for the owner's 👍, even when it's low risk with
-nothing on screen, and so does the rest of its branch, amended or not: the runner marks its posted summary so, rather
-than trusting the reviewer to list what it closed. Any other finding stays, with the fixer's answer beside it, for the
-owner, and answers reach at most two rounds' reviews (`self-review` drops them after that, and says so). `<since>` can
-be the head itself, so a round where the fixer changed no code reviews the same commit again. Step 4b no longer pushes
-straight after a review whose findings the fixer fixed or answered. Within its two rounds, the next review clears them
-first.
+**The Mac stays awake while a fixer session runs.** Sessions kept running into the Mac's idle sleep: a launchd job in
+the background isn't activity that keeps a Mac awake, so it slept mid-session and the session moved only in the dark
+wakes, a few seconds every 15 minutes. Twenty minutes of work took all night, and a device data pull lost the network
+and gave up with "not reached". Now `bin/bugflow` starts every Claude session (fixes, resumes, local reviews and risk
+checks, the optimizer) under `caffeinate -i -s` where there is one. The Mac doesn't idle-sleep while a session lives,
+and on AC power holds off system sleep too; its builds and simulator runs are covered as well. A closed lid still
+sleeps a laptop unless it runs closed on power with a display. The optimizer's digest now shows how long the Mac slept
+during each session beside its minutes, so sleep like this shows there.
+
+**A fixer that fixes its PR's description or screenshots has that checked before it pushes.** A finding from the fixer's
+own review about the PR's description or screenshots isn't fixed by a commit, so no new review ran after the fixer fixed
+it, and the review posted at the head still said "merge after fixes". That red "Claude review" status kept the owner
+from merging, and a 👍 didn't help either. Now step 4b has the fixer review the same commit again after such a fix
+(`bugflow self-review <worktree> <head>`; any review of a commit that has one already is the same), and never push
+straight after a review whose findings it fixed. That re-review closes a finding about the description or screenshots
+once the PR has it right; every other finding stands, whatever the PR's text now says. Its summary is marked as a
+re-review, as is one after the fixer changed the PR's title or description beside a code fix, and any later review built
+on one, so the fix waits for the owner's 👍 even when it's low risk with nothing on screen: the fixer writes the PR's
+text, so its word there doesn't merge a fix by itself.
 
 **A fix whose review was stopped before it finished is resumed instead of dropped.** The fixer starts its self-review
 in the background and is told it's notified when the review ends. When the fixer ends its turn to wait, `claude -p`
