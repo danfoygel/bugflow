@@ -69,6 +69,9 @@ struct FixerRun: Identifiable, Hashable, Codable {
         for ref in reasons.compactMap(Runs.ref(of:)) where !out.contains(ref) { out.append(ref) }
         return out
     }
+    /// Every report it's on, as the status names them (Runs.refList): unlike `issues`, a code repo issue too, and
+    /// unlike `refs`, a grouped fix's others.
+    var issueRefs: [String] { Runs.refList(in: reasons) }
     /// The step it took for one of its reports: its tier's, or that report's reasons' (a session from before per-job
     /// sessions could take several reports, each with a step of its own).
     func step(for ref: String) -> RunStep? {
@@ -463,14 +466,22 @@ enum Runs {
 
     /// The reports reasons are about, as the status names them (StatusIssue.name): each reason's ref, and a grouped
     /// fix's others (`<ref>: approved, with <ref>, <ref>`). Unlike issues(in:), a code repo issue's too (`<name>#N`).
-    static func refs(in reasons: [String]) -> Set<String> {
-        Set(reasons.flatMap { reason -> [String] in
-            guard let lead = ref(of: reason) else { return [] }
-            guard let with = reason.range(of: ": approved, with ") else { return [lead] }
-            return [lead] + reason[with.upperBound...].split(separator: ",").compactMap {
-                ref(of: $0.trimmingCharacters(in: .whitespaces) + ":")
+    static func refs(in reasons: [String]) -> Set<String> { Set(refList(in: reasons)) }
+
+    /// The same, in the order the reasons name them, each once.
+    static func refList(in reasons: [String]) -> [String] {
+        var out: [String] = []
+        for reason in reasons {
+            guard let lead = ref(of: reason) else { continue }
+            var found = [lead]
+            if let with = reason.range(of: ": approved, with ") {
+                found += reason[with.upperBound...].split(separator: ",").compactMap {
+                    ref(of: $0.trimmingCharacters(in: .whitespaces) + ":")
+                }
             }
-        })
+            for ref in found where !out.contains(ref) { out.append(ref) }
+        }
+        return out
     }
 
     static func reasonList(_ text: String) -> [String] {

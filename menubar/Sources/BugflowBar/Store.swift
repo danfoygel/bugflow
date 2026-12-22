@@ -299,9 +299,9 @@ final class Store: ObservableObject {
         repos.first { $0.checkout == checkout }?.allIssues.first { $0.inBugsRepo && $0.number == issue }?.title
     }
 
-    /// The bug reports (by number) the sessions going in a checkout are on: the run's, and side jobs' beside it, each
+    /// The bug reports (by ref) the sessions going in a checkout are on: the run's, and side jobs' beside it, each
     /// with the others in its box (StatusItem.fixing).
-    func fixing(in checkout: String) -> [Int] {
+    func fixing(in checkout: String) -> Set<String> {
         StatusItem.fixing(items(in: checkout), running: runs[checkout]?.running ?? [])
     }
 
