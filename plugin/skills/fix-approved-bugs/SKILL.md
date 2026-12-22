@@ -531,7 +531,9 @@ code), so the reviewer checks what you did about its findings; verify again (ste
 code. Never push straight after a review whose findings you fixed: only the next review clears them, and a review with
 findings at the head stops the PR for {{owner_name}} (its "Claude review" status fails). A review of the same commit
 again closes only findings about the description or screenshots; it, and any review after you changed the PR's title or
-description, and every one after those, makes the fix wait for {{owner_name}}'s 👍. At most 2 rounds of fixes: after the
+description, and every one after those, makes the fix wait for {{owner_name}}'s 👍. Change the PR's title or description
+before its last review, never after: one changed after it isn't taken (it read text that's gone), and the runner reviews
+the push itself instead, the slow way. At most 2 rounds of fixes: after the
 second round's fixes, review once more and fix nothing after it (whatever it still finds stands on the PR for
 {{owner_name}}), then push. So you always push the commit the last review looked at (`git -C "$W" rev-parse HEAD` is its
 sha); anything committed after it gets the runner's own review instead, with rounds of its own, which is the slow way

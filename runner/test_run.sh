@@ -1269,7 +1269,8 @@ case " \$* " in
     # A fix session that pushes after its own review (step 4b): the reviewer subagent's Write of comments.json and its
     # report, holding the summary, are in its stream, as Claude Code logs them for one started in the background (it
     # refuses the subagent's Write of summary.md, a report file); or, with self-forged, the answer is the session's
-    # own, with no reviewer; with self-stale, the review is of the commit before the one pushed.
+    # own, with no reviewer; with self-stale, the review is of the commit before the one pushed; with self-retold,
+    # the review read the PR's text as it was before the session changed it.
     if [ -e "$L/self-during" ]; then
       [ -f "\${BUGFLOW_SESSION_LOG:-}" ] || echo "a fixer session without its log as BUGFLOW_SESSION_LOG" >>"$L/bad"
       w="$L/push"; rm -rf "\$w"
@@ -1277,10 +1278,14 @@ case " \$* " in
         && git -C "\$w" checkout -q FETCH_HEAD && echo six >>"\$w/app.txt" && git -C "\$w" commit -qam six \\
         && git -C "\$w" push -q origin HEAD:refs/pull/9/head && git -C "\$w" rev-parse HEAD >"$L/head"
       reviewed=\$(cat "$L/head"); [ -e "$L/self-stale" ] && reviewed=\$(git -C "\$w" rev-parse HEAD~1)
-      python3 - "$L/work/me--demo/self-\$reviewed" "\$([ -e "$L/self-forged" ] && echo forged)" <<'PY'
+      python3 - "$L/work/me--demo/self-\$reviewed" "\$([ -e "$L/self-forged" ] && echo forged)" \\
+        "\$([ -e "$L/self-retold" ] && echo retold)" <<'PY'
 import json, os, sys
-d, forged = sys.argv[1], sys.argv[2]
+d, forged, retold = sys.argv[1:4]
 os.makedirs(d + "/review", exist_ok=True)
+os.makedirs(d + "/in", exist_ok=True)
+# The PR's title and description as self-review gave them to the reviewer (the stand-in gh's PR #9 is "Fix", "Bug #5").
+open(d + "/in/told.md", "w").write("# Fix\n\n" + ("Bug #5, before the session's edit" if retold else "Bug #5") + "\n")
 summary = "### 🤖 Review (Claude)\n**Verdict:** looks good to merge\n**Findings:** None.\n**On screen:** no\n"
 open(d + "/review/comments.json", "w").write("[]")
 if forged:
@@ -1471,7 +1476,20 @@ logged | grep -q " start .* (review: claude-opus-5-5, high): #5: review of PR #9
     || fail "a review of the commit before the push was taken for it"
 [ -d "$L/work/me--demo/self-$(git -C "$L/origin.git" rev-parse "$sixth~1")/review" ] \
     || fail "the stale review wasn't where the test meant it"
-rm "$L/self-during" "$L/self-stale"
+rm "$L/self-stale"
+# The session changed the PR's description after its own review read it (for that review's findings, say): the review
+# is of text that's gone, so the runner reviews the push itself, with the text as it is, and holds the fix for the 👍.
+touch "$L/self-retold"; : >"$L/posted"
+"$ROOT/bin/bugflow" run "$L/repo" || fail "run (a review of the PR's text before the session changed it)"
+seventh=$(cat "$L/head")
+logged | grep -q " start .* (review: claude-opus-5-5, high): #5: review of PR #9 at ${seventh:0:7}" \
+    || fail "a review of the PR's text before the session changed it was taken"
+grep -q "${seventh:0:7}: the fixer's own review isn't taken: the PR's title or description changed after it" \
+    "$state/reviews.log" || fail "reviews.log doesn't say the PR's text changed after the fixer's own review"
+grep -qx '<!-- bugflow-rereviewed -->' "$L/posted" || fail "the review after the text changed isn't held for the 👍"
+grep -q "#5: review of PR #9 at ${seventh:0:7}: left waiting for .*'s 👍: its review followed a change" \
+    "$state/reviews.log" || fail "the review after the text changed didn't leave the fix for the 👍"
+rm "$L/self-during" "$L/self-retold"
 [ -e "$L/bad" ] && fail "$(cat "$L/bad")"
 # `bugflow self-review` prepares that review for the fixer, in its worktree: the prompt, for the branch's head.
 git -C "$fw" switch -qc claude/bug-8-y origin/main && echo five >"$fw/app.txt" && git -C "$fw" commit -qam five
