@@ -5,6 +5,12 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**The fixer no longer skips screenshots for want of sample data.** The fixer skill's wording on screenshots said both
+to write your own way in to a screen and that missing data or an unreachable state was a reason to hold the PR with
+`needs-screenshots`, which a lighter model could read as permission to skip them. Now it always writes a
+`BUGFLOW-SHOT` way in first, holds the PR only if the shots still can't be taken, and shot-only code no longer counts
+as a sign a small run is too big.
+
 **The menubar says to run shipit when your own PR conflicts with main.** bugflow merges main only into the fixer's
 PRs, so a conflict on one of your own PRs stays yours, but its line said only "Conflicts with main", which read as
 something the fixer would get to. It now says "Conflicts with main: run shipit in its session", ahead of anything else
