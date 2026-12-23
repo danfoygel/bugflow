@@ -39,6 +39,9 @@
   bugflow.py status <checkout>           every open bug report and PR, and what each is waiting for
   bugflow.py status-json <checkout>…     the same as JSON, for each checkout (bugflow's menubar app reads it); a repo
                                          that can't be read has an `error`
+  bugflow.py sweep-branches <checkout>   delete the local fix branches (claude/bug-*, or issue-* in the code repo's
+                                         pass) merged or closed PRs left: none out in a worktree or with commits only
+                                         here (sweep_branches); a line per branch deleted
   bugflow.py render <checkout> <file>    a template (the fixer's SKILL.md) with the repo's values filled in
   bugflow.py verify <dir>                run origin/main's `verify` commands in <dir> (a fix's worktree) in one
                                          go: a line per command, the end of each failing one's log; exit 0 all ran and
@@ -54,7 +57,7 @@
 
 Every command but `config` alone reads the config from the checkout's origin/main (the working tree's when main has
 none); `config` alone prefers the working tree. Read-only but for `verify`, which runs the repo's own commands, `optimize-due`'s marks, `optimize-inputs`'s files,
-`optimize-post`, which files the optimizer's issues, `unpin-packages`, `watch`'s ETags, `status-json`'s cache of closed issues (status.cache in each
+`optimize-post`, which files the optimizer's issues, `unpin-packages`, `sweep-branches`, `watch`'s ETags, `status-json`'s cache of closed issues (status.cache in each
 repo's state directory), and when a GitHub rate limit that ran out resets (BUGFLOW_HOME's ratelimit.*: see gh): it
 only asks GitHub (through `gh`, logged in as the owner; status's lists with curl and gh's token, over one
 connection) and reads files. Python 3.9, no packages.
@@ -3737,6 +3740,60 @@ def restore_packages(changed, keep):
             shutil.move(kept, path)
 
 
+# -------------------------------------------------------------------------------------------------- merged branches
+
+SHOTS_BRANCH = "-screenshots"   # a fix branch's screenshots branch: <fix branch>-screenshots (the skill's step 5)
+
+
+def git_lines(directory, *args):
+    """A git command's output lines in `directory`; a RuntimeError when it fails."""
+    out = subprocess.run(["git", "-C", directory, *args], capture_output=True, text=True, timeout=60)
+    if out.returncode:
+        raise RuntimeError(f"git {args[0]}: {out.stderr.strip()[:200]}")
+    return out.stdout.splitlines()
+
+
+def branch_prs(cfg, branch):
+    """The states (OPEN, MERGED or CLOSED) of the code repo's PRs whose head is `branch`, from REST (the sessions
+    spend GraphQL)."""
+    head = urllib.parse.quote(f"{cfg.code_repo.split('/')[0]}:{branch}", safe=":/")
+    found = gh("api", f"repos/{cfg.code_repo}/pulls?state=all&per_page=100&head={head}")
+    return {"MERGED" if pr.get("merged_at") else (pr.get("state") or "").upper() for pr in found or []}
+
+
+def sweep_branches(cfg):
+    """Deletes this source's local fix branches (claude/<issue_prefix>-*) that merged or closed PRs left, and returns
+    them. The close-out deletes a fix's branch as it closes it, but git refuses while a worktree has it out (the fixer's,
+    still on it after its session), and nothing came back for it. A branch goes only when all of these hold: it's the
+    head of a MERGED or CLOSED PR and of no OPEN one (a <fix branch>-screenshots branch, by its fix branch's PRs); no
+    worktree has it out; and every commit on it is on a remote. Every other branch is left be: one in use, or with work
+    that's only here. GitHub is asked about only those that pass the local checks, and before any is deleted, so a read
+    that fails deletes none."""
+    checkout = cfg.checkout
+    branches = git_lines(checkout, "for-each-ref", "--format=%(refname:short)",
+                         f"refs/heads/claude/{cfg.issue_prefix}-*")
+    if not branches:
+        return []
+    out = {line[len("branch refs/heads/"):] for line in git_lines(checkout, "worktree", "list", "--porcelain")
+           if line.startswith("branch refs/heads/")}
+    candidates = [branch for branch in branches if branch not in out
+                  and not git_lines(checkout, "rev-list", "-n1", f"refs/heads/{branch}", "--not", "--remotes")]
+    states = {}
+    for branch in candidates:
+        head = branch[:-len(SHOTS_BRANCH)] if branch.endswith(SHOTS_BRANCH) else branch
+        if head not in states:
+            states[head] = branch_prs(cfg, head)
+    gone = []
+    for branch in candidates:
+        found = states[branch[:-len(SHOTS_BRANCH)] if branch.endswith(SHOTS_BRANCH) else branch]
+        if found and found <= {"MERGED", "CLOSED"}:
+            # One git refuses (taken out in a worktree since the check, say) stays, and the rest still go.
+            if subprocess.run(["git", "-C", checkout, "branch", "-D", branch], capture_output=True,
+                              timeout=60).returncode == 0:
+                gone.append(branch)
+    return gone
+
+
 # ---------------------------------------------------------------------------------------------------------- optimize
 
 def read_epoch(path):
@@ -4390,8 +4447,9 @@ def main(argv):
         # What says which repo's #N to act on (the jobs, the fixer's instructions, the values that name the issues'
         # repo): with two sources, the caller must say which (bin/bugflow's passes export it), never left to default
         # to the bug repository's.
-        if (command in ("check", "jobs", "render", "approve", "unreachable") or command == "config" and len(argv) > 3
-                and argv[3] in SOURCE_KEYS) and len(cfg.sources) > 1 and not os.environ.get("BUGFLOW_SOURCE"):
+        if (command in ("check", "jobs", "render", "approve", "unreachable", "sweep-branches")
+                or command == "config" and len(argv) > 3 and argv[3] in SOURCE_KEYS) \
+                and len(cfg.sources) > 1 and not os.environ.get("BUGFLOW_SOURCE"):
             raise ConfigError(f"bugflow.json has {' and '.join(cfg.sources)} sources: set BUGFLOW_SOURCE to say "
                               f"which one {command} is for")
         if command == "config":
@@ -4451,6 +4509,10 @@ def main(argv):
             return 0 if jobs else 1
         if command == "status":
             print("\n".join(status(cfg)))
+            return 0
+        if command == "sweep-branches":
+            for branch in sweep_branches(cfg):
+                print(branch)
             return 0
         if command == "render":
             with open(argv[3]) as f:

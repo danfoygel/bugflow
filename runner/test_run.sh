@@ -190,6 +190,7 @@ fixer_copy "$T/grouped" || fail "fixer_copy grouped"
 fixer_copy "$T/device" || fail "fixer_copy device"
 fixer_copy "$T/cut" || fail "fixer_copy cut"
 fixer_copy "$T/cutreview" || fail "fixer_copy cutreview"
+fixer_copy "$T/sweep" || fail "fixer_copy sweep"
 
 # The fixer's runs: a first one, a lock held (side jobs beside a run going), close-outs.
 (
@@ -588,6 +589,48 @@ grep -q '^issue edit 4' "$T/gh-calls" && grep -q 'device-unreachable' "$T/gh-cal
 [ -e "$state/device.waiting" ] && fail "device.waiting kept with a device reachable"
 echo "device: ok, ${SECONDS}s"
 ) >"$T/device.out" 2>&1 & part device
+
+# A close-out beside a run going deletes, once it ends, the local fix branches merged or closed PRs left (sweep_branches:
+# no Claude), with their -screenshots branches; not one whose PR is open, one out in a worktree, or one with a commit
+# that's only here. check.log says how many went.
+(
+T="$T/sweep" && state="$T/home/me--demo"
+export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_OPTIMIZE_DIR="$T/optimize"
+g() { git -c user.name=T -c user.email=t@example.com -c commit.gpgsign=false -C "$T/repo" "$@"; }
+git init -q --bare -b main "$T/origin.git" && git -C "$T/repo" init -q -b main && g add -A && g commit -qm one \
+    && g remote add origin "$T/origin.git" && g push -q -u origin main 2>/dev/null || fail "the sweep's repo"
+g push -q origin main:claude/bug-3-fix-screenshots 2>/dev/null || fail "the sweep's screenshots branch"
+g fetch -q origin
+for b in claude/bug-3-fix claude/bug-3-fix-screenshots claude/bug-8-open claude/bug-9-out claude/bug-10-here; do
+    g branch -q "$b" origin/main || fail "branch $b"
+done
+g worktree add -q "$T/out" claude/bug-9-out || fail "worktree for bug-9-out"
+g branch -qf claude/bug-10-here "$(g commit-tree 'HEAD^{tree}' -p HEAD -m 'only here')"
+mv "$T/bin/gh" "$T/bin/gh-base"
+cat >"$T/bin/gh" <<SH
+#!/bin/bash
+case "\$*" in
+  "api repos/me/demo/pulls?state=all&per_page=100&head=me:claude/bug-3-fix"|"api repos/me/demo/pulls?state=all&per_page=100&head=me:claude/bug-9-out"|"api repos/me/demo/pulls?state=all&per_page=100&head=me:claude/bug-10-here")
+    echo "\$*" >>"$T/gh-calls"; echo '[{"state": "closed", "merged_at": "2026-01-01T00:00:00Z"}]' ;;
+  "api repos/me/demo/pulls?state=all&per_page=100&head=me:claude/bug-8-open")
+    echo "\$*" >>"$T/gh-calls"; echo '[{"state": "open", "merged_at": null}]' ;;
+  *) exec "$T/bin/gh-base" "\$@" ;;
+esac
+SH
+chmod +x "$T/bin/gh"
+"$ROOT/bin/bugflow" register "$T/repo" >/dev/null || fail "register (sweep)"
+touch "$T/merged"; mkdir -p "$state"; mkdir "$state/run.lock"; echo $$ >"$state/run.lock/pid"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "run beside a held lock (sweep)"
+grep -q 'Your job this run: close out beside other sessions' "$T/claude-args" || fail "no close-out to sweep after"
+left=$(g for-each-ref --format='%(refname:short)' 'refs/heads/claude/*' | paste -sd ' ' -)
+[ "$left" = "claude/bug-10-here claude/bug-8-open claude/bug-9-out" ] || fail "branches left after the sweep: $left"
+grep -q 'deleted 2 local fix branches that merged or closed PRs left: claude/bug-3-fix claude/bug-3-fix-screenshots$' \
+    "$state/check.log" || fail "check.log about the sweep: $(cat "$state/check.log")"
+# GitHub asked only about the branches the local checks left: its fix branch once for a -screenshots branch too.
+[ "$(grep -c 'pulls?state=all' "$T/gh-calls")" = 2 ] || fail "asked GitHub: $(grep pulls "$T/gh-calls")"
+[ -e "$state/git.lock" ] && fail "git.lock left behind"
+echo "sweep: ok, ${SECONDS}s"
+) >"$T/sweep.out" 2>&1 & part sweep
 
 # A fix whose session ended its turn with its reviewer still going in the background (resume_cut_short): resumed once,
 # in the same log, to do the review again in the foreground and finish, on what's left of its budget; not again when
