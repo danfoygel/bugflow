@@ -168,7 +168,7 @@ review do for an event is that short: deciding there's nothing to do. So they ke
   labels, and approvals.
 - **Approvals are the Mac's.** A 👍 or `/approve` starts no run: the runner finds it at its next check (an issue you
   commented on in the last 30 days, not yet approved), labels the issue `approved` and `recommend-fix`, and says so
-  on it ("👍 Approved"), and the fixer starts on it at the check after, a minute later. Only the fixer acts on an
+  on it ("👍 Approved"), and reads the jobs again, so the fixer starts on it in that same run. Only the fixer acts on an
   approval, and only while the Mac is awake, so it waits no longer than before. An approval counts once, and only
   for the latest plan: a triage comment posted after your 👍 needs a 👍 of its own, which `bugflow status` and the
   menubar show as still waiting on you.
@@ -219,8 +219,13 @@ bin/bugflow pause | resume optimizer   # stop or restart the optimizer (the menu
 ```
 
 launchd starts `bugflow run --wake` every minute, and it checks GitHub a minute after a check that had new work
-(once that work is done) and five minutes after one that didn't, or that found the very jobs the last run had, so a busy stretch (a fix, its review, the merge) moves
-along quickly and a quiet one costs a GitHub query every five minutes. `bugflow run` on its own checks right away.
+(once that work is done) and two minutes after one that didn't, or that found the very jobs the last run had, so a
+busy stretch (a fix, its review, the merge) moves along quickly. In between, every minute, it asks GitHub whether any
+registered repo's issues or PRs changed since it last asked (a comment, a 👍 approval among them, a label, a push, a
+review, a merge; not a 👍 reaction on a PR, which GitHub doesn't count as an update, so the scheduled checks find it),
+and checks those repos right away: one conditional request per repo, which GitHub answers with "not modified" when
+nothing changed, and that answer counts against no rate limit. So an approval starts its fix within a minute or so,
+and a quiet stretch costs almost nothing. `bugflow run` on its own checks right away.
 Each Claude session runs under `caffeinate -i -s`, so the Mac doesn't idle-sleep while one goes (and, on AC power,
 holds off system sleep too): a launchd job in the background isn't activity that keeps it awake. Closing a laptop's
 lid still sleeps it, unless it's running closed on power with an external display.
@@ -236,7 +241,7 @@ checks, then one for each approved issue, oldest first. The rest start at once, 
 that closes out every merged or closed fix (it builds and tests main in a worktree of its own,
 `.claude/worktrees/bugflow-closeout`), one for each issue that needs [device data](#device-data), and with
 `review.local` the review of a push no review has looked at. Those don't wait for a run going either: while a fix
-holds the repo for an hour or two, each check (every five minutes) starts the new ones it finds, so a fix's issue
+holds the repo for an hour or two, each check (every two minutes, or on a change) starts the new ones it finds, so a fix's issue
 closes within minutes of its PR's merge. A check that fails in a close-out beside a fix's build and tests decides
 nothing (they share the simulators and caches): that issue is left as it is, and the next run closes it out first,
 with every other close-out waiting and nothing beside it. Each goes under a claim (`claims/` in the repo's state: on its issue, or the close-out's on

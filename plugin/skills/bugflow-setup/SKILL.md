@@ -10,7 +10,7 @@ bugflow has three parts, and a repo can take any of them (and a code repo, a sch
 | Part | Runs | Needs |
 |---|---|---|
 | Triage | GitHub Actions in the bug repository (`OWNER/<app>-bugs`, private), or in the code repo when its own issues are the bug reports | `.github/workflows/triage.yml` there (`claude-triage.yml` in the code repo), secret `CLAUDE_CODE_OAUTH_TOKEN` (+ `CODE_REPO_TOKEN` if the code repo is private and separate) |
-| Fixer | this Mac, `bin/bugflow run` from launchd, a minute after a check that had work and five after one that didn't | the repo registered with `bugflow register`, `gh` logged in as the owner, Claude's token in the keychain |
+| Fixer | this Mac, `bin/bugflow run` from launchd, a minute after a check that had work and two after one that didn't, and within a minute of a change to the repo's issues or PRs | the repo registered with `bugflow register`, `gh` logged in as the owner, Claude's token in the keychain |
 | Review | GitHub Actions in the code repo | `.github/workflows/claude-review.yml`, secret `CLAUDE_CODE_OAUTH_TOKEN` |
 
 All three read the code repo's `.github/bugflow.json` (values) and `.github/bugflow.md` (notes for each prompt).
@@ -107,7 +107,7 @@ fine-grained token with read access to its contents as `CODE_REPO_TOKEN` in the 
 Commit the config and the review workflow (and the triage workflow, for bugs in the code repo) on a branch and open a
 PR (its own review is the first test: it runs without app notes until the config reaches main). Once merged, file a
 test issue in the bug repository: triage should comment within a few minutes, and a 👍 reply should be labeled
-`approved` by the fixer's next check (a few minutes, while this Mac is awake), after which the fixer picks it up. Close the test issue (and its PR) when done. For bugs in the code repo,
+`approved` by the fixer's next check (within a minute or so, while this Mac is awake), which then starts the fix. Close the test issue (and its PR) when done. For bugs in the code repo,
 the test issue goes there (with `bug_label`, if set), once the PR is merged: triage reads the config from main.
 
 ## 8. The audit (optional)

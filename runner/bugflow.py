@@ -9,6 +9,9 @@
                                          (approve, merge, ask, unreachable, close, notify, review, localreview,
                                          device or fix),
                                          issue number, tier and reason
+  bugflow.py watch <checkout>…           which of them had an issue or PR change on GitHub since the last watch, a
+                                         line each: a conditional request per repo, free when nothing changed
+                                         (watch()); keeps their ETags in BUGFLOW_HOME's watch
   bugflow.py approve <checkout> <issue>  the owner's approval of the issue's plan (pending_approval): labeled
                                          approved and said so on it, through `gh`; a line saying what it did
   bugflow.py unreachable <checkout> <issue>
@@ -51,7 +54,7 @@
 
 Every command but `config` alone reads the config from the checkout's origin/main (the working tree's when main has
 none); `config` alone prefers the working tree. Read-only but for `verify`, which runs the repo's own commands, `optimize-due`'s marks, `optimize-inputs`'s files,
-`optimize-post`, which files the optimizer's issues, `unpin-packages`, `status-json`'s cache of closed issues (status.cache in each
+`optimize-post`, which files the optimizer's issues, `unpin-packages`, `watch`'s ETags, `status-json`'s cache of closed issues (status.cache in each
 repo's state directory), and when a GitHub rate limit that ran out resets (BUGFLOW_HOME's ratelimit.*: see gh): it
 only asks GitHub (through `gh`, logged in as the owner; status's lists with curl and gh's token, over one
 connection) and reads files. Python 3.9, no packages.
@@ -851,6 +854,82 @@ def verdict_looks_good(summary):
     return bool(verdict and verdict.group(1).strip().lower().startswith("looks good"))
 
 
+# ------------------------------------------------------------------------------------------------------------- watch
+
+# A repo's most recently updated issue or PR (REST lists PRs among the issues): a comment, a label, a push, a review or
+# a merge on any of them changes this answer, and so its ETag. A reaction doesn't (it leaves updated_at as it was), so a
+# 👍 reaction on a PR waits for the scheduled check.
+WATCH_PATH = "repos/{}/issues?state=all&sort=updated&direction=desc&per_page=1"
+
+
+def watch_file():
+    """The ETag watch() last had for each repo ("<repo> <etag>" lines): in BUGFLOW_HOME, as every checkout's runs
+    share it (a repo can be two checkouts' bugs_repo)."""
+    home = os.environ.get("BUGFLOW_HOME") or os.path.expanduser("~/.claude/bugflow")
+    return os.path.join(home, "watch")
+
+
+def probe(repo, etag):
+    """GitHub's answer to WATCH_PATH for `repo`, asked with If-None-Match: `etag` when there's one: (status, etag),
+    the HTTP status (304 when nothing changed since `etag`) and the answer's ETag; None when it couldn't be asked."""
+    args = ["gh", "api", "--include", WATCH_PATH.format(repo)]
+    if etag:
+        args[2:2] = ["--header", f"If-None-Match: {etag}"]
+    try:
+        out = subprocess.run(args, capture_output=True, text=True, timeout=30)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    head = re.split(r"\r?\n\r?\n", out.stdout, maxsplit=1)[0]
+    status = re.match(r"HTTP/\S+ (\d{3})", head)
+    if not status:
+        return None
+    found = re.search(r"^etag:\s*(\S+)", head, re.I | re.M)
+    return int(status.group(1)), found.group(1) if found else None
+
+
+def watch(checkouts):
+    """The checkouts whose GitHub repos (the code repo, and the bug repository when it's another) had an issue or PR
+    change since the last watch: bin/bugflow's `run --wake` asks every minute, and checks those right away rather
+    than at the next scheduled check. One conditional request a repo (probe), all at once: GitHub answers 304 when
+    nothing changed, which counts against no rate limit; only a change costs a request of core's. A repo seen for the
+    first time (no ETag yet), or one GitHub doesn't answer, isn't a change: the scheduled checks have it. Nothing
+    while core's limit is used up. Keeps each repo's newest ETag in watch_file. A checkout whose config can't be read
+    is left out."""
+    repos = {}
+    for checkout in checkouts:
+        try:
+            cfg = load(checkout, source="bugs")
+        except ConfigError:
+            continue
+        for repo in dict.fromkeys((cfg.code_repo, cfg.bugs_repo)):
+            repos.setdefault(repo, []).append(checkout)
+    if not repos or rate_wait("core"):
+        return []
+    known = {}
+    try:
+        with open(watch_file()) as f:
+            known = dict(line.split(" ", 1) for line in f.read().splitlines() if " " in line)
+    except OSError:
+        pass
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        answers = dict(zip(repos, pool.map(lambda repo: probe(repo, known.get(repo)), repos)))
+    changed = []
+    for repo, answer in answers.items():
+        if not answer or answer[0] != 200 or not answer[1]:
+            continue
+        if repo in known:
+            changed += [checkout for checkout in repos[repo] if checkout not in changed]
+        known[repo] = answer[1]
+    try:
+        os.makedirs(os.path.dirname(watch_file()), exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", dir=os.path.dirname(watch_file()), delete=False) as f:
+            f.write("".join(f"{repo} {etag}\n" for repo, etag in sorted(known.items())))
+        os.replace(f.name, watch_file())
+    except OSError:
+        pass
+    return changed
+
+
 # ------------------------------------------------------------------------------------------------------------- check
 
 def conflicts_for_fixer(pr):
@@ -1441,8 +1520,9 @@ def find_work(cfg):
         return [], [f"{RateLimited('graphql', spent[0])}: nothing starts till then"]
 
     # The owner's approvals no one has acted on (pending_approval), among the open issues they've commented on lately
-    # that the fixer doesn't have yet: each labeled approved now, so the fixer takes it at the check after. The latest
-    # updated first: a new 👍 updates its issue, so past 50 such issues it's the old ones that are left out.
+    # that the fixer doesn't have yet: each labeled approved now, and then the runner reads the jobs again, so its fix
+    # starts in the same run. The latest updated first: a new 👍 updates its issue, so past 50 such issues it's the old
+    # ones that are left out.
     lately = (datetime.now(timezone.utc) - timedelta(days=APPROVAL_DAYS)).strftime("%Y-%m-%d")
     # A search GitHub won't answer (its own rate limit, say) holds up only the approvals, till a check it answers.
     label = ["--label", cfg.bug_label] if cfg.bug_label else []
@@ -1624,8 +1704,8 @@ def approve(cfg, n):
     link = comment.get("url") or "that comment"
     gh_write("issue", "comment", str(n), "--repo", cfg.bugs_repo, "--body-file", "-",
              input=f"{MARK}\n{APPROVED_MARK}\n{APPROVED}\nApproved by {link}, with any notes in that comment as part of "
-                   "the plan. The bug fixer starts on it at its next check, within a few minutes while its Mac is "
-                   "awake, and links the PR here.\n")
+                   "the plan. The bug fixer starts on it now, once it's done with any work lined up before it, "
+                   "and links the PR here.\n")
     return f"{ref}: approved ({', '.join(add)}" + (f"; took off {', '.join(remove)}" if remove else "") + ")"
 
 
@@ -3652,7 +3732,7 @@ def optimize_due(cfg, now=None):
     first go, the stretch starts OPTIMIZE_FIRST_DAYS before the first check, kept in optimize.since so the fixes add up
     from there as they do after a go (a stretch that moved with each check would never reach min_fixes in a repo
     with fewer a week). Never before min_hours have passed since `since`; after that GitHub is asked at most every
-    OPTIMIZE_ASK_EVERY (optimize.checked), since the runner wakes every five minutes."""
+    OPTIMIZE_ASK_EVERY (optimize.checked), since the runner wakes every two minutes."""
     settings = cfg.optimize()
     if settings is None:
         return None
@@ -4261,6 +4341,10 @@ def main(argv):
             return 0
         if command == "sources":
             print("\n".join(load(argv[2], source="bugs").sources))
+            return 0
+        if command == "watch":
+            for checkout in watch(argv[2:]):
+                print(checkout)
             return 0
         # `config` alone checks the working tree's config (one being written); everything else reads main's. The
         # status is every source's, whichever pass a caller is in.
