@@ -5,6 +5,9 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**Fixer runs leaves out the Repo column for one repo.** With one repo picked (or only one registered) every row named
+the same repo; now the column shows only when the rows come from more than one.
+
 **The menubar keeps a quiet project for 72 hours after a merge or its registration.** A project with nothing listed
 was left out once the fixer hadn't run in it for 72 hours, so one just set up, whose fixer had never run, left the menu
 as soon as its setup PRs merged. Now a PR merged into it (anyone's) or its `bugflow register` keeps it there for 72
