@@ -10,12 +10,12 @@
     { "run": "runner/test_run.sh", "parallel": true },
     { "run": "shellcheck bin/bugflow runner/test_run.sh", "parallel": true },
     { "run": "actionlint -shellcheck= .github/workflows/*.yml templates/*.yml", "parallel": true },
-    "swift test --package-path menubar   # when menubar/ changes"
+    { "run": "swift test --package-path menubar", "if": "^menubar/", "note": "XCTest's 'Executed N tests' line is the count; the last line ('Test run with 0 tests') is swift-testing's, not the total" }
   ],
   "checks_after_merge": [
     { "run": "python3 runner/tests.py", "parallel": true },
     { "run": "runner/test_run.sh", "parallel": true },
-    "swift test --package-path menubar"
+    { "run": "swift test --package-path menubar", "if": "^menubar/", "note": "XCTest's 'Executed N tests' line is the count; the last line ('Test run with 0 tests') is swift-testing's, not the total" }
   ],
   "fixer": {
     "large": { "model": "opus", "effort": "high", "budget_usd": 80 },
