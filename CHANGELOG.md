@@ -5,6 +5,21 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**The menubar leaves out quiet projects.** Every registered repo had a section, even one with nothing listed, so the
+menu filled with empty headers. Now a repo with nothing open (nor a fix still on its way to the devices) and no fixer
+run going or ended in the last 72 hours has no section. One whose status or app status can't be read, or whose app has
+a device behind or not answering, still shows, and if every repo is quiet the menu says so.
+
+**The fixer starts sooner after an approval or any change on GitHub.** An approved plan used to wait for two checks:
+one, up to five minutes later, to label the issue `approved`, and the next, a minute after that, to start the fix.
+Now the check that labels it reads the jobs again and starts the fix itself. The fixer also checks every two minutes
+when it has nothing to do, not every five. And every minute, `bugflow run --wake` asks GitHub whether any registered
+repo's issues or PRs changed (a comment, a 👍 approval among them, a label, a push, a review, a merge; not a 👍
+reaction on a PR, which the scheduled checks find), and checks those repos right away.
+That's one conditional request per repo (`bugflow.py watch`, with the ETags kept in BUGFLOW_HOME's `watch`), and
+GitHub's "not modified" answer when nothing changed counts against no rate limit. So a 👍 approving a plan now starts
+its fix within a minute or so while the Mac is awake.
+
 **The menubar's runs window links each run's issues and PRs.** Its Issues column showed the issues as plain text, and
 nothing showed the PR a run was on. Now each issue is a link to its page on GitHub, shown by its number alone (a code
 repo issue's link goes to the code repo, its tooltip names it), and a new PRs column links the code repo's PRs a run is
