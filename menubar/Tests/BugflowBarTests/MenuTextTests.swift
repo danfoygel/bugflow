@@ -152,6 +152,10 @@ final class MenuTextTests: XCTestCase {
         let broken = RepoStatus(checkout: "/x", app: "App", codeRepo: nil, bugsRepo: nil, bugLabel: nil, ownerName: nil,
                                 error: "no access", stateDir: nil, issueGroups: nil, prGroups: nil, issues: nil, prs: nil)
         XCTAssertTrue(broken.shown(apps: [], runs: nil, now: now))
+        // And an app with a device behind or not answering (the menubar icon's dot), but not one that's current.
+        XCTAssertFalse(empty.shown(apps: [app([device("Phone", "current", installed: true)])], runs: nil, now: now))
+        XCTAssertTrue(empty.shown(apps: [app([device("Phone", "update", installed: true)])], runs: nil, now: now))
+        XCTAssertTrue(empty.shown(apps: [app([device("Phone", "unanswered", installed: true)])], runs: nil, now: now))
     }
 
     func testASessionOnACodeRepoIssueIsOnThatRowNotTheBugReportWithItsNumber() {

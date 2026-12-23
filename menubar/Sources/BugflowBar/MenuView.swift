@@ -320,10 +320,13 @@ extension RepoStatus {
     static let quietAfter: TimeInterval = 72 * 3600
 
     /// Whether the menu shows its section: not when it lists nothing and the fixer hasn't run in it for
-    /// `quietAfter`. One with something to say (its status or its app's couldn't be read, or this bugflow's status
-    /// has no steps) shows either way.
+    /// `quietAfter`. One with something to say (its status or its app's couldn't be read, this bugflow's status has
+    /// no steps, or its app has a device behind or not answering, which the menubar icon's dot is about and its
+    /// Installs link leads to) shows either way.
     func shown(apps: [AppStatus], runs: RepoRuns?, now: Date = Date()) -> Bool {
-        if error != nil || items == nil || app(in: apps)?.error != nil || !visible(apps: apps).isEmpty { return true }
+        let app = self.app(in: apps)
+        if error != nil || items == nil || app?.error != nil || app?.needsAttention == true
+            || !visible(apps: apps).isEmpty { return true }
         let all = runs?.all ?? []
         if all.contains(where: { $0.state == .running }) { return true }
         guard let last = all.compactMap({ $0.ended ?? $0.started }).max() else { return false }
