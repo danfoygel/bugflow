@@ -316,22 +316,27 @@ extension RepoStatus {
         return (items ?? []).filter { Devices.waiting($0, app, running: running) }
     }
 
-    /// How long a project with nothing listed stays in the menu after its last fixer run.
+    /// How long a project with nothing listed stays in the menu after its last fixer run, its last merge or its
+    /// registration.
     static let quietAfter: TimeInterval = 72 * 3600
 
-    /// Whether the menu shows its section: not when it lists nothing and the fixer hasn't run in it for
-    /// `quietAfter`. One with something to say (its status or its app's couldn't be read, this bugflow's status has
-    /// no steps, or its app has a device behind or not answering, which the menubar icon's dot is about and its
-    /// Installs link leads to) shows either way.
+    /// Whether the menu shows its section: not when it lists nothing and for `quietAfter` the fixer hasn't run in it,
+    /// no PR has merged into it and it wasn't registered. One with something to say (its status or its app's couldn't
+    /// be read, this bugflow's status has no steps, or its app has a device behind or not answering, which the menubar
+    /// icon's dot is about and its Installs link leads to) shows either way.
     func shown(apps: [AppStatus], runs: RepoRuns?, now: Date = Date()) -> Bool {
         let app = self.app(in: apps)
         if error != nil || items == nil || app?.error != nil || app?.needsAttention == true
             || !visible(apps: apps).isEmpty { return true }
         let all = runs?.all ?? []
         if all.contains(where: { $0.state == .running }) { return true }
-        guard let last = all.compactMap({ $0.ended ?? $0.started }).max() else { return false }
+        let times = all.compactMap { $0.ended ?? $0.started }
+            + [lastMerged, registered].compactMap { $0.flatMap(Self.iso.date(from:)) }
+        guard let last = times.max() else { return false }
         return now.timeIntervalSince(last) < Self.quietAfter
     }
+
+    private static let iso = ISO8601DateFormatter()
 }
 
 /// An item: its number and title, its strip, and under them what it waits on. A click opens where that is (the

@@ -152,6 +152,27 @@ final class MenuTextTests: XCTestCase {
         let broken = RepoStatus(checkout: "/x", app: "App", codeRepo: nil, bugsRepo: nil, bugLabel: nil, ownerName: nil,
                                 error: "no access", stateDir: nil, issueGroups: nil, prGroups: nil, issues: nil, prs: nil)
         XCTAssertTrue(broken.shown(apps: [], runs: nil, now: now))
+        // A PR merged, or the repo registered, in the last 72 hours keeps it too.
+        func iso(hoursAgo: Double) -> String {
+            ISO8601DateFormatter().string(from: now.addingTimeInterval(-hoursAgo * 3600))
+        }
+        var merged = empty
+        merged.lastMerged = iso(hoursAgo: 71)
+        XCTAssertTrue(merged.shown(apps: [], runs: nil, now: now))
+        merged.lastMerged = iso(hoursAgo: 73)
+        XCTAssertFalse(merged.shown(apps: [], runs: nil, now: now))
+        var registered = empty
+        registered.registered = iso(hoursAgo: 2)
+        XCTAssertTrue(registered.shown(apps: [], runs: nil, now: now))
+        registered.registered = iso(hoursAgo: 100)
+        XCTAssertFalse(registered.shown(apps: [], runs: ran(hoursAgo: 80), now: now))
+        // As status --json says them.
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let decoded = try? decoder.decode(RepoStatus.self, from: Data(
+            #"{"checkout": "/a", "last_merged": "2026-12-23T02:04:04Z", "registered": "2026-12-23T02:01:00Z"}"#.utf8))
+        XCTAssertEqual(decoded?.lastMerged, "2026-12-23T02:04:04Z")
+        XCTAssertEqual(decoded?.registered, "2026-12-23T02:01:00Z")
         // And an app with a device behind or not answering (the menubar icon's dot), but not one that's current.
         XCTAssertFalse(empty.shown(apps: [app([device("Phone", "current", installed: true)])], runs: nil, now: now))
         XCTAssertTrue(empty.shown(apps: [app([device("Phone", "update", installed: true)])], runs: nil, now: now))

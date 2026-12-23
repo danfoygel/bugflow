@@ -195,6 +195,8 @@ fixer_copy "$T/cutreview" || fail "fixer_copy cutreview"
 (
 "$ROOT/bin/bugflow" register "$T/repo" >/dev/null || fail register
 [ "$("$ROOT/bin/bugflow" list)" = "$(cd "$T/repo" && pwd -P)" ] || fail list
+# When it was registered, for the menubar (status --json's registered).
+[ -f "$T/home/me--demo/registered" ] || fail "register left no registered file"
 [ "$("$ROOT/bin/bugflow" check "$T/repo" | tail -n +2)" = $'#4: needs device data\n#5: approved\n#6: approved' ] || fail check
 "$ROOT/bin/bugflow" run "$T/repo" || fail run
 state="$T/home/me--demo"

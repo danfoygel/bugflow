@@ -1819,7 +1819,11 @@ cmd_register() {
     [ $# -eq 1 ] || die "usage: bugflow register <checkout>"
     local checkout; checkout=$(abs "$1")
     py config "$checkout" || exit 1
-    grep -qxF "$checkout" "$REPOS" || echo "$checkout" >>"$REPOS"
+    if ! grep -qxF "$checkout" "$REPOS"; then
+        echo "$checkout" >>"$REPOS"
+        # When, for the menubar: a repo registered lately shows there even with nothing open and no fixer run yet.
+        local state; state=$(state_dir "$checkout") && mkdir -p "$state" && touch "$state/registered"
+    fi
     echo "Registered $checkout."
 }
 
