@@ -2295,6 +2295,9 @@ def pr_steps(cfg, pr, issue):
         out["risk"] = step("auto", "Claude rates its risk", going=True)
     elif low:
         out["risk"] = step("done", "Low risk")
+    elif not good and out["review"]["state"] == "auto":
+        # The fixer or the PR's Claude session is on the review's findings: its push is reviewed and rated again.
+        out["risk"] = step("todo", "High risk: rated again after the review's findings are fixed")
     else:
         # Not merged while it conflicts with main: once main is merged in, that push is reviewed and rated again.
         out["risk"] = step("you", "High risk: read why on the PR" + (", then merge it yourself"
