@@ -857,7 +857,8 @@ def verdict_looks_good(summary):
 # ------------------------------------------------------------------------------------------------------------- watch
 
 # A repo's most recently updated issue or PR (REST lists PRs among the issues): a comment, a label, a push, a review or
-# a merge on any of them changes this answer, and so its ETag.
+# a merge on any of them changes this answer, and so its ETag. A reaction doesn't (it leaves updated_at as it was), so a
+# 👍 reaction on a PR waits for the scheduled check.
 WATCH_PATH = "repos/{}/issues?state=all&sort=updated&direction=desc&per_page=1"
 
 

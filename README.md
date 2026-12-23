@@ -221,8 +221,9 @@ bin/bugflow pause | resume optimizer   # stop or restart the optimizer (the menu
 launchd starts `bugflow run --wake` every minute, and it checks GitHub a minute after a check that had new work
 (once that work is done) and two minutes after one that didn't, or that found the very jobs the last run had, so a
 busy stretch (a fix, its review, the merge) moves along quickly. In between, every minute, it asks GitHub whether any
-registered repo's issues or PRs changed since it last asked (a comment, a 👍, a label, a push, a review, a merge), and
-checks those repos right away: one conditional request per repo, which GitHub answers with "not modified" when
+registered repo's issues or PRs changed since it last asked (a comment, a 👍 approval among them, a label, a push, a
+review, a merge; not a 👍 reaction on a PR, which GitHub doesn't count as an update, so the scheduled checks find it),
+and checks those repos right away: one conditional request per repo, which GitHub answers with "not modified" when
 nothing changed, and that answer counts against no rate limit. So an approval starts its fix within a minute or so,
 and a quiet stretch costs almost nothing. `bugflow run` on its own checks right away.
 Each Claude session runs under `caffeinate -i -s`, so the Mac doesn't idle-sleep while one goes (and, on AC power,
