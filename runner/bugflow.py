@@ -3317,7 +3317,10 @@ def status_json(checkouts, home):
     def finish(entry, cfg, plan, is_own, lists, pages):
         try:
             mine = len(plan["lists"])
-            entry["last_merged"] = latest_merge(gql_list(*lists[mine], first=pages[mine]))
+            try:
+                entry["last_merged"] = latest_merge(gql_list(*lists[mine], first=pages[mine]))
+            except GITHUB_ERRORS:
+                entry["last_merged"] = None   # only a hint for the menubar: the rest of the status stands without it
             merged = merged_prs(gql_list(*lists[mine + 1], first=pages[mine + 1])) if len(lists) > mine + 1 else ()
             issues, prs, fixed = status_finish(cfg, plan, pages[:mine])
             entry.update(status_data(cfg, issues, with_autofix(cfg, prs, sessions), fixed, merged=merged,

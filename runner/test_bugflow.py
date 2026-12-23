@@ -2116,6 +2116,21 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(bugflow.registered_at(os.path.join(home, "me--demo")), made and datetime.fromtimestamp(
             made, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
         self.assertIsNone(bugflow.latest_merge([]))
+        # A failed merge search leaves last_merged out of it, not the whole repo.
+        answers = fake_graphql(merged_prs=[newer])
+
+        def failing(*args):
+            if "sort:updated-desc" in args[-1]:
+                raise RuntimeError("Something went wrong")
+            return answers(*args)
+        bugflow.gh = failing
+        try:
+            data = bugflow.status_json([checkout()], home)
+        finally:
+            bugflow.gh = real_gh
+        self.assertNotIn("error", data[0])
+        self.assertIsNone(data[0]["last_merged"])
+        self.assertEqual(data[0]["items"], [])
 
     def test_bugflow_itself_says_which_changes_it_runs(self):
         import subprocess

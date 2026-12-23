@@ -89,7 +89,7 @@
 # `run --wake` goes ahead, in epoch seconds; apps.next is the updates'), watch (each watched repo's ETag: runner/
 # bugflow.py watch), fixer.paused, apps.paused and
 # optimizer.paused (`bugflow pause`: when it was paused), and per repo <owner>--<name>/
-# with optimize.last, optimize.since and optimize.checked (when the optimizer last started, where its count starts
+# with registered (when `bugflow register` added it, for the menubar), optimize.last, optimize.since and optimize.checked (when the optimizer last started, where its count starts
 # before its first go, and when it last counted the merged fixes; its digests are in OPTIMIZE_DIR), runs.log (a start and an end line per session, each with how long the Mac had slept: asleep), runs/<time>-<session>.jsonl (each run's stream) and
 # .prompt.txt (what it was asked; a fixer session's instructions also on their own in .instructions.txt), check.log (warnings and stopped fixes, for the owner), jobs.last (the last run's
 # jobs: the same again wait two minutes, not one), resume (a session `update --interrupt` stopped, which the next run
