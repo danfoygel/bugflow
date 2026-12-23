@@ -2458,6 +2458,16 @@ class AutofixTests(unittest.TestCase):
         self.assertNotIn("by", bugflow.status_data(cfg, [], [pr])["items"][0]["steps"][0])
         self.assertEqual(seen(dict(pr, autofix=dict(working, blocked=True)))[:3],
                          ("yddst", "Review findings to fix: its Claude session is waiting for you", "findings"))
+        # A high rating isn't the owner's to read while the session (or the fixer) is on the findings, since its push
+        # is rated again; it is once nobody is.
+        risky = dict(pr, comments=[findings, comment("github-actions", f"{bugflow.RISK} high", "2026-01-03T00:00:01Z")])
+        self.assertEqual(seen(dict(risky, autofix=working))[:3],
+                         ("adtst", "Its Claude session's Auto-fix addresses the review's findings", "autofix"))
+        self.assertEqual(bugflow.pr_steps(cfg, risky, 3)["risk"]["state"], "todo")
+        self.assertEqual(bugflow.pr_steps(cfg, dict(risky, comments=[addressed, addressed] + risky["comments"]),
+                                          3)["risk"]["state"], "you")
+        self.assertEqual(seen(dict(risky, autofix=dict(working, blocked=True)))[0], "ydyst")
+        self.assertEqual(seen(risky)[0], "ydyst")
         # Not active since the findings came, and they're long past the grace: stalled.
         self.assertEqual(seen(dict(pr, autofix=dict(working, active="2026-01-02T00:00:00Z")))[:3],
                          ("yddst", "Review findings to fix: its Claude session seems idle", "findings"))
