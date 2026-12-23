@@ -5,6 +5,10 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**The fixer's launchd job no longer runs as a background process.** It runs at a lower priority (`Nice 10`) instead,
+as the app updates' job does, so the sessions and checks it starts aren't slowed to a crawl. The job reloads on the
+next `bugflow update`.
+
 **Fixes run side by side, up to four at once on the Mac.** A run used to fix one issue at a time in each repo, so an
 approved fix waited behind every review and fix lined up ahead of it, sometimes for hours. Now each review or fix
 session gets a fixer slot as it starts: at most four go at once across all repos (`FIXERS` in `bin/bugflow`), each in a
