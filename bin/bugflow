@@ -2268,6 +2268,8 @@ cmd_labels() {
 # launchd's jobs as this version of bugflow writes them. `bugflow install` writes both; `bugflow update` has the new
 # version rewrite each that's installed and differs (install --refresh), so launchd starts what the new code expects
 # (a plist from before `run --wake` started every run as one by hand, which a pause doesn't stop).
+# The fixer's job runs at Nice 10, not ProcessType Background: every session and check inherits that clamp, which slows
+# builds and tests to a crawl.
 runner_plist() {
     cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -2300,8 +2302,8 @@ runner_plist() {
     <true/>
     <key>AbandonProcessGroup</key>
     <true/>
-    <key>ProcessType</key>
-    <string>Background</string>
+    <key>Nice</key>
+    <integer>10</integer>
     <key>StandardOutPath</key>
     <string>$HOME_DIR/launchd.log</string>
     <key>StandardErrorPath</key>
