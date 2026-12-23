@@ -546,6 +546,31 @@ SH
 grep -qF 'issues/7/labels' "$T/gh-calls" && fail "fixing put on #7 after its session was over"
 [ "$(grep -c 'me/demo-bugs#7: labeled fixing' "$state/check.log")" = 1 ] || fail "said #7 was labeled again"
 rm -rf "$state/run.lock" "$state/fixing.retry"
+# A grouped fix going whose companion's fixing GitHub refused: a recheck reads the companion alone (its lead labeled
+# fixing), and doesn't start it beside the group's session.
+cat >"$T/bin/gh" <<SH
+#!/bin/bash
+echo "\$*" >>"$T/gh-calls"
+case "\$*" in
+  *"/issues?state=open&labels=approved&"*) if [ -e "$T/lead-fixing" ]; then echo '[{"number": 7, "labels": [{"name": "size-small"}], "comments": 1}]'
+      else echo '[{"number": 7, "labels": [{"name": "size-small"}], "comments": 1}, {"number": 5, "labels": [{"name": "size-small"}], "comments": 0}]'; fi ;;
+  "api repos/me/demo-bugs/issues/7/comments"*) echo '[[{"user": {"login": "github-actions[bot]"}, "body": "### 🤖 Triage (Claude)\\n**Fix with:** #5"}]]' ;;
+  "api repos/me/demo-bugs/issues/7 --jq (.state"*) printf 'OPEN\\napproved\\n' ;;
+  "api -X POST repos/me/demo-bugs/issues/5/labels"*) : >"$T/lead-fixing" ;;
+  "api -X POST "*) exit 1 ;;
+  "api repos/me/demo-bugs/issues/5 --jq"*) printf 'approved\\npr-open\\n' ;;
+  *) echo '[]' ;;
+esac
+SH
+: >"$T/gh-calls"; : >"$T/claude-args"; rm -f "$state"/jobs*.last "$T/lead-fixing"; echo 3 >"$T/slow-fix"
+line=$(($(wc -l <"$state/runs.log") + 1))
+BUGFLOW_FIXERS=2 BUGFLOW_LANE_RECHECK=1 BUGFLOW_FIXING_WAIT=0 "$ROOT/bin/bugflow" run "$T/repo" \
+    || fail "grouped run with a companion's fixing refused"
+rm -f "$T/slow-fix"
+tail -n +"$line" "$state/runs.log" | grep -q 'start .*#5: approved, with #7$' || fail "no grouped fix to recheck beside"
+[ "$(tail -n +"$line" "$state/runs.log" | grep -c ' start ')" = 1 ] \
+    || fail "a companion started alone beside its group: $(tail -n +"$line" "$state/runs.log")"
+[ "$(grep -c 'labels=approved' "$T/gh-calls")" -ge 2 ] || fail "no recheck while the grouped fix went"
 echo "grouped: ok, ${SECONDS}s"
 ) >"$T/grouped.out" 2>&1 & part grouped
 

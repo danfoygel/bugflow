@@ -1667,6 +1667,12 @@ start_lanes() {
         unwait
         pending=${pending#*$'\n'}
         started+="$kind $source-$issue"$'\n'
+        # A grouped fix's companions too: one whose fixing GitHub refused (fixing.retry) is approved still, and with
+        # its lead labeled fixing a recheck would read it as a fix of its own, with no claim to stop it.
+        if [ "$kind" = fix ]; then
+            local n
+            while read -r n; do [ -z "$n" ] || started+="fix $source-$n"$'\n'; done < <(companions "$reason")
+        fi
         export BUGFLOW_SOURCE=$source
         # Its issue claimed until its local review is done; one a side job has (the review of its last push, going
         # still) is left for a later run. A resume claims its own (resume_session).
@@ -1701,7 +1707,8 @@ lane_slot() {
 }
 # New work for run_lanes, while its sessions go or wait for a slot: each source's jobs read again, the 👍s and the jobs
 # with no Claude done as run_source does them, and each review or fix not going, waiting or started by this run already
-# (a job its session finished that GitHub still shows: the next run's, if it's still there) added to `pending` and the
+# (a job its session finished that GitHub still shows: the next run's, if it's still there; an issue a grouped fix of
+# this run has as a companion) added to `pending` and the
 # queue. The owner notes, or a close-out to retry, want nothing beside them: then nothing more is added (drain), the
 # sessions not started yet are left (off the queue, and new work to the next run), and the run ends once its sessions
 # have, for the next to start those first. The side jobs are the checks' beside the run (side_pass).
