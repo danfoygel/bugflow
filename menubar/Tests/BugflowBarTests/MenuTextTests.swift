@@ -129,6 +129,35 @@ final class MenuTextTests: XCTestCase {
         XCTAssertEqual(StatusItem.fixing(items, running: [run("f", "#8: approved")]), ["#8"])
     }
 
+    func testAQuietProjectIsLeftOut() {
+        let now = Date()
+        func ran(hoursAgo: Double, state: FixerRun.State = .finished) -> RepoRuns {
+            let at = now.addingTimeInterval(-hoursAgo * 3600)
+            var run = FixerRun(app: "App", session: "s", started: at.addingTimeInterval(-600), reasons: [], issues: [],
+                               state: state)
+            if state != .running { run.ended = at }
+            return RepoRuns(all: [run])
+        }
+        let empty = repo([])
+        XCTAssertFalse(empty.shown(apps: [], runs: nil, now: now))
+        XCTAssertFalse(empty.shown(apps: [], runs: RepoRuns(), now: now))
+        XCTAssertTrue(empty.shown(apps: [], runs: ran(hoursAgo: 71), now: now))
+        XCTAssertFalse(empty.shown(apps: [], runs: ran(hoursAgo: 73), now: now))
+        // A run going now, however long ago it started.
+        XCTAssertTrue(empty.shown(apps: [], runs: ran(hoursAgo: 100, state: .running), now: now))
+        // Something open shows it, however long the fixer has been idle.
+        let open: [Light] = [.done, .you, .todo, .todo, .todo, .todo, .todo]
+        XCTAssertTrue(repo([item(5, open)]).shown(apps: [], runs: nil, now: now))
+        // So does a status it can't read, or one with no steps.
+        let broken = RepoStatus(checkout: "/x", app: "App", codeRepo: nil, bugsRepo: nil, bugLabel: nil, ownerName: nil,
+                                error: "no access", stateDir: nil, issueGroups: nil, prGroups: nil, issues: nil, prs: nil)
+        XCTAssertTrue(broken.shown(apps: [], runs: nil, now: now))
+        // And an app with a device behind or not answering (the menubar icon's dot), but not one that's current.
+        XCTAssertFalse(empty.shown(apps: [app([device("Phone", "current", installed: true)])], runs: nil, now: now))
+        XCTAssertTrue(empty.shown(apps: [app([device("Phone", "update", installed: true)])], runs: nil, now: now))
+        XCTAssertTrue(empty.shown(apps: [app([device("Phone", "unanswered", installed: true)])], runs: nil, now: now))
+    }
+
     func testASessionOnACodeRepoIssueIsOnThatRowNotTheBugReportWithItsNumber() {
         let open: [Light] = [.done, .done, .done, .auto, .you, .todo, .todo]
         var own = item(9, pr: 90, open)
