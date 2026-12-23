@@ -2088,6 +2088,49 @@ class StatusTests(unittest.TestCase):
         self.assertIs(data[1]["optimizes"], True)   # on unless bugflow.json says "optimize": false
         self.assertEqual((data[1]["issues"], data[1]["prs"]), ([], []))
         self.assertNotIn("running", data[1])   # not bugflow's own repo
+        self.assertIsNone(data[1]["last_merged"])   # no PR merged lately
+        self.assertIsNone(data[1]["registered"])   # no state directory under /home
+
+    def test_status_json_says_when_a_repo_last_merged_and_was_registered(self):
+        home = tempfile.mkdtemp()
+        os.makedirs(os.path.join(home, "me--demo"))
+        stamp = os.path.join(home, "me--demo", "registered")
+        open(stamp, "w").close()
+        os.utime(stamp, (1798000000, 1798000000))
+        older = {"number": 3, "title": "Older", "url": "p3", "labels": [], "createdAt": "2026-01-01T00:00:00Z",
+                 "mergedAt": "2026-01-04T00:00:00Z", "mergeCommit": {"oid": "a" * 40}}
+        newer = dict(older, number=4, url="p4", mergedAt="2026-01-05T00:00:00Z")
+        real_gh, real_running = bugflow.gh, bugflow.running_checkout
+        bugflow.gh = fake_graphql(merged_prs=[newer, older])
+        bugflow.running_checkout = lambda: tempfile.mkdtemp()
+        try:
+            data = bugflow.status_json([checkout()], home)
+        finally:
+            bugflow.gh, bugflow.running_checkout = real_gh, real_running
+        self.assertEqual(data[0]["last_merged"], "2026-01-05T00:00:00Z")
+        self.assertEqual(data[0]["registered"], "2026-12-23T04:26:40Z")
+        self.assertEqual(list(data[0])[-1], "state_dir")
+        # Registered before register said: when its state directory was made, where the system keeps that.
+        os.remove(stamp)
+        made = getattr(os.stat(os.path.join(home, "me--demo")), "st_birthtime", None)
+        self.assertEqual(bugflow.registered_at(os.path.join(home, "me--demo")), made and datetime.fromtimestamp(
+            made, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.assertIsNone(bugflow.latest_merge([]))
+        # A failed merge search leaves last_merged out of it, not the whole repo.
+        answers = fake_graphql(merged_prs=[newer])
+
+        def failing(*args):
+            if "sort:updated-desc" in args[-1]:
+                raise RuntimeError("Something went wrong")
+            return answers(*args)
+        bugflow.gh = failing
+        try:
+            data = bugflow.status_json([checkout()], home)
+        finally:
+            bugflow.gh = real_gh
+        self.assertNotIn("error", data[0])
+        self.assertIsNone(data[0]["last_merged"])
+        self.assertEqual(data[0]["items"], [])
 
     def test_bugflow_itself_says_which_changes_it_runs(self):
         import subprocess
@@ -2128,7 +2171,8 @@ class StatusTests(unittest.TestCase):
         # Another repo: no column, and no merged PRs asked for.
         self.assertNotIn("running", data[1])
         self.assertEqual(data[1]["items"], [])
-        self.assertEqual(sum("is:pr is:merged" in q for q in asked), 1)
+        self.assertEqual(sum("is:pr is:merged" in q and "sort:created-desc" in q for q in asked), 1)   # merged_read
+        self.assertEqual(sum("sort:updated-desc" in q for q in asked), 2)   # latest_merge_read: each
 
     def test_an_apps_merged_prs_wait_for_its_devices(self):
         # An app whose updates are on: its own merged PRs are listed, as its fixes are, until the devices have them.
@@ -2155,7 +2199,8 @@ class StatusTests(unittest.TestCase):
                          [("pr", 30, "a" * 40)])
         self.assertNotIn("running", data[0])   # its devices' column, not bugflow's
         self.assertEqual(data[1]["items"], [])
-        self.assertEqual(sum("is:pr is:merged" in q for q in asked), 1)
+        self.assertEqual(sum("is:pr is:merged" in q and "sort:created-desc" in q for q in asked), 1)   # merged_read
+        self.assertEqual(sum("sort:updated-desc" in q for q in asked), 2)   # latest_merge_read: each
         self.assertFalse(bugflow.updates_on(os.path.join(home, "none")))
 
     def test_the_running_checkout_is_launchds(self):

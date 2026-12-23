@@ -59,6 +59,11 @@ struct RepoStatus: Codable, Identifiable {
     /// Whether the optimizer is on for this repo (bugflow.json's optimize isn't false). Nil from a bugflow from before
     /// it said, or for a repo that couldn't be read.
     var optimizes: Bool? = nil
+    /// When its latest PR merged in the last few days (runner/bugflow.py latest_merge), and when it was registered
+    /// (registered_at), as ISO times: either keeps a quiet repo in the menu for a while (shown). Nil when it has none,
+    /// or from a bugflow from before it said.
+    var lastMerged: String? = nil
+    var registered: String? = nil
 
     var id: String { checkout }
     var name: String { app ?? (checkout as NSString).lastPathComponent }

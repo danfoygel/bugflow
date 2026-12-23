@@ -3237,6 +3237,36 @@ def merged_prs(nodes):
             and "fixer" not in {label["name"] for label in pr["labels"]}]
 
 
+LATELY_DAYS = 3   # how far back latest_merge_read looks: the menubar keeps a quiet repo 72 hours after a merge
+
+
+def latest_merge_read(cfg, now=None):
+    """The PRs merged into the code repo lately (LATELY_DAYS), a few last updated (GitHub's search can't sort by
+    merge time; a merge updates its PR), as a list for status_json's batch, for latest_merge."""
+    since = ((now or datetime.now(timezone.utc)) - timedelta(days=LATELY_DAYS)).strftime("%Y-%m-%d")
+    search = f"repo:{cfg.code_repo} is:pr is:merged merged:>={since} sort:updated-desc"
+    return (None, f"search(type: ISSUE, first: 10, query: {json.dumps(search)}{{after}})",
+            "... on PullRequest {mergedAt}", 10)
+
+
+def latest_merge(nodes):
+    """When the latest of latest_merge_read's PRs merged (GitHub's ISO time), or None with none lately."""
+    return max((node["mergedAt"] for node in nodes if node.get("mergedAt")), default=None)
+
+
+def registered_at(state_dir):
+    """When the repo was registered (`bugflow register` touches its state directory's `registered`), else when its
+    state directory was made (a repo registered before that), as an ISO time; None when neither is there."""
+    for path, field in ((os.path.join(state_dir, "registered"), "st_mtime"), (state_dir, "st_birthtime")):
+        try:
+            when = getattr(os.stat(path), field, None)
+        except OSError:
+            continue
+        if when is not None:
+            return datetime.fromtimestamp(when, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return None
+
+
 def updates_on(state_dir):
     """Whether the app registered in `state_dir` (its app.json, apps.py's) has its updates on: main goes to its
     devices by itself (`to`), so every PR merged into it, the owner's as much as a fix, is on its way to them."""
@@ -3252,7 +3282,9 @@ def status_json(checkouts, home):
     `error` instead, so one bad repo doesn't hide the others. bugflow's own repo (the one the bugflow running here
     is a checkout of) also gets `running` (running_state). It, and every repo whose app's updates are on
     (updates_on), gets its other merged PRs among its items, so each stays listed until it's everywhere it goes.
-    Every repo's lists are asked for at once (one gql_many), then each repo's is finished on its own thread (what
+    Each also says when its latest PR merged lately (`last_merged`, latest_merge) and when it was registered
+    (`registered`, registered_at), which keep a quiet repo in the menubar for a while. Every repo's lists are asked
+    for at once (one gql_many), then each repo's is finished on its own thread (what
     more it asks for: a next page, a new fix's PR)."""
     def config(checkout):
         try:
@@ -3276,8 +3308,8 @@ def status_json(checkouts, home):
         plan = status_plan(cfg, cache=os.path.join(entry["state_dir"], "status.cache"))
         is_own = own is not None and cfg.code_repo.lower() == own
         wanted = is_own or updates_on(entry["state_dir"])
-        plans.append((entry, cfg, plan, is_own,
-                      plan["lists"] + ([merged_read(cfg, plan["now"])] if wanted else [])))
+        plans.append((entry, cfg, plan, is_own, plan["lists"] + [latest_merge_read(cfg, plan["now"])]
+                      + ([merged_read(cfg, plan["now"])] if wanted else [])))
     firsts = iter(gql_many([list_fields(*part[:3]) for _, _, _, _, lists in plans for part in lists]))
     jobs = [(entry, cfg, plan, is_own, lists, [next(firsts) for _ in lists])
             for entry, cfg, plan, is_own, lists in plans]
@@ -3285,7 +3317,11 @@ def status_json(checkouts, home):
     def finish(entry, cfg, plan, is_own, lists, pages):
         try:
             mine = len(plan["lists"])
-            merged = merged_prs(gql_list(*lists[mine], first=pages[mine])) if len(lists) > mine else ()
+            try:
+                entry["last_merged"] = latest_merge(gql_list(*lists[mine], first=pages[mine]))
+            except GITHUB_ERRORS:
+                entry["last_merged"] = None   # only a hint for the menubar: the rest of the status stands without it
+            merged = merged_prs(gql_list(*lists[mine + 1], first=pages[mine + 1])) if len(lists) > mine + 1 else ()
             issues, prs, fixed = status_finish(cfg, plan, pages[:mine])
             entry.update(status_data(cfg, issues, with_autofix(cfg, prs, sessions), fixed, merged=merged,
                                      cloud=plan.get("cloud")))
@@ -3295,6 +3331,7 @@ def status_json(checkouts, home):
             entry["error"] = str(error)
         except GITHUB_ERRORS as error:
             entry["error"] = f"can't read GitHub: {error}"
+        entry["registered"] = registered_at(entry["state_dir"])
         entry["state_dir"] = entry.pop("state_dir")   # last, where it's always been
 
     in_parallel(lambda job=job: finish(*job) for job in jobs)
