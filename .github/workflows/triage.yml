@@ -443,8 +443,8 @@ jobs:
               should handle, with high or medium confidence). Questions with defaults don't stop it: the plan is
               written for them, so a 👍 approves it.
             - `investigate`: it needs answers, data or more digging before a plan is worth approving (needs info,
-              a question with no default, about a fact, that changes the plan, or low confidence). Write `device` to the file instead when
-              you hand it to the fixer for device data (above).
+              a fact question, with no default, that changes the plan, or low confidence). Write `device` to the
+              file instead when you hand it to the fixer for device data (above).
             - `close`: nothing to do in the code: likely already fixed, a duplicate, or a request handled outside
               the code.
 

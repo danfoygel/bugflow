@@ -337,7 +337,8 @@ any other way, it holds too: say so to {{owner_name}}). Its plan builds on #M's 
 every comment from {{owner_name}} ({{owner}}, but not BugFiler's: Rules) after it, including the approving comment:
 any text in it besides `/approve` or the leading 👍 (e.g. "👍 but use a sheet instead") is part of the plan, and wins
 where it differs from the triage. A question in the triage that {{owner_name}} didn't answer goes with its
-**Default:** answer. Screenshots, saved to a temporary directory and then Read:
+**Default:** answer. One with no default (a fact only {{owner_name}} knows) leaves the plan unsettled: unless the fix is
+the same whatever the answer, don't guess: it's blocked (step 6), asking it again. Screenshots, saved to a temporary directory and then Read:
 - attached with GitHub's upload (`github.com/user-attachments/assets/<id>`): in a private repo only the API's HTML view
   gives their signed `private-user-images.githubusercontent.com` URLs, valid for 5 minutes, so
   `gh api repos/{{bugs_repo}}/issues/N -H "Accept: application/vnd.github.html+json" --jq .body_html` (and
