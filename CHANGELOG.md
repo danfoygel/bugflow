@@ -5,6 +5,11 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**Triage's questions come with a default answer.** Each question triage asks the owner, in a triage's **Questions:**
+or a reply, now says the answer Claude would go with (**Default:** …), and the plan is written for those defaults. So
+a 👍 approves the plan with them, and the owner answers only the ones to change; the fixer takes an unanswered
+question at its default.
+
 **Fixer runs leaves out the Repo column for one repo.** With one repo picked (or only one registered) every row named
 the same repo; now the column shows only when the rows come from more than one.
 
