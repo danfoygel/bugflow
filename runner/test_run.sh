@@ -61,6 +61,12 @@ case "\$*" in
   "api repos/me/demo/pulls/12"|"api repos/me/demo/pulls/13")
     [ -e "$T/pause-on-check" ] && touch "$T/home/fixer.paused"
     echo '{"state": "closed", "merged_at": "2026-01-01T00:00:00Z"}' ;;
+  # run --wake's watch, a conditional request per repo: with watch-etag, its repos' issues and PRs as of that ETag
+  # (304 when asked with it); without, no answer.
+  "api "*"--include repos/"*)
+    e=\$(cat "$T/watch-etag" 2>/dev/null) || { echo '[]'; exit 0; }
+    if [[ "\$*" == *"If-None-Match: \$e "* ]]; then printf 'HTTP/2.0 304 Not Modified\\r\\n\\r\\n'; exit 1; fi
+    printf 'HTTP/2.0 200 OK\\r\\nEtag: %s\\r\\n\\r\\n[]\\n' "\$e" ;;
   *) echo '[]' ;;
 esac
 SH
@@ -683,6 +689,22 @@ export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claud
 # As launchd runs it (--wake, every minute): nothing until the next wake is due.
 "$ROOT/bin/bugflow" run --wake || fail "early wake"
 sleep 1; [ -s "$T/claude-args" ] && fail "ran before the next wake was due"
+# Before it's due, a repo whose issues or PRs changed on GitHub (watch) is checked right away, and the next wake stays.
+# A repo's first watch only keeps its ETag, and one that's the same (a 304) is no change.
+echo '"e1"' >"$T/watch-etag"
+"$ROOT/bin/bugflow" run --wake || fail "first watch"
+grep -q 'me/demo-bugs "e1"' "$T/home/watch" || fail "watch kept no ETag: $(cat "$T/home/watch")"
+"$ROOT/bin/bugflow" run --wake || fail "unchanged watch"
+grep -q 'If-None-Match: "e1" --include repos/me/demo-bugs/issues?state=all' "$T/gh-calls" || fail "watch didn't ask with its ETag"
+sleep 1; [ -s "$T/claude-args" ] && fail "ran on a first or unchanged watch"
+echo '"e2"' >"$T/watch-etag"; next=$(cat "$T/home/runner.next"); ends=$(grep -c ' end ' "$state/runs.log")
+"$ROOT/bin/bugflow" run --wake || fail "changed watch"
+for _ in $(seq 300); do [ "$(grep -c ' end ' "$state/runs.log")" -ge $((ends + 3)) ] && break; sleep 0.2; done
+[ "$(grep -c ' end ' "$state/runs.log")" -ge $((ends + 3)) ] || fail "a change on GitHub didn't start a check"
+for _ in $(seq 25); do [ -d "$state/run.lock" ] || [ -n "$(ls -A "$state/claims")" ] || break; sleep 0.2; done
+[ "$(cat "$T/home/runner.next")" = "$next" ] || fail "a watch's check moved the next wake"
+grep -q 'me/demo-bugs "e2"' "$T/home/watch" || fail "watch didn't keep the new ETag"
+rm "$T/watch-etag"; : >"$T/claude-args"
 # Then each registered repo in the background, still running after `run` exits.
 echo 0 >"$T/home/runner.next"
 ends=$(grep -c ' end ' "$state/runs.log")
@@ -695,9 +717,9 @@ for _ in $(seq 300); do [ "$(grep -c ' end ' "$state/runs.log")" -ge $((ends + 3
 for _ in $(seq 25); do [ -d "$state/run.lock" ] || [ -n "$(ls -A "$state/claims")" ] || break; sleep 0.2; done
 [ -d "$state/run.lock" ] && fail "background lock left behind"
 [ -n "$(ls -A "$state/claims")" ] && fail "background claims left behind"
-# The very jobs the last run had (they didn't clear): five minutes, not one, so a job that keeps coming back doesn't
+# The very jobs the last run had (they didn't clear): two minutes, not one, so a job that keeps coming back doesn't
 # start a session every minute.
-next_from "$since" 300 || fail "the next wake isn't five minutes after a run with the same jobs again"
+next_from "$since" 120 || fail "the next wake isn't two minutes after a run with the same jobs again"
 # Paused (bugflow pause, the menubar's Pause fixer): launchd's runs don't go, and don't move the next wake.
 "$ROOT/bin/bugflow" pause fixer >/dev/null || fail "pause fixer"
 [ -e "$T/home/fixer.paused" ] || fail "fixer.paused"
@@ -931,12 +953,12 @@ grep -qx 'issue edit 5 --repo me/demo-bugs --remove-label fixing --remove-label 
 [ -e "$T/home/fixer.paused" ] || [ -e "$T/home/apps.paused" ] || [ -e "$T/home/optimizer.paused" ] \
     && fail "resume left a pause"
 : >"$T/claude-args"
-# Nothing to do: no run, and the next wake five minutes on.
+# Nothing to do: no run, and the next wake two minutes on.
 printf '#!/bin/bash\necho "[]"\n' >"$T/bin/gh"
 echo 0 >"$T/home/runner.next"
 since=$(date +%s)
 "$ROOT/bin/bugflow" run --wake "$T/repo"; [ -s "$T/claude-args" ] && fail "ran with nothing to do"
-next_from "$since" 300 || fail "the next wake isn't five minutes after a run with nothing to do"
+next_from "$since" 120 || fail "the next wake isn't two minutes after a run with nothing to do"
 # Forced: one housekeeping session.
 "$ROOT/bin/bugflow" run --force "$T/repo" || fail "forced run"
 logged | grep -q 'start .* (housekeeping: sonnet, low): forced test run' || fail "forced housekeeping"
@@ -1146,14 +1168,21 @@ rm -f "$state/optimize.checked"; : >"$T/gh-calls"; starts=$(grep -c ' start ' "$
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run the optimizer just ran in"
 grep -q '(optimize: ' <(tail -n +$((starts + 1)) <(grep ' start ' "$state/runs.log")) && fail "the optimizer ran twice in a day"
 grep -q '^pr list .*--label fixer' "$T/gh-calls" && fail "counted the merged fixes within the day"
-# The owner's 👍 on a plan: labeled approved and said so with no session; the fix is the next check's.
+# The owner's 👍 on a plan: labeled approved and said so with no session, then the jobs read again, so its fix starts
+# in the same run (once labeled, the approved list has it and the search for approvals doesn't).
 cat >"$T/bin/gh" <<SH
 #!/bin/bash
 echo "\$*" >>"$T/gh-calls"
 plan='{"author": {"login": "github-actions"}, "body": "### 🤖 Triage (Claude) · small fix", "createdAt": "2026-01-01T00:00:00Z"}'
 yes='{"author": {"login": "me"}, "body": "👍 and the dark one", "createdAt": "2026-01-02T00:00:00Z", "url": "https://github.com/me/demo-bugs/issues/8#issuecomment-1"}'
 case "\$*" in
-  "issue list "*"commenter:me "*) echo "[{\"number\": 8, \"labels\": [{\"name\": \"recommend-close\"}], \"comments\": [\$plan, \$yes]}]" ;;
+  "issue edit 8 "*"--add-label approved"*) touch "$T/approved-8" ;;
+  *"/issues?state=open&labels=approved&"*)
+    if [ -e "$T/approved-8" ]; then echo '[{"number": 8, "labels": [{"name": "size-small"}, {"name": "approved"}]}]'; else echo '[]'; fi ;;
+  "issue list "*"commenter:me "*)
+    if [ -e "$T/approved-8" ]; then echo '[]'; else echo "[{\"number\": 8, \"labels\": [{\"name\": \"recommend-close\"}], \"comments\": [\$plan, \$yes]}]"; fi ;;
+  "api repos/me/demo-bugs/issues/8 --jq (.state"*) printf 'OPEN\\napproved\\nfixing\\n' ;;
+  "api repos/me/demo-bugs/issues/8 --jq"*) printf 'approved\\npr-open\\n' ;;
   "api repos/me/demo-bugs/issues/8") echo '{"number": 8, "state": "open", "labels": [{"name": "recommend-close"}], "comments": 2}' ;;
   "api repos/me/demo-bugs/issues/8/comments"*) echo '[[{"user": {"login": "github-actions[bot]"}, "body": "### 🤖 Triage (Claude) · small fix", "created_at": "2026-01-01T00:00:00Z"}, {"user": {"login": "me"}, "body": "👍 and the dark one", "created_at": "2026-01-02T00:00:00Z", "html_url": "https://github.com/me/demo-bugs/issues/8#issuecomment-1"}]]' ;;
   "issue comment "*) cat >>"$T/approved-comment" ;;
@@ -1168,7 +1197,8 @@ grep -qx 'issue edit 8 --repo me/demo-bugs --remove-label recommend-close' "$T/g
 grep -q 'issuecomment-1' "$T/approved-comment" || fail "approval comment: $(cat "$T/approved-comment")"
 grep -q '<!-- bugflow-approved -->' "$T/approved-comment" || fail "approval comment's mark"
 grep -q '#8: approved (approved, recommend-fix; took off recommend-close)' "$state/check.log" || fail "check.log approval"
-[ -s "$T/claude-args" ] && fail "a session for an approval"
+logged | grep -q 'start .* (small: haiku, medium): #8: approved$' || fail "the approved fix didn't start in the same run"
+grep -q '^Your job this run: fix #8 ' "$T/claude-args" || fail "the approved fix's job"
 # Turned off in bugflow.json: never.
 python3 -c 'import json, sys; c = json.load(open(sys.argv[1])); c["optimize"] = False; json.dump(c, open(sys.argv[1], "w"))' \
     "$T/repo/.github/bugflow.json"

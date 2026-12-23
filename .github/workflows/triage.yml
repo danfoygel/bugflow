@@ -611,7 +611,7 @@ jobs:
 
       # One recommend-* label at a time, and one size-* label; a run that leaves no (or an unknown) answer keeps the
       # old label. A recommendation written means the triage posted a new or changed plan, so an approval of the old
-      # one no longer stands: take `approved` off (the fixer picks up approved issues within 5 minutes, and would
+      # one no longer stands: take `approved` off (the fixer picks up approved issues within minutes, and would
       # otherwise fix the new plan unapproved). Not while it's `pr-open`, where the label steers nothing.
       # `device` is recommend-investigate plus `needs-device`, the fixer's cue to pull device data; any other answer
       # takes `needs-device` off. Two "📱 Device data" comments already on the issue (or no Devices notes) make it

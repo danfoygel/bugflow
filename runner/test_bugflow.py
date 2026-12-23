@@ -2450,6 +2450,80 @@ def own_home(test):
     return home
 
 
+class WatchTests(unittest.TestCase):
+    """watch(): which checkouts' repos had an issue or PR change since the last watch, by a conditional request per repo
+    (probe) that's free when nothing did."""
+
+    def setUp(self):
+        self.home = own_home(self)
+        self.real_probe = bugflow.probe
+        self.addCleanup(setattr, bugflow, "probe", self.real_probe)
+        # GitHub's ETag now for each repo, or None for one it doesn't answer.
+        self.now, self.asked = {"me/demo": '"a1"', "me/demo-bugs": '"b1"', "me/other": '"c1"'}, []
+
+        def fake(repo, etag):
+            self.asked.append((repo, etag))
+            now = self.now[repo]
+            return None if now is None else (304, now) if etag == now else (200, now)
+        bugflow.probe = fake
+        self.demo = checkout()
+        # Another checkout whose bug reports are its own issues, in the same code repo's bug repository as demo's.
+        self.other = checkout(dict(VALUES, code_repo="me/other", bugs_repo="me/demo-bugs"))
+
+    def test_first_sight_only_keeps_the_etags(self):
+        self.assertEqual(bugflow.watch([self.demo, self.other]), [])
+        self.assertEqual(self.asked, [("me/demo", None), ("me/demo-bugs", None), ("me/other", None)])
+        with open(os.path.join(self.home, "watch")) as f:
+            self.assertEqual(f.read(), 'me/demo "a1"\nme/demo-bugs "b1"\nme/other "c1"\n')
+
+    def test_a_change_names_every_checkout_on_that_repo(self):
+        bugflow.watch([self.demo, self.other])
+        self.asked.clear()
+        self.assertEqual(bugflow.watch([self.demo, self.other]), [])
+        self.assertIn(("me/demo-bugs", '"b1"'), self.asked)
+        self.now["me/other"] = '"c2"'
+        self.assertEqual(bugflow.watch([self.demo, self.other]), [self.other])
+        # A shared repo's change is both checkouts', each named once.
+        self.now.update({"me/demo": '"a2"', "me/demo-bugs": '"b2"'})
+        self.assertEqual(bugflow.watch([self.demo, self.other]), [self.demo, self.other])
+        self.assertEqual(bugflow.watch([self.demo, self.other]), [])
+
+    def test_no_answer_is_no_change_and_keeps_the_etag(self):
+        bugflow.watch([self.demo])
+        self.now["me/demo"] = None
+        self.assertEqual(bugflow.watch([self.demo]), [])
+        self.now["me/demo"] = '"a1"'
+        self.assertEqual(bugflow.watch([self.demo]), [])
+
+    def test_nothing_while_cores_limit_is_used_up_or_without_a_config(self):
+        with open(bugflow.rate_file("core"), "w") as f:
+            f.write(f"{int(time.time()) + 600}\n")
+        self.assertEqual(bugflow.watch([self.demo]), [])
+        self.assertEqual(self.asked, [])
+        os.remove(bugflow.rate_file("core"))
+        self.assertEqual(bugflow.watch([tempfile.mkdtemp()]), [])
+        self.assertEqual(self.asked, [])
+
+    def test_probe_reads_the_status_and_etag(self):
+        bugflow.probe = self.real_probe
+        calls, answers = [], []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return bugflow.subprocess.CompletedProcess(cmd, *answers.pop(0))
+        real_run = bugflow.subprocess.run
+        bugflow.subprocess.run = fake_run
+        self.addCleanup(setattr, bugflow.subprocess, "run", real_run)
+        answers += [(0, 'HTTP/2.0 200 OK\r\nEtag: W/"x"\r\nX-Other: 1\r\n\r\n[{"etag: no"}]', ""),
+                    (1, 'HTTP/2.0 304 Not Modified\r\nEtag: "x"\r\n\r\n', "gh: HTTP 304"),
+                    (1, "", "error connecting to api.github.com")]
+        self.assertEqual(bugflow.probe("me/demo", None), (200, 'W/"x"'))
+        self.assertEqual(calls[-1], ["gh", "api", "--include", bugflow.WATCH_PATH.format("me/demo")])
+        self.assertEqual(bugflow.probe("me/demo", 'W/"x"'), (304, '"x"'))
+        self.assertEqual(calls[-1][2:4], ["--header", 'If-None-Match: W/"x"'])
+        self.assertIsNone(bugflow.probe("me/demo", 'W/"x"'))
+
+
 class GhRetryTests(unittest.TestCase):
     """gh() asks again when the network or GitHub blips, and not when the request itself is wrong."""
 
