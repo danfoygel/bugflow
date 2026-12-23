@@ -5,6 +5,22 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**Triage's defaulted questions no longer make it recommend investigate.** A plan whose questions all have defaults is
+written for them and approved by a 👍, so it's now `recommend-fix`, not `recommend-investigate` with the menubar
+asking the owner to answer them. A question about a fact only the owner knows (what they saw, which build) gets no
+default, since one there would be a guess, and still makes triage recommend investigate. If the owner approves
+such a plan anyway, the fixer asks again rather than guessing, unless the fix is the same whatever the answer.
+
+**The runner deletes the local fix branches merged or closed PRs left, after every close-out.** The close-out deletes a
+fix's branch as it closes it, but git refuses while the fixer's worktree still has it out, and the step meant to come
+back for those ran only in the rare close-out with nothing beside it: close-outs beside other sessions are told to do
+their issues and nothing else, so the branches piled up in every checkout. Now, once any close-out session ends,
+`bugflow.py sweep-branches` (no Claude) deletes each local `claude/bug-*` branch (`claude/issue-*` in the code repo's
+pass), with its `-screenshots` branch, that heads a merged or closed PR and no open one, that no worktree has out, and
+whose commits are all on a remote. It asks GitHub (over REST) only about the branches that pass those local checks,
+outside the repo's git lock, then deletes them under it, checking each again; `check.log` says how many went. The
+fixer's instructions no longer have that step.
+
 **Triage's questions come with a default answer.** Each question triage asks the owner, in a triage's **Questions:**
 or a reply, now says the answer Claude would go with (**Default:** …), and the plan is written for those defaults. So
 a 👍 approves the plan with them, and the owner answers only the ones to change; the fixer takes an unanswered
