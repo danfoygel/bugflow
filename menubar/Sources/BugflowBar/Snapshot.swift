@@ -2,9 +2,10 @@ import AppKit
 import SwiftUI
 
 /// `BugflowBar --snapshot <dir>`: draws the menu (and as it shows the fixer, app updates and optimizer paused, and at a
-/// bigger text size), the latest run's watch window, the run history, the app installs and the status item, with real
-/// data, to <dir>/menu.png, <dir>/menu-paused.png, <dir>/menu-large.png, <dir>/menubar.png, <dir>/watch.png,
-/// <dir>/history.png and <dir>/installs.png, then quits. For checking the layout without clicking the menubar.
+/// bigger text size, and with memory pressure holding fixes back), the latest run's watch window, the run history, the
+/// app installs and the status item, with real data, to <dir>/menu.png, <dir>/menu-paused.png, <dir>/menu-memory.png,
+/// <dir>/menu-large.png, <dir>/menubar.png, <dir>/watch.png, <dir>/history.png and <dir>/installs.png, then quits. For
+/// checking the layout without clicking the menubar.
 @MainActor
 enum Snapshot {
     static var directory: String? {
@@ -29,6 +30,14 @@ enum Snapshot {
         store.optimizerPaused = optimizer ?? Date()
         await save(MenuView().environmentObject(store).fontScaled(), size: nil, to: dir + "/menu-paused.png")
         (store.fixerPaused, store.installsPaused, store.optimizerPaused) = (fixer, installs, optimizer)
+        // Memory pressure holding fixes back, without any: the menu's warning.
+        let (holds, memory) = (store.memoryHolds, store.memory)
+        store.memoryHolds = [MemoryHold(name: store.repos.first?.app ?? "Demo", waiting: 2,
+                                        since: Date().addingTimeInterval(-600))]
+        store.memory = MemoryInfo.read()
+        store.memory?.pressure = 2
+        await save(MenuView().environmentObject(store).fontScaled(), size: nil, to: dir + "/menu-memory.png")
+        (store.memoryHolds, store.memory) = (holds, memory)
         // Bigger text (⌘+ three times), whatever size is kept.
         await save(MenuView().environmentObject(store).scaledFont(.body).environment(\.fontScale, 1.35), size: nil,
                    to: dir + "/menu-large.png")

@@ -130,7 +130,7 @@ struct MenuLabel: View {
     var body: some View {
         let count = store.waitingOnOwner
         HStack(spacing: 3) {
-            Image(nsImage: MenuIcon.image(running: !store.running.isEmpty, dot: store.devicesBehind))
+            Image(nsImage: MenuIcon.image(running: !store.running.isEmpty, dot: store.iconDot))
             if count > 0 { Text("\(count)") }
         }
         .help(help)
@@ -141,22 +141,33 @@ struct MenuLabel: View {
         if store.fixerPaused != nil { parts.append("the fixer is paused") }
         if store.installsPaused != nil { parts.append("the app updates are paused") }
         if store.optimizerPaused != nil { parts.append("the optimizer is paused") }
+        if !store.memoryHolds.isEmpty { parts.append("fixes are waiting for memory pressure to ease") }
         if store.devicesBehind { parts.append("a device needs an update") }
         return parts.joined(separator: " · ")
     }
 }
 
-/// The menubar icon: the ladybug, with an orange dot at its top right when a device needs an update. The menubar
-/// draws a template image in its own colour, which would turn the dot grey too, so with the dot the image isn't a
-/// template: it draws the ladybug in the menubar's colour itself, each time the menubar draws it.
+/// The menubar icon: the ladybug, with a dot at its top right: red while memory pressure holds fixer sessions back,
+/// orange when a device needs an update. The menubar draws a template image in its own colour, which would turn the dot
+/// grey too, so with the dot the image isn't a template: it draws the ladybug in the menubar's colour itself, each time
+/// the menubar draws it.
 enum MenuIcon {
-    static func image(running: Bool, dot: Bool) -> NSImage {
+    enum Dot {
+        case memory, devices
+
+        var color: NSColor { self == .memory ? .systemRed : .systemOrange }
+        var description: String {
+            self == .memory ? "bugflow: fixes are waiting for memory pressure to ease" : "bugflow: a device needs an update"
+        }
+    }
+
+    static func image(running: Bool, dot: Dot?) -> NSImage {
         let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
         guard let symbol = NSImage(systemSymbolName: running ? "ladybug.fill" : "ladybug",
                                    accessibilityDescription: "bugflow")?.withSymbolConfiguration(config) else {
             return NSImage()
         }
-        guard dot else {
+        guard let dot else {
             symbol.isTemplate = true
             return symbol
         }
@@ -177,13 +188,13 @@ enum MenuIcon {
             cg.setBlendMode(.clear)
             NSBezierPath(ovalIn: spot.insetBy(dx: -1.25, dy: -1.25)).fill()
             cg.setBlendMode(.normal)
-            NSColor.systemOrange.set()
+            dot.color.set()
             NSBezierPath(ovalIn: spot).fill()
             cg.endTransparencyLayer()
             return true
         }
         image.cacheMode = .never  // redrawn in the menubar's current colour when it switches between light and dark
-        image.accessibilityDescription = "bugflow: a device needs an update"
+        image.accessibilityDescription = dot.description
         return image
     }
 }

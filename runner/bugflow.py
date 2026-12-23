@@ -369,7 +369,8 @@ def sections(text):
 # `if`: it runs only when a path the change touches (against origin/main) matches; `parallel`: `bugflow verify` starts
 # it at once and runs it alongside the commands after it (tests beside the app's build, say).
 COMMAND_KEYS = {"run", "if", "parallel", "note"}
-# The runner's fixer worktree, under the checkout (bin/bugflow's fixer_worktree resets it before each session it runs).
+# The runner's fixer worktree, under the checkout (bin/bugflow's fixer_worktree resets it before each session it runs):
+# fixer slot 1's; the runner names another slot's (bugflow-fixer-<n>) in BUGFLOW_WORKTREE when it renders for it.
 # A fixer session started by hand uses bugflow-fixer-hand beside it (the skill's template note), never this one: so
 # `render` names the runner's only when the runner renders (BUGFLOW_RUNNER=1), and the other otherwise. The close-out
 # goes beside the runner's other sessions, as a side job, in a worktree of its own (BUGFLOW_RUNNER=closeout).
@@ -3345,8 +3346,10 @@ def render(cfg, template):
       {{key}} / {{a.b}}         a value from bugflow.json, `checkout` (the checkout's absolute path), `bugflow`
                                 (this runner's bin/bugflow), `bugflow_repo` (bugflow's own repo, BUGFLOW_REPO) or
                                 `worktree` (the fixer's worktree: WORKTREE when the runner renders, with
-                                BUGFLOW_RUNNER=1, CLOSEOUT_WORKTREE for its close-out, with BUGFLOW_RUNNER=closeout,
-                                else WORKTREE-hand, for a session by hand)
+                                BUGFLOW_RUNNER=1, or the fixer slot's it names in BUGFLOW_WORKTREE;
+                                CLOSEOUT_WORKTREE for its close-out, with BUGFLOW_RUNNER=closeout, else WORKTREE-hand,
+                                for a session by hand) or `simulator` (the app's own, "bugflow-<app>", or the fixer
+                                slot's the runner names in BUGFLOW_SIMULATOR, so fixes side by side never share one)
       {{list:key}}              a list of commands, one "- `command`" line each, indented as the placeholder is
                                 (alone on its line)
       {{section:Name}}          bugflow.md's `## Name` section (empty if it has none)
@@ -3361,7 +3364,14 @@ def render(cfg, template):
         if key == "worktree":
             runner = os.environ.get("BUGFLOW_RUNNER")
             path = {"1": WORKTREE, "closeout": CLOSEOUT_WORKTREE}.get(runner, WORKTREE + "-hand")
+            slot = os.environ.get("BUGFLOW_WORKTREE")
+            if runner == "1" and slot and re.fullmatch(r"bugflow-fixer(-\d+)?", slot):
+                path = os.path.join(os.path.dirname(WORKTREE), slot)
             return os.path.join(cfg.checkout, path)
+        if key == "simulator":
+            app = cfg.get("app")
+            slot = os.environ.get("BUGFLOW_SIMULATOR") if os.environ.get("BUGFLOW_RUNNER") == "1" else None
+            return slot if slot and re.fullmatch(rf"bugflow-{re.escape(str(app))}(-\d+)?", slot) else f"bugflow-{app}"
         if key == "bugflow":
             return os.environ.get("BUGFLOW_BIN") or os.path.join(os.path.dirname(HERE), "bin", "bugflow")
         if key == "bugflow_repo":
@@ -4108,11 +4118,12 @@ def digest(cfg, since, limit=OPTIMIZE_MAX_SESSIONS):
     it ended), with totals per tier and check.log's and reviews.log's lines from the same stretch. Markdown. Paths in
     the fixer's worktree and the checkout are shown relative to them, and the home folder as ~."""
     state = state_dir(cfg)
-    worktree = os.path.join(cfg.checkout, WORKTREE)
+    # Any fixer slot's worktree (bugflow-fixer, bugflow-fixer-<n>).
+    worktree = re.compile(re.escape(os.path.join(cfg.checkout, WORKTREE)) + r"(-\d+)?(?![\w-])")
     home = os.path.expanduser("~")
 
     def tidy(text):
-        return (text or "").replace(worktree, "<worktree>").replace(cfg.checkout, "<checkout>").replace(home, "~")
+        return worktree.sub("<worktree>", text or "").replace(cfg.checkout, "<checkout>").replace(home, "~")
 
     sessions, order = {}, []
     try:

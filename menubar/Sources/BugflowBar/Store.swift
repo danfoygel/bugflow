@@ -38,6 +38,11 @@ final class Store: ObservableObject {
     @Published var optimizerPaused: Date?
     /// What `bugflow pause|resume` is changing now.
     @Published private(set) var pausing: Set<Pausable> = []
+    /// The runs holding fixer sessions back because the Mac's memory pressure is up (bin/bugflow memory_hold), and how
+    /// its memory stands while there are any (nil otherwise), read with the runs: the menubar icon's red dot and the
+    /// warning at the top of the menu. Snapshot sets them to draw the warning.
+    @Published var memoryHolds: [MemoryHold] = []
+    @Published var memory: MemoryInfo?
 
     static let githubEvery: UInt64 = 180
     private var started = false
@@ -48,6 +53,9 @@ final class Store: ObservableObject {
     var shownRepos: [RepoStatus] { repos.filter { $0.shown(apps: apps, runs: runs[$0.checkout]) } }
     /// Whether any app has a device that needs an update: the menubar icon shows an orange dot.
     var devicesBehind: Bool { apps.contains(where: \.needsAttention) }
+    /// The menubar icon's dot: red while memory pressure holds fixer sessions back, orange while a device needs an
+    /// update, none otherwise.
+    var iconDot: MenuIcon.Dot? { !memoryHolds.isEmpty ? .memory : devicesBehind ? .devices : nil }
 
     func start() {
         guard !started else { return }
@@ -254,6 +262,10 @@ final class Store: ObservableObject {
         if fixer != fixerPaused { fixerPaused = fixer }
         if installs != installsPaused { installsPaused = installs }
         if optimizer != optimizerPaused { optimizerPaused = optimizer }
+        let holds = MemoryHold.read(home: Setup.home)
+        if holds != memoryHolds { memoryHolds = holds }
+        let info = holds.isEmpty ? nil : MemoryInfo.read()
+        if info != memory { memory = info }
         let now = Self.installingNow(home: Setup.home)
         if now != installingNow {
             // One finished: its device has the build now (or didn't take it), so ask the updates where it stands.

@@ -10,6 +10,9 @@ struct MenuView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
+            if !store.memoryHolds.isEmpty {
+                MemoryWarning(holds: store.memoryHolds, memory: store.memory)
+            }
             pauses
             if let problem = store.problem {
                 Text(problem)
@@ -111,6 +114,29 @@ struct MenuView: View {
         }
         .scaledFont(.callout)
         .padding(.horizontal, 14).padding(.vertical, 8)
+    }
+}
+
+/// At the top of the menu while memory pressure holds fixer sessions back (the icon's red dot): what waits, since when,
+/// and how the Mac's memory stands.
+struct MemoryWarning: View {
+    let holds: [MemoryHold]
+    let memory: MemoryInfo?
+
+    var body: some View {
+        let warning = MemoryHold.warning(holds, memory: memory)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "memorychip").foregroundStyle(.red)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(warning.title).scaledFont(.callout).foregroundStyle(.red)
+                Text(warning.detail).scaledFont(.caption).foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.red.opacity(0.1)))
+        .padding(.horizontal, 14).padding(.bottom, 10)
     }
 }
 
