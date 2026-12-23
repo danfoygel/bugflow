@@ -5,6 +5,16 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**A high risk rating no longer waits on you while the review's findings are being fixed.** The menubar showed the risk
+step in red, and counted the PR under "for you", as soon as a push was rated high, even with the fixer or the PR's
+Claude session (Auto-fix) already on the findings, whose push is reviewed and rated again. The step now stays a dashed
+outline until the findings are dealt with, and is red then, or when nobody is on them. Run `bugflow update` on the Mac.
+
+**bugflow's own `swift test` check runs only when `menubar/` changes.** It was a plain string in `verify` and
+`checks_after_merge`, so fixers left it to the session, and a close-out ran it after every merge. It's now a command
+with an `if` of `^menubar/` and a note on reading its test count: `bugflow verify` runs it itself when `menubar/`
+changes and skips it otherwise, and the after-merge check narrows the same way.
+
 **The fixer's launchd job no longer runs as a background process.** It runs at a lower priority (`Nice 10`) instead,
 as the app updates' job does, so the sessions and checks it starts aren't slowed to a crawl. The job reloads on the
 next `bugflow update`.
