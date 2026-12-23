@@ -24,7 +24,8 @@ struct MenuView: View {
                     // A run shows on the rows of the issues it's working on; one working on none of them (a close-out of
                     // fixes no longer listed, say) gets a card of its own. Side jobs go beside the fixer's run, so a
                     // repo can have several.
-                    ForEach(store.repos) { repo in
+                    let repos = store.shownRepos
+                    ForEach(repos) { repo in
                         ForEach(store.runs[repo.checkout]?.running ?? []) { run in
                             if !repo.visible(apps: store.apps).contains(where: { $0.runRef.map(run.issueRefs.contains) ?? false }) {
                                 RunningCard(run: run, checkout: repo.checkout)
@@ -32,12 +33,17 @@ struct MenuView: View {
                             }
                         }
                     }
-                    ForEach(store.repos) { repo in
+                    // A project with nothing open and no fixer run in the last 72 hours has no section.
+                    ForEach(repos) { repo in
                         RepoSection(repo: repo)
                         Divider()
                     }
                     if store.repos.isEmpty && store.problem == nil {
                         Text(store.refreshed == nil ? "Asking GitHub…" : "No repos registered (bin/bugflow register).")
+                            .foregroundStyle(.secondary)
+                            .padding(14)
+                    } else if repos.isEmpty && !store.repos.isEmpty {
+                        Text("Nothing open, and no fixer runs in the last 72 hours.")
                             .foregroundStyle(.secondary)
                             .padding(14)
                     }
@@ -308,6 +314,20 @@ extension RepoStatus {
     func visible(apps: [AppStatus]) -> [StatusItem] {
         let app = self.app(in: apps)
         return (items ?? []).filter { Devices.waiting($0, app, running: running) }
+    }
+
+    /// How long a project with nothing listed stays in the menu after its last fixer run.
+    static let quietAfter: TimeInterval = 72 * 3600
+
+    /// Whether the menu shows its section: not when it lists nothing and the fixer hasn't run in it for
+    /// `quietAfter`. One with something to say (its status or its app's couldn't be read, or this bugflow's status
+    /// has no steps) shows either way.
+    func shown(apps: [AppStatus], runs: RepoRuns?, now: Date = Date()) -> Bool {
+        if error != nil || items == nil || app(in: apps)?.error != nil || !visible(apps: apps).isEmpty { return true }
+        let all = runs?.all ?? []
+        if all.contains(where: { $0.state == .running }) { return true }
+        guard let last = all.compactMap({ $0.ended ?? $0.started }).max() else { return false }
+        return now.timeIntervalSince(last) < Self.quietAfter
     }
 }
 

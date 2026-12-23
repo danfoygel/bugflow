@@ -653,7 +653,8 @@ launchd job go to `apps-launchd.log`.
 
 ## The menubar app
 
-[`menubar/`](menubar) is a macOS menubar app (14 or later) over every registered repo. Each repo lists its open bug
+[`menubar/`](menubar) is a macOS menubar app (14 or later) over every registered repo. A repo with nothing listed
+and no fixer run in the last 72 hours is left out (one whose status can't be read shows either way). Each repo lists its open bug
 reports and its own PRs (ones that aren't fixes), newest first, each as a strip of the [state machine](docs/state-machine.svg)'s
 steps: triaged, device data, approved, fixed (a PR), reviewed, checks, risk check, screenshots and merged. Device data
 is a step only for a report triage asked it for ([above](#device-data)); the rest leave its slot empty. A PR's strip

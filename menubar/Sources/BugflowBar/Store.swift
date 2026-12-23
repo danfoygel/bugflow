@@ -44,6 +44,8 @@ final class Store: ObservableObject {
 
     var waitingOnOwner: Int { repos.reduce(0) { $0 + $1.forOwner(fixing: fixing(in: $1.checkout)).count } }
     var running: [FixerRun] { repos.flatMap { runs[$0.checkout]?.running ?? [] } }
+    /// The repos the menu has a section for (RepoStatus.shown): not those with nothing open and no recent fixer run.
+    var shownRepos: [RepoStatus] { repos.filter { $0.shown(apps: apps, runs: runs[$0.checkout]) } }
     /// Whether any app has a device that needs an update: the menubar icon shows an orange dot.
     var devicesBehind: Bool { apps.contains(where: \.needsAttention) }
 
