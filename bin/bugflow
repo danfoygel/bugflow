@@ -1526,12 +1526,6 @@ fixer_slot() {
     done
     return 1
 }
-# Whether a fixer slot is free (nothing taken).
-slot_free() {
-    local n
-    for ((n = 1; n <= FIXERS; n++)); do claim_held "$SLOTS_DIR/$n" || return 0; done
-    return 1
-}
 # The Mac's memory pressure, as macOS rates it (sysctl kern.memorystatus_vm_pressure_level): 1 normal, 2 warning, 4
 # critical. Nothing where it can't say (not a Mac), which counts as normal.
 pressure() {
@@ -1599,10 +1593,12 @@ others_waiting() {
 # order; slot - for any). Each starts, in order, as soon as it can have a fixer slot (fixer_slot: at most FIXERS on the
 # Mac, whichever repos they're in), in a process of its own (lane), in a worktree of its own (slot <n>'s, the first
 # free one whose worktree isn't stuck, or a resume's own); and the run waits for them all. So a fix going for hours no
-# longer holds up the rest: with a slot free, the run asks GitHub every LANE_RECHECK seconds for new work (recheck) and
-# starts it beside the fixes going, until a job turns up that wants nothing beside it (the owner notes, or a close-out
-# to retry), which the next run starts first, once these are done. While the Mac's memory pressure is up, none starts
-# (memory_tight): the run waits, holding them, until it's normal again. Paused (or asked to stop for bugflow's
+# longer holds up the rest: the run asks GitHub every LANE_RECHECK seconds for new work (recheck), does its 👍s and
+# quick jobs at once, and starts its sessions beside the fixes going, until a job turns up that wants nothing beside it
+# (the owner notes, or a close-out to retry): then the sessions not started yet are left, and the next run starts that
+# first, once these are done. While the Mac's memory pressure is up, none starts (memory_tight): the run waits, holding
+# them, until it's normal again. Waiting for a slot or for memory, the run still rechecks, so its 👍s, merges and labels
+# don't wait on another repo's fixes or on the Mac's memory. Paused (or asked to stop for bugflow's
 # update), it starts nothing more, and the sessions going finish (or stop). 0, 3 when it stopped (paused, or a session
 # stopped for the update), 1 when one couldn't go on (Claude couldn't log in): the others going are let finish either
 # way.
@@ -1631,7 +1627,7 @@ run_lanes() {
         [ -n "$stop" ] || start_lanes
         going=$(lanes_going)
         if [ "$going" -eq 0 ] && { [ -n "$stop" ] || [ -z "$pending" ]; }; then break; fi
-        if [ -z "$stop$drain$pending" ] && [ "$going" -lt "$FIXERS" ] && [ "$(date +%s)" -ge $next ] && slot_free; then
+        if [ -z "$stop$drain" ] && [ "$(date +%s)" -ge $next ]; then
             recheck
             next=$(($(date +%s) + LANE_RECHECK))
             continue
@@ -1703,11 +1699,12 @@ lane_slot() {
     done
     [ -n "$stuck" ] && echo "$stuck"
 }
-# New work for run_lanes' free slots, while its sessions go: each source's jobs read again, the 👍s and the jobs with no
-# Claude done as run_source does them, and each review or fix not going already, nor started by this run (a job its
-# session finished that GitHub still shows: the next run's, if it's still there), added to `pending` and the queue. The
-# owner notes, or a close-out to retry, want nothing beside them: then nothing more is added (drain), and the run ends
-# once its sessions have, for the next to start those first. The side jobs are the checks' beside the run (side_pass).
+# New work for run_lanes, while its sessions go or wait for a slot: each source's jobs read again, the 👍s and the jobs
+# with no Claude done as run_source does them, and each review or fix not going, waiting or started by this run already
+# (a job its session finished that GitHub still shows: the next run's, if it's still there) added to `pending` and the
+# queue. The owner notes, or a close-out to retry, want nothing beside them: then nothing more is added (drain), the
+# sessions not started yet are left (off the queue, and new work to the next run), and the run ends once its sessions
+# have, for the next to start those first. The side jobs are the checks' beside the run (side_pass).
 recheck() {
     local source tag jobs status kind issue tier reason tried added=""
     for source in $sources; do
@@ -1727,12 +1724,20 @@ recheck() {
                 review|fix)
                     claim_held "$state/claims/$source-$issue" && continue
                     grep -qxF "$kind $source-$issue" <<<"$started" && continue
+                    grep -qF $'\t'"$source"$'\t'"$kind"$'\t'"$issue"$'\t' <<<"$pending" && continue
                     pending+="-"$'\t'"$source"$'\t'"$kind"$'\t'"$issue"$'\t'"$tier"$'\t'"$reason"$'\n'
                     added+="$tier"$'\t'"$reason"$'\n' ;;
             esac
         done <<<"$jobs"
     done
     [ -n "$added" ] && { worked=1; with_lock queue enqueue "$added"; }
+    if [ -n "$drain" ] && [ -n "$pending" ]; then
+        while IFS=$'\t' read -r _ _ _ _ tier reason; do dequeue "$tier"$'\t'"$reason"; done <<<"${pending%$'\n'}"
+        pending=""
+        rm -f "$state"/jobs*.last
+        unwait
+        memory_release quiet
+    fi
     return 0
 }
 

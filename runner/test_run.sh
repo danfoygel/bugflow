@@ -2196,15 +2196,17 @@ logged | grep -q "start $stopped (.*(resumed after bugflow's update)" || fail "s
 grep -qx "$stopped" "$T/claude-args" || fail "the resume isn't of slot 2's session"
 grep -q 'Your job this run' "$T/claude-args" && fail "a run that resumed started new work"
 # Memory pressure up (warning): no fix starts, the run holds them (in slots/memory, for the menubar) and says so once;
+# held, it still reads its jobs again (its 👍s and merges don't wait on memory), adding none it has waiting already;
 # back to normal, they start, and the hold goes.
 held="$T/home/slots/memory/me--demo"
-echo 2 >"$T/pressure"; echo 1 >"$T/slow-fix"; : >"$T/claude-args"
+echo 2 >"$T/pressure"; echo 1 >"$T/slow-fix"; : >"$T/claude-args"; : >"$T/gh-calls"
 line=$(from)
-BUGFLOW_FIXERS=2 "$ROOT/bin/bugflow" run "$T/repo" & run=$!
+BUGFLOW_FIXERS=2 BUGFLOW_LANE_RECHECK=1 "$ROOT/bin/bugflow" run "$T/repo" & run=$!
 for _ in $(seq 100); do [ -s "$held/pid" ] && break; sleep 0.05; done
 [ -s "$held/pid" ] || fail "memory pressure didn't hold the fixes"
-sleep 0.5
+sleep 2.5
 grep -q 'Your job this run: fix' "$T/claude-args" && fail "a fix started under memory pressure"
+[ "$(grep -c 'labels=approved' "$T/gh-calls")" -ge 2 ] || fail "a run held for memory didn't read its jobs again"
 [ "$(cut -d' ' -f2 "$held/held")" = 2 ] || fail "the hold doesn't say two sessions wait: $(cat "$held/held")"
 [ "$(grep -c 'memory pressure is warning' "$state/check.log")" = 1 ] || fail "check.log doesn't say the hold, once"
 echo 1 >"$T/pressure"

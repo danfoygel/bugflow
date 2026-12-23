@@ -244,9 +244,11 @@ ends, and a run with work waiting starts the next as soon as a slot frees up. A 
 free slot before a repo that has a fix going already takes another, so one busy repo can't keep the rest waiting. While a
 fix goes and a slot is free, the run checks GitHub for new work every two minutes and starts it beside the fixes going,
 so a new approval no longer waits behind a fix that takes an hour. That stops once the owner notes or a close-out to
-retry turn up: those want nothing beside them, so the next run does them first, once the fixes going have ended.
+retry turn up: those want nothing beside them, so the run leaves the sessions it hasn't started yet, and the next run
+does them first, once the fixes going have ended.
 **None starts while the Mac's memory pressure is up** (warning or critical, as macOS rates it): the run holds them
-until it's back to normal, and says so in `check.log`. The menubar's ladybug gets a red dot, and the menu says at its top
+until it's back to normal, and says so in `check.log`. Waiting for a slot or for memory, a run still checks GitHub every
+two minutes and does its 👍s, merges and labels at once, so those never wait on another repo's fixes. The menubar's ladybug gets a red dot, and the menu says at its top
 how many sessions wait, since when, and how the Mac's memory stands. The sessions already going carry on.
 Running fixes side by side doesn't make merge conflicts more likely: each fix starts from the latest `origin/main`
 either way, and the PR before it has almost never merged by then. The rest (they take no slot) start at once, beside
