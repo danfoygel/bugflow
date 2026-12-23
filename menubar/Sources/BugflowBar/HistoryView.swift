@@ -11,8 +11,10 @@ struct HistoryView: View {
     @AppStorage("historyRepo") private var repo = ""
     @State private var selection: HistoryRow.ID?
 
+    /// The repos whose rows are shown: the one picked, or all of them.
+    private var shown: [RepoStatus] { store.repos.filter { repo.isEmpty || $0.checkout == repo } }
+
     private var rows: [HistoryRow] {
-        let shown = store.repos.filter { repo.isEmpty || $0.checkout == repo }
         // The last to start at the top, so the next one sits just above the run going now.
         let queued = shown.flatMap { status in
             // Yet to start: only the PRs its reasons name (a fix has opened none yet).
@@ -40,6 +42,8 @@ struct HistoryView: View {
 
     var body: some View {
         let rows = self.rows
+        // One repo's rows (one picked, or only one registered) all name it: no Repo column then.
+        let manyRepos = shown.count > 1
         VStack(spacing: 0) {
             header(rows)
             Divider()
@@ -57,8 +61,10 @@ struct HistoryView: View {
                     }
                 }
                 .width(min: 110, ideal: 130, max: 150)
+                // Hidden, not left out with an `if`: a Table's `if` needs macOS 14.4.
                 TableColumn("Repo") { row in Text(row.app) }
                     .width(min: 60, ideal: 90, max: 120)
+                    .defaultVisibility(manyRepos ? .automatic : .hidden)
                 TableColumn("Step") { row in StepLabel(steps: row.steps) }
                     .width(min: 80, ideal: 120, max: 160)
                 TableColumn("Model") { row in
