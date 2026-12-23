@@ -314,7 +314,9 @@ runner resets its worktree to a clean, detached `origin/main`, which leaves its 
 build only redoes what the fix changed instead of the whole app (a new worktree per fix built from nothing: a couple
 of minutes per fix, more on a busy Mac). Once a session (and its local review) is done, the runner detaches the
 worktree at the commit it's on, files untouched, so a close-out can delete the merged fix's local branch; not while it
-has uncommitted work, or holds a session stopped for an update that's still to resume. What a stopped session left
+has uncommitted work, or holds a session stopped for an update that's still to resume. Once each close-out ends, the
+runner itself deletes the local fix branches a close-out couldn't (with their `-screenshots` branches): only those of
+merged or closed PRs, none out in a worktree or with commits that are only on the Mac, and `check.log` says how many. What a stopped session left
 there is kept first, for 30 days, under `refs/bugflow-left/`, and `check.log` names it (if it can't be kept, the
 worktree isn't reset, and no session starts there until it's clean). Every fix PR that changes what's on screen shows the fix working in screenshots of the app (a
 box around the part that changed where it's easy to miss, a before and after where it only shows next to how it was,

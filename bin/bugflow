@@ -486,6 +486,32 @@ release_branch() {
         && git -C "$w" symbolic-ref -q HEAD >/dev/null 2>&1 && git -C "$w" switch -q --detach >/dev/null 2>&1
     return 0
 }
+# The local fix branches merged or closed PRs left, deleted once a close-out session ends, however it ended (side_job's
+# and the run's own). The close-out deletes each fix's branch as it closes it, but git refuses while a worktree has it
+# out (release_branch puts the fixer's down only after its session), and a close-out beside the run is told to do its
+# issues and nothing else, so no session came back for them. runner/bugflow.py's sweep-branches (no Claude) finds
+# them: only a branch no worktree has out, with every commit on a remote, whose PRs are all merged or closed. Asking
+# GitHub can take minutes when it's slow, so that's outside git.lock; the deletes are under it, each branch checked
+# again there. check.log says how many went, or why none could. Always 0.
+sweep_branches() {
+    local found out
+    local -a branches
+    if ! found=$(py sweep-branches "$checkout" 2>&1 </dev/null); then
+        echo "$(stamp) couldn't look for local fix branches merged or closed PRs left: $(tr '\n' ' ' <<<"$found")" \
+            >>"$state/check.log"
+        return 0
+    fi
+    [ -n "$found" ] || return 0
+    read -r -d '' -a branches <<<"$found"
+    if out=$(with_lock git py sweep-branches "$checkout" "${branches[@]}" 2>&1 </dev/null); then
+        [ -z "$out" ] || echo "$(stamp) deleted $(wc -l <<<"$out" | tr -d ' ') local fix branches that merged or" \
+            "closed PRs left: $(paste -sd ' ' - <<<"$out")" >>"$state/check.log"
+    else
+        echo "$(stamp) couldn't delete local fix branches merged or closed PRs left: $(tr '\n' ' ' <<<"$out")" \
+            >>"$state/check.log"
+    fi
+    return 0
+}
 
 # What a session left in worktree $1, kept before fixer_worktree's reset, under refs/bugflow-left/<time>-<commit> (not
 # a branch, and not the stash, which every worktree of the repo shares), and said in check.log: uncommitted work (new
@@ -1413,6 +1439,7 @@ nothing beside it; step 1b's item 3 note for each PR above still with findings; 
                 "${housekeeping%$'\n'}" housekeeping </dev/null
             code=$?
             with_lock git release_branch
+            [ -z "$closeout_claim" ] || sweep_branches
             claimed=""
             release_closeout
             case $code in 1) return 1 ;; 3) return 3 ;; esac
@@ -1844,6 +1871,7 @@ close-out beside other sessions says; nothing else)." "$reason" housekeeping
         # Each one it had, however it ended (Claude couldn't log in, say): still a close job at the next check only
         # if it left it, and then the next run's.
         with_lock tried tried_add "$claimed/issues"
+        sweep_branches
         return
     fi
     run_session "$tier" "device data for $refp#$issue (step 7 for it alone; a $tier run)." "$reason" device "$issue"

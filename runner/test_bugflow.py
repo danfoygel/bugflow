@@ -1,5 +1,7 @@
 """Tests for runner/bugflow.py: python3 -m unittest discover runner (no network: `gh` is replaced)."""
 import base64
+import contextlib
+import io
 import json
 import os
 import re
@@ -4057,6 +4059,144 @@ class OptimizeTests(unittest.TestCase):
         # A session with no stream still counts, from runs.log.
         self.assertIn("- said at the end: Closed #7.", text)
 
+
+class SweepBranchesTests(unittest.TestCase):
+    """sweep_branches: a local fix branch (claude/<issue_prefix>-*, and its -screenshots branch) goes when it's the
+    head of a merged or closed PR and of no open one, no worktree has it out, and every commit on it is on a remote;
+    every other branch stays. GitHub is asked only about those the local checks leave."""
+
+    def setUp(self):
+        from test_apps import demo   # its repo, made once a run: a copy of it, not a git init of our own
+        repo = demo()
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        for name in ("me", "demo"):
+            shutil.copytree(os.path.join(repo["dir"], name), os.path.join(self.tmp, name), symlinks=True)
+        self.co = os.path.join(self.tmp, "demo")
+        self.git("remote", "set-url", "origin", os.path.join(self.tmp, "me", "demo.git"))
+        self.cfg = bugflow.Config(self.co, dict(VALUES), NOTES, source="bugs")
+        self.prs = {}   # head branch: the states of its PRs
+        self.asked = []
+        self.real_gh = bugflow.gh
+        bugflow.gh = self.fake_gh
+        self.addCleanup(setattr, bugflow, "gh", self.real_gh)
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", self.co, *args], check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def fake_gh(self, *args):
+        self.assertEqual(args[0], "api")
+        path, query = args[1].split("?")
+        self.assertEqual(path, "repos/me/demo/pulls")
+        params = urllib.parse.parse_qs(query)
+        self.assertEqual(params["state"], ["all"])
+        owner, branch = params["head"][0].split(":", 1)
+        self.assertEqual(owner, "me")
+        self.asked.append(branch)
+        return [{"state": "closed" if state != "OPEN" else "open",
+                 "merged_at": "2026-12-20T10:00:00Z" if state == "MERGED" else None}
+                for state in self.prs.get(branch, ())]
+
+    def branches(self):
+        return set(self.git("for-each-ref", "--format=%(refname:short)", "refs/heads/").split())
+
+    def test_finds_only_what_merged_or_closed_prs_left(self):
+        on_github = self.git("rev-parse", "origin/main")
+        self.prs = {"claude/bug-1-merged": {"MERGED"}, "claude/bug-2-open": {"OPEN"}, "claude/bug-3-out": {"MERGED"},
+                    "claude/bug-4-local": {"MERGED"}, "claude/bug-6-both": {"CLOSED", "OPEN"},
+                    "claude/bug-7-closed": {"CLOSED"}, "claude/issue-8-other": {"MERGED"},
+                    "other-9": {"MERGED"}, "claude/bug-10-no-screenshots": {"MERGED"}}
+        for branch in self.prs:
+            self.git("branch", branch, on_github)
+        self.git("branch", "claude/bug-5-none", on_github)
+        self.git("branch", "claude/bug-1-merged-screenshots", "origin/feature")
+        self.git("branch", "claude/bug-2-open-screenshots", "origin/feature")
+        # Out in a worktree (the fixer's, still on it after its session).
+        self.git("worktree", "add", "-q", os.path.join(self.tmp, "fixer"), "claude/bug-3-out")
+        # A commit that's only here.
+        only_here = self.git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "only here")
+        self.git("branch", "-f", "claude/bug-4-local", only_here)
+        before = self.branches()
+
+        found = bugflow.sweep_branches(self.cfg)
+
+        # A fix branch whose slug ends in -screenshots, with no fix branch it's the screenshots of: by its own PRs.
+        self.assertEqual(sorted(found), ["claude/bug-1-merged", "claude/bug-1-merged-screenshots",
+                                         "claude/bug-10-no-screenshots", "claude/bug-7-closed"])
+        self.assertEqual(self.branches(), before, "finding them deletes none")
+        # GitHub asked once a fix branch (its screenshots branch's too), and not about a branch out in a worktree, one
+        # with commits only here, or another source's.
+        self.assertEqual(sorted(self.asked), ["claude/bug-1-merged", "claude/bug-10-no", "claude/bug-10-no-screenshots",
+                                              "claude/bug-2-open", "claude/bug-5-none", "claude/bug-6-both",
+                                              "claude/bug-7-closed"])
+
+        self.asked = []
+        self.assertEqual(bugflow.sweep_delete(self.cfg, found), found)
+        self.assertEqual(self.branches(), before - set(found))
+        self.assertEqual(self.asked, [], "deleting asks GitHub nothing")
+
+    def test_delete_checks_each_branch_again(self):
+        on_github = self.git("rev-parse", "origin/main")
+        for branch in ("claude/bug-1-a", "claude/bug-2-b", "claude/bug-3-c", "claude/bug-4-d"):
+            self.git("branch", branch, on_github)
+        self.prs = {branch: {"MERGED"} for branch in ("claude/bug-1-a", "claude/bug-2-b", "claude/bug-3-c")}
+        found = bugflow.sweep_branches(self.cfg)
+        self.assertEqual(found, ["claude/bug-1-a", "claude/bug-2-b", "claude/bug-3-c"])
+        # Meanwhile, outside the lock: one taken out in a worktree, one given a commit that's only here.
+        self.git("worktree", "add", "-q", os.path.join(self.tmp, "fixer"), "claude/bug-2-b")
+        self.git("branch", "-f", "claude/bug-3-c",
+                 self.git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "only here"))
+        # And one it wasn't given, another source's, or one not here at all: none of them deleted.
+        self.assertEqual(bugflow.sweep_delete(self.cfg, found + ["main", "claude/bug-9-gone"]), ["claude/bug-1-a"])
+        self.assertLessEqual({"main", "claude/bug-2-b", "claude/bug-3-c", "claude/bug-4-d"}, self.branches())
+        self.assertNotIn("claude/bug-1-a", self.branches())
+
+    def test_code_source_sweeps_its_own_branches(self):
+        on_github = self.git("rev-parse", "origin/main")
+        self.prs = {"claude/bug-1-x": {"MERGED"}, "claude/issue-1-x": {"MERGED"}}
+        for branch in self.prs:
+            self.git("branch", branch, on_github)
+        values = dict(VALUES, code_issues={"label": "bug"})
+        cfg = bugflow.Config(self.co, values, NOTES, source="code")
+        self.assertEqual(bugflow.sweep_branches(cfg), ["claude/issue-1-x"])
+        self.assertEqual(bugflow.sweep_delete(cfg, ["claude/bug-1-x", "claude/issue-1-x"]), ["claude/issue-1-x"])
+        self.assertIn("claude/bug-1-x", self.branches())
+
+    def test_a_read_that_fails_finds_none(self):
+        on_github = self.git("rev-parse", "origin/main")
+        for branch in ("claude/bug-1-a", "claude/bug-2-b"):
+            self.git("branch", branch, on_github)
+        self.prs = {"claude/bug-1-a": {"MERGED"}}
+
+        def failing(*args):
+            if "bug-2-b" in args[1]:
+                raise RuntimeError("gh api: HTTP 502")
+            return self.fake_gh(*args)
+        bugflow.gh = failing
+        with self.assertRaises(RuntimeError):
+            bugflow.sweep_branches(self.cfg)
+        self.assertLessEqual({"claude/bug-1-a", "claude/bug-2-b"}, self.branches())
+
+    def test_no_fix_branches_asks_nothing(self):
+        self.assertEqual(bugflow.sweep_branches(self.cfg), [])
+        self.assertEqual(self.asked, [])
+
+    def test_command_finds_then_deletes(self):
+        self.git("branch", "claude/bug-1-merged", "origin/main")
+        self.prs = {"claude/bug-1-merged": {"MERGED"}}
+
+        def command(*args):
+            out = io.StringIO()
+            # VALUES has two sources (the optimizer's issues): bin/bugflow's pass says which.
+            with mock.patch.object(bugflow, "load", return_value=self.cfg), contextlib.redirect_stdout(out), \
+                    mock.patch.dict(os.environ, {"BUGFLOW_SOURCE": "bugs"}):
+                self.assertEqual(bugflow.main(["bugflow.py", "sweep-branches", self.co, *args]), 0)
+            return out.getvalue()
+        self.assertEqual(command(), "claude/bug-1-merged\n")
+        self.assertIn("claude/bug-1-merged", self.branches())
+        self.assertEqual(command("claude/bug-1-merged"), "claude/bug-1-merged\n")
+        self.assertNotIn("claude/bug-1-merged", self.branches())
 
 if __name__ == "__main__":
     unittest.main()
