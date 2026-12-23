@@ -431,6 +431,30 @@ class RenderTests(unittest.TestCase):
         with self.assertRaises(bugflow.ConfigError):
             bugflow.render(self.cfg, "{{bug_repo}}")
 
+    def test_a_fixer_slot_has_its_own_worktree_and_simulator(self):
+        # Fixes side by side (bin/bugflow's run_lanes) each in a slot of their own: its worktree and its simulator,
+        # named by the runner, never anything else it might be handed.
+        template = "{{worktree}} {{simulator}}"
+        base = os.path.join(self.cfg.checkout, ".claude", "worktrees")
+        cases = [
+            ({}, f"{base}/bugflow-fixer-hand bugflow-Demo"),
+            ({"BUGFLOW_RUNNER": "1"}, f"{base}/bugflow-fixer bugflow-Demo"),
+            ({"BUGFLOW_RUNNER": "1", "BUGFLOW_WORKTREE": "bugflow-fixer-3", "BUGFLOW_SIMULATOR": "bugflow-Demo-3"},
+             f"{base}/bugflow-fixer-3 bugflow-Demo-3"),
+            # Not the runner's render: a session by hand keeps its own.
+            ({"BUGFLOW_WORKTREE": "bugflow-fixer-3", "BUGFLOW_SIMULATOR": "bugflow-Demo-3"},
+             f"{base}/bugflow-fixer-hand bugflow-Demo"),
+            # Nothing that isn't a slot's.
+            ({"BUGFLOW_RUNNER": "1", "BUGFLOW_WORKTREE": "../../elsewhere", "BUGFLOW_SIMULATOR": "iPhone 17"},
+             f"{base}/bugflow-fixer bugflow-Demo"),
+        ]
+        for env, want in cases:
+            with self.subTest(env=env), mock.patch.dict(os.environ, env):
+                for key in ("BUGFLOW_RUNNER", "BUGFLOW_WORKTREE", "BUGFLOW_SIMULATOR"):
+                    if key not in env:
+                        os.environ.pop(key, None)
+                self.assertEqual(bugflow.render(self.cfg, template), want)
+
     def test_the_shipit_skill_is_for_any_repo(self):
         # Run by hand in any repo, never rendered by the runner: no placeholders, and named so it isn't hidden by
         # Claude Code's own /ship.
@@ -3997,7 +4021,9 @@ class OptimizeTests(unittest.TestCase):
 
         build = f"cd {worktree} && make build"
         events = [use(1, build, "2026-12-04T10:01:00Z"), done(1, "2026-12-04T10:05:00Z"),
-                  use(2, "make test", "2026-12-04T10:06:00Z"), done(2, "2026-12-04T10:06:05Z", "Exit code 1\nboom"),
+                  # In fixer slot 3's worktree: shown as any slot's is.
+                  use(2, f"cd {worktree}-3 && make test", "2026-12-04T10:06:00Z"),
+                  done(2, "2026-12-04T10:06:05Z", "Exit code 1\nboom"),
                   use(3, build, "2026-12-04T10:07:00Z"), done(3, "2026-12-04T10:08:00Z"),
                   use(4, build, "2026-12-04T10:09:00Z"), done(4, "2026-12-04T10:10:00Z"),
                   {"type": "result", "subtype": "success", "total_cost_usd": 2.0, "num_turns": 9, "result": "x"},
@@ -4025,7 +4051,7 @@ class OptimizeTests(unittest.TestCase):
         self.assertIn("4.9M cache read", text)
         self.assertIn("27k out", text)
         self.assertIn("- slowest: 240s Bash `cd <worktree> && make build`; 60s Bash", text)
-        self.assertIn("- failed calls (1): Bash `make test` → Exit code 1", text)
+        self.assertIn("- failed calls (1): Bash `cd <worktree> && make test` → Exit code 1", text)
         self.assertIn("- repeated: 3× `cd <worktree> && make build`", text)
         self.assertIn("- said at the end: Ran out.", text)
         self.assertIn("#8: the fix run stopped", text)

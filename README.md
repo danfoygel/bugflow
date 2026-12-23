@@ -235,9 +235,24 @@ going finishes, and no other starts, so a run with more jobs lined up leaves the
 and [local reviews](#local-review-of-the-fixers-prs) wait for the resume too. `bugflow run` by hand
 still goes. **Resume fixer** (`bugflow resume fixer`) lets the next check go ahead within a minute.
 
-Each run that finds work starts one Claude session per job. The ones that work in the fixer's worktree go one after
-another, so their changes don't collide: a session for each open PR with review feedback, merge conflicts or failing
-checks, then one for each approved issue, oldest first. The rest start at once, beside them: a housekeeping session
+Each run that finds work starts one Claude session per job. The ones that work in a fixer worktree go side by side,
+each in a worktree of its own so their changes don't collide: a session for each open PR with review feedback, merge
+conflicts or failing checks, then one for each approved issue, oldest first. **At most four of these go at once on the
+Mac, across all repos** (`FIXERS` in `bin/bugflow`; lower it on a Mac with less than 24 GB of memory, where four Xcode
+builds with their simulators would swap). Each takes a slot (`$BUGFLOW_HOME/slots`) as it starts and gives it back as it
+ends, and a run with work waiting starts the next as soon as a slot frees up. A repo with nothing going gets the next
+free slot before a repo that has a fix going already takes another, so one busy repo can't keep the rest waiting. While a
+fix goes and a slot is free, the run checks GitHub for new work every two minutes and starts it beside the fixes going,
+so a new approval no longer waits behind a fix that takes an hour. That stops once the owner notes or a close-out to
+retry turn up: those want nothing beside them, so the run leaves the sessions it hasn't started yet, and the next run
+does them first, once the fixes going have ended.
+**None starts while the Mac's memory pressure is up** (warning or critical, as macOS rates it): the run holds them
+until it's back to normal, and says so in `check.log`. Waiting for a slot or for memory, a run still checks GitHub every
+two minutes and does its 👍s, merges and labels at once, so those never wait on another repo's fixes. The menubar's ladybug gets a red dot, and the menu says at its top
+how many sessions wait, since when, and how the Mac's memory stands. The sessions already going carry on.
+Running fixes side by side doesn't make merge conflicts more likely: each fix starts from the latest `origin/main`
+either way, and the PR before it has almost never merged by then. The rest (they take no slot) start at once, beside
+them: a housekeeping session
 that closes out every merged or closed fix (it builds and tests main in a worktree of its own,
 `.claude/worktrees/bugflow-closeout`), one for each issue that needs [device data](#device-data), and with
 `review.local` the review of a push no review has looked at. Those don't wait for a run going either: while a fix
@@ -289,10 +304,15 @@ held issue as waiting for the other. To fix one without waiting, say so on it: t
 later triage that leaves the line out doesn't drop the wait; only `none` does. Issues that wait for each other, or for
 one closed without the fixer's fix, are held with a warning in `check.log`.
 
-Sessions start with `--permission-mode auto` in the repo's main checkout, and work in the fixer's own worktree,
-`.claude/worktrees/bugflow-fixer`: one per repo, kept from run to run, each fix on a branch of its own in it (the
-fixer started by hand uses `bugflow-fixer-hand` beside it, which the runner never touches). Before each session the
-runner resets it to a clean, detached `origin/main`, which leaves its git-ignored build folders alone, so a fix's
+Sessions start with `--permission-mode auto` in the repo's main checkout, and work in one of the fixer's own
+worktrees: `.claude/worktrees/bugflow-fixer` for a repo's first fixer slot, `bugflow-fixer-2` to `bugflow-fixer-4` for
+the others, each made the first time two (or three, or four) fixes go at once there. They're kept from run to run, each
+fix on a branch of its own (the fixer started by hand uses `bugflow-fixer-hand` beside them, which the runner never
+touches). Each slot has its own simulator too, `bugflow-<app>` for the first and `bugflow-<app>-2` and so on for the
+others, so fixes side by side never share a screen; the runner shuts each down once it's been idle half an hour. A
+`verify` command that names a simulator itself (`-destination 'platform=iOS Simulator,name=iPhone 17'`) is shared by
+every fix going in that repo: use `generic/platform=iOS Simulator` for builds where you can. Before each session the
+runner resets its worktree to a clean, detached `origin/main`, which leaves its git-ignored build folders alone, so a fix's
 build only redoes what the fix changed instead of the whole app (a new worktree per fix built from nothing: a couple
 of minutes per fix, more on a busy Mac). Once a session (and its local review) is done, the runner detaches the
 worktree at the commit it's on, files untouched, so a close-out can delete the merged fix's local branch; not while it
@@ -530,7 +550,8 @@ then it's off until you turn it on there. A click on one of its notifications op
 opens Script Editor's Open dialog.
 
 **State** lives in `~/.claude/bugflow` (`BUGFLOW_HOME`): `repos`, and per repo `<owner>--<name>/` with `runs.log`,
-`runs/<time>-<session>.jsonl` and `.prompt.txt` (one each per session), `optimize.last`, `optimize.since` and
+`runs/<time>-<session>.jsonl` and `.prompt.txt` (one each per session), `resume` and `resume-<n>` (a session
+`bugflow update --interrupt` stopped, in fixer slot 1 or `<n>`, which the next run resumes there), `optimize.last`, `optimize.since` and
 `optimize.checked` (when [the optimizer](#the-optimizer) last started, where its count starts before its first go, and
 when it last counted the merged fixes), `check.log`, `run.lock` (with `queue`:
 the sessions the run going now still has lined up, each taken off as it starts) and `claims/` (a folder per job going,
@@ -571,7 +592,7 @@ bin/bugflow install                                     # the launchd jobs, bugf
   untracked `Package.resolved` and the build folder's package state would otherwise keep a checkout on the versions
   of its first build. Every other package stays where it's pinned, so a third-party release reaches a build only when
   you update it in the repo. A `Package.resolved` the repo commits is its choice and stays whole; when the packages
-  can't be resolved (no network), it builds with the versions it had. The fixer's worktree is updated the same way
+  can't be resolved (no network), it builds with the versions it had. Each fixer worktree is updated the same way
   before each session. A commit that fails waits for the next one, with one notification. When the repo has the fixer
   here too (`bugflow register`, and `.github/bugflow.json` on main), the failure goes to it straight away: an issue
   in the bug repo labeled `broken-main` (and `bug_label`, if set), already approved and `size-small`, with the end
@@ -719,7 +740,8 @@ issues, with titles in the tooltip), and what it said at the end. Above the runs
 just above it), and **Next check**, approved issues it didn't find, which the next check starts. **View** opens a
 run's stream; **Open** opens its session in the Claude desktop app, to read or continue (finished sessions no longer
 open there on their own). For a repo whose app is registered for [app
-updates](#apps-on-the-familys-devices) (while any of its devices needs an update, the ladybug icon has an orange dot),
+updates](#apps-on-the-familys-devices) (while any of its devices needs an update, the ladybug icon has an orange dot;
+a red one, while memory pressure holds fixes back, comes first),
 **Installs** opens every install of it from this Mac, newest first:
 when, which device, by the updates or by hand, the build number, commit and branch, with each device's state above.
 **Pause fixer**, **Pause installs** and **Pause optimizer**, under the menu's title, stop launchd's fixer runs, app

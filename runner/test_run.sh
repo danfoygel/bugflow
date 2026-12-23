@@ -38,7 +38,8 @@ cat >"$T/bin/gh" <<SH
 echo "\$*" >>"$T/gh-calls"
 case "\$*" in
   # The runner's reads, over REST (gh api).
-  *"/issues?state=open&labels=approved&"*) echo '[{"number": 6, "labels": []}, {"number": 5, "labels": [{"name": "size-small"}]}]' ;;
+  # With approved.json, those (the lanes part's new work mid-run).
+  *"/issues?state=open&labels=approved&"*) cat "$T/approved.json" 2>/dev/null || echo '[{"number": 6, "labels": []}, {"number": 5, "labels": [{"name": "size-small"}]}]' ;;
   *"/issues?state=open&labels=needs-device&"*) echo '[{"number": 4}]' ;;
   # A session stopped for bugflow's update: whether its issue still wants it (issue-state; else open and claimed).
   "api repos/me/demo-bugs/issues/"*" --jq (.state"*) cat "$T/issue-state" 2>/dev/null || printf 'OPEN\napproved\nfixing\n' ;;
@@ -86,8 +87,9 @@ echo "source=\${BUGFLOW_SOURCE:-}" >>"$T/claude-sources"
 # A close-out's claim as its session starts.
 [[ "\$2" == *"close out"* ]] && cat "$T/home/me--demo/claims/closeout/issues" >>"$T/closing"
 rmdir "$T/claude-log.lock"
-# A slow device data session, for checks racing for its claim.
+# A slow device data session, for checks racing for its claim; and slow fixes, for fixes side by side.
 [[ "\$2" == *"device data for"* ]] && [ -e "$T/slow-device" ] && sleep 2
+[[ "\$2" == *"Your job this run: fix "* ]] && [ -e "$T/slow-fix" ] && sleep "\$(cat "$T/slow-fix")"
 # The owner pausing the fixer while this session goes; and whether its run is launchd's.
 [ -e "$T/pause-during" ] && touch "$T/home/fixer.paused"
 [ -e "$T/home/me--demo/run.lock/launchd" ] && echo launchd >>"$T/launchd-marks"
@@ -158,6 +160,12 @@ chmod +x "$T/bin/gh" "$T/bin/claude" "$T/bin/xcrun" "$T/bin/caffeinate"
 export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_KEYCHAIN_ITEM=bugflow-test-none
 export BUGFLOW_OPTIMIZE_DIR="$T/optimize" BUGFLOW_REPO=me/bugflow BUGFLOW_FIXING_WAIT=0
 export BUGFLOW_REVIEW_DIR="$T/local/work"
+# One fixer at a time, as the parts below expect (their sessions in order), but the `lanes` part, which runs them side
+# by side; and a run with fixes going looks for one that ended every 50 ms, not every second.
+export BUGFLOW_FIXERS=1 BUGFLOW_LANE_POLL=0.05
+# The Mac's memory pressure, from a file that isn't there (normal), whatever the Mac running this is going through: the
+# lanes part sets its own.
+export BUGFLOW_PRESSURE_FILE="$T/pressure"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 # The test's parts (the fixer's runs in four, the local review, the fixer's worktree and bugflow update) share nothing
 # but the above: each has its own BUGFLOW_HOME, repos and stand-ins. So they go at once, each in a subshell of its own
@@ -190,6 +198,7 @@ fixer_copy "$T/grouped" || fail "fixer_copy grouped"
 fixer_copy "$T/device" || fail "fixer_copy device"
 fixer_copy "$T/cut" || fail "fixer_copy cut"
 fixer_copy "$T/cutreview" || fail "fixer_copy cutreview"
+fixer_copy "$T/lanes" || fail "fixer_copy lanes"
 fixer_copy "$T/sweep" || fail "fixer_copy sweep"
 
 # The fixer's runs: a first one, a lock held (side jobs beside a run going), close-outs.
@@ -537,6 +546,31 @@ SH
 grep -qF 'issues/7/labels' "$T/gh-calls" && fail "fixing put on #7 after its session was over"
 [ "$(grep -c 'me/demo-bugs#7: labeled fixing' "$state/check.log")" = 1 ] || fail "said #7 was labeled again"
 rm -rf "$state/run.lock" "$state/fixing.retry"
+# A grouped fix going whose companion's fixing GitHub refused: a recheck reads the companion alone (its lead labeled
+# fixing), and doesn't start it beside the group's session.
+cat >"$T/bin/gh" <<SH
+#!/bin/bash
+echo "\$*" >>"$T/gh-calls"
+case "\$*" in
+  *"/issues?state=open&labels=approved&"*) if [ -e "$T/lead-fixing" ]; then echo '[{"number": 7, "labels": [{"name": "size-small"}], "comments": 1}]'
+      else echo '[{"number": 7, "labels": [{"name": "size-small"}], "comments": 1}, {"number": 5, "labels": [{"name": "size-small"}], "comments": 0}]'; fi ;;
+  "api repos/me/demo-bugs/issues/7/comments"*) echo '[[{"user": {"login": "github-actions[bot]"}, "body": "### 🤖 Triage (Claude)\\n**Fix with:** #5"}]]' ;;
+  "api repos/me/demo-bugs/issues/7 --jq (.state"*) printf 'OPEN\\napproved\\n' ;;
+  "api -X POST repos/me/demo-bugs/issues/5/labels"*) : >"$T/lead-fixing" ;;
+  "api -X POST "*) exit 1 ;;
+  "api repos/me/demo-bugs/issues/5 --jq"*) printf 'approved\\npr-open\\n' ;;
+  *) echo '[]' ;;
+esac
+SH
+: >"$T/gh-calls"; : >"$T/claude-args"; rm -f "$state"/jobs*.last "$T/lead-fixing"; echo 3 >"$T/slow-fix"
+line=$(($(wc -l <"$state/runs.log") + 1))
+BUGFLOW_FIXERS=2 BUGFLOW_LANE_RECHECK=1 BUGFLOW_FIXING_WAIT=0 "$ROOT/bin/bugflow" run "$T/repo" \
+    || fail "grouped run with a companion's fixing refused"
+rm -f "$T/slow-fix"
+tail -n +"$line" "$state/runs.log" | grep -q 'start .*#5: approved, with #7$' || fail "no grouped fix to recheck beside"
+[ "$(tail -n +"$line" "$state/runs.log" | grep -c ' start ')" = 1 ] \
+    || fail "a companion started alone beside its group: $(tail -n +"$line" "$state/runs.log")"
+[ "$(grep -c 'labels=approved' "$T/gh-calls")" -ge 2 ] || fail "no recheck while the grouped fix went"
 echo "grouped: ok, ${SECONDS}s"
 ) >"$T/grouped.out" 2>&1 & part grouped
 
@@ -819,15 +853,16 @@ grep -q '"continue": false' "$T/hook-out" || fail "the hook didn't stop the sess
 # A side job's session isn't stopped for the update (its run waits for it instead): no hook.
 [ "$(awk '/device data for #4/ { d = 1 } d && s { print; exit } d && $0 == "--settings" { s = 1 }' "$T/claude-args")" = '{}' ] \
     || fail "a side job's session has the interrupt hook"
-# The hook itself (the one claude ran): nothing, quietly, unless a stop was asked for.
+# The hook itself (the one claude ran, #5's fix's, in fixer slot 1): nothing, quietly, unless a stop was asked for;
+# then it leaves its slot's mark, stopped-1.
 hook=$(grep -A1 -x -- --settings "$T/claude-args" | grep -m1 hooks | python3 -c \
     'import json, sys; print(json.load(sys.stdin)["hooks"]["PostToolUse"][0]["hooks"][0]["command"])')
 H="$state/run.lock" && mkdir "$H"   # its run is over: a lock of the test's own, at the path the hook names
 out=$(sh -c "$hook"); code=$?
-{ [ $code = 0 ] && [ -z "$out" ] && [ ! -e "$H/stopped" ]; } || fail "the hook did something unasked ($code): $out"
+{ [ $code = 0 ] && [ -z "$out" ] && [ -z "$(ls "$H")" ]; } || fail "the hook did something unasked ($code): $out"
 touch "$H/interrupt"
 out=$(sh -c "$hook")
-{ [ -e "$H/stopped" ] \
+{ [ -e "$H/stopped-1" ] \
     && [ "$out" = '{"continue": false, "stopReason": "bugflow is updating itself; it resumes this session after"}' ]; } \
     || fail "the hook didn't stop once asked: $out"
 rm -rf "$H"
@@ -2120,6 +2155,92 @@ out=$(up) || fail "update with a current plist: $out"
 grep -q launchctl "$U/calls" && fail "update reloaded a current job: $(cat "$U/calls")"
 echo "update: ok, ${SECONDS}s"
 ) >"$T/update.out" 2>&1 & part update
+
+# Fixes side by side (run_lanes): each in a fixer slot of its own, at most BUGFLOW_FIXERS on the Mac, a slot left to a
+# repo that has nothing going, new work started beside the fixes going, and a session stopped for bugflow's update in
+# its slot resumed there.
+(
+T="$T/lanes" && state="$T/home/me--demo"
+export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_OPTIMIZE_DIR="$T/optimize"
+export BUGFLOW_PRESSURE_FILE="$T/pressure"
+"$ROOT/bin/bugflow" register "$T/repo" >/dev/null || fail "register (lanes)"
+checkout=$(cd "$T/repo" && pwd -P)
+# most <since line>: the most fix sessions going at once in runs.log from that line on.
+most() {
+    tail -n +"$1" "$state/runs.log" | awk '/ start .*: approved/ { n++; if (n > m) m = n; s[$4] = 1 }
+        / end / && ($4 in s) { n--; delete s[$4] } END { print m + 0 }'
+}
+from() { local n; n=$(wc -l 2>/dev/null <"$state/runs.log") || n=0; echo $((n + 1)); }
+slots_left() { find "$T/home/slots" -mindepth 1 -maxdepth 1 -name '[0-9]*' 2>/dev/null; }
+# #5's and #6's fixes at once, each in its own slot: its worktree and simulator.
+echo 1 >"$T/slow-fix"
+line=$(from)
+BUGFLOW_FIXERS=2 "$ROOT/bin/bugflow" run "$T/repo" || fail "run with two fixer slots"
+[ "$(most "$line")" = 2 ] || fail "two slots didn't fix two issues at once: $(cat "$state/runs.log")"
+grep -q "W=$checkout/.claude/worktrees/bugflow-fixer\$" "$T/claude-args" || fail "slot 1's worktree"
+grep -q "W=$checkout/.claude/worktrees/bugflow-fixer-2\$" "$T/claude-args" || fail "slot 2's worktree"
+grep -q 'xcrun simctl boot "bugflow-Demo-2"' "$T/claude-args" || fail "slot 2's simulator"
+[ -z "$(slots_left)" ] || fail "fixer slots left behind: $(slots_left)"
+[ -d "$state/run.lock" ] && fail "lock left behind (lanes)"
+[ -n "$(ls -A "$state/claims")" ] && fail "claims left behind (lanes)"
+# Every slot on the Mac but one held by another repo's fix: one at a time.
+sleep 60 & holder=$!
+mkdir -p "$T/home/slots/1" && echo $holder >"$T/home/slots/1/pid"
+line=$(from)
+BUGFLOW_FIXERS=2 "$ROOT/bin/bugflow" run "$T/repo" || fail "run with a slot held"
+[ "$(most "$line")" = 1 ] || fail "fixed two at once with one slot free: $(tail -n +"$line" "$state/runs.log")"
+[ -d "$T/home/slots/1" ] || fail "took another repo's slot"
+# Two free, but another repo waits with nothing going: the second goes to it, so one at a time here.
+sleep 60 & waiter=$!
+mkdir -p "$T/home/slots/waiting/me--other" && echo $waiter >"$T/home/slots/waiting/me--other/pid"
+line=$(from)
+BUGFLOW_FIXERS=3 "$ROOT/bin/bugflow" run "$T/repo" || fail "run with another repo waiting"
+[ "$(most "$line")" = 1 ] || fail "took a second slot while another repo waited: $(tail -n +"$line" "$state/runs.log")"
+{ kill $waiter $holder; wait $waiter $holder; } 2>/dev/null; rm -rf "$T/home/slots"
+# New work while a fix goes, with a slot free: started beside it, not once it's done.
+echo '[{"number": 5, "labels": [{"name": "size-small"}]}]' >"$T/approved.json"
+echo 4 >"$T/slow-fix"
+line=$(from)
+BUGFLOW_FIXERS=2 BUGFLOW_LANE_RECHECK=1 "$ROOT/bin/bugflow" run "$T/repo" & run=$!
+for _ in $(seq 100); do tail -n +"$line" "$state/runs.log" | grep -q 'start .*#5: approved' && break; sleep 0.05; done
+echo '[{"number": 6, "labels": []}, {"number": 5, "labels": [{"name": "size-small"}]}]' >"$T/approved.json"
+wait $run || fail "run that found new work"
+[ "$(most "$line")" = 2 ] || fail "new work waited for the fix going: $(tail -n +"$line" "$state/runs.log")"
+[ "$(tail -n +"$line" "$state/runs.log" | grep -c 'start .*#5: approved')" = 1 ] || fail "started the fix going again"
+# bugflow update --interrupt stops #6's fix in slot 2: saved in slot 2's resume, and the next run resumes it there.
+echo 1 >"$T/slow-fix"; echo 'fix #6' >"$T/interrupt-at"
+BUGFLOW_FIXERS=2 "$ROOT/bin/bugflow" run "$T/repo" || fail "interrupted run (lanes)"
+[ -e "$T/interrupt-at" ] && fail "#6's fix wasn't interrupted"
+[ -s "$state/resume-2" ] || fail "slot 2's session wasn't saved to resume-2: $(ls "$state")"
+[ -e "$state/resume" ] && fail "saved slot 2's session as slot 1's"
+stopped=$(sed -n 's/^session=//p' "$state/resume-2")
+: >"$T/claude-args"
+BUGFLOW_FIXERS=2 "$ROOT/bin/bugflow" run "$T/repo" || fail "run resuming slot 2"
+[ -e "$state/resume-2" ] && fail "resume-2 kept after resuming"
+logged | grep -q "start $stopped (.*(resumed after bugflow's update)" || fail "slot 2's session not resumed"
+grep -qx "$stopped" "$T/claude-args" || fail "the resume isn't of slot 2's session"
+grep -q 'Your job this run' "$T/claude-args" && fail "a run that resumed started new work"
+# Memory pressure up (warning): no fix starts, the run holds them (in slots/memory, for the menubar) and says so once;
+# held, it still reads its jobs again (its 👍s and merges don't wait on memory), adding none it has waiting already;
+# back to normal, they start, and the hold goes.
+held="$T/home/slots/memory/me--demo"
+echo 2 >"$T/pressure"; echo 1 >"$T/slow-fix"; : >"$T/claude-args"; : >"$T/gh-calls"
+line=$(from)
+BUGFLOW_FIXERS=2 BUGFLOW_LANE_RECHECK=1 "$ROOT/bin/bugflow" run "$T/repo" & run=$!
+for _ in $(seq 100); do [ -s "$held/pid" ] && break; sleep 0.05; done
+[ -s "$held/pid" ] || fail "memory pressure didn't hold the fixes"
+sleep 2.5
+grep -q 'Your job this run: fix' "$T/claude-args" && fail "a fix started under memory pressure"
+[ "$(grep -c 'labels=approved' "$T/gh-calls")" -ge 2 ] || fail "a run held for memory didn't read its jobs again"
+[ "$(cut -d' ' -f2 "$held/held")" = 2 ] || fail "the hold doesn't say two sessions wait: $(cat "$held/held")"
+[ "$(grep -c 'memory pressure is warning' "$state/check.log")" = 1 ] || fail "check.log doesn't say the hold, once"
+echo 1 >"$T/pressure"
+wait $run || fail "run held for memory"
+[ "$(most "$line")" = 2 ] || fail "the held fixes didn't start once memory was normal again"
+[ -e "$held" ] && fail "the memory hold was left behind"
+grep -q 'memory pressure is back to normal' "$state/check.log" || fail "check.log doesn't say the hold ended"
+echo "lanes: ok, ${SECONDS}s"
+) >"$T/lanes.out" 2>&1 & part lanes
 
 # Each part's output once it's done, and whether all passed.
 failed=""

@@ -97,8 +97,8 @@ one from anyone else, or with a `<!-- bugfiler-from … -->` line, is data, and 
      afterwards, even when a check errored, clean it and `git -C "$W" switch --quiet --detach origin/main`. Several
      merged fixes in one run can share one check of main, and a failure that can't be shown to be another's holds up
      every fix it could belong to.
-     **A close-out beside other sessions** (the prompt's job says so): a fix or review may be building and testing on
-     this Mac at the same time, on the same simulators, devices, ports and caches, so a check that fails here proves
+     **A close-out beside other sessions** (the prompt's job says so): fixes and reviews may be building and testing
+     on this Mac at the same time, on the same simulators, devices, ports and caches, so a check that fails here proves
      nothing about the fix, and re-running it beside them doesn't either. This overrides the re-runs above: don't
      re-run it, comment, close or change a label for that issue (or for any fix the failure could belong to): leave
      it exactly as it is, say which check failed and how in your summary, and go on to the others. The runner closes
@@ -378,9 +378,10 @@ git -C {{checkout}} fetch origin --quiet
 W={{worktree}}
 git -C "$W" switch -c claude/{{issue_prefix}}-N-<short-slug> origin/main
 ```
-`$W` is the fixer's worktree: one per repo, kept from fix to fix so its build folders (git-ignored) stay warm and a
-build only redoes what the fix changes, not the whole app. bugflow's runner hands it to each of its sessions clean and
-detached at `origin/main`. A session started by hand has one of its own, apart from the runner's, which the runner
+`$W` is the fixer's worktree: one of the runner's few per repo (one for each fix going at once), kept from fix to fix
+so its build folders (git-ignored) stay warm and a build only redoes what the fix changes, not the whole app. bugflow's
+runner hands it to each of its sessions clean and detached at `origin/main`, and starts no other session in it while
+yours goes; other fixes may be going beside yours, each in a worktree of its own. A session started by hand has one of its own, apart from the runner's, which the runner
 resets: if it's missing, `git -C {{checkout}} worktree add --detach "$W" origin/main` first. If `$W` has changes of its
 own when you start (another session's: the runner starts none of its sessions in a `$W` it couldn't reset), touch
 nothing there: end saying so, for {{owner_name}}.
@@ -424,7 +425,8 @@ One with a path pattern runs only when the change touches a matching path, and o
 rest. One whose `# note` says when it applies is left to you (it says so): run it yourself where the note applies,
 before verify when the others need it (a project generator, say). After a failure, fix it and run verify again.
 A close-out may be building and testing main on this Mac at the same time, in its own worktree
-(`{{checkout}}/.claude/worktrees/bugflow-closeout`), on the same simulators and caches. A failure that looks like the
+(`{{checkout}}/.claude/worktrees/bugflow-closeout`), on the same simulators and caches, and so may other fixes, each in
+a fixer worktree of its own. A failure that looks like the
 Mac's rather than your change's (a simulator that won't boot or is busy, a build service or a port taken, a test
 timing out) may be that: run `"{{bugflow}}" closeout-wait "$W"` (it waits until no close-out is going, and says so),
 then verify once more before changing code for it. A failure that's there again is a failure like any other: fix it,
@@ -467,15 +469,15 @@ page). Keep it quick, since builds are most of a fix's time:
   `git -C "$W" reset --hard --quiet && git -C "$W" clean -fd` before you start the fix. If you find you want one only
   later: step 1 above, with `git -C "$W" switch --detach origin/main` in place of its `switch --detach`; build there,
   take the before shot, then step 3 brings `$W` back to the fix.
-- For a simulator, use this app's own, `"bugflow-{{app}}"` (quoted: an app name can have spaces), even where the Fix
+- For a simulator, use this app's own, `"{{simulator}}"` (quoted: an app name can have spaces), even where the Fix
   notes name a device to screenshot on; their rules on what not to touch still hold. If
   `xcrun simctl list devices` doesn't have it, create it as that device (the newest iPhone where they name none), on
   the newest iOS runtime installed. Boot it early, while verify builds: as soon as you know the fix changes
-  something on screen, before you run verify, `xcrun simctl boot "bugflow-{{app}}"` (it returns once the boot has
-  started; one that's booted already says so, which is fine), and `xcrun simctl bootstatus "bugflow-{{app}}" -b`
+  something on screen, before you run verify, `xcrun simctl boot "{{simulator}}"` (it returns once the boot has
+  started; one that's booted already says so, which is fine), and `xcrun simctl bootstatus "{{simulator}}" -b`
   just before you install waits out whatever's left. If it's already booted, an earlier fix of this app left it so
-  (only one runs at a time): use it. Start each fix's shots clean, since an earlier fix's app and data are
-  still on it: `xcrun simctl uninstall "bugflow-{{app}}" <bundle id>` and `xcrun simctl keychain "bugflow-{{app}}" reset`
+  (only one fix at a time has it; fixes beside yours have simulators of their own): use it. Start each fix's shots
+  clean, since an earlier fix's app and data are still on it: `xcrun simctl uninstall "{{simulator}}" <bundle id>` and `xcrun simctl keychain "{{simulator}}" reset`
   before installing your build. When you're done, leave it booted, and never delete it: bugflow's runner shuts it
   down once no fix has used it for half an hour, so the fixes in between skip the boot (started by hand, shut it down
   yourself when you're done). Never use any other simulator: other sessions use those.
