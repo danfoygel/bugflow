@@ -291,6 +291,15 @@ grep -q 'Your job this run: device data for #4' "$T/claude-args" || fail "no dev
 grep -q 'Your job this run: fix' "$T/claude-args" && fail "fixed despite the lock"
 [ "$(cat "$state/run.lock/pid")" = $$ ] || fail "took the held lock"
 [ -n "$(ls -A "$state/claims" 2>/dev/null)" ] && fail "side job's claim left behind"
+# A check a change on GitHub started (watch) before the wake is due: nothing beside the held lock (the change is most
+# likely its run's own), so the side jobs wait for the scheduled check.
+echo $(($(date +%s) + 60)) >"$T/home/runner.next"; echo '"w1"' >"$T/watch-etag"
+"$ROOT/bin/bugflow" run --wake "$T/repo" || fail "first watch beside a held lock"
+echo '"w2"' >"$T/watch-etag"; : >"$T/claude-args"
+"$ROOT/bin/bugflow" run --wake "$T/repo" || fail "changed watch beside a held lock"
+grep -q 'me/demo-bugs "w2"' "$T/home/watch" || fail "watch beside a held lock didn't see the change"
+[ -s "$T/claude-args" ] && fail "a change on GitHub started side jobs beside a held lock"
+rm "$T/watch-etag"
 # A fix merged meanwhile: closed out beside the held lock too, as a side job in the close-out's own worktree, under
 # claims/closeout with its issues; not again while one is going.
 touch "$T/merged"; : >"$T/claude-args"
@@ -697,13 +706,20 @@ grep -q 'me/demo-bugs "e1"' "$T/home/watch" || fail "watch kept no ETag: $(cat "
 "$ROOT/bin/bugflow" run --wake || fail "unchanged watch"
 grep -q 'If-None-Match: "e1" --include repos/me/demo-bugs/issues?state=all' "$T/gh-calls" || fail "watch didn't ask with its ETag"
 sleep 1; [ -s "$T/claude-args" ] && fail "ran on a first or unchanged watch"
-echo '"e2"' >"$T/watch-etag"; next=$(cat "$T/home/runner.next"); ends=$(grep -c ' end ' "$state/runs.log")
+# A change, but the very jobs the last run had (the first run's above): nothing new, so nothing starts till the
+# scheduled check, however often GitHub changes (a failing job's own writes, say), and the next wake stays.
+echo '"e2"' >"$T/watch-etag"; next=$(cat "$T/home/runner.next")
+"$ROOT/bin/bugflow" run --wake || fail "changed watch, same jobs"
+grep -q 'me/demo-bugs "e2"' "$T/home/watch" || fail "watch didn't keep the new ETag"
+for _ in $(seq 25); do [ -d "$state/run.lock" ] || break; sleep 0.2; done
+sleep 1; [ -s "$T/claude-args" ] && fail "a change started the very jobs the last run had"
+[ "$(cat "$T/home/runner.next")" = "$next" ] || fail "a watch's check moved the next wake"
+# A change and new jobs: their check now.
+echo '"e3"' >"$T/watch-etag"; rm "$state/jobs.last"; ends=$(grep -c ' end ' "$state/runs.log")
 "$ROOT/bin/bugflow" run --wake || fail "changed watch"
 for _ in $(seq 300); do [ "$(grep -c ' end ' "$state/runs.log")" -ge $((ends + 3)) ] && break; sleep 0.2; done
 [ "$(grep -c ' end ' "$state/runs.log")" -ge $((ends + 3)) ] || fail "a change on GitHub didn't start a check"
 for _ in $(seq 25); do [ -d "$state/run.lock" ] || [ -n "$(ls -A "$state/claims")" ] || break; sleep 0.2; done
-[ "$(cat "$T/home/runner.next")" = "$next" ] || fail "a watch's check moved the next wake"
-grep -q 'me/demo-bugs "e2"' "$T/home/watch" || fail "watch didn't keep the new ETag"
 rm "$T/watch-etag"; : >"$T/claude-args"
 # Then each registered repo in the background, still running after `run` exits.
 echo 0 >"$T/home/runner.next"

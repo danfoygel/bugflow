@@ -170,6 +170,9 @@ UPDATE_LOCK="$HOME_DIR/update.lock"
 UPDATE_ID=""
 # Whether this is launchd's run (`run --wake`), which a pause stops; one by hand goes ahead.
 BY_LAUNCHD=0
+# Whether it's launchd's run before its wake was due, for the repos whose issues or PRs changed on GitHub (watch): it
+# starts nothing a scheduled check wouldn't start sooner anyway (run_one, run_source).
+WATCHED=""
 export PATH="${BUGFLOW_PATH:+$BUGFLOW_PATH:}$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # Before every Claude session (a fix, a resume, a local review or risk check, the optimizer): keeps the Mac from
 # sleeping for as long as the session lives. launchd's run in the background isn't user activity, so idle sleep went
@@ -1089,7 +1092,9 @@ run_one() {
     # (side_pass).
     if ! mkdir "$lock" 2>/dev/null; then
         local holder; holder=$(cat "$lock/pid" 2>/dev/null)
-        if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then side_pass; return 0; fi
+        # Not for a check a change on GitHub started (WATCHED): with a run going, the change is most likely that
+        # run's own (a label, a comment, a push), and the next scheduled check starts any side job it left.
+        if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then [ -n "$WATCHED" ] || side_pass; return 0; fi
         rm -rf "$lock"; mkdir "$lock" || return 0
     fi
     # Its sessions can be stopped for an update (interrupt_hooks): `update --interrupt` asks only a run that says so.
@@ -1281,6 +1286,10 @@ run_source() {
     if [ "$jobs" != "$(cat "$state/jobs$tag.last" 2>/dev/null)" ]; then
         worked=1
         printf '%s\n' "$jobs" >"$state/jobs$tag.last"
+    elif [ -n "$WATCHED" ]; then
+        # A change on GitHub, and still the very jobs the last run had: nothing new. Starting them again on every
+        # change (a failing job's own writes among them) would undo that wait, so they're the next scheduled check's.
+        return 0
     fi
 
     # The runner's render: its sessions work in bugflow-fixer (a session by hand, in bugflow-fixer-hand).
@@ -1696,6 +1705,8 @@ cmd_run() {
             changed=""
         elif [ -z "$changed" ]; then
             return 0
+        else
+            WATCHED=1
         fi
     fi
     # Each repo in its own process, left running when this one exits (the plist's AbandonProcessGroup), so a long fix
