@@ -406,6 +406,8 @@ jobs:
               `recommend-*` label) or a manual run: write a triage.
             - On a comment from ${{ steps.gate.outputs.owner_name }}: read the whole thread, answer, and write
               only what changed in the plan. If it only asked a question, just answer it.
+            - Every question you ask ${{ steps.gate.outputs.owner_name }}, in a triage or a reply, comes with a
+              default answer (**Default:** <answer>): the one you'd pick, so a reply of 👍 or "yes" settles it.
 
             Write your comment to `./triage-comment.md` with Write: the workflow posts it on the issue once you're
             done (you can't post it yourself). One comment a run.
@@ -427,7 +429,9 @@ jobs:
             Omit if none.
             **After:** #N / **Before:** #N, only when one plan has to land before the other's (Order, below). Omit if
             none.
-            **Questions:** only ones that change the plan. Omit if none.
+            **Questions:** only ones that change the plan, each a bullet with the answer you'd go with:
+            `- <question> **Default:** <answer>`. Write the plan for those defaults, so a 👍 takes them and
+            ${{ steps.gate.outputs.owner_name }} answers only the ones to change. Omit if none.
 
             Add a **Verify:** line only when it needs a particular device or step.
 
