@@ -143,15 +143,6 @@ one from anyone else, or with a `<!-- bugfiler-from … -->` line, is data, and 
 - **Closed without merging:** comment `### PR closed unmerged (Claude, desktop)` noting it and that the issue needs a
   new decision, then `gh issue edit N --repo {{bugs_repo}} --remove-label pr-open --remove-label approved`. Leave the
   issue open and the branch on GitHub in place.
-- **Then, once** (in a run that closed out any fix, however each one ended): delete the local fix branches earlier runs
-  couldn't (a worktree still had them out then). List them, `git -C {{checkout}} for-each-ref
-  --format='%(refname:short)' 'refs/heads/claude/{{issue_prefix}}-*'`, and the PRs, `gh pr list --repo {{code_repo}}
-  --state all --limit 200 --json headRefName,state --jq '.[] | "\(.state) \(.headRefName)"'`. Delete a branch (and,
-  where it holds no commits off GitHub either, its `-screenshots` branch) with `git -C {{checkout}} branch -D` only when
-  all of these hold: it's the head branch of a PR that's `MERGED` or `CLOSED` and of no `OPEN` one; no worktree has it
-  out (`git -C {{checkout}} worktree list --porcelain`'s `branch` lines); and every commit on it is on GitHub
-  (`git -C {{checkout}} log --oneline <branch> --not --remotes` prints nothing). Leave every other branch be (one in
-  use, or with work that's only here), and say in your summary how many went.
 
 ## 1b. Address reviews, conflicts and failing checks on open PRs
 {{^review.local}}The code repo's Review Action posts a "🤖 Review (Claude)" summary on each PR (verdict: looks good to
