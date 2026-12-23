@@ -39,9 +39,11 @@
   bugflow.py status <checkout>           every open bug report and PR, and what each is waiting for
   bugflow.py status-json <checkout>…     the same as JSON, for each checkout (bugflow's menubar app reads it); a repo
                                          that can't be read has an `error`
-  bugflow.py sweep-branches <checkout>   delete the local fix branches (claude/bug-*, or issue-* in the code repo's
-                                         pass) merged or closed PRs left: none out in a worktree or with commits only
-                                         here (sweep_branches); a line per branch deleted
+  bugflow.py sweep-branches <checkout> [branch…]
+                                         the local fix branches (claude/bug-*, or issue-* in the code repo's pass)
+                                         merged or closed PRs left, none out in a worktree or with commits only here,
+                                         a line each (sweep_branches; deletes none); with branches, delete those (no
+                                         GitHub: git's checks again, sweep_delete), a line per branch deleted
   bugflow.py render <checkout> <file>    a template (the fixer's SKILL.md) with the repo's values filled in
   bugflow.py verify <dir>                run origin/main's `verify` commands in <dir> (a fix's worktree) in one
                                          go: a line per command, the end of each failing one's log; exit 0 all ran and
@@ -57,7 +59,7 @@
 
 Every command but `config` alone reads the config from the checkout's origin/main (the working tree's when main has
 none); `config` alone prefers the working tree. Read-only but for `verify`, which runs the repo's own commands, `optimize-due`'s marks, `optimize-inputs`'s files,
-`optimize-post`, which files the optimizer's issues, `unpin-packages`, `sweep-branches`, `watch`'s ETags, `status-json`'s cache of closed issues (status.cache in each
+`optimize-post`, which files the optimizer's issues, `unpin-packages`, `sweep-branches` given branches, `watch`'s ETags, `status-json`'s cache of closed issues (status.cache in each
 repo's state directory), and when a GitHub rate limit that ran out resets (BUGFLOW_HOME's ratelimit.*: see gh): it
 only asks GitHub (through `gh`, logged in as the owner; status's lists with curl and gh's token, over one
 connection) and reads files. Python 3.9, no packages.
@@ -3761,14 +3763,9 @@ def branch_prs(cfg, branch):
     return {"MERGED" if pr.get("merged_at") else (pr.get("state") or "").upper() for pr in found or []}
 
 
-def sweep_branches(cfg):
-    """Deletes this source's local fix branches (claude/<issue_prefix>-*) that merged or closed PRs left, and returns
-    them. The close-out deletes a fix's branch as it closes it, but git refuses while a worktree has it out (the fixer's,
-    still on it after its session), and nothing came back for it. A branch goes only when all of these hold: it's the
-    head of a MERGED or CLOSED PR and of no OPEN one (a <fix branch>-screenshots branch, by its fix branch's PRs); no
-    worktree has it out; and every commit on it is on a remote. Every other branch is left be: one in use, or with work
-    that's only here. GitHub is asked about only those that pass the local checks, and before any is deleted, so a read
-    that fails deletes none."""
+def fix_branches(cfg):
+    """This source's local fix branches (claude/<issue_prefix>-*, their -screenshots branches among them) that no
+    worktree has out and whose every commit is on a remote: those the sweep may delete, as far as git can say."""
     checkout = cfg.checkout
     branches = git_lines(checkout, "for-each-ref", "--format=%(refname:short)",
                          f"refs/heads/claude/{cfg.issue_prefix}-*")
@@ -3776,22 +3773,42 @@ def sweep_branches(cfg):
         return []
     out = {line[len("branch refs/heads/"):] for line in git_lines(checkout, "worktree", "list", "--porcelain")
            if line.startswith("branch refs/heads/")}
-    candidates = [branch for branch in branches if branch not in out
-                  and not git_lines(checkout, "rev-list", "-n1", f"refs/heads/{branch}", "--not", "--remotes")]
+    return [branch for branch in branches if branch not in out
+            and not git_lines(checkout, "rev-list", "-n1", f"refs/heads/{branch}", "--not", "--remotes")]
+
+
+def sweep_branches(cfg):
+    """This source's local fix branches that merged or closed PRs left, to delete (sweep_delete), reading GitHub but
+    changing nothing. The close-out deletes a fix's branch as it closes it, but git refuses while a worktree has it out
+    (the fixer's, still on it after its session), and nothing came back for it. A branch goes only when all of these
+    hold: it's the head of a MERGED or CLOSED PR and of no OPEN one; no worktree has it out; and every commit on it is
+    on a remote (fix_branches). A <fix branch>-screenshots branch is judged by its fix branch's PRs, or, where that has
+    none, by its own (a fix branch whose slug ends that way). Every other branch is left be: one in use, or with work
+    that's only here. GitHub is asked only about those that pass the local checks."""
     states = {}
-    for branch in candidates:
-        head = branch[:-len(SHOTS_BRANCH)] if branch.endswith(SHOTS_BRANCH) else branch
-        if head not in states:
-            states[head] = branch_prs(cfg, head)
-    gone = []
-    for branch in candidates:
-        found = states[branch[:-len(SHOTS_BRANCH)] if branch.endswith(SHOTS_BRANCH) else branch]
-        if found and found <= {"MERGED", "CLOSED"}:
-            # One git refuses (taken out in a worktree since the check, say) stays, and the rest still go.
-            if subprocess.run(["git", "-C", checkout, "branch", "-D", branch], capture_output=True,
-                              timeout=60).returncode == 0:
-                gone.append(branch)
-    return gone
+
+    def prs(branch):
+        if branch not in states:
+            states[branch] = branch_prs(cfg, branch)
+        return states[branch]
+    found = []
+    for branch in fix_branches(cfg):
+        judged = prs(branch[:-len(SHOTS_BRANCH)]) if branch.endswith(SHOTS_BRANCH) else set()
+        judged = judged or prs(branch)
+        if judged and judged <= {"MERGED", "CLOSED"}:
+            found.append(branch)
+    return found
+
+
+def sweep_delete(cfg, branches):
+    """Deletes those of `branches` (sweep_branches's) that fix_branches still has, and returns them: bin/bugflow runs it
+    under the repo's git.lock, apart from the GitHub reads (which can take minutes when GitHub is slow, and would hold
+    up the fixer's worktree reset meanwhile), so a branch taken out in a worktree since, or given a commit that's only
+    here, stays. One git refuses stays too, and the rest still go."""
+    still = set(fix_branches(cfg))
+    return [branch for branch in branches if branch in still
+            and subprocess.run(["git", "-C", cfg.checkout, "branch", "-D", branch], capture_output=True,
+                               timeout=60).returncode == 0]
 
 
 # ---------------------------------------------------------------------------------------------------------- optimize
@@ -4511,7 +4528,7 @@ def main(argv):
             print("\n".join(status(cfg)))
             return 0
         if command == "sweep-branches":
-            for branch in sweep_branches(cfg):
+            for branch in sweep_delete(cfg, argv[3:]) if len(argv) > 3 else sweep_branches(cfg):
                 print(branch)
             return 0
         if command == "render":

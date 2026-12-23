@@ -4,5 +4,6 @@ back for those ran only in the rare close-out with nothing beside it: close-outs
 their issues and nothing else, so the branches piled up in every checkout. Now, once any close-out session ends,
 `bugflow.py sweep-branches` (no Claude) deletes each local `claude/bug-*` branch (`claude/issue-*` in the code repo's
 pass), with its `-screenshots` branch, that heads a merged or closed PR and no open one, that no worktree has out, and
-whose commits are all on a remote. It asks GitHub (over REST) only about the branches that pass those local checks, and
-`check.log` says how many went. The fixer's instructions no longer have that step.
+whose commits are all on a remote. It asks GitHub (over REST) only about the branches that pass those local checks,
+outside the repo's git lock, then deletes them under it, checking each again; `check.log` says how many went. The
+fixer's instructions no longer have that step.

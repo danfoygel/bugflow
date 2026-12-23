@@ -4075,12 +4075,12 @@ class SweepBranchesTests(unittest.TestCase):
     def branches(self):
         return set(self.git("for-each-ref", "--format=%(refname:short)", "refs/heads/").split())
 
-    def test_deletes_only_what_merged_or_closed_prs_left(self):
+    def test_finds_only_what_merged_or_closed_prs_left(self):
         on_github = self.git("rev-parse", "origin/main")
         self.prs = {"claude/bug-1-merged": {"MERGED"}, "claude/bug-2-open": {"OPEN"}, "claude/bug-3-out": {"MERGED"},
                     "claude/bug-4-local": {"MERGED"}, "claude/bug-6-both": {"CLOSED", "OPEN"},
                     "claude/bug-7-closed": {"CLOSED"}, "claude/issue-8-other": {"MERGED"},
-                    "other-9": {"MERGED"}}
+                    "other-9": {"MERGED"}, "claude/bug-10-no-screenshots": {"MERGED"}}
         for branch in self.prs:
             self.git("branch", branch, on_github)
         self.git("branch", "claude/bug-5-none", on_github)
@@ -4093,15 +4093,38 @@ class SweepBranchesTests(unittest.TestCase):
         self.git("branch", "-f", "claude/bug-4-local", only_here)
         before = self.branches()
 
-        gone = bugflow.sweep_branches(self.cfg)
+        found = bugflow.sweep_branches(self.cfg)
 
-        self.assertEqual(sorted(gone), ["claude/bug-1-merged", "claude/bug-1-merged-screenshots",
-                                        "claude/bug-7-closed"])
-        self.assertEqual(self.branches(), before - set(gone))
+        # A fix branch whose slug ends in -screenshots, with no fix branch it's the screenshots of: by its own PRs.
+        self.assertEqual(sorted(found), ["claude/bug-1-merged", "claude/bug-1-merged-screenshots",
+                                         "claude/bug-10-no-screenshots", "claude/bug-7-closed"])
+        self.assertEqual(self.branches(), before, "finding them deletes none")
         # GitHub asked once a fix branch (its screenshots branch's too), and not about a branch out in a worktree, one
         # with commits only here, or another source's.
-        self.assertEqual(sorted(self.asked), ["claude/bug-1-merged", "claude/bug-2-open", "claude/bug-5-none",
-                                              "claude/bug-6-both", "claude/bug-7-closed"])
+        self.assertEqual(sorted(self.asked), ["claude/bug-1-merged", "claude/bug-10-no", "claude/bug-10-no-screenshots",
+                                              "claude/bug-2-open", "claude/bug-5-none", "claude/bug-6-both",
+                                              "claude/bug-7-closed"])
+
+        self.asked = []
+        self.assertEqual(bugflow.sweep_delete(self.cfg, found), found)
+        self.assertEqual(self.branches(), before - set(found))
+        self.assertEqual(self.asked, [], "deleting asks GitHub nothing")
+
+    def test_delete_checks_each_branch_again(self):
+        on_github = self.git("rev-parse", "origin/main")
+        for branch in ("claude/bug-1-a", "claude/bug-2-b", "claude/bug-3-c", "claude/bug-4-d"):
+            self.git("branch", branch, on_github)
+        self.prs = {branch: {"MERGED"} for branch in ("claude/bug-1-a", "claude/bug-2-b", "claude/bug-3-c")}
+        found = bugflow.sweep_branches(self.cfg)
+        self.assertEqual(found, ["claude/bug-1-a", "claude/bug-2-b", "claude/bug-3-c"])
+        # Meanwhile, outside the lock: one taken out in a worktree, one given a commit that's only here.
+        self.git("worktree", "add", "-q", os.path.join(self.tmp, "fixer"), "claude/bug-2-b")
+        self.git("branch", "-f", "claude/bug-3-c",
+                 self.git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "only here"))
+        # And one it wasn't given, another source's, or one not here at all: none of them deleted.
+        self.assertEqual(bugflow.sweep_delete(self.cfg, found + ["main", "claude/bug-9-gone"]), ["claude/bug-1-a"])
+        self.assertLessEqual({"main", "claude/bug-2-b", "claude/bug-3-c", "claude/bug-4-d"}, self.branches())
+        self.assertNotIn("claude/bug-1-a", self.branches())
 
     def test_code_source_sweeps_its_own_branches(self):
         on_github = self.git("rev-parse", "origin/main")
@@ -4111,9 +4134,10 @@ class SweepBranchesTests(unittest.TestCase):
         values = dict(VALUES, code_issues={"label": "bug"})
         cfg = bugflow.Config(self.co, values, NOTES, source="code")
         self.assertEqual(bugflow.sweep_branches(cfg), ["claude/issue-1-x"])
+        self.assertEqual(bugflow.sweep_delete(cfg, ["claude/bug-1-x", "claude/issue-1-x"]), ["claude/issue-1-x"])
         self.assertIn("claude/bug-1-x", self.branches())
 
-    def test_a_read_that_fails_deletes_none(self):
+    def test_a_read_that_fails_finds_none(self):
         on_github = self.git("rev-parse", "origin/main")
         for branch in ("claude/bug-1-a", "claude/bug-2-b"):
             self.git("branch", branch, on_github)
@@ -4132,16 +4156,21 @@ class SweepBranchesTests(unittest.TestCase):
         self.assertEqual(bugflow.sweep_branches(self.cfg), [])
         self.assertEqual(self.asked, [])
 
-    def test_command_prints_each_branch(self):
+    def test_command_finds_then_deletes(self):
         self.git("branch", "claude/bug-1-merged", "origin/main")
         self.prs = {"claude/bug-1-merged": {"MERGED"}}
-        out = io.StringIO()
-        # VALUES has two sources (the optimizer's issues): bin/bugflow's pass says which.
-        with mock.patch.object(bugflow, "load", return_value=self.cfg), contextlib.redirect_stdout(out), \
-                mock.patch.dict(os.environ, {"BUGFLOW_SOURCE": "bugs"}):
-            self.assertEqual(bugflow.main(["bugflow.py", "sweep-branches", self.co]), 0)
-        self.assertEqual(out.getvalue(), "claude/bug-1-merged\n")
 
+        def command(*args):
+            out = io.StringIO()
+            # VALUES has two sources (the optimizer's issues): bin/bugflow's pass says which.
+            with mock.patch.object(bugflow, "load", return_value=self.cfg), contextlib.redirect_stdout(out), \
+                    mock.patch.dict(os.environ, {"BUGFLOW_SOURCE": "bugs"}):
+                self.assertEqual(bugflow.main(["bugflow.py", "sweep-branches", self.co, *args]), 0)
+            return out.getvalue()
+        self.assertEqual(command(), "claude/bug-1-merged\n")
+        self.assertIn("claude/bug-1-merged", self.branches())
+        self.assertEqual(command("claude/bug-1-merged"), "claude/bug-1-merged\n")
+        self.assertNotIn("claude/bug-1-merged", self.branches())
 
 if __name__ == "__main__":
     unittest.main()

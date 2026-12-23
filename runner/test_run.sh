@@ -597,8 +597,8 @@ echo "device: ok, ${SECONDS}s"
 T="$T/sweep" && state="$T/home/me--demo"
 export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_OPTIMIZE_DIR="$T/optimize"
 g() { git -c user.name=T -c user.email=t@example.com -c commit.gpgsign=false -C "$T/repo" "$@"; }
-git init -q --bare -b main "$T/origin.git" && git -C "$T/repo" init -q -b main && g add -A && g commit -qm one \
-    && g remote add origin "$T/origin.git" && g push -q -u origin main 2>/dev/null || fail "the sweep's repo"
+{ git init -q --bare -b main "$T/origin.git" && git -C "$T/repo" init -q -b main && g add -A && g commit -qm one \
+    && g remote add origin "$T/origin.git" && g push -q -u origin main 2>/dev/null; } || fail "the sweep's repo"
 g push -q origin main:claude/bug-3-fix-screenshots 2>/dev/null || fail "the sweep's screenshots branch"
 g fetch -q origin
 for b in claude/bug-3-fix claude/bug-3-fix-screenshots claude/bug-8-open claude/bug-9-out claude/bug-10-here; do
