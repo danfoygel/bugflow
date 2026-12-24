@@ -5,6 +5,9 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**The Fixer runs window can show just the optimizer's runs.** Its repo menu has an Optimizer option, under All repos:
+the optimizer's runs across every repo, with their count and cost in all. Run `bugflow update` on the Mac.
+
 **A high risk rating no longer waits on you while the review's findings are being fixed.** The menubar showed the risk
 step in red, and counted the PR under "for you", as soon as a push was rated high, even with the fixer or the PR's
 Claude session (Auto-fix) already on the findings, whose push is reviewed and rated again. The step now stays a dashed
