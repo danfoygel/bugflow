@@ -46,7 +46,8 @@ Copy `BUGFLOW/templates/bugflow.json` and `BUGFLOW/templates/bugflow.md` to the 
   it off: see the README's "The optimizer").
 - `bugflow.md`: keep it short, and point at CLAUDE.md rather than repeating it. `Risk` is all the risk check goes on
   beyond security, data and privacy in general: name the app's sensitive parts (its stored formats, auth, the code that
-  guards a rule or runs unattended) by path. `Fix` says how to run the app from a worktree and screenshot it (every
+  guards a rule or runs unattended) by path, as places to read closely: a sound change there is still low. Only what it
+  says is "always high" waits for the owner even when it's right, so keep that short. `Fix` says how to run the app from a worktree and screenshot it (every
   fix PR that changes the screen must show it in screenshots), with which sample data. If the app can't reach its screens there with sample
   data (a simulator that stops at sign-in or onboarding, say), offer to add a debug-only way in (a launch argument that
   opens a named screen with sample data) and name it in `Fix`: without one, each fix works out its own, which costs

@@ -42,7 +42,7 @@ Dan writes and merges the PRs; other repos (ScreenThyme and others) depend on wh
 
 ## Risk
 
-High risk, beyond security and data loss: anything that changes what the fixer may do unattended (its permissions,
+Always high, even when it looks right: anything that changes what the fixer may do unattended (its permissions,
 allowed tools, what it pushes, merges or closes), what the review rates or merges, the risk check itself, where config
 is read from (it must stay origin/main), the launchd job, the keychain token, and anything every other bugflow repo
 runs (the runner, the skills, the reusable workflows, the templates).
