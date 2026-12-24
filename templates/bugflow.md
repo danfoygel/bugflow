@@ -24,8 +24,9 @@ One to three sentences: what the app is, who uses it, how bug reports get filed,
 
 ## Risk
 
-What makes a fix high risk in this app, beyond security, data loss and privacy in general: the stored formats, the
-parts that guard a rule, the parts that run unattended, named by path.
+Where a mistake would hurt most in this app, for the risk check to read closely: the stored formats, the parts that
+guard a rule, the parts that run unattended, named by path. A correct change there is still low risk. For one that
+should wait for you even when it's right, say "always high" and what it is; keep that list short.
 
 ## Fix
 
