@@ -1,18 +1,34 @@
 import SwiftUI
 
-/// Every fixer run runs.log has, newest first, for one repo or all of them: what each did, what it cost, and its
-/// stream (View) or its session in the desktop app (Open). One flat list by start time: the local review's sessions
-/// (risk checks, reviews) are rows of their own like any other. Above them, the sessions still to come: those the run
-/// going now has lined up, and approved issues the next check will pick up.
+/// What the history window's menu picks, kept as a string (`historyRepo`): all repos' runs (""), one repo's (its
+/// checkout, an absolute path, so never `optimizer`), or the optimizer's across all repos.
+struct HistoryFilter {
+    static let optimizer = "optimizer"
+
+    let picked: String
+
+    func includes(checkout: String) -> Bool { picked.isEmpty || picked == Self.optimizer || checkout == picked }
+    func includes(steps: [RunStep]) -> Bool { picked != Self.optimizer || steps.contains(.optimize) }
+    /// Whether it still picks something: a repo since unregistered doesn't.
+    func valid(checkouts: [String]) -> Bool {
+        picked.isEmpty || picked == Self.optimizer || checkouts.contains(picked)
+    }
+}
+
+/// Every fixer run runs.log has, newest first, for one repo, all of them, or only the optimizer's: what each did, what
+/// it cost, and its stream (View) or its session in the desktop app (Open). One flat list by start time: the local
+/// review's sessions (risk checks, reviews) are rows of their own like any other. Above them, the sessions still to
+/// come: those the run going now has lined up, and approved issues the next check will pick up.
 struct HistoryView: View {
     @EnvironmentObject var store: Store
     @Environment(\.openWindow) private var openWindow
-    /// The repo shown (its checkout), or "" for all of them; a repo's Runs link sets it before opening the window.
+    /// What's shown (HistoryFilter.picked); a repo's Runs link sets it before opening the window.
     @AppStorage("historyRepo") private var repo = ""
     @State private var selection: HistoryRow.ID?
 
+    private var filter: HistoryFilter { HistoryFilter(picked: repo) }
     /// The repos whose rows are shown: the one picked, or all of them.
-    private var shown: [RepoStatus] { store.repos.filter { repo.isEmpty || $0.checkout == repo } }
+    private var shown: [RepoStatus] { store.repos.filter { filter.includes(checkout: $0.checkout) } }
 
     private var rows: [HistoryRow] {
         // The last to start at the top, so the next one sits just above the run going now.
@@ -31,7 +47,7 @@ struct HistoryView: View {
                 }
             }
             .sorted { ($0.run?.started ?? .distantPast) > ($1.run?.started ?? .distantPast) }
-        return queued + runs
+        return (queued + runs).filter { filter.includes(steps: $0.steps) }
     }
 
     /// A repo's sessions still to come, next first (RepoRuns.queue).
@@ -145,7 +161,7 @@ struct HistoryView: View {
         .navigationTitle("Fixer runs")
         .onAppear {
             // A repo since unregistered: show them all.
-            if !store.repos.isEmpty && !store.repos.contains(where: { $0.checkout == repo }) { repo = "" }
+            if !store.repos.isEmpty && !filter.valid(checkouts: store.repos.map(\.checkout)) { repo = "" }
         }
     }
 
@@ -153,6 +169,8 @@ struct HistoryView: View {
         HStack(spacing: 12) {
             Picker("Repo", selection: $repo) {
                 Text("All repos").tag("")
+                Text("Optimizer").tag(HistoryFilter.optimizer)
+                Divider()
                 ForEach(store.repos) { status in Text(status.name).tag(status.checkout) }
             }
             .labelsHidden()

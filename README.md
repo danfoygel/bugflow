@@ -735,7 +735,7 @@ working on (every row of a grouped fix's box, even when the session names only i
 the fixer's rounds on it do; none of the box's steps shows red while it goes), or on a card of its own at the top when it's on none of them, whose header gives how long it's been going and its
 cost so far (`~`, as above); **Watch** opens a window that follows the run's stream live (its prompt,
 messages, the subagents it starts and the result; every tool call is in the Log). Each repo's **Runs** opens every fixer run it has had,
-newest first (or every repo's, with their total cost): when, which step of the state machine (close out,
+newest first (or every repo's, or just the optimizer's across them all, with their total cost): when, which step of the state machine (close out,
 address review, fix, device data, review, risk check, optimize), which tier, how long, what it cost (for a run going
 now, its estimate so far, marked `~` as above), the issues it's on (`#N`, or `<app>#N` for one of the code repo's own
 issues, with titles in the tooltip), and what it said at the end. Above the runs are the sessions still to come: **Queued**, the ones the run going now has lined up (the next

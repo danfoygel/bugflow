@@ -584,6 +584,19 @@ final class RunsTests: XCTestCase {
         XCTAssertEqual(queued.issueRefs, ["app#9"])
     }
 
+    /// The history window's menu: every repo's runs, one repo's, or the optimizer's across all repos.
+    func testHistoryFilter() {
+        let all = HistoryFilter(picked: ""), one = HistoryFilter(picked: "/a")
+        let optimizer = HistoryFilter(picked: HistoryFilter.optimizer)
+        XCTAssertEqual([all, one, optimizer].map { $0.includes(checkout: "/a") }, [true, true, true])
+        XCTAssertEqual([all, one, optimizer].map { $0.includes(checkout: "/b") }, [true, false, true])
+        XCTAssertEqual([all, one, optimizer].map { $0.includes(steps: [.optimize]) }, [true, true, true])
+        XCTAssertEqual([all, one, optimizer].map { $0.includes(steps: [.fix]) }, [true, true, false])
+        XCTAssertEqual([all, one, optimizer].map { $0.includes(steps: []) }, [true, true, false])
+        // Opening the window keeps the pick, but for a repo since unregistered.
+        XCTAssertEqual([all, one, optimizer].map { $0.valid(checkouts: ["/b"]) }, [true, false, true])
+    }
+
     func testModelPrice() {
         XCTAssertEqual(ModelPrice.of(model: "claude-opus-5-5"), ModelPrice(input: 4, output: 20, cacheRead: 0.2))
         XCTAssertEqual(ModelPrice.of(model: "claude-opus-5"), ModelPrice(input: 5, output: 25, cacheRead: 0.5))
