@@ -25,6 +25,9 @@
 #   bugflow check [<checkout>…]            only say what a check finds
 #   bugflow status [--json] [<checkout>…]  the open bug reports and PRs, and what each is waiting for (--json: as
 #                                          data, for the menubar app in menubar/)
+#   bugflow stats [<checkout>…]            each repo's last 30 days on GitHub, as data for the menubar app: the issues
+#                                          and PRs opened, and the Claude runs there (kept, and asked for anew at
+#                                          most every 10 minutes)
 #   bugflow register <checkout>            add a checkout to the runs (checks its config first)
 #   bugflow unregister <checkout>
 #   bugflow list                           the registered checkouts
@@ -2146,6 +2149,12 @@ cmd_status() {
     done < <(checkouts "$@")
 }
 
+cmd_stats() {
+    local checkout list=()
+    while IFS= read -r checkout; do [ -n "$checkout" ] && list+=("$checkout"); done < <(checkouts "$@")
+    if [ ${#list[@]} -eq 0 ]; then echo "{}"; else BUGFLOW_HOME="$HOME_DIR" py stats "${list[@]}"; fi
+}
+
 # pause|resume [fixer|installs|optimizer]…: launchd's fixer runs, app updates, or the optimizer (all three when none is
 # named). Paused, a run or pass going finishes the session or app it's on and starts nothing more.
 # unpause_update: lifts the pauses this `bugflow update` made, each marked by a <pause>.update beside it holding its
@@ -2707,6 +2716,7 @@ case "$command" in
     run) cmd_run "$@" ;;
     check) cmd_check "$@" ;;
     status) cmd_status "$@" ;;
+    stats) cmd_stats "$@" ;;
     register) cmd_register "$@" ;;
     unregister) cmd_unregister "$@" ;;
     list) cat "$REPOS" ;;

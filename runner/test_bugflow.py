@@ -4208,5 +4208,90 @@ class SweepBranchesTests(unittest.TestCase):
         self.assertEqual(command("claude/bug-1-merged"), "claude/bug-1-merged\n")
         self.assertNotIn("claude/bug-1-merged", self.branches())
 
+
+class ProjectStatsTests(unittest.TestCase):
+    NOW = datetime(2026, 2, 1, 12, tzinfo=timezone.utc)
+
+    def setUp(self):
+        self.cache = os.path.join(tempfile.mkdtemp(), "stats.cache")
+        self.asked, self.lists = [], {}
+
+    def stats(self, now=NOW, values=VALUES, gh=None):
+        def answer(*args):
+            self.asked.append(args[1])
+            self.assertIn("--paginate", args)
+            return [self.lists.get(args[1].split("?")[0], [])]
+        with mock.patch.object(bugflow, "gh", gh or answer):
+            return bugflow.project_stats(bugflow.load(checkout(values), source="bugs"), self.cache, now)
+
+    @staticmethod
+    def item(number, at, labels=(), pr=False):
+        return dict({"number": number, "created_at": at, "labels": [{"name": n} for n in labels]},
+                    **({"pull_request": {}} if pr else {}))
+
+    @staticmethod
+    def said(number, step, cost, run, secs=None, login="github-actions[bot]", at="2026-01-20T00:00:00Z"):
+        text = f"Done.\n<!-- bugflow-cost: {step} {cost} run={run} -->"
+        if secs:
+            text += f"\n<!-- bugflow-time: {step} {secs} run={run} -->"
+        return {"user": {"login": login}, "body": text, "created_at": at,
+                "issue_url": f"https://api.github.com/repos/me/x/issues/{number}"}
+
+    def test_both_repos_and_the_cache(self):
+        self.lists = {
+            "repos/me/demo/issues": [self.item(1, "2026-01-10T00:00:00Z"), self.item(2, "2026-01-11T00:00:00Z", pr=True),
+                                     self.item(3, "2025-06-01T00:00:00Z", pr=True)],   # updated lately, opened long ago
+            "repos/me/demo-bugs/issues": [self.item(1, "2026-01-12T00:00:00Z")],
+            "repos/me/demo/issues/comments": [self.said(2, "review", 1.5, "7-1", secs=60),
+                                              self.said(2, "review", 9, "8-1", login="stranger")],
+            "repos/me/demo-bugs/issues/comments": [self.said(1, "triage", 0.5, "9-1")]}
+        first = self.stats()
+        self.assertEqual(first["issues"], ["2026-01-10T00:00:00Z", "2026-01-12T00:00:00Z"])
+        self.assertEqual(first["prs"], ["2026-01-11T00:00:00Z"])
+        self.assertEqual(sorted((r["cost"], r["secs"]) for r in first["runs"]), [(0.5, 0), (1.5, 60)])
+        self.assertEqual(len(self.asked), 4)
+        self.assertTrue(all("since=2026-01-01T12:00:00Z" in path for path in self.asked))
+
+        # Kept: nothing is asked for again for ten minutes.
+        self.asked.clear()
+        self.assertEqual(self.stats(self.NOW + timedelta(minutes=9)), first)
+        self.assertEqual(self.asked, [])
+
+        # Then only what was updated since, added to what's kept; a run read twice counts once.
+        self.lists = {"repos/me/demo/issues": [self.item(4, "2026-02-01T12:05:00Z", pr=True)],
+                      "repos/me/demo/issues/comments": [self.said(2, "review", 1.5, "7-1", secs=60)]}
+        later = self.stats(self.NOW + timedelta(minutes=11))
+        self.assertTrue(all("since=2026-02-01T11:55:00Z" in path for path in self.asked))
+        self.assertEqual(later["prs"], ["2026-01-11T00:00:00Z", "2026-02-01T12:05:00Z"])
+        self.assertEqual(later["issues"], first["issues"])
+        self.assertEqual(len(later["runs"]), 2)
+
+        # GitHub can't be read: what's kept. And what's older than the window goes.
+        def failing(*args):
+            raise RuntimeError("down")
+        self.assertEqual(self.stats(self.NOW + timedelta(hours=1), gh=failing), later)
+        self.lists = {}
+        self.assertEqual(self.stats(self.NOW + timedelta(days=40)), {"issues": [], "prs": [], "runs": []})
+
+    def test_nothing_kept_and_no_github(self):
+        def failing(*args):
+            raise RuntimeError("down")
+        self.assertIsNone(self.stats(gh=failing))
+
+    def test_a_shared_bug_repository_counts_only_its_label(self):
+        self.lists = {
+            "repos/me/demo-bugs/issues": [self.item(1, "2026-01-12T00:00:00Z", ["demo"]),
+                                          self.item(2, "2026-01-13T00:00:00Z", ["other"])],
+            "repos/me/demo-bugs/issues/comments": [self.said(1, "triage", 0.5, "1-1"), self.said(2, "triage", 4, "2-1")]}
+        found = self.stats(values=dict(VALUES, bug_label="demo"))
+        self.assertEqual(found["issues"], ["2026-01-12T00:00:00Z"])
+        self.assertEqual([run["cost"] for run in found["runs"]], [0.5])
+
+    def test_one_repo_is_read_once(self):
+        self.lists = {"repos/me/demo/issues": [self.item(1, "2026-01-12T00:00:00Z")]}
+        found = self.stats(values={k: v for k, v in VALUES.items() if k != "bugs_repo"})
+        self.assertEqual((len(self.asked), len(found["issues"])), (2, 1))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -39,6 +39,8 @@
   bugflow.py status <checkout>           every open bug report and PR, and what each is waiting for
   bugflow.py status-json <checkout>…     the same as JSON, for each checkout (bugflow's menubar app reads it); a repo
                                          that can't be read has an `error`
+  bugflow.py stats <checkout>…           each checkout's last 30 days on GitHub, as JSON (stats_json): the issues and PRs
+                                         opened and the Claude runs in GitHub Actions; one that can't be read is left out
   bugflow.py sweep-branches <checkout> [branch…]
                                          the local fix branches (claude/bug-*, or issue-* in the code repo's pass)
                                          merged or closed PRs left, none out in a worktree or with commits only here,
@@ -60,7 +62,7 @@
 Every command but `config` alone reads the config from the checkout's origin/main (the working tree's when main has
 none); `config` alone prefers the working tree. Read-only but for `verify`, which runs the repo's own commands, `optimize-due`'s marks, `optimize-inputs`'s files,
 `optimize-post`, which files the optimizer's issues, `unpin-packages`, `sweep-branches` given branches, `watch`'s ETags, `status-json`'s cache of closed issues (status.cache in each
-repo's state directory), and when a GitHub rate limit that ran out resets (BUGFLOW_HOME's ratelimit.*: see gh): it
+repo's state directory), `stats`'s cache (stats.cache beside it), and when a GitHub rate limit that ran out resets (BUGFLOW_HOME's ratelimit.*: see gh): it
 only asks GitHub (through `gh`, logged in as the owner; status's lists with curl and gh's token, over one
 connection) and reads files. Python 3.9, no packages.
 """
@@ -3347,6 +3349,94 @@ def status_json(checkouts, home):
     return entries
 
 
+# --------------------------------------------------------------------------------------------- a project's last month
+#
+# The menubar's figures beside each repo's name: the issues and PRs opened in the last STATS_DAYS and the Claude runs in
+# GitHub Actions (the runs on this Mac are runs.log's, which the menubar reads itself). Kept in stats.cache in the
+# repo's state directory, asked for at most every STATS_EVERY, and after the first time only for what was updated since:
+# two REST lists a repository, whose limit the Claude sessions hardly spend.
+
+STATS_DAYS = 30
+STATS_EVERY = timedelta(minutes=10)
+STATS_OVERLAP = timedelta(minutes=5)   # for a clock that's off
+ISO = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def stats_read(repo, label, prior, now):
+    """`repo`'s stats.cache entry, from `prior` (its entry, or None) and what was updated since: {read, items (number →
+    {at, pr}: every issue and PR opened in the window), runs ("<step> <run>" → {at, cost, secs}: CLOUD_COST's)}. With
+    `label` (a bug repository several apps may share), only that label's issues and their runs."""
+    # A day more than the window, whose days are the Mac's, not UTC's.
+    start = (now - timedelta(days=STATS_DAYS + 1)).strftime(ISO)
+    prior = prior or {"read": start, "items": {}, "runs": {}}
+    since = max(start, (when(prior["read"]) - STATS_OVERLAP).strftime(ISO))
+    asked = f"since={since}&per_page=100"
+    pages, comments = in_parallel([
+        lambda: gh("api", f"repos/{repo}/issues?state=all&{asked}", "--paginate", "--slurp"),
+        lambda: gh("api", f"repos/{repo}/issues/comments?{asked}", "--paginate", "--slurp")])
+    items, runs, others = dict(prior["items"]), dict(prior["runs"]), set()
+    for item in (item for page in pages or [] for item in page):
+        number = str(item["number"])
+        if label and label not in {found["name"] for found in item.get("labels") or []}:
+            others.add(number)
+            items.pop(number, None)
+        else:
+            items[number] = {"at": item["created_at"], "pr": "pull_request" in item}
+    for comment in (comment for page in comments or [] for comment in page):
+        # A comment updates its issue, so another app's issue is among those just read.
+        if (comment.get("issue_url") or "").rsplit("/", 1)[-1] in others:
+            continue
+        shaped = rest_comment(comment)
+        if author(shaped) != TRIAGE_BOT:
+            continue
+        times = {(step, run): int(secs) for step, secs, run in CLOUD_TIME.findall(body(shaped))}
+        for step, cost, run in CLOUD_COST.findall(body(shaped)):
+            runs[f"{step} {run}"] = {"at": shaped["createdAt"], "cost": float(cost), "secs": times.get((step, run), 0)}
+    return {"read": now.strftime(ISO), "items": {n: item for n, item in items.items() if item["at"] >= start},
+            "runs": {key: run for key, run in runs.items() if run["at"] >= start}}
+
+
+def project_stats(cfg, cache, now=None):
+    """A repo's last month on GitHub, for the menubar: {issues, prs (when each was opened: the issues of the bug
+    repository and the code repo's own), runs (its Claude runs in GitHub Actions: {at, cost, secs})}. From `cache` while
+    that's less than STATS_EVERY old, or when GitHub can't be read; None when it can't and nothing is kept."""
+    now = now or datetime.now(timezone.utc)
+    # The bug repository's label says whose its issues are; the code repo's are all this project's.
+    repos = {cfg.code_repo: None}
+    if cfg.bugs_repo != cfg.code_repo:
+        repos[cfg.bugs_repo] = cfg.bug_label
+    key = [f"{repo} {label or ''}" for repo, label in repos.items()]
+    saved = read_cache(cache)
+    if saved.get("key") != key:   # none yet, or bugflow.json names other repos since
+        saved = {}
+    kept = saved.get("repos") or {}
+    if not saved or not timedelta(0) <= now - when(saved["read"]) < STATS_EVERY:
+        try:
+            found = in_parallel(lambda repo=repo, label=label: stats_read(repo, label, kept.get(repo), now)
+                                for repo, label in repos.items())
+            kept = dict(zip(repos, found))
+            write_cache(cache, {"key": key, "read": now.strftime(ISO), "repos": kept})
+        except GITHUB_ERRORS:
+            if not kept:
+                return None
+    return {"issues": sorted(i["at"] for repo in kept.values() for i in repo["items"].values() if not i["pr"]),
+            "prs": sorted(i["at"] for i in kept[cfg.code_repo]["items"].values() if i["pr"]),
+            "runs": sorted((run for repo in kept.values() for run in repo["runs"].values()), key=lambda run: run["at"])}
+
+
+def stats_json(checkouts, home):
+    """Every checkout's project_stats, by its path; one whose config or GitHub can't be read is left out."""
+    def one(checkout):
+        try:
+            cfg = load(checkout, source="bugs")
+        except ConfigError:
+            return None
+        return project_stats(cfg, os.path.join(home, cfg.code_repo.replace("/", "--"), "stats.cache"))
+
+    found = in_parallel(lambda checkout=checkout: one(checkout) for checkout in checkouts)
+    return {os.path.abspath(checkout): stats for checkout, stats in zip(checkouts, found) if stats}
+
+
 # ------------------------------------------------------------------------------------------------------------ render
 
 def render(cfg, template):
@@ -4463,6 +4553,10 @@ def main(argv):
         if command == "status-json":
             home = os.environ.get("BUGFLOW_HOME") or os.path.expanduser("~/.claude/bugflow")
             print(json.dumps(status_json(argv[2:], home), indent=1))
+            return 0
+        if command == "stats":
+            home = os.environ.get("BUGFLOW_HOME") or os.path.expanduser("~/.claude/bugflow")
+            print(json.dumps(stats_json(argv[2:], home)))
             return 0
         if command == "sources":
             print("\n".join(load(argv[2], source="bugs").sources))

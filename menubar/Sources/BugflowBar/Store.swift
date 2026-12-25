@@ -7,6 +7,20 @@ final class Store: ObservableObject {
     @Published private(set) var repos: [RepoStatus] = []
     @Published private(set) var runs: [String: RepoRuns] = [:]  // by checkout
     @Published private(set) var activity: [String: String] = [:]  // by session
+    /// Each repo's last 30 days, by checkout, kept from one drawing to the next: worked out again only for a repo whose
+    /// GitHub side changed or that had a run end, or on a new day (updateStats).
+    @Published private(set) var stats: [String: ProjectStats] = [:]
+    private var githubStats: [String: GitHubStats] = [:]
+    /// What each of `stats` was worked out from.
+    private var statsInputs: [String: StatsInputs] = [:]
+    private struct StatsInputs: Equatable {
+        let github: GitHubStats
+        let ended: Int
+        let day: Date
+    }
+    /// `bugflow stats`' last output: the same again needn't be decoded.
+    private var statsRead: Data?
+    private var statsReading: Task<Void, Never>?
     @Published private(set) var refreshed: Date?
     @Published private(set) var refreshing = false
     @Published private(set) var problem: String?
@@ -95,10 +109,47 @@ final class Store: ObservableObject {
         }
         refreshing = true
         defer { refreshing = false }
+        // On its own: the first time, it reads a month of GitHub, which the status needn't wait for.
+        Task { await refreshStats() }
         repeat {
             refreshAgain = false
             await readStatus(bin, apps: apps)
         } while refreshAgain
+    }
+
+    /// Reads the repos' last 30 days (`bugflow stats`, which asks GitHub only when what it keeps is 10 minutes old).
+    /// When it fails, the figures stay as they were: they're beside the status, not part of it.
+    /// Asked for while it's reading, it waits for that read.
+    func refreshStats() async {
+        if let statsReading { return await statsReading.value }
+        guard let bin = Setup.bugflowBin else { return }
+        let reading = Task { await readStats(bin) }
+        statsReading = reading
+        await reading.value
+        statsReading = nil
+    }
+
+    private func readStats(_ bin: String) async {
+        let (status, out, _) = await Shell.run("/bin/bash", [bin, "stats"], env: ["BUGFLOW_HOME": Setup.home])
+        guard status == 0, out != statsRead, let found = try? GitHubStats.decode(out) else { return }
+        statsRead = out
+        // One that couldn't be read this time keeps what it had.
+        githubStats.merge(found) { $1 }
+        updateStats()
+    }
+
+    /// Works out the figures of each repo whose inputs changed. A run going now doesn't count until it ends, so a
+    /// session's stream growing changes nothing here.
+    private func updateStats() {
+        let day = Calendar.current.startOfDay(for: Date())
+        for (checkout, runs) in runs {
+            guard let github = githubStats[checkout] else { continue }
+            let inputs = StatsInputs(github: github, ended: runs.all.filter { $0.ended != nil }.count, day: day)
+            guard statsInputs[checkout] != inputs else { continue }
+            statsInputs[checkout] = inputs
+            let found = ProjectStats.of(github, runs: runs.all)
+            if stats[checkout] != found { stats[checkout] = found }
+        }
     }
 
     private func readStatus(_ bin: String, apps: Bool) async {
@@ -289,6 +340,7 @@ final class Store: ObservableObject {
             Task { await refresh(again: true) }
         }
         if found != runs { runs = found }
+        updateStats()
         if doing != activity { activity = doing }
     }
 

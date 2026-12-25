@@ -258,39 +258,29 @@ struct RepoSection: View {
         let forOwner = repo.forOwner(fixing: fixing)
         let columns = Devices.columns(app, running: repo.running)
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(repo.name).scaledFont(.subheadline, weight: .semibold)
-                if repo.error == nil && !forOwner.isEmpty {
-                    Text("\(forOwner.count) for you")
-                        .scaledFont(.caption, weight: .semibold)
-                        .foregroundStyle(Color.light(.you))
-                    Button("Open all") {
-                        closeMenu()
-                        open(all: forOwner.map(\.link))
+            // The figures beside the name, or when they don't fit there (a long name, items for you), under it.
+            if let stats = store.stats[repo.checkout] {
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        title(forOwner)
+                        Spacer(minLength: 8)
+                        ProjectStatsView(stats: stats).padding(.trailing, 4)
+                        links
                     }
-                        .buttonStyle(.link)
-                        .scaledFont(.caption)
-                        .help(forOwner.count == 1 ? "Open the item waiting for you in your browser"
-                              : "Open the \(forOwner.count) items waiting for you, each in its own browser tab")
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            title(forOwner)
+                            Spacer()
+                            links
+                        }
+                        ProjectStatsView(stats: stats)
+                    }
                 }
-                Spacer()
-                if let url = repo.bugsURL {
-                    Link("Issues", destination: url).scaledFont(.caption)
-                }
-                if let url = repo.pullsURL {
-                    Link("PRs", destination: url).scaledFont(.caption)
-                }
-                if !(store.runs[repo.checkout]?.all.isEmpty ?? true) {
-                    Button("Runs") { showHistory(of: repo.checkout, with: openWindow) }
-                        .buttonStyle(.link)
-                        .scaledFont(.caption)
-                        .help("Every fixer run in \(repo.name)")
-                }
-                if let app {
-                    Button("Installs") { showInstalls(of: app.repo, with: openWindow) }
-                        .buttonStyle(.link)
-                        .scaledFont(.caption)
-                        .help("Every install of \(app.name) on the devices, and where each device stands")
+            } else {
+                HStack {
+                    title(forOwner)
+                    Spacer()
+                    links
                 }
             }
             if let error = repo.error {
@@ -329,6 +319,52 @@ struct RepoSection: View {
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
+    }
+
+    /// The repo's name, and what waits on the owner in it.
+    @ViewBuilder private func title(_ forOwner: [StatusItem]) -> some View {
+        Text(repo.name).scaledFont(.subheadline, weight: .semibold).lineLimit(1)
+        if repo.error == nil && !forOwner.isEmpty {
+            Text("\(forOwner.count) for you")
+                .scaledFont(.caption, weight: .semibold)
+                .foregroundStyle(Color.light(.you))
+                .lineLimit(1)
+            Button("Open all") {
+                closeMenu()
+                open(all: forOwner.map(\.link))
+            }
+                .buttonStyle(.link)
+                .scaledFont(.caption)
+                .help(forOwner.count == 1 ? "Open the item waiting for you in your browser"
+                      : "Open the \(forOwner.count) items waiting for you, each in its own browser tab")
+        }
+    }
+
+    /// The links, each in a place of its own: one this repo hasn't but another shown does leaves its place empty, so
+    /// the links and the figures before them line up from repo to repo.
+    @ViewBuilder private var links: some View {
+        if let url = repo.bugsURL {
+            Link("Issues", destination: url).scaledFont(.caption)
+        }
+        if let url = repo.pullsURL {
+            Link("PRs", destination: url).scaledFont(.caption)
+        }
+        if !(store.runs[repo.checkout]?.all.isEmpty ?? true) {
+            Button("Runs") { showHistory(of: repo.checkout, with: openWindow) }
+                .buttonStyle(.link)
+                .scaledFont(.caption)
+                .help("Every fixer run in \(repo.name)")
+        } else if store.shownRepos.contains(where: { !(store.runs[$0.checkout]?.all.isEmpty ?? true) }) {
+            Text("Runs").scaledFont(.caption).hidden()
+        }
+        if let app {
+            Button("Installs") { showInstalls(of: app.repo, with: openWindow) }
+                .buttonStyle(.link)
+                .scaledFont(.caption)
+                .help("Every install of \(app.name) on the devices, and where each device stands")
+        } else if store.shownRepos.contains(where: { $0.app(in: store.apps) != nil }) {
+            Text("Installs").scaledFont(.caption).hidden()
+        }
     }
 
     private var app: AppStatus? { repo.app(in: store.apps) }
