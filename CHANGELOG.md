@@ -5,6 +5,10 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**A click anywhere in a menubar row opens its link.** Only the title's line did: a click on the line under it (what the
+row waits on, its cost) or at the row's edge did nothing, though the whole row lit up. The Watch button still opens the
+run.
+
 **The risk check rates a PR high only for a real risk.** It asked how bad a mistake in the change could be, so nearly
 anything near stored data or a control came out high, even when its reasons said "I read the logic and it looks right".
 High now takes a specific problem that would do serious harm, seen in the code or resting on one named thing it couldn't
