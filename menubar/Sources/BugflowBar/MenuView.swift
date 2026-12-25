@@ -365,8 +365,8 @@ extension RepoStatus {
     private static let iso = ISO8601DateFormatter()
 }
 
-/// An item: its number and title, its strip, and under them what it waits on. A click opens where that is (the
-/// issue, or its PR when what waits on the owner is there).
+/// An item: its number and title, its strip, and under them what it waits on. A click anywhere in it opens
+/// where that is (the issue, or its PR when what waits on the owner is there).
 private struct ItemRow: View {
     @EnvironmentObject var store: Store
     let item: StatusItem
@@ -402,8 +402,7 @@ private struct ItemRow: View {
                 Spacer(minLength: 4)
                 StripView(item: item, devices: devices, columns: columns)
             }
-            .contentShape(Rectangle())
-            .onTapGesture { open(item.link) }
+            // Here rather than on the whole row, where the click is: there they'd reach the Watch button too.
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { open(item.link) }
             HStack(spacing: 6) {
@@ -436,6 +435,10 @@ private struct ItemRow: View {
         }
         .padding(.vertical, 3).padding(.horizontal, 4)
         .background(RoundedRectangle(cornerRadius: 4).fill(hovering ? Color.primary.opacity(0.07) : .clear))
+        // All that lights up opens the link, the line under the title and the padding too; the Watch button in it
+        // keeps its own clicks.
+        .contentShape(Rectangle())
+        .onTapGesture { open(item.link) }
         .onHover { hovering = $0 }
     }
 
