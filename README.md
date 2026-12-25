@@ -206,6 +206,7 @@ hides a skill of that name.
 ```bash
 bin/bugflow check                 # what a check finds now, per registered repo
 bin/bugflow status [--json]       # the open bug reports and PRs, and what each is waiting for
+bin/bugflow stats                 # each repo's last 30 days on GitHub, as data for the menubar app
 bin/bugflow run --force <checkout>  # a run even with nothing to do (it should end "Nothing to close or fix.")
 bin/bugflow logs                  # the last runs and warnings
 bin/bugflow list                  # the registered checkouts
@@ -726,8 +727,14 @@ stays listed until that checkout's HEAD has its merge commit: red until then ("n
 update", since only [`bugflow update`](#versions) brings it there), then green and off the list.
 The issues the fixer fixes together, in one session and one PR (small fixes that go together: [the fixer](#the-fixer-on-the-mac)), share a box,
 the others pulled up under the newest, from when the fixer lines them up until the PR merges.
+Beside each repo's name are its last 30 days: a sparkline of its activity (issues opened, PRs opened and agent runs, a
+day at a time, to its own scale), the issues opened (the bug repository's and the code repo's own, when it has both),
+the PRs opened, and how long bugflow's agents ran and what they cost, on GitHub and on this Mac (the same figures as the
+rows', so your own Claude sessions aren't in them); its tooltip breaks them down. The GitHub side comes from
+`bin/bugflow stats`, kept in each repo's `stats.cache`: asked for at most every 10 minutes, and then only for what
+changed since. The menu works the totals out only when a run ends, GitHub's side changes or a day passes.
 With anything red, **N for you** and **Open all** next to the repo's name open each in its own browser tab. With
-nothing listed, the repo is just its name and links, unless its app's status can't be read: then that error shows
+nothing listed, the repo is just its name, figures and links, unless its app's status can't be read: then that error shows
 under it in red.
 While a fixer run is going the ladybug icon fills in, and the list shows a blinking yellow ladybug for each session
 going (device data and local reviews go beside the fixes): beside the latest step on the rows of the issues it's
