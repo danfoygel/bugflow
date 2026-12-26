@@ -437,13 +437,14 @@ class RenderTests(unittest.TestCase):
         template = "{{worktree}} {{simulator}}"
         base = os.path.join(self.cfg.checkout, ".claude", "worktrees")
         cases = [
-            ({}, f"{base}/bugflow-fixer-hand bugflow-Demo"),
+            ({}, f"{base}/bugflow-fixer-hand bugflow-Demo-hand"),
             ({"BUGFLOW_RUNNER": "1"}, f"{base}/bugflow-fixer bugflow-Demo"),
             ({"BUGFLOW_RUNNER": "1", "BUGFLOW_WORKTREE": "bugflow-fixer-3", "BUGFLOW_SIMULATOR": "bugflow-Demo-3"},
              f"{base}/bugflow-fixer-3 bugflow-Demo-3"),
+            ({"BUGFLOW_RUNNER": "closeout"}, f"{base}/bugflow-closeout bugflow-Demo"),
             # Not the runner's render: a session by hand keeps its own.
             ({"BUGFLOW_WORKTREE": "bugflow-fixer-3", "BUGFLOW_SIMULATOR": "bugflow-Demo-3"},
-             f"{base}/bugflow-fixer-hand bugflow-Demo"),
+             f"{base}/bugflow-fixer-hand bugflow-Demo-hand"),
             # Nothing that isn't a slot's.
             ({"BUGFLOW_RUNNER": "1", "BUGFLOW_WORKTREE": "../../elsewhere", "BUGFLOW_SIMULATOR": "iPhone 17"},
              f"{base}/bugflow-fixer bugflow-Demo"),

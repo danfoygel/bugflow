@@ -279,10 +279,12 @@ SLOTS_DIR="$HOME_DIR/slots"
 # slot free, how often it asks GitHub for new work to start in it (run_lanes).
 LANE_POLL=${BUGFLOW_LANE_POLL:-1}
 LANE_RECHECK=${BUGFLOW_LANE_RECHECK:-$WAKE_IDLE}
-# And none starts while the Mac's memory pressure is up (memory_tight): $SLOTS_DIR/memory/<repo> says a run is holding
+# And none starts while the Mac's memory is tight (memory_tight: pressure critical, or at warning with less than
+# MEMORY_FREE_MIN percent free): $SLOTS_DIR/memory/<repo> says a run is holding
 # its sessions back for it, for the menubar's red dot. BUGFLOW_PRESSURE_FILE: a file to read the pressure from instead
 # of macOS (the tests', whatever the Mac running them is going through).
 MEMORY_HELD="$SLOTS_DIR/memory"
+MEMORY_FREE_MIN=${BUGFLOW_MEMORY_FREE_MIN:-20}
 # claim <issue> [side]: this source's issue $1 for the job about to start, in $state/claims/<source>-<issue> (with the
 # pid of the process holding it, the sessions it starts, and `side` for a side job's), so a check that finds the same
 # job (or another for the same issue: a review job while the local review of its last push goes) doesn't start it
@@ -676,7 +678,8 @@ stopped_for_update() {
 # fixes leave them booted from one to the next, so each skips
 # the boot (half a minute or more), from one run to the next too. A run or side job that started sessions notes, as it
 # ends, the app and the time in sim.used (sim_keep [<state>]: the repo's state directory, for run_one's trap, which
-# runs once its locals are gone); sims_idle shuts them down once that's SIM_IDLE ago.
+# runs once its locals are gone); sims_idle shuts them down once that's SIM_IDLE ago, or at once when a fix is to
+# start under memory pressure (sims_release): booted and idle, each holds 3 to 4 GB.
 sim_keep() {
     local state=${1:-${state:-}}
     [ -n "${sim_app:-}" ] && [ -n "${sessions_run:-}" ] && [ -n "$state" ] || return 0
@@ -684,15 +687,16 @@ sim_keep() {
 }
 # Each repo's simulator that no session has had for SIM_IDLE (its sim.used), shut down, unless a run or side job is
 # going in the repo (a repo's Devices notes may use it). No Python or git, so every `bugflow run` does it, launchd's
-# each minute too, even paused or not due. Nothing when it's shut down already.
+# each minute too, even paused or not due. Nothing when it's shut down already. sims_idle <seconds>: idle that long
+# instead.
 sims_idle() {
-    local used state app now t
+    local used state app now t idle=${1:-$SIM_IDLE}
     now=$(date +%s)
     for used in "$HOME_DIR"/*/sim.used; do
         # Gone meanwhile (another run's sims_idle took it): skipped, not an arithmetic error that ends the run.
         t=$(date -r "$used" +%s 2>/dev/null) || continue
         state=${used%/sim.used}
-        [ $((now - t)) -ge $SIM_IDLE ] || continue
+        [ $((now - t)) -ge "$idle" ] || continue
         run_going "$state/run.lock" && continue
         [ "$(side_count)" -eq 0 ] || continue
         app=$(cat "$used")
@@ -1530,18 +1534,23 @@ fixer_slot() {
     return 1
 }
 # The Mac's memory pressure, as macOS rates it (sysctl kern.memorystatus_vm_pressure_level): 1 normal, 2 warning, 4
-# critical. Nothing where it can't say (not a Mac), which counts as normal.
+# critical; then the percentage of memory free (kern.memorystatus_level). Nothing where it can't say (not a Mac), which
+# counts as normal.
 pressure() {
     if [ -n "${BUGFLOW_PRESSURE_FILE:-}" ]; then cat "$BUGFLOW_PRESSURE_FILE" 2>/dev/null || echo 1
-    else sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null
+    else echo "$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null)" \
+        "$(sysctl -n kern.memorystatus_level 2>/dev/null)"
     fi
 }
-# Whether memory is too tight to start another fixer session: pressure at warning or critical (its level in
-# `pressure_level`). Each one builds the app and boots a simulator, a few GB, and starting more under pressure only
-# swaps them all to a crawl.
+# Whether memory is too tight to start another fixer session: pressure at critical, or at warning with less than
+# MEMORY_FREE_MIN percent free (or macOS not saying how much is). Its level in `pressure_level`. Each session builds the
+# app and boots a simulator, a few GB. macOS warns early, often with 30 to 45% free, so a warning alone doesn't hold.
 memory_tight() {
-    pressure_level=$(pressure)
-    [[ $pressure_level =~ ^[0-9]+$ ]] && [ "$pressure_level" -ge 2 ]
+    local free
+    read -r pressure_level free <<<"$(pressure)"
+    [[ $pressure_level =~ ^[0-9]+$ ]] || { pressure_level=1; return 1; }
+    [ "$pressure_level" -ge 2 ] || return 1
+    [ "$pressure_level" -ge 4 ] || ! [[ $free =~ ^[0-9]+$ ]] || [ "$free" -lt "$MEMORY_FREE_MIN" ]
 }
 # How the Mac's memory stands, for check.log: "46% free, 8945M of 10240M swap used" (what macOS says of it).
 memory_info() {
@@ -1553,7 +1562,7 @@ memory_info() {
 }
 # The run holding its sessions back for memory (start_lanes): memory_hold <level>, in $MEMORY_HELD/<repo> with its pid,
 # `held` ("<level> <sessions waiting>"), `since` (epoch seconds) and the app's name, said in check.log as it starts;
-# memory_release once it's normal again (or the run ends: quietly, `memory_release quiet`).
+# memory_release once it eases (or the run ends: quietly, `memory_release quiet`).
 memory_hold() {
     local dir="$MEMORY_HELD/${state##*/}" level=$1 waiting name="warning"
     waiting=$(grep -c . <<<"$pending")
@@ -1564,8 +1573,8 @@ memory_hold() {
         mkdir -p "$dir" || return 0
         date +%s >"$dir/since"
         echo "${app:-}" >"$dir/app"
-        echo "$(stamp) memory pressure is $name ($(memory_info)): $waiting fixer session(s) wait to start until it's" \
-            "back to normal" >>"$state/check.log"
+        echo "$(stamp) memory pressure is $name ($(memory_info)): $waiting fixer session(s) wait to start until it" \
+            "eases" >>"$state/check.log"
     fi
     echo "$level $waiting" >"$dir/held"
     claim_pid "$dir"
@@ -1574,8 +1583,29 @@ memory_release() {
     local dir="$MEMORY_HELD/${state##*/}"
     [ -d "$dir" ] || return 0
     rm -rf "$dir"
-    [ -n "${1:-}" ] || echo "$(stamp) memory pressure is back to normal: starting the fixer sessions it held" \
+    [ -n "${1:-}" ] || echo "$(stamp) memory pressure has eased: starting the fixer sessions it held" \
         >>"$state/check.log"
+}
+
+# The simulators nothing is using, shut down when this run has sessions to start and memory pressure is up, whether it
+# holds them or not: other repos' (those
+# with a run or side job going aside), and this repo's in each slot with no session going. sims_idle leaves this
+# repo's alone while the run goes, so without this a run held would wait on memory its own finished fixes' simulators
+# hold. Once per slot (run_lanes' `sims_down`, until a session starts in it again), and not while a side job goes,
+# which may be using one: looked at again at the next poll. A session by hand has one of its own (bugflow-<app>-hand),
+# never shut down here.
+sims_release() {
+    local n count=0
+    command -v xcrun >/dev/null 2>&1 || return 0
+    sims_idle 0
+    if [ "$(side_count)" -gt 0 ]; then sims_down=(); return 0; fi
+    for ((n = 1; n <= FIXERS; n++)); do
+        [ -z "${lane_pid[n]:-}${sims_down[n]:-}" ] || continue
+        sims_down[n]=1
+        # Fails for one that's shut down already, or never made.
+        xcrun simctl shutdown "$(slot_simulator "$n")" >/dev/null 2>&1 && count=$((count + 1))
+    done
+    [ $count -eq 0 ] || echo "$(stamp) shut down $count idle simulator(s) to free memory" >>"$state/check.log"
 }
 
 # A run with work but none of its sessions going, and no fixer slot free (other repos' fixes hold them all), says so in
@@ -1599,15 +1629,15 @@ others_waiting() {
 # longer holds up the rest: the run asks GitHub every LANE_RECHECK seconds for new work (recheck), does its 👍s and
 # quick jobs at once, and starts its sessions beside the fixes going, until a job turns up that wants nothing beside it
 # (the owner notes, or a close-out to retry): then the sessions not started yet are left, and the next run starts that
-# first, once these are done. While the Mac's memory pressure is up, none starts (memory_tight): the run waits, holding
-# them, until it's normal again. Waiting for a slot or for memory, the run still rechecks, so its 👍s, merges and labels
-# don't wait on another repo's fixes or on the Mac's memory. Paused (or asked to stop for bugflow's
-# update), it starts nothing more, and the sessions going finish (or stop). 0, 3 when it stopped (paused, or a session
-# stopped for the update), 1 when one couldn't go on (Claude couldn't log in): the others going are let finish either
-# way.
+# first, once these are done. While the Mac's memory is tight, none starts (memory_tight): the run waits, holding
+# them, until it eases. Under any memory pressure it shuts down the simulators nothing is using (sims_release). Waiting
+# for a slot or for memory, the run still rechecks, so its 👍s, merges and labels don't wait on another repo's fixes or
+# on the Mac's memory. Paused (or asked to stop for bugflow's update), it starts nothing more, and the sessions going
+# finish (or stop). 0, 3 when it stopped (paused, or a session stopped for the update), 1 when one couldn't go on
+# (Claude couldn't log in): the others going are let finish either way.
 # run_lanes resume: the sessions to resume, and nothing new (a run that resumes does only that).
 run_lanes() {
-    local lane_pid=() n code result=0 stop="" drain=${1:+1} going next slot_dir="" started=""
+    local lane_pid=() sims_down=() n code result=0 stop="" drain=${1:+1} going next slot_dir="" started=""
     next=$(($(date +%s) + LANE_RECHECK))
     while :; do
         for n in ${lane_pid[@]+"${!lane_pid[@]}"}; do
@@ -1652,12 +1682,14 @@ start_lanes() {
     while [ -n "$pending" ]; do
         going=$(lanes_going)
         [ "$going" -lt "$FIXERS" ] || return 0
-        # None while memory is tight: held, until the pressure is normal again (asked at each poll).
+        # None while memory is tight: held, until it eases (asked at each poll).
         if memory_tight; then
             memory_hold "$pressure_level"
+            sims_release
             return 0
         fi
         memory_release
+        [ "$pressure_level" -lt 2 ] || sims_release
         # A run with a session going leaves a free slot to a repo that has none.
         [ "$going" -eq 0 ] || ! others_waiting || return 0
         job=${pending%%$'\n'*}
@@ -1688,7 +1720,7 @@ start_lanes() {
         # A subshell of its own, not a bare `lane &`: bash 3.2 never runs the EXIT trap of a function put in the
         # background, so its claims would stay.
         (lane "$slot" "$source" "$kind" "$issue" "$tier" "$reason") </dev/null &
-        lane_pid[slot]=$!
+        lane_pid[slot]=$! sims_down[slot]=""
         claimed="" slot_dir=""
     done
 }

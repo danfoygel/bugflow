@@ -1,6 +1,6 @@
 import Foundation
 
-/// A repo's run holding its fixer sessions back because the Mac's memory pressure is up (bin/bugflow memory_hold):
+/// A repo's run holding its fixer sessions back because the Mac's memory is tight (bin/bugflow memory_hold):
 /// $BUGFLOW_HOME/slots/memory/<repo>/, with the run's pid, `held` ("<level> <sessions waiting>"), `since` (epoch
 /// seconds) and `app` (its name; empty when the run didn't know it yet). Only while that run's process is alive.
 struct MemoryHold: Hashable {
@@ -41,7 +41,7 @@ struct MemoryHold: Hashable {
         if let since = holds.compactMap(\.since).min() { title += ", since \(Format.time.string(from: since))" }
         title += "."
         let detail = (memory?.summary).map { $0 + ". " } ?? ""
-        return (title, detail + "They start once it's back to normal.")
+        return (title, detail + "They start once it eases.")
     }
 }
 

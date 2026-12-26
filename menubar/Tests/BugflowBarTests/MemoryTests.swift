@@ -38,7 +38,7 @@ final class MemoryTests: XCTestCase {
                                 swapUsed: 9_379_512_320, swapTotal: 10_737_418_240)
         let one = MemoryHold.warning([MemoryHold(name: "Demo", waiting: 2, since: since)], memory: memory)
         XCTAssertEqual(one.title, "Memory pressure is high: 2 fixer sessions are waiting to start in Demo, since \(at).")
-        XCTAssertEqual(one.detail, "Memory: 12% free of 24 GB, swap 8.7 of 10 GB used. They start once it's back to normal.")
+        XCTAssertEqual(one.detail, "Memory: 12% free of 24 GB, swap 8.7 of 10 GB used. They start once it eases.")
         var critical = memory
         critical.pressure = 4
         let two = MemoryHold.warning([MemoryHold(name: "Demo", waiting: 1, since: nil),
@@ -46,7 +46,7 @@ final class MemoryTests: XCTestCase {
         XCTAssertEqual(two.title, "Memory pressure is critical: 3 fixer sessions are waiting to start (Demo 1, Other 2), since \(at).")
         let unknown = MemoryHold.warning([MemoryHold(name: "Demo", waiting: 1, since: nil)], memory: nil)
         XCTAssertEqual(unknown.title, "Memory pressure is high: 1 fixer session is waiting to start in Demo.")
-        XCTAssertEqual(unknown.detail, "They start once it's back to normal.")
+        XCTAssertEqual(unknown.detail, "They start once it eases.")
     }
 
     func testMemoryFigures() {

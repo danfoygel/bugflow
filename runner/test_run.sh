@@ -2222,23 +2222,50 @@ grep -qx "$stopped" "$T/claude-args" || fail "the resume isn't of slot 2's sessi
 grep -q 'Your job this run' "$T/claude-args" && fail "a run that resumed started new work"
 # Memory pressure up (warning): no fix starts, the run holds them (in slots/memory, for the menubar) and says so once;
 # held, it still reads its jobs again (its 👍s and merges don't wait on memory), adding none it has waiting already;
-# back to normal, they start, and the hold goes.
+# eased, they start, and the hold goes. Held, it shuts down the simulators nothing is using, once each: its own
+# slots' and another repo's, but not those of a repo with a run going, nor its own while a side job goes.
 held="$T/home/slots/memory/me--demo"
-echo 2 >"$T/pressure"; echo 1 >"$T/slow-fix"; : >"$T/claude-args"; : >"$T/gh-calls"
+echo "2 19" >"$T/pressure"; echo 1 >"$T/slow-fix"; : >"$T/claude-args"; : >"$T/gh-calls"; : >"$T/xcrun-calls"
+sleep 60 & busy=$!
+mkdir -p "$T/home/me--idle" "$T/home/me--busy/run.lock" "$state/claims/bugs-99"
+echo Idle >"$T/home/me--idle/sim.used"; echo Busy >"$T/home/me--busy/sim.used"
+echo $busy >"$T/home/me--busy/run.lock/pid"; echo $busy >"$state/claims/bugs-99/pid"; : >"$state/claims/bugs-99/side"
 line=$(from)
 BUGFLOW_FIXERS=2 BUGFLOW_LANE_RECHECK=1 "$ROOT/bin/bugflow" run "$T/repo" & run=$!
 for _ in $(seq 100); do [ -s "$held/pid" ] && break; sleep 0.05; done
 [ -s "$held/pid" ] || fail "memory pressure didn't hold the fixes"
+for _ in $(seq 100); do grep -q 'bugflow-Idle-2' "$T/xcrun-calls" && break; sleep 0.05; done
+sleep 1.2
+grep -q 'bugflow-Demo' "$T/xcrun-calls" && fail "shut its simulators down under a side job: $(cat "$T/xcrun-calls")"
+rm -rf "$state/claims/bugs-99"
 sleep 2.5
+[ "$(sort "$T/xcrun-calls")" = "$(printf 'simctl shutdown bugflow-%s\n' Demo Demo-2 Idle Idle-2)" ] \
+    || fail "held for memory, didn't shut each idle simulator down once: $(cat "$T/xcrun-calls")"
+{ kill $busy; wait $busy; } 2>/dev/null; rm -rf "$T/home/me--idle" "$T/home/me--busy"
 grep -q 'Your job this run: fix' "$T/claude-args" && fail "a fix started under memory pressure"
 [ "$(grep -c 'labels=approved' "$T/gh-calls")" -ge 2 ] || fail "a run held for memory didn't read its jobs again"
 [ "$(cut -d' ' -f2 "$held/held")" = 2 ] || fail "the hold doesn't say two sessions wait: $(cat "$held/held")"
 [ "$(grep -c 'memory pressure is warning' "$state/check.log")" = 1 ] || fail "check.log doesn't say the hold, once"
-echo 1 >"$T/pressure"
+# Critical holds them however much is free; at warning with 20% free they start.
+echo "4 60" >"$T/pressure"
+sleep 1.5
+grep -q 'Your job this run: fix' "$T/claude-args" && fail "a fix started at critical memory pressure"
+: >"$T/xcrun-calls"
+echo "2 20" >"$T/pressure"
 wait $run || fail "run held for memory"
 [ "$(most "$line")" = 2 ] || fail "the held fixes didn't start once memory was normal again"
 [ -e "$held" ] && fail "the memory hold was left behind"
-grep -q 'memory pressure is back to normal' "$state/check.log" || fail "check.log doesn't say the hold ended"
+grep -q 'memory pressure has eased' "$state/check.log" || fail "check.log doesn't say the hold ended"
+# At warning with enough free from the start: never held, and the idle simulators are shut down all the same (another
+# repo's here: this one's are left while a side job goes).
+: >"$T/xcrun-calls"
+mkdir -p "$T/home/me--idle"; echo Idle >"$T/home/me--idle/sim.used"
+line=$(from)
+BUGFLOW_FIXERS=2 "$ROOT/bin/bugflow" run "$T/repo" || fail "run at a memory warning with enough free"
+[ "$(most "$line")" = 2 ] || fail "a memory warning with enough free held the fixes"
+[ "$(grep -c 'memory pressure is warning' "$state/check.log")" = 1 ] || fail "held at a warning with enough free"
+grep -qx 'simctl shutdown bugflow-Idle' "$T/xcrun-calls" || fail "idle simulators kept at a memory warning"
+rm -rf "$T/pressure" "$T/home/me--idle"
 echo "lanes: ok, ${SECONDS}s"
 ) >"$T/lanes.out" 2>&1 & part lanes
 
