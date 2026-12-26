@@ -247,10 +247,13 @@ fix goes and a slot is free, the run checks GitHub for new work every two minute
 so a new approval no longer waits behind a fix that takes an hour. That stops once the owner notes or a close-out to
 retry turn up: those want nothing beside them, so the run leaves the sessions it hasn't started yet, and the next run
 does them first, once the fixes going have ended.
-**None starts while the Mac's memory pressure is up** (warning or critical, as macOS rates it): the run holds them
-until it's back to normal, and says so in `check.log`. Waiting for a slot or for memory, a run still checks GitHub every
-two minutes and does its 👍s, merges and labels at once, so those never wait on another repo's fixes. The menubar's ladybug gets a red dot, and the menu says at its top
-how many sessions wait, since when, and how the Mac's memory stands. The sessions already going carry on.
+**None starts while the Mac's memory is tight**: macOS rates its memory pressure critical, or warning with less than
+20% free (`MEMORY_FREE_MIN` in `bin/bugflow`). The run holds them until it eases, and says so in `check.log`. The
+menubar's ladybug gets a red dot, and the menu says at its top how many sessions wait, since when, and how the Mac's
+memory stands. The sessions already going carry on. With sessions to start and the pressure at warning or critical,
+held or not, the run also shuts down the simulators no session is using, its own and other repos', since each holds 3
+to 4 GB while booted. Waiting for a slot or for memory, a run still checks GitHub every two minutes and does its 👍s,
+merges and labels at once, so those never wait on another repo's fixes.
 Running fixes side by side doesn't make merge conflicts more likely: each fix starts from the latest `origin/main`
 either way, and the PR before it has almost never merged by then. The rest (they take no slot) start at once, beside
 them: a housekeeping session
@@ -310,7 +313,8 @@ worktrees: `.claude/worktrees/bugflow-fixer` for a repo's first fixer slot, `bug
 the others, each made the first time two (or three, or four) fixes go at once there. They're kept from run to run, each
 fix on a branch of its own (the fixer started by hand uses `bugflow-fixer-hand` beside them, which the runner never
 touches). Each slot has its own simulator too, `bugflow-<app>` for the first and `bugflow-<app>-2` and so on for the
-others, so fixes side by side never share a screen; the runner shuts each down once it's been idle half an hour. A
+others, so fixes side by side never share a screen; the runner shuts each down once it's been idle half an
+hour, or at once when a fix is to start under memory pressure. A
 `verify` command that names a simulator itself (`-destination 'platform=iOS Simulator,name=iPhone 17'`) is shared by
 every fix going in that repo: use `generic/platform=iOS Simulator` for builds where you can. Before each session the
 runner resets its worktree to a clean, detached `origin/main`, which leaves its git-ignored build folders alone, so a fix's

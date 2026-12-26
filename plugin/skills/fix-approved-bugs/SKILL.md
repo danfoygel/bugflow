@@ -479,8 +479,8 @@ page). Keep it quick, since builds are most of a fix's time:
   (only one fix at a time has it; fixes beside yours have simulators of their own): use it. Start each fix's shots
   clean, since an earlier fix's app and data are still on it: `xcrun simctl uninstall "{{simulator}}" <bundle id>` and `xcrun simctl keychain "{{simulator}}" reset`
   before installing your build. When you're done, leave it booted, and never delete it: bugflow's runner shuts it
-  down once no fix has used it for half an hour, so the fixes in between skip the boot (started by hand, shut it down
-  yourself when you're done). Never use any other simulator: other sessions use those.
+  down once no fix has used it for half an hour (sooner when memory is short), so the fixes in between skip
+  the boot (started by hand, shut it down yourself when you're done). Never use any other simulator: other sessions use those.
 - Wait for the screen, not the clock. Where the Fix notes give a sign that a screen is up (a file the app writes, a
   line it logs), wait on that, with a limit that covers a first launch after an install (slower), e.g.
   `for i in $(seq 150); do [ -e "$ready" ] && break; sleep 0.2; done`. Where they give none, wait on what you can see
