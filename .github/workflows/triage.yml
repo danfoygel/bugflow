@@ -174,7 +174,7 @@ jobs:
               # are reports.
               print("code_issues has no label, and this repo is public: no triage here (bugflow.json needs one).")
           elif kind == "workflow_dispatch" and env["GITHUB_ACTOR"].endswith("[bot]"):
-              # Started by another workflow's token (a nightly audit, for each issue it files): only an issue that
+              # Started by another workflow's token (an audit, for each issue it files): only an issue that
               # bot opened itself, with the bug label if there is one. Never an issue anyone else wrote, whatever the
               # workflow that started it was handed.
               issue = api(f"repos/{repo}/issues/{env['ISSUE']}", env["ISSUES_TOKEN"])
@@ -320,7 +320,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
-          # A manual run another workflow starts with its token (a nightly audit, for each issue it files: an issue
+          # A manual run another workflow starts with its token (an audit, for each issue it files: an issue
           # that token opens starts no workflow) comes from the github-actions bot, which the action turns away
           # unless it's allowed. Only for a manual run, which only a workflow in the repo or someone with write
           # access can start, and the gate lets a bot's run triage only an issue that bot opened; every other event

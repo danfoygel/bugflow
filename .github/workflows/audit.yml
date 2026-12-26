@@ -370,7 +370,7 @@ jobs:
             --allowedTools "Read(/${{ github.workspace }}/**),Read(/${{ runner.temp }}/audit-in/**),Glob(/${{ github.workspace }}/**),Glob(/${{ runner.temp }}/audit-in/**),Grep(/${{ github.workspace }}/**),Grep(/${{ runner.temp }}/audit-in/**),Edit(/${{ runner.temp }}/audit-in/findings.json)"
             --disallowedTools "Bash,Agent,Task,Workflow,ScheduleWakeup,CronCreate,CronDelete,CronList,Monitor,RemoteTrigger,PushNotification,SendMessage,EnterWorktree,ExitWorktree,WebFetch,WebSearch,NotebookEdit,Skill,ToolSearch,ListAgents,TaskStop,DesignSync,ReportFindings"
           prompt: |
-            You are the nightly auditor for ${{ needs.changed.outputs.app }}. Your findings become GitHub issues
+            You are the auditor for ${{ needs.changed.outputs.app }}. Your findings become GitHub issues
             that ${{ needs.changed.outputs.owner-name }} reads and has fixed, so every one has to be real, specific
             and worth the time it takes to read.
 
@@ -421,14 +421,14 @@ jobs:
             ## The bar
             Report a problem only if you can point at the lines and describe a concrete failure: what inputs or
             state, what goes wrong, who notices. If you aren't confident it's real, leave it out. Ten precise
-            findings beat forty guesses; zero is a fine result for a night.
+            findings beat forty guesses; zero is a fine result for a run.
 
             ## Earlier issues
             - Same problem as an open issue, or one closed as `not_planned` or `duplicate`: don't report it again, at
               all.
             - Same problem as an issue closed as `completed` that's back: report it with that issue's audit-id and
               say in the body that it regressed after #<n>.
-            - Otherwise give it a new audit-id: a short, stable kebab-case slug naming the problem, not the night
+            - Otherwise give it a new audit-id: a short, stable kebab-case slug naming the problem, not the run
               (e.g. `upload-no-size-limit`).
 
             ## Output
@@ -521,7 +521,7 @@ jobs:
           retention-days: 7
 
       # Even when the session failed (out of turns, say): what it wrote by then is still filed, and the run still fails,
-      # so the next night audits again, and dedupe keeps those findings from being filed twice.
+      # so the next run audits again, and dedupe keeps those findings from being filed twice.
       - name: Keep the findings
         if: always() && steps.sha.outcome == 'success'
         uses: actions/upload-artifact@v7

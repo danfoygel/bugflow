@@ -70,7 +70,7 @@ Bugs in the code repo: no new repository; copy it to the code repo's `.github/wo
 without the `code-repo` line, and commit it with step 7's PR. Tell the owner that a 👍 on any bug report (any issue,
 without `bug_label`) approves it for the fixer.
 Bugs in both (the README's "Bugs in both": a bug repository, plus the code repo's own issues with a label, such as a
-nightly audit's): `code_issues` in `bugflow.json` with that label, and the triage workflow in both repos, the code
+weekly audit's): `code_issues` in `bugflow.json` with that label, and the triage workflow in both repos, the code
 repo's without `code-repo`. The label must be one only collaborators add: not one an issue template (`labels:`) or a
 workflow puts on anyone's issue (check `.github/ISSUE_TEMPLATE/`).
 If the app files reports with BugFiler, its README covers the in-app side and its close-notification workflow.
@@ -116,10 +116,13 @@ test issue in the bug repository: triage should comment within a few minutes, an
 the test issue goes there (with `bug_label`, if set), once the PR is merged: triage reads the config from main.
 
 ## 8. The audit (optional)
-Offer it for a private code repo: each night main has moved, Claude reads the whole repo for security, functionality
+Offer it for a private code repo: each week main has moved, Claude reads the whole repo for security, functionality
 and performance problems and files each new one as an issue labeled `audit` (README, "The audit"). A public repo only
 if the owner chooses it once told its issues, logs and summaries would be public (`allow-public: true`): it fits code
 whose weaknesses are public anyway, such as one with a published security review; give it a `## Privacy` section.
+When you ask, say it runs weekly, and only when main has moved (the template's `cron`, on Mondays). For a
+public repo, recommend no audit unless its weaknesses are public anyway, and give the reason for this repo ("its issues
+would show any weakness before it's fixed"), not that bugflow recommends the audit for private repos.
 - Copy `BUGFLOW/templates/audit.yml` to the code repo's `.github/workflows/audit.yml`. Fill in `checks` with what an
   Ubuntu runner can run at main without secrets (unit tests, a type check, `npm audit`; installs with scripts off),
   with `node-version` or `python-version` if they need one, and `skip` with retired, vendored or research folders.
