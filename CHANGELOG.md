@@ -5,6 +5,12 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**Install now pressed twice installs once.** The menubar forgot an install that was going when it was relaunched (an
+update of bugflow, say), so its button came back and a second press installed the same build again, quitting the app
+once more. App installs now shows "Installing…" for any install going on a device, whoever started it, and
+`bugflow apps release --install` leaves out a device that got the same main while it waited its turn. Run
+`bugflow update` on the Mac.
+
 **Fixes no longer wait for memory while there's enough free, or on bugflow's own idle simulators.** Any memory pressure
 macOS rated warning or critical held every new fix back, and it warns early, often with 30 to 45% of memory free. Now a
 warning holds them only with less than 20% free (`MEMORY_FREE_MIN` in `bin/bugflow`); critical always does. Each fixer
