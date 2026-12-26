@@ -421,14 +421,14 @@ jobs:
             ## The bar
             Report a problem only if you can point at the lines and describe a concrete failure: what inputs or
             state, what goes wrong, who notices. If you aren't confident it's real, leave it out. Ten precise
-            findings beat forty guesses; zero is a fine result for a night.
+            findings beat forty guesses; zero is a fine result for a run.
 
             ## Earlier issues
             - Same problem as an open issue, or one closed as `not_planned` or `duplicate`: don't report it again, at
               all.
             - Same problem as an issue closed as `completed` that's back: report it with that issue's audit-id and
               say in the body that it regressed after #<n>.
-            - Otherwise give it a new audit-id: a short, stable kebab-case slug naming the problem, not the night
+            - Otherwise give it a new audit-id: a short, stable kebab-case slug naming the problem, not the run
               (e.g. `upload-no-size-limit`).
 
             ## Output

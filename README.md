@@ -131,7 +131,7 @@ so it checks that the repo is private before it audits and again before it files
   the code repo's `claude-triage.yml`, and a 👍 on its plan sends it to the fixer. Otherwise they're filed for you to
   read, and the run's summary says how to make them reports.
 - **Cost:** the run's summary page has what the session cost, its turns and time, and any tool calls it was refused,
-  and keeps the session and the findings as artifacts. A night when main hasn't moved is one short job.
+  and keeps the session and the findings as artifacts. A run when main hasn't moved is one short job.
 
 ## Setting up a repo
 
