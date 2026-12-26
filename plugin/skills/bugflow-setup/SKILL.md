@@ -78,8 +78,12 @@ If the app files reports with BugFiler, its README covers the in-app side and it
 ## 4. Review in the code repo
 Copy `BUGFLOW/templates/review.yml` to `.github/workflows/claude-review.yml`. If the repo should only merge reviewed
 work, suggest a ruleset on main requiring the "Claude review" status (Settings › Rules); don't change rules yourself.
-Mention `review.local` in `bugflow.json` (the fixer's PRs reviewed on this Mac, faster: see the README's "Local
-review of the fixer's PRs"); leave it `false` unless the owner wants it. For a private code repo, set the repository
+With the fixer (step 6), recommend `review.local` `true` in `bugflow.json`, as the template has it: the fixer's PRs are
+reviewed on this Mac, inside the session that wrote the fix, so a round of findings takes minutes rather than a wait
+for Actions and a new session (the README's "Local review of the fixer's PRs"). If you ask the owner, make it the
+recommended option, for a public repo too. Say that the owner's own PRs are still reviewed in Actions, so the workflow
+is needed either way, and that local reviews are posted, and low-risk fixes merged, through the owner's GitHub account.
+Set it `false` if they'd rather have every review in Actions. For a private code repo, set the repository
 variable to match, so the Review workflow needn't run a job to read it (README, "GitHub Actions minutes"):
 `gh variable set BUGFLOW_REVIEW_LOCAL --body <true or false> -R <code_repo>`.
 
