@@ -215,12 +215,14 @@ private struct InstallMainButton: View {
     private var usable: Bool { device.reachable != false || device.state == "held" || device.state == "waiting" }
 
     var body: some View {
-        if store.installing.contains(Store.key(app, device)) {
+        if store.isInstalling(app, on: device) {
             HStack(spacing: 4) {
                 ProgressView().controlSize(.small)
                 Text("Installing…").scaledFont(.caption).foregroundStyle(.secondary)
             }
-            .help("Building \(main)\(commit) if need be, then installing it on \(device.name)")
+            .help(store.installing.contains(Store.key(app, device))
+                  ? "Building \(main)\(commit) if need be, then installing it on \(device.name)"
+                  : "An install of \(app.name) on \(device.name) is going now")
         } else {
             Button("Install now") { asking = true }
                 .controlSize(.small)
