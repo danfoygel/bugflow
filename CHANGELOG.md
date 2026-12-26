@@ -5,6 +5,11 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**The audit is weekly by default.** `templates/audit.yml`, which `bugflow-setup` copies, now runs it on Mondays rather
+than each night, still only when main has moved. A repo that already has the audit keeps its own `cron`: change it to
+`17 9 * * 1` to go weekly. `bugflow-setup` says how often it runs when it asks about the audit, and when it recommends
+none for a public repo it gives that repo's reason, rather than "bugflow recommends the audit for private code repos".
+
 **Setup recommends reviewing the fixer's PRs on the Mac.** `bugflow-setup` left `review.local` off unless the owner asked
 for it; now it recommends it, and `templates/bugflow.json` sets it, since a round of findings takes minutes inside the
 fixer's session instead of a wait for GitHub Actions. Repos already set up keep what their `bugflow.json` says, and one
