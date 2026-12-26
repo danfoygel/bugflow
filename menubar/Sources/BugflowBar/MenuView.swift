@@ -36,7 +36,7 @@ struct MenuView: View {
                             }
                         }
                     }
-                    // A project with nothing open and no fixer run in the last 72 hours has no section.
+                    // A project with nothing open, no Claude session and no fixer run in the last 72 hours has no section.
                     ForEach(repos) { repo in
                         RepoSection(repo: repo)
                         Divider()
@@ -257,6 +257,10 @@ struct RepoSection: View {
         let items = repo.visible(apps: store.apps).map { $0.shown(fixing: fixing) }
         let forOwner = repo.forOwner(fixing: fixing)
         let columns = Devices.columns(app, running: repo.running)
+        // Each session under the item whose PR it's on; the others at the end.
+        let sessions = store.sessions[repo.checkout] ?? []
+        let linked = ClaudeSession.byItem(sessions, items: items)
+        let others = sessions.filter { session in !linked.values.contains { $0.contains(session) } }
         VStack(alignment: .leading, spacing: 6) {
             // The figures beside the name, or when they don't fit there (a long name, items for you), under it.
             if let stats = store.stats[repo.checkout] {
@@ -298,6 +302,7 @@ struct RepoSection: View {
                                 ItemRow(item: item, devices: Devices.lights(item, app, installing: store.installingNow,
                                                                             running: repo.running), columns: columns,
                                         checkout: repo.checkout)
+                                ForEach(linked[item.id] ?? []) { SessionRow(session: $0, linked: true) }
                             }
                         }
                         .overlay {
@@ -307,6 +312,11 @@ struct RepoSection: View {
                             }
                         }
                     }
+                }
+            }
+            if !others.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(others) { SessionRow(session: $0) }
                 }
             }
             // An app's status error, the one line left under the list: with it the strips have no device columns and
@@ -383,13 +393,13 @@ extension RepoStatus {
     static let quietAfter: TimeInterval = 72 * 3600
 
     /// Whether the menu shows its section: not when it lists nothing and for `quietAfter` the fixer hasn't run in it,
-    /// no PR has merged into it and it wasn't registered. One with something to say (its status or its app's couldn't
+    /// no PR has merged into it and it wasn't registered. One with a Claude session open, or something to say (its status or its app's couldn't
     /// be read, this bugflow's status has no steps, or its app has a device behind or not answering, which the menubar
     /// icon's dot is about and its Installs link leads to) shows either way.
-    func shown(apps: [AppStatus], runs: RepoRuns?, now: Date = Date()) -> Bool {
+    func shown(apps: [AppStatus], runs: RepoRuns?, sessions: [ClaudeSession] = [], now: Date = Date()) -> Bool {
         let app = self.app(in: apps)
         if error != nil || items == nil || app?.error != nil || app?.needsAttention == true
-            || !visible(apps: apps).isEmpty { return true }
+            || !visible(apps: apps).isEmpty || !sessions.isEmpty { return true }
         let all = runs?.all ?? []
         if all.contains(where: { $0.state == .running }) { return true }
         let times = all.compactMap { $0.ended ?? $0.started }

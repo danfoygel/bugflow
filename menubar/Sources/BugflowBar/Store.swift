@@ -7,6 +7,9 @@ final class Store: ObservableObject {
     @Published private(set) var repos: [RepoStatus] = []
     @Published private(set) var runs: [String: RepoRuns] = [:]  // by checkout
     @Published private(set) var activity: [String: String] = [:]  // by session
+    /// The owner's Claude sessions open in the desktop app, by checkout, read with the runs.
+    @Published private(set) var sessions: [String: [ClaudeSession]] = [:]
+    private let sessionPRs = SessionPRs()
     /// Each repo's last 30 days, by checkout, kept from one drawing to the next: worked out again only for a repo whose
     /// GitHub side changed or that had a run end, or on a new day (updateStats).
     @Published private(set) var stats: [String: ProjectStats] = [:]
@@ -64,7 +67,9 @@ final class Store: ObservableObject {
     var waitingOnOwner: Int { repos.reduce(0) { $0 + $1.forOwner(fixing: fixing(in: $1.checkout)).count } }
     var running: [FixerRun] { repos.flatMap { runs[$0.checkout]?.running ?? [] } }
     /// The repos the menu has a section for (RepoStatus.shown): not those with nothing open and no recent fixer run.
-    var shownRepos: [RepoStatus] { repos.filter { $0.shown(apps: apps, runs: runs[$0.checkout]) } }
+    var shownRepos: [RepoStatus] {
+        repos.filter { $0.shown(apps: apps, runs: runs[$0.checkout], sessions: sessions[$0.checkout] ?? []) }
+    }
     /// Whether any app has a device that needs an update: the menubar icon shows an orange dot.
     var devicesBehind: Bool { apps.contains(where: \.needsAttention) }
     /// The menubar icon's dot: red while memory pressure holds fixer sessions back, orange while a device needs an
@@ -331,6 +336,8 @@ final class Store: ObservableObject {
             if !installingNow.subtracting(now).isEmpty { Task { await refreshApps() } }
             installingNow = now
         }
+        let open = ClaudeSession.byCheckout(sessionPRs.fill(ClaudeSession.read()), checkouts: repos.map(\.checkout))
+        if open != sessions { sessions = open }
         var found: [String: RepoRuns] = [:]
         var doing: [String: String] = [:]
         for repo in repos {

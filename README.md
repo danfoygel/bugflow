@@ -692,7 +692,8 @@ launchd job go to `apps-launchd.log`.
 
 [`menubar/`](menubar) is a macOS menubar app (14 or later) over every registered repo. A repo with nothing listed
 is left out once 72 hours have passed since its last fixer run, its last merged PR (anyone's) and its `bugflow register`
-(one whose status can't be read, or whose app has a device behind or not answering, shows either way). Each repo lists its open bug
+(one whose status can't be read, whose app has a device behind or not answering, or that has a Claude session open, shows
+either way). Each repo lists its open bug
 reports and its own PRs (ones that aren't fixes), newest first, each as a strip of the [state machine](docs/state-machine.svg)'s
 steps: triaged, device data, approved, fixed (a PR), reviewed, checks, risk check, screenshots and merged. Device data
 is a step only for a report triage asked it for ([above](#device-data)); the rest leave its slot empty. A PR's strip
@@ -744,6 +745,14 @@ changed since. The menu works the totals out only when a run ends, GitHub's side
 With anything red, **N for you** and **Open all** next to the repo's name open each in its own browser tab. With
 nothing listed, the repo is just its name, figures and links, unless its app's status can't be read: then that error shows
 under it in red.
+Each repo also lists your Claude Code sessions running in the desktop app in its checkout or a worktree inside it, with how
+long each has been working, waiting for you or idle; a click opens the session in the app. A session that opened a listed
+PR (or has Auto-fix on for it) is under that PR's row, or under the bug report's when the PR fixes one; the rest, those on
+an issue with no PR yet among them, are at the end, the latest started first. A session's PRs are in the app's session
+files (above); the sessions come from the files Claude Code keeps for its processes (`~/.claude/sessions`), so a session whose process
+has ended isn't listed until you open it again, nor are ones in a terminal or the fixer's own. Those files and the link
+that opens a session (`claude://claude.ai/epitaxy/<session>`) aren't documented: if they change, the list is empty or a
+click only brings up the app.
 While a fixer run is going the ladybug icon fills in, and the list shows a blinking yellow ladybug for each session
 going (device data and local reviews go beside the fixes): beside the latest step on the rows of the issues it's
 working on (every row of a grouped fix's box, even when the session names only its first issue, as its PR's review and
