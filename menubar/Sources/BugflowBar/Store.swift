@@ -241,6 +241,14 @@ final class Store: ObservableObject {
         return Set(now.devices.map { key(repo: now.repo, device: $0) })
     }
 
+    /// Whether a device is getting a build: from this app's Install now (which may still be building it or waiting for
+    /// its turn), or from any install going now. The second also covers an Install now from before this app was
+    /// relaunched, which goes on without it.
+    func isInstalling(_ app: AppStatus, on device: AppDevice) -> Bool {
+        let key = Self.key(app, device)
+        return installing.contains(key) || installingNow.contains(key)
+    }
+
     private struct InstallingNow: Decodable {
         let repo: String
         let devices: [String]

@@ -515,4 +515,18 @@ final class MenuTextTests: XCTestCase {
         XCTAssertNotNil(Pausable.optimizer.since(home: home))
         XCTAssertEqual(Pausable.allCases.map(\.rawValue), ["fixer", "installs", "optimizer"])   // bugflow pause's arguments
     }
+
+    /// An install goes on when the app is relaunched: the new one reads it from the install lock, while its holder lives.
+    func testInstallGoingIsReadFromTheLock() throws {
+        let home = NSTemporaryDirectory() + "bugflow-test-" + UUID().uuidString
+        let lock = home + "/install.lock"
+        try FileManager.default.createDirectory(atPath: lock, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        XCTAssertEqual(Store.installingNow(home: home), [])
+        try #"{"repo": "me/app", "devices": ["kim"]}"#.write(toFile: lock + "/installing", atomically: true, encoding: .utf8)
+        try "\(getpid())".write(toFile: lock + "/pid", atomically: true, encoding: .utf8)
+        XCTAssertEqual(Store.installingNow(home: home), [Store.key(repo: "me/app", device: "kim")])
+        try "99999999".write(toFile: lock + "/pid", atomically: true, encoding: .utf8)
+        XCTAssertEqual(Store.installingNow(home: home), [])
+    }
 }

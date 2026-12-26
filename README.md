@@ -653,6 +653,8 @@ bin/bugflow install                                     # the launchd jobs, bugf
   it releases the device and installs the updates' build of main on it now, building it first if need be. It
   refuses a main that didn't build or pass its tests, leaving the hold; a device the install doesn't reach after
   that stays released, and the updates bring it to main when they next see it.
+  A device that got the same main while the request waited its turn (pressed twice, say) isn't installed on again. App
+  installs shows **Installing…** in place of the button for any install going on a device, whoever started it.
 - **A name of its own on one device:** iOS shows an app under its `CFBundleDisplayName`, which is fixed when it's
   signed, and one build goes to every device. So `apps name <device> "<name>"` has each install on that device (the
   updates', `apps install` and `release --install` alike) put on a copy of the build: its `Info.plist`'s

@@ -1291,24 +1291,34 @@ def install_main(app, names, main, target, say=print):
     released already), from the updates' build of it, built first if need be. Under the updates' own lock, so a pass
     can't be building in that checkout meanwhile. A device left without it (the build failed, the lock wait ran out,
     or the device didn't take it) stays released: the updates bring it to the next main that builds when they next
-    see it."""
+    see it. A device that got this same main while this waited for the lock (Install now pressed twice, or a pass of
+    the updates) isn't installed on again, which would only quit the app once more."""
     state, short = state_dir(app["repo"]), target[:7]
     log = os.path.join(state, "build.log")
+    before = {name: last_install(app["repo"], name) for name in names}
     lock = Lock(os.path.join(HOME, "apps-run.lock"), f"installing {app['name']} by hand")
     if not lock.acquire(WAIT_LOCK, say):
         raise Failure("the updates have been running for 15 minutes: try again later")
     try:
         say(f"{app['name']}: {main} at {short}")
-        src = build_main(app, target, main)[0]
-        if not src:
+        results = {}
+        for name in names:
+            last = last_install(app["repo"], name)
+            if last != before[name] and last[1:3] == (main, target):
+                results[name] = "installed while this waited"
+                say(f"  {name:<10} {results[name]}")
+        left = [name for name in names if name not in results]
+        src = build_main(app, target, main)[0] if left else None
+        if left and not src:
             why = ("couldn't be signed here: it needs a provisioning profile the updates can't make: " + SIGNING_FIX
                    if failure_of(state, short) == "signing" else "didn't build or pass its tests")
             raise Failure(f"{main} at {short} {why} ({log})")
-        results = install(app, src, expand(names), main, say=say)
+        installed = install(app, src, expand(left), main, say=say) if left else {}
     finally:
         lock.release()
-    if results is None:
+    if installed is None:
         raise Failure("another install has held the devices for 15 minutes")
+    results.update(installed)
     for name, result in results.items():
         if result.startswith("installed"):
             release = os.path.join(state, f"release-{name}")

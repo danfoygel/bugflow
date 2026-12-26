@@ -12,6 +12,7 @@ import time
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import apps  # noqa: E402
@@ -938,6 +939,38 @@ class UpdateTests(Base):
         self.assertTrue(apps.read_lines(os.path.join(apps.HOME, "installs.log"))[-1].endswith(" hand"))
         self.release_install("sam")
         self.assertEqual(self.builds, [self.b])   # main's build is reused
+
+    def release_install_after(self, meanwhile, *devices):
+        """release_install() that waits for the updates' lock, with meanwhile() run before it gets it."""
+        acquire = apps.Lock.acquire
+
+        def waited(lock, *args):
+            if lock.path.endswith("apps-run.lock"):
+                meanwhile()
+            return acquire(lock, *args)
+
+        with mock.patch.object(apps.Lock, "acquire", waited):
+            return self.release_install(*devices)
+
+    def test_release_install_twice_installs_once(self):
+        # Install now pressed again while the first was going: the second waited for its lock, then finds main there.
+        self.log("sam", "main", self.a, "30")
+        code, out = self.release_install_after(lambda: self.log("sam", "main", self.target, "42"), "sam")
+        self.assertEqual(code, 0, out)
+        self.assertIn("installed while this waited", out)
+        self.assertEqual((self.installs, self.builds), ([], []))
+        self.assertFalse(os.path.exists(os.path.join(apps.state_dir("me/demo"), "release-sam")))
+        # Asked for on its own, main goes over itself as before; another device of the same request still gets it.
+        self.release_install("sam")
+        self.assertEqual(len(self.installs), 1)
+        self.release_install_after(lambda: self.log("sam", "main", self.target, "43"), "sam", "lee")
+        self.assertEqual(self.installs[1:], [u for n, u, _ in apps.devices() if n == "lee"])
+
+    def test_release_install_goes_on_when_another_build_landed_meanwhile(self):
+        self.log("sam", "main", self.a, "30")
+        code, out = self.release_install_after(lambda: self.log("sam", "feature", self.f, "11"), "sam")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.installs), 1)
 
     def test_release_install_that_doesnt_take_leaves_it_released(self):
         self.log("sam", "feature", self.f, "11")
