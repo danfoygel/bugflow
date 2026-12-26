@@ -314,7 +314,8 @@ the others, each made the first time two (or three, or four) fixes go at once th
 fix on a branch of its own (the fixer started by hand uses `bugflow-fixer-hand` beside them, which the runner never
 touches). Each slot has its own simulator too, `bugflow-<app>` for the first and `bugflow-<app>-2` and so on for the
 others, so fixes side by side never share a screen; the runner shuts each down once it's been idle half an
-hour, or at once when a fix is to start under memory pressure. A
+hour, or at once when a fix is to start under memory pressure. The fixer started by hand uses `bugflow-<app>-hand`,
+which the runner never shuts down. A
 `verify` command that names a simulator itself (`-destination 'platform=iOS Simulator,name=iPhone 17'`) is shared by
 every fix going in that repo: use `generic/platform=iOS Simulator` for builds where you can. Before each session the
 runner resets its worktree to a clean, detached `origin/main`, which leaves its git-ignored build folders alone, so a fix's

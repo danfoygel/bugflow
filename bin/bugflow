@@ -1592,14 +1592,15 @@ memory_release() {
 # with a run or side job going aside), and this repo's in each slot with no session going. sims_idle leaves this
 # repo's alone while the run goes, so without this a run held would wait on memory its own finished fixes' simulators
 # hold. Once per slot (run_lanes' `sims_down`, until a session starts in it again), and not while a side job goes,
-# which may be using one: looked at again at the next poll.
+# which may be using one: looked at again at the next poll. A session by hand has one of its own (bugflow-<app>-hand),
+# never shut down here.
 sims_release() {
     local n count=0
     command -v xcrun >/dev/null 2>&1 || return 0
     sims_idle 0
     if [ "$(side_count)" -gt 0 ]; then sims_down=(); return 0; fi
     for ((n = 1; n <= FIXERS; n++)); do
-        [ -z "${lane_pid[n]:-}" ] && [ -z "${sims_down[n]:-}" ] || continue
+        [ -z "${lane_pid[n]:-}${sims_down[n]:-}" ] || continue
         sims_down[n]=1
         # Fails for one that's shut down already, or never made.
         xcrun simctl shutdown "$(slot_simulator "$n")" >/dev/null 2>&1 && count=$((count + 1))

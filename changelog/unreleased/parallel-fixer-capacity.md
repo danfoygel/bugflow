@@ -5,4 +5,5 @@ slot's simulator also stays booted for half an hour after a fix, so the next one
 down while a run was going in its repo, one held for memory included: three finished fixes' simulators (3 to 4 GB each)
 could keep the pressure up, and the next fixes waiting, with nothing running. Now a run with fixes to start under memory
 pressure shuts down every simulator no session is using, its own and other repos', and says so in `check.log`. The next
-fix in that slot boots its simulator again. Run `bugflow update` on the Mac.
+fix in that slot boots its simulator again. A fixer started by hand now has a simulator of its own,
+`bugflow-<app>-hand`, which the runner never shuts down. Run `bugflow update` on the Mac.

@@ -3447,7 +3447,8 @@ def render(cfg, template):
                                 BUGFLOW_RUNNER=1, or the fixer slot's it names in BUGFLOW_WORKTREE;
                                 CLOSEOUT_WORKTREE for its close-out, with BUGFLOW_RUNNER=closeout, else WORKTREE-hand,
                                 for a session by hand) or `simulator` (the app's own, "bugflow-<app>", or the fixer
-                                slot's the runner names in BUGFLOW_SIMULATOR, so fixes side by side never share one)
+                                slot's the runner names in BUGFLOW_SIMULATOR, so fixes side by side never share one;
+                                "bugflow-<app>-hand" for a session by hand, which the runner never shuts down)
       {{list:key}}              a list of commands, one "- `command`" line each, indented as the placeholder is
                                 (alone on its line)
       {{section:Name}}          bugflow.md's `## Name` section (empty if it has none)
@@ -3468,7 +3469,10 @@ def render(cfg, template):
             return os.path.join(cfg.checkout, path)
         if key == "simulator":
             app = cfg.get("app")
-            slot = os.environ.get("BUGFLOW_SIMULATOR") if os.environ.get("BUGFLOW_RUNNER") == "1" else None
+            runner = os.environ.get("BUGFLOW_RUNNER")
+            if not runner:
+                return f"bugflow-{app}-hand"
+            slot = os.environ.get("BUGFLOW_SIMULATOR") if runner == "1" else None
             return slot if slot and re.fullmatch(rf"bugflow-{re.escape(str(app))}(-\d+)?", slot) else f"bugflow-{app}"
         if key == "bugflow":
             return os.environ.get("BUGFLOW_BIN") or os.path.join(os.path.dirname(HERE), "bin", "bugflow")
