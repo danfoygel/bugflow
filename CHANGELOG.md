@@ -5,6 +5,11 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**Setup recommends reviewing the fixer's PRs on the Mac.** `bugflow-setup` left `review.local` off unless the owner asked
+for it; now it recommends it, and `templates/bugflow.json` sets it, since a round of findings takes minutes inside the
+fixer's session instead of a wait for GitHub Actions. Repos already set up keep what their `bugflow.json` says, and one
+that doesn't set it still has its reviews in Actions.
+
 **Install now pressed twice installs once.** The menubar forgot an install that was going when it was relaunched (an
 update of bugflow, say), so its button came back and a second press installed the same build again, quitting the app
 once more. App installs now shows "Installing…" for any install going on a device, whoever started it, and
