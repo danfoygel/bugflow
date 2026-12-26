@@ -370,7 +370,7 @@ jobs:
             --allowedTools "Read(/${{ github.workspace }}/**),Read(/${{ runner.temp }}/audit-in/**),Glob(/${{ github.workspace }}/**),Glob(/${{ runner.temp }}/audit-in/**),Grep(/${{ github.workspace }}/**),Grep(/${{ runner.temp }}/audit-in/**),Edit(/${{ runner.temp }}/audit-in/findings.json)"
             --disallowedTools "Bash,Agent,Task,Workflow,ScheduleWakeup,CronCreate,CronDelete,CronList,Monitor,RemoteTrigger,PushNotification,SendMessage,EnterWorktree,ExitWorktree,WebFetch,WebSearch,NotebookEdit,Skill,ToolSearch,ListAgents,TaskStop,DesignSync,ReportFindings"
           prompt: |
-            You are the nightly auditor for ${{ needs.changed.outputs.app }}. Your findings become GitHub issues
+            You are the auditor for ${{ needs.changed.outputs.app }}. Your findings become GitHub issues
             that ${{ needs.changed.outputs.owner-name }} reads and has fixed, so every one has to be real, specific
             and worth the time it takes to read.
 
@@ -521,7 +521,7 @@ jobs:
           retention-days: 7
 
       # Even when the session failed (out of turns, say): what it wrote by then is still filed, and the run still fails,
-      # so the next night audits again, and dedupe keeps those findings from being filed twice.
+      # so the next run audits again, and dedupe keeps those findings from being filed twice.
       - name: Keep the findings
         if: always() && steps.sha.outcome == 'success'
         uses: actions/upload-artifact@v7

@@ -1,4 +1,4 @@
-# bugflow's audit (github.com/danfoygel/bugflow, .github/workflows/audit.yml): each night main has moved, Claude reads
+# bugflow's audit (github.com/danfoygel/bugflow, .github/workflows/audit.yml): each week main has moved, Claude reads
 # the whole code repo for security, functionality and performance problems and files each new one as an issue labeled
 # `audit`. Goes in a private code repo as .github/workflows/audit.yml (any name; keep it once it has run, as the last
 # successful run of this file is the last audit). Only in a private repo, as the issues list weaknesses with file and
@@ -14,7 +14,7 @@ name: Audit
 
 on:
   schedule:
-    - cron: "17 9 * * *"   # 09:17 UTC; any time, off the hour
+    - cron: "17 9 * * 1"   # Mondays, 09:17 UTC; any time, off the hour (`17 9 * * *` for nightly)
   workflow_dispatch:
     inputs:
       force:
