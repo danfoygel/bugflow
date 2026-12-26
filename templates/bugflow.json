@@ -13,7 +13,7 @@
   "checks_after_merge": [
     "the unit tests"
   ],
-  "review": { "local": false, "model": "claude-opus-5-5", "effort": "high", "budget_usd": 10 },
+  "review": { "local": true, "model": "claude-opus-5-5", "effort": "high", "budget_usd": 10 },
   "optimize": { "min_fixes": 10, "min_hours": 24, "model": "opus", "effort": "high", "budget_usd": 15 },
   "fixer": {
     "large": { "model": "opus", "effort": "high", "budget_usd": 80 },
