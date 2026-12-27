@@ -643,14 +643,16 @@ no plan. Triage plans from what you find.
    scripts than the notes and triage go by, so don't run them from there: make a temporary worktree at main,
    `git -C {{checkout}} fetch origin --quiet; D=$(mktemp -d)/main; git -C {{checkout}} worktree add --quiet --detach
    "$D" origin/main; echo "$D"`, and run every command of the notes that uses the repo's files (its scripts, a build of
-   its tools) from that folder. Git-ignored files, such as `CLAUDE.local.md`, are only in `{{checkout}}`: read them
-   there. This repo's notes:
+   its tools) from that folder. Git-ignored files (`CLAUDE.local.md`, a device list, a `.env`) are only in
+   `{{checkout}}`: read them there, and before you run a script that reads one from its own folder, symlink that file
+   to the same path in the worktree (`ln -s`). Copies of the data go where the notes say, never in the worktree, which
+   is deleted: a path the notes give inside the repo means `{{checkout}}`'s. This repo's notes:
 
 {{section:Devices}}
 
    Then read the data to answer each question, with the code in that worktree to make sense of it. Never switch
-   `{{checkout}}`'s branch or edit it. Copies of device data are private: keep them out of every repo and that worktree,
-   and delete them when you're done unless the notes say otherwise. Whether or not you got the data, remove the worktree
+   `{{checkout}}`'s branch or edit it. Copies of device data are private: keep them out of every repo, and delete
+   them when you're done, unless the notes say otherwise. Whether or not you got the data, remove the worktree
    before you finish: `git -C {{checkout}} worktree remove --force <its path>`.
 3. Comment (first line `<!-- claude-desktop -->`):
    ```
