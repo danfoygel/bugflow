@@ -65,7 +65,7 @@ class RiskTests(unittest.TestCase):
         self.assertEqual(len(review.rate("high\n" + "x" * 30000)[1]), review.RISK_LIMIT)
 
     def test_unclear_is_high(self):
-        for answer in ("", "probably low", "high", "medium\n- hmm"):
+        for answer in ("", "probably low", "high", "sensitive", "medium\n- hmm"):
             rating, reasons = review.rate(answer)
             self.assertEqual(rating, "high", answer)
             self.assertTrue(reasons.startswith("- The risk check didn't give a clear answer."), answer)

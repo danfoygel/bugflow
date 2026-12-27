@@ -141,5 +141,5 @@ would show any weakness before it's fixed"), not that bugflow recommends the aud
 `bugflow config`, `bugflow check` and `bugflow status` for the checkout; `gh workflow list --repo` for both repos;
 `gh secret list` for both; `gh label list` for the nine labels in the bug repository (recommend-fix,
 recommend-investigate, recommend-close, approved, fixing, pr-open, size-small, size-large, needs-device; and
-`bug_label`, if set) and seven in the code repo
-(fixer, risk-high, risk-low, hold, screenshots, needs-screenshots, awaiting-approval), all of them in the code repo when it holds the bugs; `bugflow logs`.
+`bug_label`, if set) and nine in the code repo
+(fixer, bugflow-optimize, risk-high, sensitive-area, risk-low, hold, screenshots, needs-screenshots, awaiting-approval), all of them in the code repo when it holds the bugs; `bugflow logs`.

@@ -616,6 +616,7 @@ jobs:
           # The whole analysis after the first line, as runner/review.py's rate() (RISK_LIMIT).
           reasons=$(tail -n +2 "$ANSWER" 2>/dev/null | sed '/./,$!d' | head -c 20000 || true)
           case "$answer" in low) risk=low ;; sensitive|sensitivearea) risk=sensitive ;; *) risk=high ;; esac
+          [ -n "$reasons" ] || [ "$risk" = low ] || risk=high
           if [ "$risk" = high ]; then
             if [ "$answer" != high ] || [ -z "$reasons" ]; then
               reasons=$(printf -- "- The risk check didn't give a clear answer.\n\n%s" "$reasons")

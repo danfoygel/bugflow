@@ -655,7 +655,7 @@ def rate(answer):
     body = "\n".join(lines[1:]).strip()[:RISK_LIMIT]
     if word == "low":
         return "low", body
-    if word in ("sensitive", "sensitivearea"):
+    if word in ("sensitive", "sensitivearea") and body:
         return "sensitive", body
     if word != "high" or not body:
         body = ("- The risk check didn't give a clear answer.\n\n" + body).strip()

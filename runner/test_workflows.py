@@ -442,6 +442,11 @@ class RiskFailsClosedTests(unittest.TestCase):
         self.assertIn("--add-label risk-high --remove-label risk-low,sensitive-area", posted)
         self.assertIn("didn't give a clear answer", posted)
 
+    def test_a_sensitive_area_with_no_reasons_is_high(self):
+        out, posted = self.decide("sensitive\n")
+        self.assertEqual(out, "risk=high\n")
+        self.assertIn("didn't give a clear answer", posted)
+
     def test_a_sensitive_area_has_its_own_name(self):
         out, posted = self.decide("sensitive\n- changes the runner; no problem found\n")
         self.assertEqual(out, "risk=sensitive\n")
