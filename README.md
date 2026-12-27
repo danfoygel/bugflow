@@ -12,7 +12,7 @@ cloud, or bugflow's runner on the Mac (✦ where a Claude session does it).
 | Part | Where | What |
 |---|---|---|
 | [`triage.yml`](.github/workflows/triage.yml) | reusable workflow, called from the bug repository (or the code repo) | Claude reads the report and the code, posts a plan, labels `recommend-fix` / `-investigate` / `-close` and sizes it `size-small` / `size-large`, retitling the issue when its title no longer fits (not when it's close enough, or someone with write access renamed it); a 👍 or `/approve` from the owner approves it: the runner on the Mac labels it `approved` and `recommend-fix` at its next check, with no Action run for it (never one in a comment BugFiler posted for an app's reporter, [which is theirs](#the-fixer-on-the-mac)). When the answer is on a device, it [hands the report to the fixer](#device-data) for the data first (`needs-device`) |
-| [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs and, separately, rates its risk (`risk-low` / `risk-high`, in a comment that says, for a high one, what the impact is, why, and how to verify and mitigate it); the fixer's PRs are merged by bugflow's runner when low risk, the review looks good and the other checks have passed (never one that changes `.github/` or deletes or skips a test), or, when they change what's on screen, [on your 👍](#screenshots-and-your-); your own never do (or, with `review.local`, the fixer's PRs are [reviewed on the Mac](#local-review-of-the-fixers-prs)) |
+| [`review.yml`](.github/workflows/review.yml) | reusable workflow, called from the code repo | Claude reviews each of the owner's PRs and, separately, rates its risk (`risk-low` / `sensitive-area` / `risk-high`, in a comment that says, for a high one, what the impact is, why, and how to verify and mitigate it; sensitive area: no real problem found, but on `bugflow.md`'s sensitive areas list, so it waits for you too); the fixer's PRs are merged by bugflow's runner when low risk, the review looks good and the other checks have passed (never one that changes `.github/` or deletes or skips a test), or, when they change what's on screen, [on your 👍](#screenshots-and-your-); your own never do (or, with `review.local`, the fixer's PRs are [reviewed on the Mac](#local-review-of-the-fixers-prs)) |
 | [`audit.yml`](.github/workflows/audit.yml) | reusable workflow, called from a code repo on a schedule (a private one, unless it opts in) | [the audit](#the-audit): each week main has moved, Claude reads the whole code repo and files each new security, functionality or performance problem it finds as an issue (`audit`), a bug report for triage and the fixer when the code repo's issues are reports |
 | [`bin/bugflow`](bin/bugflow) | this Mac, from launchd | checks GitHub for work (no tokens spent) and starts Claude headless with the fixer's instructions, a session per job on its tier's model: the ones that write code one at a time per repo, the rest beside them |
 | [`fix-approved-bugs`](plugin/skills/fix-approved-bugs/SKILL.md) | the plugin's skill, and the fixer's instructions | close out merged fixes, address reviews, pull device data for triage, implement approved plans in worktrees |
@@ -38,7 +38,9 @@ Each code repo has two files, read from `main` by every part (a PR can't change 
 - **`.github/bugflow.md`**: short notes per prompt, under `## About`, `## Triage`, `## Review`, `## Risk`, `## Fix`
   and `## Privacy`, and optionally `## Ship` for [`shipit`](#shipping-a-change-shipit), `## Devices` for
   [device data](#device-data) and `## Audit` for [the audit](#the-audit). The repo's CLAUDE.md stays the source for
-  how the app works. Start from [`templates/bugflow.md`](templates/bugflow.md).
+  how the app works. Start from [`templates/bugflow.md`](templates/bugflow.md). `Risk` can list the app's sensitive
+  areas: a change there always waits for you, rated "sensitive area" when it looks right and high only for a real
+  problem (older notes' "always high" is read as that list).
 
 ## Bugs in the code repo itself
 
@@ -363,11 +365,11 @@ didn't label is caught too (it goes back to the fixer once).
   bare 👍 or a 👍 reaction, anywhere, or there's no log to tell (one still going holds it until its log is written a
   minute past it); one that only fixed, reviewed or commented doesn't hold your 👍 back. That catches a session doing it plainly, not one bent on hiding it; and only the runner's
   sessions are logged: a fixer you start by hand, `shipit` or any other Claude session of yours isn't, so only its
-  instructions keep it from a 👍. Never on a high-risk fix either: a 👍 merges only what a low rating would have let
+  instructions keep it from a 👍. Never on a high-risk or sensitive-area fix either: a 👍 merges only what a low rating would have let
   through anyway. When none of a PR's 👍s counted that way, the runner says so on it ("👍 That didn't count") once no
   such session is going, so you know to give another.
 - A review whose summary doesn't say **On screen:** (an older one, or one that left it out) fails closed: the PR
-  waits for your 👍 as if it changed the screen. High-risk fixes and `hold` (a change to `.github/`, a skipped test, a fix of a
+  waits for your 👍 as if it changed the screen. High-risk and sensitive-area fixes and `hold` (a change to `.github/`, a skipped test, a fix of a
   broken main) stay yours to merge. Low-risk fixes with nothing on screen merge by themselves, as before.
 
 ### Verify
@@ -712,8 +714,8 @@ is a step only for a report triage asked it for ([above](#device-data)); the res
 leaves the first four out; one of the code repo's own issues (`code_issues`) is marked `</>`. **Green** is done, **yellow** is under way, and blinks
 (triage reading it, the fixer at work, Claude reviewing or rating the risk, checks running), or left to bugflow, steady (the fixer starting it or a merge at the next check)
 or to your own PR's Claude session (below), **red** waits on you (approve, answer triage, close, 👍 the screenshots,
-read a high risk rating, merge your own PR or a high-risk or held fix, findings after two rounds, checks or conflicts the fixer couldn't fix),
-and a dashed outline isn't reached yet. A high risk rating is dashed too while the fixer or your PR's Claude session is
+read a high risk or sensitive area rating, merge your own PR or a high-risk, sensitive-area or held fix, findings after two rounds, checks or conflicts the fixer couldn't fix),
+and a dashed outline isn't reached yet. Such a rating is dashed too while the fixer or your PR's Claude session is
 on the review's findings, since its push is rated again; it's red once they're dealt with, or nobody is on them.
 Your own PR's findings, failing checks and conflicts are yellow, not red, while
 a Claude Code session in the desktop app has Auto-fix on for it: bugflow reads the app's session files on this Mac
@@ -811,7 +813,7 @@ the menu (and `menu-paused.png`, as it shows a pause, without pausing anything, 
 | Bug repository (or the code repo) | | Code repo | |
 |---|---|---|---|
 | `recommend-fix` / `-investigate` / `-close` | triage's recommendation (an approval makes it `recommend-fix`); removing it re-runs triage (not the runner's own swap as it approves) | `fixer` | opened by the fixer |
-| `approved` | the owner approved the plan; a changed plan or a reopen takes it off | `risk-low` / `risk-high` | the risk check's rating (every reviewed PR; only the fixer's act on it) |
+| `approved` | the owner approved the plan; a changed plan or a reopen takes it off | `risk-low` / `sensitive-area` / `risk-high` | the risk check's rating (every reviewed PR; only the fixer's act on it) |
 | `fixing` | a fixer run has claimed it | `hold` | never merge automatically |
 | `pr-open` | its fix PR is open | `screenshots` | the fixer put screenshots of the fix in its body |
 | `size-small` / `size-large` | triage's size of the fix: the fixer's model; swap it to override | `needs-screenshots` | changes what's on screen, but has no screenshots: on hold for the owner |

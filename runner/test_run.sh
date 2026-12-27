@@ -1557,7 +1557,7 @@ calls=$(cat "$L/gh-calls")
 grep -q "^api repos/me/demo/statuses/$first -f state=pending" <<<"$calls" || fail "pending status"
 grep -q "^api repos/me/demo/statuses/$first -f state=failure .*merge after fixes" <<<"$calls" || fail "failure status"
 grep -q "^api repos/me/demo/statuses/$second -f state=success .*looks good to merge" <<<"$calls" || fail "success status"
-grep -qx "pr edit 9 --repo me/demo --add-label risk-low --remove-label risk-high" <<<"$calls" || fail "risk label"
+grep -qx "pr edit 9 --repo me/demo --add-label risk-low --remove-label risk-high,sensitive-area" <<<"$calls" || fail "risk label"
 grep -qx "pr merge 9 --repo me/demo --merge --match-head-commit $second" <<<"$calls" || fail merge
 [ "$(grep -c '^pr merge' <<<"$calls")" = 1 ] || fail "merged once"
 posted=$(cat "$L/posted")

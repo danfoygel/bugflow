@@ -25,8 +25,10 @@ One to three sentences: what the app is, who uses it, how bug reports get filed,
 ## Risk
 
 Where a mistake would hurt most in this app, for the risk check to read closely: the stored formats, the parts that
-guard a rule, the parts that run unattended, named by path. A correct change there is still low risk. For one that
-should wait for you even when it's right, say "always high" and what it is; keep that list short.
+guard a rule, the parts that run unattended, named by path. A correct change there is still low risk.
+
+Sensitive areas, which always wait for you even when the change looks right: list them here, or delete this line. A
+change there is rated "sensitive area", not high, unless it has a real problem. Keep the list short.
 
 ## Fix
 
