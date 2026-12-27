@@ -3746,7 +3746,7 @@ class OptimizeTests(unittest.TestCase):
             "issue-4.md": "# Pathy\n\nSee /Users/someone/Library/Caches/x.",
             "issue-45.md": "# Mailer\n\nReported by sam.smith@example.com.",
             "issue-5.md": "# Second\n\n" + bugflow.OPTIMIZE_MARK + "\nBody.",
-            "issue-6.md": "# Third\n\nBody.",
+            "issue-6.md": "# Third\n\n" + bugflow.OPTIMIZE_BYLINE + "\n\nBody.",
             "issue-7.md": "# Fourth\n\nBody.",
             "comment-3.md": "Worse now: 20 minutes.",
             "comment-9.md": "On a closed one.",
@@ -3775,8 +3775,9 @@ class OptimizeTests(unittest.TestCase):
             self.assertEqual(command[command.index("--label") + 1], "bugflow-optimize")
             self.assertEqual(command.count("--label"), 1)
             self.assertEqual(command[command.index("--repo") + 1], "me/demo")
-            self.assertTrue(text.startswith(bugflow.OPTIMIZE_MARK + "\n"))
+            self.assertTrue(text.startswith(bugflow.OPTIMIZE_MARK + "\nCreated by *Optimizer*\n\n"))
             self.assertEqual(text.count(bugflow.OPTIMIZE_MARK), 1)
+            self.assertEqual(text.count(bugflow.OPTIMIZE_BYLINE), 1)
         comments = [(c, body) for c, body in posted if c[1:3] == ["issue", "comment"]]
         self.assertEqual([c[3] for c, _ in comments], ["3"])
         self.assertEqual(comments[0][1], bugflow.OPTIMIZE_MARK + "\nWorse now: 20 minutes.")

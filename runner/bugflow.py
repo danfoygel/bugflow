@@ -236,6 +236,8 @@ OPTIMIZE_FIRST_DAYS = 7      # its first go looks back this far from the first c
 OPTIMIZE_ASK_EVERY = 3600    # seconds between its GitHub counts while it isn't due, though the runner checks every 1-2 min
 OPTIMIZE_LABEL = "bugflow-optimize"
 OPTIMIZE_MARK = "<!-- bugflow-optimize -->"
+# On top of each issue the optimizer files: GitHub shows the owner as its author, whose gh login files it.
+OPTIMIZE_BYLINE = "Created by *Optimizer*"
 OPTIMIZE_MAX_ISSUES = 3      # new issues a go in each repo: the runner files no more, whatever the session proposes
 # bugflow's own repo (BUGFLOW_REPO for tests): where the optimizer files what only bugflow itself could change (its
 # runner, the fixer's instructions, the review's prompts), from every repo that runs it.
@@ -4081,9 +4083,9 @@ def optimize_post(cfg, folder, now=None):
     (code_report_label: code_issues' or bug_label; bugflow's own, from its main, in bugflow's repo from another's:
     bugflow_report_label), so triage plans it and it waits only for the owner's approval;
     and comment-<N>.md, a comment on issue N,
-    only one of that repo's open bugflow-optimize issues (asked again now). Each body starts with OPTIMIZE_MARK. One
-    that holds a token or key, an email address or a path on this Mac, or repeats an issue's title (open, or closed in
-    the last OPTIMIZE_RECENT_DAYS) isn't posted, and nor is one for bugflow's repo from another that names the app or
+    only one of that repo's open bugflow-optimize issues (asked again now). Each body starts with OPTIMIZE_MARK, an
+    issue's then with OPTIMIZE_BYLINE. One that holds a token or key, an email address or a path on this Mac, or
+    repeats an issue's title (open, or closed in the last OPTIMIZE_RECENT_DAYS) isn't posted, and nor is one for bugflow's repo from another that names the app or
     its repos (private_names) or has a #N. A line per proposal, saying what became of it."""
     out = os.path.join(folder, "out")
     now = datetime.now(timezone.utc) if now is None else now
@@ -4127,8 +4129,11 @@ def optimize_post(cfg, folder, now=None):
         if problem:
             said.append(f"{name}: not posted, {problem}")
             continue
-        if not text.startswith(OPTIMIZE_MARK):
-            text = f"{OPTIMIZE_MARK}\n{text}"
+        text = text.removeprefix(OPTIMIZE_MARK).lstrip()
+        if issue:
+            # Once, should the session have copied it from the filed issues it reads.
+            text = f"{OPTIMIZE_BYLINE}\n\n{text.removeprefix(OPTIMIZE_BYLINE).lstrip()}"
+        text = f"{OPTIMIZE_MARK}\n{text}"
         if issue and target["theirs"]:
             # bugflow's repo from another's optimizer: bugflow's own report label (bugflow_report_label), read once,
             # for the first issue that's posted.
