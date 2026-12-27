@@ -236,6 +236,8 @@ OPTIMIZE_FIRST_DAYS = 7      # its first go looks back this far from the first c
 OPTIMIZE_ASK_EVERY = 3600    # seconds between its GitHub counts while it isn't due, though the runner checks every 1-2 min
 OPTIMIZE_LABEL = "bugflow-optimize"
 OPTIMIZE_MARK = "<!-- bugflow-optimize -->"
+# Starts the title of each issue the optimizer files: GitHub shows the owner as its author, whose gh login files it.
+OPTIMIZE_TITLE = "Optimizer: "
 OPTIMIZE_MAX_ISSUES = 3      # new issues a go in each repo: the runner files no more, whatever the session proposes
 # bugflow's own repo (BUGFLOW_REPO for tests): where the optimizer files what only bugflow itself could change (its
 # runner, the fixer's instructions, the review's prompts), from every repo that runs it.
@@ -4014,6 +4016,13 @@ def optimize_inputs(cfg, folder, since):
         json.dump(fixes, f, indent=1)
 
 
+def plain_title(title):
+    """An issue's title less OPTIMIZE_TITLE, which ones filed before it lack and the session may copy."""
+    title = (title or "").strip()
+    prefix = OPTIMIZE_TITLE.strip()
+    return title[len(prefix):].strip() if title.lower().startswith(prefix.lower()) else title
+
+
 def proposal(path):
     """A proposal file's (title, body): its first line, less a leading #, and the rest."""
     with open(path, errors="replace") as f:
@@ -4076,7 +4085,8 @@ def bugflow_report_label(repo):
 def optimize_post(cfg, folder, now=None):
     """Files what the optimizer's session proposed in `folder`/out (it writes files; this posts them, as the owner,
     through `gh`), each in its repo (optimize_targets: the code repo's, or with a bugflow- prefix bugflow's):
-    issue-<n>.md, a new issue each (its first line the title, the rest the body), at most OPTIMIZE_MAX_ISSUES a repo,
+    issue-<n>.md, a new issue each (its first line the title, after OPTIMIZE_TITLE, the rest the body), at most
+    OPTIMIZE_MAX_ISSUES a repo,
     labeled bugflow-optimize (made if it isn't there) and the label that makes it a bug report in its repo
     (code_report_label: code_issues' or bug_label; bugflow's own, from its main, in bugflow's repo from another's:
     bugflow_report_label), so triage plans it and it waits only for the owner's approval;
@@ -4108,13 +4118,15 @@ def optimize_post(cfg, folder, now=None):
         if target["filed"] is None:
             filed = gh("issue", "list", "--repo", repo, "--label", OPTIMIZE_LABEL, "--state", "all", "--limit", "200",
                        "--json", "number,title,state,closedAt") or []
-            target["recent"] = {(i.get("title") or "").strip().lower() for i in filed
+            target["recent"] = {plain_title(i.get("title")).lower() for i in filed
                                 if i.get("state") == "OPEN" or (i.get("closedAt") and now - when(i["closedAt"])
                                                                 < timedelta(days=OPTIMIZE_RECENT_DAYS))}
             target["open"] = {i.get("number") for i in filed if i.get("state") == "OPEN"}
             target["filed"] = filed
         title, text = proposal(path)
-        if not issue:
+        if issue:
+            title = plain_title(title)
+        else:
             text = "\n".join(filter(None, [title, text])).strip()
             title = "comment"
         problem = proposal_problem(title, text, target["names"])
@@ -4149,7 +4161,8 @@ def optimize_post(cfg, folder, now=None):
         report = ["--label", target["report"]] if issue and target["report"] not in (None, "", OPTIMIZE_LABEL) else []
 
         def post(labels):
-            command = (["issue", "create", "--repo", repo, "--label", OPTIMIZE_LABEL, *labels, "--title", title]
+            command = (["issue", "create", "--repo", repo, "--label", OPTIMIZE_LABEL, *labels, "--title",
+                        OPTIMIZE_TITLE + title]
                        if issue else ["issue", "comment", number, "--repo", repo])
             return subprocess.run(["gh", *command, "--body-file", "-"], input=text, capture_output=True, text=True,
                                   timeout=60)
@@ -4170,7 +4183,7 @@ def optimize_post(cfg, folder, now=None):
         if issue:
             target["opened"] += 1
             target["recent"].add(title.lower())
-            said.append(f"opened {posted.stdout.strip()}: {title}")
+            said.append(f"opened {posted.stdout.strip()}: {OPTIMIZE_TITLE}{title}")
         else:
             said.append(f"commented on {repo}#{number}: {posted.stdout.strip()}")
     return said

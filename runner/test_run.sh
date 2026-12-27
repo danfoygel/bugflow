@@ -1282,14 +1282,14 @@ grep -qx "Read(/$ROOT/\*\*)" "$T/claude-args" && fail "the optimizer reads all o
 grep -q "^Your inputs are in $T/optimize/me--demo/" "$T/claude-args" || fail "the optimizer's first message names its inputs"
 for input in digest.md filed.json filed-bugflow.json fixes.json; do [ -s "${digest[0]%/*}/$input" ] || fail "the optimizer's $input"; done
 # The runner files its proposal, labeled, and says so.
-grep -qx 'issue create --repo me/demo --label bugflow-optimize --title Cache the build --body-file -' "$T/gh-calls" \
+grep -qx 'issue create --repo me/demo --label bugflow-optimize --title Optimizer: Cache the build --body-file -' "$T/gh-calls" \
     || fail "the optimizer's proposal filed: $(grep 'issue create' "$T/gh-calls")"
-grep -q 'the optimizer: opened https://github.com/me/demo/issues/50: Cache the build' "$state/check.log" \
+grep -q 'the optimizer: opened https://github.com/me/demo/issues/50: Optimizer: Cache the build' "$state/check.log" \
     || fail "check.log about the optimizer's issue"
 # What only bugflow could fix goes to bugflow's own repo.
-grep -qx 'issue create --repo me/bugflow --label bugflow-optimize --title Retry a flaky build once --body-file -' \
+grep -qx 'issue create --repo me/bugflow --label bugflow-optimize --title Optimizer: Retry a flaky build once --body-file -' \
     "$T/gh-calls" || fail "the optimizer's proposal for bugflow filed: $(grep 'issue create' "$T/gh-calls")"
-grep -q 'opened https://github.com/me/bugflow/issues/7: Retry a flaky build once' "$state/check.log" \
+grep -q 'opened https://github.com/me/bugflow/issues/7: Optimizer: Retry a flaky build once' "$state/check.log" \
     || fail "check.log about the optimizer's issue for bugflow"
 grep -A2 -x -- --append-system-prompt "$T/claude-args" | grep -q "^You are bugflow's optimizer for Demo" \
     || fail "the optimizer's instructions in its system prompt"
