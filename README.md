@@ -418,8 +418,9 @@ again to retry. Triage plans again without the data, and the menubar's device li
 the report. Triage asks at most twice per issue.
 
 It's on once the code repo's `.github/bugflow.md` has a `## Devices` section: which devices, the commands that copy
-and read their data, where copies go and when to delete them, and what the fixer must never do to a device. Without
-one, triage only says in its plan what to pull.
+and read their data, where copies go and when to delete them, and what the fixer must never do to a device. The fixer
+runs the repo's scripts from a temporary worktree at `origin/main`, so a checkout that's behind doesn't matter. Without
+the section, triage only says in its plan what to pull.
 
 ### Local review of the fixer's PRs
 
