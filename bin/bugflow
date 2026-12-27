@@ -149,7 +149,7 @@ CLAUDE=${BUGFLOW_CLAUDE:-claude}   # a stand-in for tests (runner/test_run.sh)
 # ~/.claude/CLAUDE.md too, none of which a session needs: its model, effort, permission mode and login come from here.
 # The interrupt hook still loads (--settings isn't one of these sources). On the /renames too, whose resume would run
 # SessionStart hooks.
-REPO_SETTINGS=(--setting-sources project,local)
+REPO_SETTINGS=(--setting-sources "project,local")
 SESSION_FLAGS=(--strict-mcp-config --exclude-dynamic-system-prompt-sections --system-prompt-snapshot on
     --disable-slash-commands "${REPO_SETTINGS[@]}" --disallowedTools Workflow "Bash(gh issue reopen:*)")
 # With review.local, the fixer reviews its own change before it pushes (SKILL.md's step 4b): a subagent of its session,

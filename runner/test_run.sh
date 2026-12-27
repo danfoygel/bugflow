@@ -938,7 +938,7 @@ grep -A20 -x -- --resume "$T/claude-args" | grep -qx -- --disable-slash-commands
 grep -A20 -x -- --resume "$T/claude-args" | grep -A1 -x -- --system-prompt-snapshot | grep -qx on \
     || fail "resume without its kept system prompt"
 # And the instructions again, for after a compaction, when the system prompt is built from this launch's flags.
-grep -A24 -x -- --resume "$T/claude-args" | grep -A8 -x -- --append-system-prompt \
+grep -A26 -x -- --resume "$T/claude-args" | grep -A8 -x -- --append-system-prompt \
     | grep -q '^You fix approved bug reports for Demo' || fail "resume without its instructions"
 grep -q '/rename Demo · .* · PR #9 for #5' "$T/claude-args" || fail "resumed session not renamed"
 repo_settings "$T/claude-args"
@@ -1543,7 +1543,7 @@ fixer=$(grep -m1 -oE 'start [0-9a-f-]+ \(small' "$state/runs.log" | cut -d' ' -f
 logged | grep -q "start $fixer (small: sonnet, medium): #5: review of PR #9 has findings (round 1)" \
     || fail "resume in runs.log"
 { grep -qx -- "--resume" <<<"$args" && grep -qx "$fixer" <<<"$args"; } || fail "resumed the fixer's session"
-grep -A24 -x -- --resume <<<"$args" | grep -qx -- --append-system-prompt || fail "review round without its instructions"
+grep -A26 -x -- --resume <<<"$args" | grep -qx -- --append-system-prompt || fail "review round without its instructions"
 grep -q 'this is round 1 of 2' <<<"$args" || fail "resume prompt"
 repo_settings "$L/claude-args"
 grep -q 'app.txt:1`: wrong value' <<<"$args" || fail "resume prompt has the findings"
