@@ -642,17 +642,21 @@ leaks = bugflow.leaks
 # prints it, and not_the_reviewers takes the review only from a reviewer started with it. Here alone, so the two
 # can't drift apart.
 REVIEWER_TASK = "Review the change as {prompt} says: read it first, and follow it exactly."
+# The label of each rating (rate); a PR has one of them.
+RISK_LABELS = {"high": "risk-high", "low": "risk-low", "sensitive": bugflow.SENSITIVE}
 RISK_LIMIT = 20000  # characters of the risk check's analysis posted; GitHub takes 65536 in a comment
 
 
 def rate(answer):
-    """(low or high, the analysis to post): the risk check's answer, made high when it's missing or unclear; as the
-    Review workflow's "Decide the risk" step."""
+    """(low, sensitive or high, the analysis to post): the risk check's answer, made high when it's missing or unclear;
+    as the Review workflow's "Decide the risk" step."""
     lines = answer.strip().splitlines()
     word = re.sub(r"[\s*`]", "", lines[0] if lines else "").lower()
     body = "\n".join(lines[1:]).strip()[:RISK_LIMIT]
     if word == "low":
         return "low", body
+    if word in ("sensitive", "sensitivearea") and body:
+        return "sensitive", body
     if word != "high" or not body:
         body = ("- The risk check didn't give a clear answer.\n\n" + body).strip()
     return "high", body
@@ -808,17 +812,25 @@ def post_review(cfg, d, meta):
 
     # Every PR reviewed here is rated, as in the Review workflow; only the fixer's merge on it.
     rating, reasons = rate(answer)
-    other = "high" if rating == "low" else "low"
+    label = RISK_LABELS[rating]
+    others = ",".join(name for name in RISK_LABELS.values() if name != label)
     try:
-        gh_text("pr", "edit", number, "--repo", repo, "--add-label", f"risk-{rating}", "--remove-label", f"risk-{other}")
+        # A repo labeled before there was this label has none, and gh refuses to add or remove a label the repo hasn't
+        # got. Fails when it's there already.
+        gh_text("label", "create", bugflow.SENSITIVE, "--repo", repo, "--color", "fbca04", "--description",
+                f"Risk check: no real problem found, but in a sensitive area; waits for {cfg.owner_name}")
+    except (RuntimeError, subprocess.TimeoutExpired):
+        pass
+    try:
+        gh_text("pr", "edit", number, "--repo", repo, "--add-label", label, "--remove-label", others)
     except (RuntimeError, subprocess.TimeoutExpired) as error:
         # The fixer's PR can't merge without its label; on anyone else's (one missing the `fixer` label, most likely
         # in a repo without bugflow's labels) the rest still goes on, as in the Review workflow.
         if meta["fixer"]:
             raise
-        print(f"review.py: couldn't label PR #{number} risk-{rating}: {error}", file=sys.stderr)
+        print(f"review.py: couldn't label PR #{number} {label}: {error}", file=sys.stderr)
     gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-",
-            input=f"{REVIEW_MARK}\n### 🛡 Risk (Claude): {rating}\n{reasons}"
+            input=f"{REVIEW_MARK}\n### 🛡 Risk (Claude): {'sensitive area' if rating == 'sensitive' else rating}\n{reasons}"
             + f"\n\n{after_rating(cfg, meta['fixer'], rating)}\n**Checked:** `{sha}`\n")
 
     if not looks_good:
@@ -827,7 +839,7 @@ def post_review(cfg, d, meta):
     if not meta["fixer"]:
         return "left not the fixer's"
     if rating != "low":
-        return "left high risk"
+        return "left sensitive area" if rating == "sensitive" else "left high risk"
     pr = gh("pr", "view", number, "--repo", repo, "--json",
             "headRefOid,headRefName,state,mergeable,labels,commits,comments,reviews,statusCheckRollup")
     inline = [c for page in gh("api", f"repos/{repo}/pulls/{number}/comments", "--paginate", "--slurp") for c in page]

@@ -1082,6 +1082,9 @@ def guarded(files):
 
 
 RISK = "### 🛡 Risk (Claude):"
+# The label of a PR the risk check found no real problem in, but on bugflow.md's sensitive areas list (under Risk);
+# its comment's rating is "sensitive area". It waits for the owner as a high one does.
+SENSITIVE = "sensitive-area"
 CHECKED = re.compile(r"\*\*Checked:\*\*\s*`?([0-9a-f]{7,40})")
 
 
@@ -1369,7 +1372,8 @@ def thumbs_wait(labels, summary):
     "screenshots" when it changes the screen without showing it (labeled `needs-screenshots`, or the review says it's on
     screen and it has no `screenshots` label), "again" when its review is the fixer's re-review of the same commit or
     after a change to the PR's text (REREVIEWED_MARK), "screen" when it shows it, "unsure" when the review doesn't say
-    and the fixer labeled it neither way (it fails closed). A high-risk one never merges by itself, 👍 or not."""
+    and the fixer labeled it neither way (it fails closed). A high-risk or sensitive-area one never merges by itself, 👍 or
+    not."""
     said = screen_said(summary)
     if NO_SCREENSHOTS in labels or (said and SCREENSHOTS not in labels):
         return "screenshots"
@@ -1389,7 +1393,7 @@ def merge_state(cfg, pr, inline, reactions):
     workflow's review or the local review found ready but for its checks, still running then. The owner's, from a
     branch in the repo, the fixer's, its latest review and risk rating, both of the head commit, say looks good and
     rate it low, and the review's status agrees; then either nothing is on screen (thumbs_wait), or the owner gave it a
-    👍 since its latest review. A 👍 never lifts a high rating: the fixer posts as the owner too."""
+    👍 since its latest review. A 👍 never lifts a high or sensitive-area rating: the fixer posts as the owner too."""
     sha = pr.get("headRefOid") or ""
     labels = {label["name"] for label in pr["labels"]}
     if not sha or "fixer" not in labels or "risk-low" not in labels:
@@ -2138,7 +2142,8 @@ def pr_state(cfg, pr, fix_prs):
             if wait and not approved(cfg, pr, pr.get("reactions") or ()):
                 return ("screenshots", "") if wait == "screenshots" else ("thumbs", "")
             return "automerge", ""
-        return "merge", ("high risk" if "risk-high" in labels else "on hold" if "hold" in labels else "")
+        return "merge", ("high risk" if "risk-high" in labels else "sensitive area" if SENSITIVE in labels
+                         else "on hold" if "hold" in labels else "")
     rounds = sum(ADDRESSED in body(c) for c in comments)
     if issue and rounds < 2:
         return "fixer", f"round {rounds + 1}, for bugs {issue}"
@@ -2289,10 +2294,12 @@ def pr_steps(cfg, pr, issue):
 
     # The risk check runs after each review (the Review workflow's, or the local review's), on every reviewed PR: its
     # rating counts once it comes after the latest review, which is of the latest push. Only the fixer's PRs act on
-    # it (merge_state reads the same comment); on the owner's own a high one is still theirs to read.
+    # it (merge_state reads the same comment); on the owner's own a high or sensitive-area one is still theirs to read.
     risks = [c for c in comments if RISK in body(c) and from_review(cfg.owner, c)]
     rated = reviewed_head and bool(risks) and when(risks[-1]["createdAt"]) >= when(summaries[-1]["createdAt"])
     low = rated and re.search(re.escape(RISK) + r"\s*low\b", body(risks[-1])) is not None
+    sensitive = rated and re.search(re.escape(RISK) + r"\s*sensitive\b", body(risks[-1])) is not None
+    rating = "Sensitive area" if sensitive else "High risk"
     if pr.get("isDraft") or not reviewed_head:
         out["risk"] = step("todo", "Rated after its review")
     elif not rated:
@@ -2301,11 +2308,11 @@ def pr_steps(cfg, pr, issue):
         out["risk"] = step("done", "Low risk")
     elif not good and out["review"]["state"] == "auto":
         # The fixer or the PR's Claude session is on the review's findings: its push is reviewed and rated again.
-        out["risk"] = step("todo", "High risk: rated again after the review's findings are fixed")
+        out["risk"] = step("todo", f"{rating}: rated again after the review's findings are fixed")
     else:
         # Not merged while it conflicts with main: once main is merged in, that push is reviewed and rated again.
-        out["risk"] = step("you", "High risk: read why on the PR" + (", then merge it yourself"
-                                                                      if fixer and not conflicting else ""))
+        out["risk"] = step("you", f"{rating}: read why on the PR" + (", then merge it yourself"
+                                                                     if fixer and not conflicting else ""))
 
     summary = summaries[-1] if summaries else None
     wait = thumbs_wait(labels, summary) if fixer else None
@@ -2344,7 +2351,7 @@ def pr_steps(cfg, pr, issue):
     elif "hold" in labels:
         out["merge"] = step("you", "On hold (hold): merge it yourself")
     elif out["risk"]["state"] == "you":
-        out["merge"] = step("you", "High risk: merge it yourself")
+        out["merge"] = step("you", f"{rating}: merge it yourself")
     elif not low:
         out["merge"] = step("todo", "Once it's rated low risk")
     elif out["screenshots"]["state"] in ("done", "skip"):

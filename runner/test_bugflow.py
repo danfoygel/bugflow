@@ -1707,6 +1707,7 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(state(["risk-low", "screenshots"]), ("thumbs", ""))
         self.assertEqual(state(["risk-high"]), ("merge", "high risk"))
         self.assertEqual(state(["risk-high", "screenshots"]), ("merge", "high risk"))
+        self.assertEqual(state(["sensitive-area", "screenshots"]), ("merge", "sensitive area"))
         self.assertEqual(state(["risk-low", "needs-screenshots"]), ("screenshots", ""))
         self.assertEqual(state(["risk-low"], [on_screen]), ("screenshots", ""))  # the review says so; no screenshots
         self.assertEqual(state(["risk-low", "screenshots"], [on_screen]), ("thumbs", ""))
@@ -2037,6 +2038,10 @@ class StatusTests(unittest.TestCase):
         high = dict(liked, labels=[{"name": n} for n in ("fixer", "risk-high", "screenshots")],
                     comments=[summary, risky])
         self.assertEqual(states_of(high), ("dddddydy", "High risk: read why on the PR, then merge it yourself"))
+        # One in a sensitive area waits the same way, under its own name.
+        sensitive = comment("github-actions", f"{bugflow.RISK} sensitive area\n- the runner", "2026-01-03T00:00:01Z")
+        self.assertEqual(states_of(dict(high, comments=[summary, sensitive])),
+                         ("dddddydy", "Sensitive area: read why on the PR, then merge it yourself"))
         # Conflicting too: the caption says so (not only the merge step), and the rating is redone once the fixer
         # merges main in, so it isn't the owner's to merge yet.
         self.assertEqual(states_of(dict(high, mergeable="CONFLICTING")),

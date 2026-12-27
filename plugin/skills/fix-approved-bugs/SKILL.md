@@ -605,13 +605,13 @@ Then comment on the issue (first line `<!-- claude-desktop -->`):
 **What changed:** 2–4 sentences.
 **Tests:** verify's last line, as it printed it (`verify: passed (…)`), and each command it left to you that you ran.
 **To try it:** what to do, and what you should see. Use only this branch, or a build after it merges.
-_If Claude's review says it looks good, its risk check rates it low and nothing on screen changes, it merges by itself once its checks pass. One that changes the screen (with screenshots) waits for your 👍 on the PR, which merges it; one without its screenshots is on hold for your answer; a high-risk one, or one that changes `.github/` or deletes or skips a test, waits for you to merge it. Once it's merged, the next run checks it and closes this issue._
+_If Claude's review says it looks good, its risk check rates it low and nothing on screen changes, it merges by itself once its checks pass. One that changes the screen (with screenshots) waits for your 👍 on the PR, which merges it; one without its screenshots is on hold for your answer; a high-risk or sensitive-area one, or one that changes `.github/` or deletes or skips a test, waits for you to merge it. Once it's merged, the next run checks it and closes this issue._
 ```
 The `fixer` label is what {{^review.local}}the code repo's Review workflow{{/review.local}}{{#review.local}}bugflow's
 runner{{/review.local}} looks for: after each review it rates the fix's risk (high for a real problem with security,
-data or privacy, or a change {{owner_name}} should decide on, such as deleting data or loosening a control), and bugflow's runner merges a low-risk fix whose review looks good once its checks
+data or privacy, or a change {{owner_name}} should decide on, such as deleting data or loosening a control; sensitive area for a sound change on the repo's sensitive areas list), and bugflow's runner merges a low-risk fix whose review looks good once its checks
 pass, unless it changes what's on screen: that one is labeled `awaiting-approval` once its review looks good and its
-checks pass, and merges on {{owner_name}}'s 👍 (a high-risk one waits for {{owner_name}} to merge it, 👍 or not). A
+checks pass, and merges on {{owner_name}}'s 👍 (a high-risk or sensitive-area one waits for {{owner_name}} to merge it, 👍 or not). A
 fix that changes `.github/` or deletes or skips a test never merges by itself: it's labeled `hold` for
 {{owner_name}}, so make the fix in the code, not there.{{#review.local}} As soon as your run ends, the runner posts
 your review (step 4b) on the PR and rates its risk on this Mac.{{/review.local}}

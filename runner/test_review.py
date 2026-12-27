@@ -55,6 +55,8 @@ class RiskTests(unittest.TestCase):
     def test_claudes_answer(self):
         self.assertEqual(review.rate("low\n- only a label's wording\n"), ("low", "- only a label's wording"))
         self.assertEqual(review.rate("**`Low`**\n* wording"), ("low", "* wording"))
+        self.assertEqual(review.rate("sensitive\n- the runner"), ("sensitive", "- the runner"))
+        self.assertEqual(review.rate("**Sensitive area**\n- the runner"), ("sensitive", "- the runner"))
 
     def test_the_whole_analysis_is_kept(self):
         analysis = ("#### Crash logs upload the user's email\n- **What changes:** `src/log.py:12` adds `user.email`.\n\n"
@@ -63,7 +65,7 @@ class RiskTests(unittest.TestCase):
         self.assertEqual(len(review.rate("high\n" + "x" * 30000)[1]), review.RISK_LIMIT)
 
     def test_unclear_is_high(self):
-        for answer in ("", "probably low", "high", "medium\n- hmm"):
+        for answer in ("", "probably low", "high", "sensitive", "medium\n- hmm"):
             rating, reasons = review.rate(answer)
             self.assertEqual(rating, "high", answer)
             self.assertTrue(reasons.startswith("- The risk check didn't give a clear answer."), answer)
@@ -134,6 +136,7 @@ class MergeTests(unittest.TestCase):
             {"comments": [RATED_LOW | {"createdAt": "2026-01-02T23:00:00Z"}, LOOKS_GOOD]},  # rated before the summary
             {"labels": [{"name": "risk-low"}]},  # not the fixer's
             {"labels": [{"name": "fixer"}, {"name": "risk-high"}]},
+            {"labels": [{"name": "fixer"}, {"name": "sensitive-area"}]},
             {"labels": [{"name": "fixer"}, {"name": "risk-low"}, {"name": "hold"}]},
             {"headRefOid": "fff0000"},  # pushed since the review and rating
             {"comments": [LOOKS_GOOD]},  # not rated yet
@@ -686,7 +689,7 @@ class PostFailureTests(unittest.TestCase):
     def test_the_fixers_low_risk_fix_says_it_merges(self):
         review.post(self.cfg, self.dir)
         calls = "\n".join(self.calls)
-        self.assertIn("--add-label risk-low --remove-label risk-high", calls)
+        self.assertIn("--add-label risk-low --remove-label risk-high,sensitive-area", calls)
         self.assertIn("merged automatically once its checks pass, unless it changes what's on screen (then it waits for "
                       "Sam's 👍), or it changes `.github/`", calls)
 
@@ -733,7 +736,7 @@ class PostFailureTests(unittest.TestCase):
             {"issue": 5, "pr": "9", "sha": "abc1234", "base": "000", "fixer": False, "rounds": 0}))
         self.assertEqual(review.post(self.cfg, self.dir), "left not the fixer's")
         calls = "\n".join(self.calls)
-        self.assertIn("--add-label risk-low --remove-label risk-high", calls)
+        self.assertIn("--add-label risk-low --remove-label risk-high,sensitive-area", calls)
         self.assertIn("### 🛡 Risk (Claude): low", calls)
         self.assertIn("For information: only the bug fixer's PRs merge by themselves.", calls)
         self.assertNotIn("merged automatically", calls)
@@ -766,7 +769,17 @@ class PostFailureTests(unittest.TestCase):
         review.write(os.path.join(self.dir, "risk", "risk.md"), "high\n- touches the store\n")
         self.assertEqual(review.post(self.cfg, self.dir), "left high risk")
         calls = "\n".join(self.calls)
-        self.assertIn("--add-label risk-high --remove-label risk-low", calls)
+        self.assertIn("--add-label risk-high --remove-label risk-low,sensitive-area", calls)
+        self.assertIn("It waits for Sam to merge.", calls)
+        self.assertNotIn("pr merge", calls)
+
+    def test_a_sensitive_area_fix_waits_but_isnt_called_high(self):
+        review.write(os.path.join(self.dir, "risk", "risk.md"), "sensitive\n- changes the runner; no problem found\n")
+        self.refuse = "label create"  # there already
+        self.assertEqual(review.post(self.cfg, self.dir), "left sensitive area")
+        calls = "\n".join(self.calls)
+        self.assertIn("--add-label sensitive-area --remove-label risk-high,risk-low", calls)
+        self.assertIn("### 🛡 Risk (Claude): sensitive area\n- changes the runner", calls)
         self.assertIn("It waits for Sam to merge.", calls)
         self.assertNotIn("pr merge", calls)
 

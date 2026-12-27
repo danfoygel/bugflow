@@ -437,6 +437,32 @@ class RiskFailsClosedTests(unittest.TestCase):
     """review.yml's "Decide the risk": an answer Claude didn't write (its Write refused, say) rates the PR high."""
 
     def test_no_answer_is_high(self):
+        out, posted = self.decide(None)
+        self.assertEqual(out, "risk=high\n")
+        self.assertIn("--add-label risk-high --remove-label risk-low,sensitive-area", posted)
+        self.assertIn("didn't give a clear answer", posted)
+
+    def test_a_sensitive_area_with_no_reasons_is_high(self):
+        out, posted = self.decide("sensitive\n")
+        self.assertEqual(out, "risk=high\n")
+        self.assertIn("didn't give a clear answer", posted)
+
+    def test_a_sensitive_area_has_its_own_name(self):
+        out, posted = self.decide("sensitive\n- changes the runner; no problem found\n")
+        self.assertEqual(out, "risk=sensitive\n")
+        self.assertIn("--add-label sensitive-area --remove-label risk-high,risk-low", posted)
+        self.assertIn("### 🛡 Risk (Claude): sensitive area\n- changes the runner", posted)
+        self.assertIn("It waits for Me to merge.", posted)
+        self.assertNotIn("clear answer", posted)
+
+    def test_low(self):
+        out, posted = self.decide("low\n- wording\n")
+        self.assertEqual(out, "risk=low\n")
+        self.assertIn("--add-label risk-low --remove-label risk-high,sensitive-area", posted)
+        self.assertIn("### 🛡 Risk (Claude): low\n- wording", posted)
+
+    def decide(self, answer):
+        """(the step's output, what it had gh do) for Claude's `answer`, None for none."""
         work = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, work, True)
         os.makedirs(os.path.join(work, "bin"))
@@ -445,6 +471,9 @@ class RiskFailsClosedTests(unittest.TestCase):
         with open(gh, "w") as f:
             f.write(f'#!/bin/bash\necho "$*" >> {calls}\ncat >> {calls}\n')
         os.chmod(gh, os.stat(gh).st_mode | stat.S_IEXEC)
+        if answer is not None:
+            with open(os.path.join(work, "risk.md"), "w") as f:
+                f.write(answer)
         script = os.path.join(work, "step.sh")
         with open(script, "w") as f:
             f.write(step_script(read("review.yml"), "Decide the risk"))
@@ -456,11 +485,9 @@ class RiskFailsClosedTests(unittest.TestCase):
                               text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         with open(os.path.join(work, "out")) as f:
-            self.assertEqual(f.read(), "risk=high\n")
+            out = f.read()
         with open(calls) as f:
-            posted = f.read()
-        self.assertIn("--add-label risk-high --remove-label risk-low", posted)
-        self.assertIn("didn't give a clear answer", posted)
+            return out, f.read()
 
 
 class NoteWaitingTests(unittest.TestCase):

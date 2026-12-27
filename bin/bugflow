@@ -2331,6 +2331,7 @@ cmd_labels() {
     label "$code" fixer 1d76db "Opened by the bug fixer: merged when low risk, if on screen on $who's 👍"
     label "$code" bugflow-optimize 5319e7 "bugflow's optimizer: a change that would make the fixer faster, cheaper or better"
     label "$code" risk-high d93f0b "Risk check: high (security, data or privacy); a fixer PR waits for $who"
+    label "$code" sensitive-area fbca04 "Risk check: no real problem found, but in a sensitive area; waits for $who"
     label "$code" risk-low 0e8a16 "Risk check: low; a fixer PR with nothing on screen merges once the review looks good"
     label "$code" hold fbca04 "Don't merge this automatically"
     label "$code" screenshots bfdadc "The fixer added screenshots of the fix working to the PR's body"

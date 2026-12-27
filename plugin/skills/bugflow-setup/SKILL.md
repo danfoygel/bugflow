@@ -46,8 +46,9 @@ Copy `BUGFLOW/templates/bugflow.json` and `BUGFLOW/templates/bugflow.md` to the 
   it off: see the README's "The optimizer").
 - `bugflow.md`: keep it short, and point at CLAUDE.md rather than repeating it. `Risk` is all the risk check goes on
   beyond security, data and privacy in general: name the app's sensitive parts (its stored formats, auth, the code that
-  guards a rule or runs unattended) by path, as places to read closely: a sound change there is still low. Only what it
-  says is "always high" waits for the owner even when it's right, so keep that short. `Fix` says how to run the app from a worktree and screenshot it (every
+  guards a rule or runs unattended) by path, as places to read closely: a sound change there is still low. Only its
+  "Sensitive areas" list waits for the owner even when it's right (rated "sensitive area", not high), so keep that short
+  (an older `bugflow.md` calls the list "always high": reword it). `Fix` says how to run the app from a worktree and screenshot it (every
   fix PR that changes the screen must show it in screenshots), with which sample data. If the app can't reach its screens there with sample
   data (a simulator that stops at sign-in or onboarding, say), offer to add a debug-only way in (a launch argument that
   opens a named screen with sample data) and name it in `Fix`: without one, each fix works out its own, which costs
@@ -140,5 +141,5 @@ would show any weakness before it's fixed"), not that bugflow recommends the aud
 `bugflow config`, `bugflow check` and `bugflow status` for the checkout; `gh workflow list --repo` for both repos;
 `gh secret list` for both; `gh label list` for the nine labels in the bug repository (recommend-fix,
 recommend-investigate, recommend-close, approved, fixing, pr-open, size-small, size-large, needs-device; and
-`bug_label`, if set) and seven in the code repo
-(fixer, risk-high, risk-low, hold, screenshots, needs-screenshots, awaiting-approval), all of them in the code repo when it holds the bugs; `bugflow logs`.
+`bug_label`, if set) and nine in the code repo
+(fixer, bugflow-optimize, risk-high, sensitive-area, risk-low, hold, screenshots, needs-screenshots, awaiting-approval), all of them in the code repo when it holds the bugs; `bugflow logs`.

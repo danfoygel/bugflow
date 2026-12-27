@@ -7,14 +7,15 @@
 # and the workflow posts it; the summary and the risk comment end with what each Claude run cost, as a hidden marker,
 # which the menubar adds to the report's or the PR's cost.
 #
-# Each reviewed PR also gets a risk check after its review, labeled `risk-high` or `risk-low` with its reasons in a
-# comment: high if, in Claude's reading of it, the change could raise a security concern, corrupt data or affect
-# privacy. Only the fixer's PRs (label `fixer`) act on it, and nothing here merges them: bugflow's runner on the
+# Each reviewed PR also gets a risk check after its review, labeled `risk-high`, `sensitive-area` or `risk-low` with
+# its reasons in a comment: high if, in Claude's reading of it, the change could raise a security concern, corrupt data
+# or affect privacy; sensitive area if it found no such problem, but the change is on
+# bugflow.md's sensitive areas list (under Risk), which always waits for the owner. Only the fixer's PRs (label `fixer`) act on it, and nothing here merges them: bugflow's runner on the
 # owner's Mac merges a low-risk fix whose review says "looks good to merge" once its checks have passed (it reads them
 # as the owner; this workflow's token can't), unless it changes `.github/` or deletes or skips a test (then it's
 # labeled `hold` for the owner). One that changes what's on screen (the review's **On screen:** line, or the fixer's
-# `screenshots` or `needs-screenshots` label) waits for the owner's 👍, which merges it if it's low risk; a high-risk
-# one, or one labeled `hold`, waits for the owner to merge it. On the owner's own PRs the rating is for information, and they
+# `screenshots` or `needs-screenshots` label) waits for the owner's 👍, which merges it if it's low risk; a high-risk or
+# sensitive-area one, or one labeled `hold`, waits for the owner to merge it. On the owner's own PRs the rating is for information, and they
 # never merge by themselves.
 #
 # What Claude is told about the app comes from .github/bugflow.json and the "About", "Review", "Risk" and "Privacy"
@@ -512,7 +513,9 @@ jobs:
             question is different. A low rating lets a fix from the automated bug fixer merge without a human looking
             at it. A high one stops it for ${{ steps.config.outputs.owner_name }}, and on anyone else's PR tells them
             how closely to look, so a high rating is only useful if it tells them exactly what to look at and how. A
-            high one that turns out to be nothing costs them time and teaches them to ignore the next.
+            high one that turns out to be nothing costs them time and teaches them to ignore the next. A third rating,
+            sensitive, is for a change with no such problem in one of the app's sensitive areas: it waits for
+            ${{ steps.config.outputs.owner_name }} too, but doesn't claim the change is dangerous.
 
             ${{ steps.config.outputs.about }}
 
@@ -521,7 +524,7 @@ jobs:
             shows the PR's live head and can be a newer push) and any code around it. `CLAUDE.md`, if
             there is one, describes the app and its hazards.
 
-            **What's high.** One of these, and nothing else:
+            **What's high.** Either of these, and nothing else:
             1. **A problem you can point to** that would raise a security concern (a way around authentication,
                permissions or a control, an exposed secret), corrupt or lose data, or expose private data. Either you
                saw it in the code, or it rests on one specific thing you couldn't check that has a realistic chance of
@@ -532,10 +535,14 @@ jobs:
                secrets or crypto work, changes what workflows or unattended jobs are allowed to do, deletes or rewrites existing data in a
                way that can't be undone, makes data already stored unreadable, or collects or sends private data that it
                didn't before.
-            3. **A change the app's notes below say is always high.**
+
+            **What's sensitive.** Neither of those, but the change is on the app's sensitive areas list, in the notes
+            below: what always waits for ${{ steps.config.outputs.owner_name }}, however right it looks. (Older
+            notes call that list "always high": it means the same.) Being on the list never makes a change high by
+            itself, and a real problem in a sensitive area is high, not sensitive.
 
             Otherwise it's **low**, and most changes are, including correct ones to sensitive code. These don't make a
-            change high:
+            change high or sensitive:
             - It touches stored or synced data, a rule or a control, and a bug there would be bad. That's true of all
               such code: what counts is whether this change has a problem.
             - You read the logic and it looks right, it follows a pattern the code already uses, or it fixes a bug that
@@ -547,7 +554,7 @@ jobs:
             and the serious harm that hangs on it.
 
             The app's notes on risk are below, if it has any. They say where a mistake would hurt most, so read those
-            parts closely, but unless they say a change is always high, the bar above still decides: "a mistake here
+            parts closely, but outside the sensitive areas list, the bar for high still decides: "a mistake here
             could" isn't enough.
 
             ${{ steps.config.outputs.risk }}
@@ -559,13 +566,17 @@ jobs:
             go wrong if the change had a bug or rested on a wrong assumption.
 
             Before you answer high, read your reasons back: if they come to "it looks right, but it matters", the answer
-            is low.
+            is sensitive for a change on the sensitive areas list, and low otherwise.
 
             **Your answer.** Write it with Write to `${{ runner.temp }}/risk.md`, the only file you may write. The
-            first line is exactly `low` or `high`.
+            first line is exactly `low`, `sensitive` or `high`.
 
             For low: one to three short bullets saying why, naming files. If something small is worth knowing, one of
             them can say it.
+
+            For sensitive: two to four short bullets: which sensitive area it's in, what changes there (with
+            `file:line`), and what ${{ steps.config.outputs.owner_name }} should look at before approving it.
+            Say plainly that you found no real problem; don't write it up as a risk.
 
             For high: one section per concern, most serious first (usually one or two; never pad). Each starts
             with a `####` heading naming the concern in a few words, then:
@@ -604,9 +615,9 @@ jobs:
           answer=$({ head -1 "$ANSWER" 2>/dev/null || true; } | tr -d '[:space:]*`' | tr '[:upper:]' '[:lower:]')
           # The whole analysis after the first line, as runner/review.py's rate() (RISK_LIMIT).
           reasons=$(tail -n +2 "$ANSWER" 2>/dev/null | sed '/./,$!d' | head -c 20000 || true)
-          risk=low
-          if [ "$answer" != low ]; then
-            risk=high
+          case "$answer" in low) risk=low ;; sensitive|sensitivearea) risk=sensitive ;; *) risk=high ;; esac
+          [ -n "$reasons" ] || [ "$risk" = low ] || risk=high
+          if [ "$risk" = high ]; then
             if [ "$answer" != high ] || [ -z "$reasons" ]; then
               reasons=$(printf -- "- The risk check didn't give a clear answer.\n\n%s" "$reasons")
             fi
@@ -616,11 +627,19 @@ jobs:
             reasons=$(printf -- '- There is no .github/bugflow.json on main.\n\n%s' "$reasons")
           fi
           echo "risk=$risk" >> "$GITHUB_OUTPUT"
-          other=$([ "$risk" = low ] && echo high || echo low)
+          case "$risk" in
+            low) label=risk-low others=risk-high,sensitive-area shown=low ;;
+            sensitive) label=sensitive-area others=risk-high,risk-low shown="sensitive area" ;;
+            *) label=risk-high others=risk-low,sensitive-area shown=high ;;
+          esac
+          # A repo labeled before there was a sensitive-area label has none, and gh refuses to add or remove a label
+          # the repo hasn't got. Fails when it's there already.
+          gh label create sensitive-area --repo "$GITHUB_REPOSITORY" --color fbca04 \
+            --description "Risk check: no real problem found, but in a sensitive area; waits for $OWNER_NAME" >/dev/null 2>&1 || true
           # The fixer's PR can't merge without its label; on anyone else's a missing label is only a warning.
-          if ! gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label "risk-$risk" --remove-label "risk-$other" >/dev/null; then
+          if ! gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label "$label" --remove-label "$others" >/dev/null; then
             [ "$FIXER" = true ] && exit 1
-            echo "::warning::Couldn't label the PR risk-$risk (run \`bugflow labels\` to create the labels)."
+            echo "::warning::Couldn't label the PR $label (run \`bugflow labels\` to create the labels)."
           fi
           if [ "$FIXER" != true ]; then
             next="For information: only the bug fixer's PRs merge by themselves."
@@ -633,7 +652,7 @@ jobs:
           # can't hold a marker of its own.
           marker=$(python3 "$RUNNER_TEMP/cost-marker.py" risk) || marker=""
           reasons=$(perl -0777 -pe '1 while s/<!-- bugflow-(?:cost|time):[^>\n]*-->//g' <<<"$reasons")
-          { printf '### 🛡 Risk (Claude): %s\n%s\n\n%s\n**Checked:** `%s`\n' "$risk" "$reasons" "$next" "$sha"
+          { printf '### 🛡 Risk (Claude): %s\n%s\n\n%s\n**Checked:** `%s`\n' "$shown" "$reasons" "$next" "$sha"
             [ -z "$marker" ] || printf '\n%s\n' "$marker"; } \
             | gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file - >/dev/null
 

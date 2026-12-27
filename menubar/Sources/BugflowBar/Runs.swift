@@ -304,7 +304,7 @@ enum RunStep: String, CaseIterable {
         case .deviceData:
             return "Device data (step 7): Needs device data → Triaged: the fixer pulls the data, triage plans from it"
         case .review: return "Review: Pushed → Reviewed: the local review of the fix PR's push"
-        case .risk: return "Risk check: Pushed → Rated: risk-low or risk-high for the fix PR's push"
+        case .risk: return "Risk check: Pushed → Rated: risk-low, sensitive-area or risk-high for the fix PR's push"
         case .optimize: return "Optimize: the optimizer's proposals to make the fixer faster, cheaper or better"
         }
     }
