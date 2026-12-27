@@ -5,6 +5,15 @@
 <!-- Don't add entries here: add a file to changelog/unreleased/ (its README says how). The Release workflow moves
 those here, newest first, once they're on main, so branches in parallel never conflict on this file. -->
 
+**Device data is pulled with main's scripts.** The fixer ran the repo's device scripts from the Mac's own checkout, which
+can be far behind main, so a pull could fail on an option the old script didn't have. It now runs them from a temporary
+worktree at `origin/main`, removed when it's done, and leaves the checkout as it is. Run `bugflow update` on the Mac.
+
+**Opening the menubar's menu, or refreshing it, wakes the fixer.** It checks every repo right away rather than at its next
+scheduled check, and a run with fixes going looks for new work then too, so a 👍 you just gave is picked up in seconds
+instead of a minute or two. The menubar's own refreshes, every 3 minutes, don't, and a job that keeps coming back still
+waits its two minutes. `bugflow wake` does the same by hand. Run `bugflow update` on the Mac.
+
 **The menubar lists each project's Claude sessions.** Your Claude Code sessions running in the desktop app in a project's
 checkout or its worktrees are in the menu, each with how long it's been working, waiting for you or idle; a click opens
 it in the app. One that opened a listed PR is under that PR's row (or under the bug report the PR fixes), the others at
