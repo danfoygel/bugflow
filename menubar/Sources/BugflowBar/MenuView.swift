@@ -467,14 +467,16 @@ private struct ItemRow: View {
                         .controlSize(.mini)
                 }
                 // What its runs on GitHub and on this Mac cost in all and how long they took, under the strip; the
-                // tooltip gives each step's.
-                if let cost {
+                // tooltip gives each step's. With a run going, its time goes on while the menu is open.
+                if let cost = cost() {
                     Spacer(minLength: 4)
-                    Text(cost.label)
-                        .scaledFont(.caption, digits: true)
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                        .tooltip(cost.help)
+                    if cost.goingParts.isEmpty {
+                        figures(cost)
+                    } else {
+                        TimelineView(.periodic(from: .now, by: 30)) { context in
+                            figures(self.cost(now: context.date) ?? cost)
+                        }
+                    }
                 }
             }
             .padding(.leading, 66)
@@ -492,8 +494,16 @@ private struct ItemRow: View {
 
     /// Its cost: its runs on GitHub, and a report's on this Mac (an owner's PR has none there: runs.log's `#N` is a
     /// report's).
-    private var cost: ItemCost? {
-        ItemCost.of(item.isPR ? nil : item.name, in: store.runs[checkout]?.all ?? [], cloud: item.cloud)
+    private func cost(now: Date = Date()) -> ItemCost? {
+        ItemCost.of(item.isPR ? nil : item.name, in: store.runs[checkout]?.all ?? [], cloud: item.cloud, now: now)
+    }
+
+    private func figures(_ cost: ItemCost) -> some View {
+        Text(cost.label)
+            .scaledFont(.caption, digits: true)
+            .foregroundStyle(.secondary)
+            .fixedSize()
+            .tooltip(cost.help)
     }
 
     private func captionText(run: FixerRun?) -> String {

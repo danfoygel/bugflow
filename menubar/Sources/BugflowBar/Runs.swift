@@ -113,7 +113,8 @@ struct QueuedRun: Hashable {
 /// What a report or a PR has cost, step by step, and how long its runs took, for its row's total and that total's
 /// tooltip: its Claude runs in GitHub Actions (triage, review, risk check: the figures the workflows end their comments
 /// with), then a report's sessions on this Mac (runs.log's figures: each run's own, a resumed round's less the round
-/// before; each run's time awake, start to end). Approval costs nothing and takes no time: no Claude runs for it.
+/// before; each run's time awake, start to end, or to now for one going now). Approval costs nothing and takes no
+/// time: no Claude runs for it.
 struct ItemCost: Equatable {
     struct Part: Equatable {
         let step: RunStep
@@ -147,8 +148,8 @@ struct ItemCost: Equatable {
     var cutShort = 0
     /// Whether a run of it is going now: its figure comes when it ends.
     var going = false
-    /// The runs going now, each step's, with what they've cost so far (FixerRun.costSoFar, an estimate): in the
-    /// total until their end lines give the figures.
+    /// The runs going now, each step's, with what they've cost so far (FixerRun.costSoFar, an estimate) and how long
+    /// they've been at it: in the totals until their end lines give the figures.
     var goingParts: [Part] = []
     /// Whether a figure is a share of a run that took several reports (before per-job sessions), split evenly.
     var shared = false
@@ -160,7 +161,9 @@ struct ItemCost: Equatable {
     var text: String { (goingParts.isEmpty ? "" : "~") + Self.dollars(total) }
     /// How long its runs took in all: each run's time added up, so runs that went side by side (a review and its risk
     /// check) each count.
-    var seconds: TimeInterval { cloud.reduce(0) { $0 + ($1.seconds ?? 0) } + parts.reduce(0) { $0 + $1.seconds } }
+    var seconds: TimeInterval {
+        cloud.reduce(0) { $0 + ($1.seconds ?? 0) } + (parts + goingParts).reduce(0) { $0 + $1.seconds }
+    }
     /// The time, or nil with none recorded.
     var timeText: String? { seconds > 0 ? Format.duration(seconds) : nil }
     /// The row's figure: the cost, then the time.
@@ -168,8 +171,9 @@ struct ItemCost: Equatable {
 
     /// The cost of a report's or a PR's runs: `cloud` its runs in GitHub Actions' (StatusItem.cloud), and for a report,
     /// `ref` as bin/bugflow names it (StatusItem.name), its runs on this Mac (a PR has none of its own: runs.log's
-    /// `#N` is a report's). Nil without a cloud figure or a run that finished.
-    static func of(_ ref: String?, in runs: [FixerRun], cloud: [String: CloudCost]? = nil) -> ItemCost? {
+    /// `#N` is a report's). Nil without a cloud figure, a run that finished or one going now with an estimate.
+    static func of(_ ref: String?, in runs: [FixerRun], cloud: [String: CloudCost]? = nil, now: Date = Date())
+        -> ItemCost? {
         var cost = ItemCost()
         let rankCloud = { (step: String) in cloudOrder.firstIndex(of: step) ?? cloudOrder.count }
         cost.cloud = (cloud ?? [:]).map {
@@ -185,11 +189,13 @@ struct ItemCost: Equatable {
                 cost.going = true
                 guard let value = run.costSoFar, let step = run.step(for: ref) else { continue }
                 let share = value / Double(refs.count)
+                let time = (run.elapsed(now: now) ?? 0) / Double(refs.count)
                 if let i = cost.goingParts.firstIndex(where: { $0.step == step }) {
                     cost.goingParts[i].runs += 1
                     cost.goingParts[i].cost += share
+                    cost.goingParts[i].seconds += time
                 } else {
-                    cost.goingParts.append(Part(step: step, runs: 1, cost: share))
+                    cost.goingParts.append(Part(step: step, runs: 1, cost: share, seconds: time))
                 }
             case .stopped: cost.cutShort += 1
             case .finished:
@@ -227,10 +233,11 @@ struct ItemCost: Equatable {
         }
         lines += parts.map { "\($0.step.name)\($0.runs > 1 ? " ×\($0.runs)" : ""): \(Self.figures($0.cost, $0.seconds))" }
         lines += goingParts.map {
-            "\($0.step.name), going now\($0.runs > 1 ? " ×\($0.runs)" : ""): ~\(Self.dollars($0.cost)) so far"
+            "\($0.step.name), going now\($0.runs > 1 ? " ×\($0.runs)" : ""): "
+                + "~\(Self.figures($0.cost, $0.seconds)) so far"
         }
         if !goingParts.isEmpty {
-            lines.append("A run going now is estimated from its stream: its own figure replaces it when it ends")
+            lines.append("A run going now's cost is estimated from its stream: its own figure replaces it when it ends")
         } else if going {
             lines.append("A run going now counts once it ends")
         }

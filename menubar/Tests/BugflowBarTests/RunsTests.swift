@@ -507,7 +507,8 @@ final class RunsTests: XCTestCase {
         XCTAssertNil(ItemCost.of("#9", in: runs.all, cloud: [:]))
     }
 
-    /// A run going now counts in its report's cost with its estimate so far, marked as one, until it ends.
+    /// A run going now counts in its report's cost with its estimate so far, marked as one, until it ends, and in its
+    /// time with how long it's been at it.
     func testItemCostWithRunGoing() throws {
         var runs = try read([
             "2026-12-08 17:48:53 start fix1 (large: opus, high): app#231: approved",
@@ -515,17 +516,21 @@ final class RunsTests: XCTestCase {
             "2026-12-08 18:03:00 start fix1 (large: opus, high): app#231: review of PR #210 has findings (round 1)",
         ]).all
         runs[1].state = .running
-        let cloud = ["triage": CloudCost(cost: 0.34, runs: 1)]
-        var cost = try XCTUnwrap(ItemCost.of("app#231", in: runs, cloud: cloud))
+        let cloud = ["triage": CloudCost(cost: 0.34, runs: 1, secs: 43)]
+        let now = try XCTUnwrap(runs[1].started).addingTimeInterval(600)
+        var cost = try XCTUnwrap(ItemCost.of("app#231", in: runs, cloud: cloud, now: now))
         XCTAssertEqual(cost.text, "$3.35")
         XCTAssertTrue(cost.help.contains("A run going now counts once it ends"))
         runs[1].costSoFar = 1.2
-        cost = try XCTUnwrap(ItemCost.of("app#231", in: runs, cloud: cloud))
+        cost = try XCTUnwrap(ItemCost.of("app#231", in: runs, cloud: cloud, now: now))
         XCTAssertEqual(cost.text, "~$4.55")
-        XCTAssertTrue(cost.help.contains("Address review, going now: ~$1.20 so far"))
+        // Triage's 43s, the fix's 754s and the 600s so far of the round going now.
+        XCTAssertEqual(cost.seconds, 1397, accuracy: 0.001)
+        XCTAssertEqual(cost.label, "~$4.55 · 23m")
+        XCTAssertTrue(cost.help.contains("Address review, going now: ~$1.20 · 10m so far"))
         XCTAssertFalse(cost.help.contains("counts once it ends"))
         // Going alone, with nothing finished or on GitHub yet.
-        XCTAssertEqual(ItemCost.of("app#231", in: [runs[1]])?.text, "~$1.20")
+        XCTAssertEqual(ItemCost.of("app#231", in: [runs[1]], now: now)?.label, "~$1.20 · 10m")
     }
 
     /// `bugflow status --json`'s cloud cost, under an item's `cloud`; none from a bugflow from before it said.

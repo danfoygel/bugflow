@@ -726,10 +726,11 @@ both down by step (triage, review and risk check on GitHub; fix, review, risk ch
 device data on this Mac). A merged PR's figure is the one last seen while it was open (`status.cache`), as its
 comments aren't read once it's merged. Approval runs no Claude and costs nothing; runs on GitHub from before the
 workflows recorded their cost, or their time, aren't counted in it. While a fixer run on it is going, the figure
-includes that run's cost so far, marked `~` ("~$4.63"): Claude Code gives a session's cost only when it ends, so the
+includes that run's time so far (the Mac's sleep left out), updated every 30 seconds while the menu is open, and its
+cost so far, marked `~` ("~$4.63 · 23m"): Claude Code gives a session's cost only when it ends, so the
 menu estimates it from the session's stream (each response's input and cache tokens at its model's list price, its
 output from the length of its text and tool calls and the stream's thinking-token counts), and the end line's figure
-replaces it. It's usually within a few percent, and reads 15 to 25% low for a session with subagents, whose responses
+replaces it. The estimate is usually within a few percent, and reads 15 to 25% low for a session with subagents, whose responses
 are only partly in the stream. A click opens the issue, or its PR when what's red is there. For an app with [updates](#apps-on-the-familys-devices),
 the strip ends with a light for each device that has the app, marked with the device's short name: once a fix is
 merged it stays listed, green on each device whose build has the merge commit, yellow on one the updates will get to (blinking only while it's being installed on),
