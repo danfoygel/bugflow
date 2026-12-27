@@ -175,6 +175,15 @@ parts=()
 # Each part's subshell ends: echo "<part>: ok, ${SECONDS}s"; ) >"$T/<part>.out" 2>&1 & part <part>
 part() { parts+=("$1:$!"); }
 fail() { echo "FAIL: $*"; exit 1; }
+# repo_settings <claude-args>: every claude call in it (the /renames too) loads the repo's settings and not the owner's
+# own, whose hooks would hold it up; but the local review's, which are --restricted (no settings at all).
+repo_settings() {
+    local calls restricted flagged
+    calls=$(grep -cx -- -p "$1"); restricted=$(grep -cx -- --restricted "$1")
+    flagged=$(grep -A1 -x -- --setting-sources "$1" | grep -cx project,local)
+    { [ "$flagged" -gt 0 ] && [ "$flagged" = $((calls - restricted)) ]; } \
+        || fail "$flagged of $((calls - restricted)) claude calls without the owner's own settings"
+}
 # runs.log without its lines' asleep figures (bin/bugflow's asleep), which vary: for matching a line's parentheses.
 # Piped into `grep -q`, which stops at its match: sed can still be writing then, and fails on the closed pipe, which
 # pipefail would take for the match's. A runs.log that isn't there still fails the grep.
@@ -249,6 +258,7 @@ for flag in --strict-mcp-config --exclude-dynamic-system-prompt-sections --disab
     [ "$(grep -cx -- "$flag" "$T/claude-args")" = 3 ] || fail "every session has $flag"
 done
 grep -q '/rename Demo · .* · PR #9 for #5' "$T/claude-args" || fail rename
+repo_settings "$T/claude-args"
 grep -q '{{' "$T/claude-args" && fail "unrendered placeholder"
 # Each session under caffeinate -i -s, so the Mac doesn't sleep while it goes; not the /renames after them.
 while read -r sid; do
@@ -693,6 +703,7 @@ grep -q "end   $session .*\\\$1.25 The reviewer is still reading." "$state/runs.
 # Its resume: the same session and log, told what was stopped, on the budget (fixer.budget_usd 3) less the first go's.
 grep -A1 -x -- --resume "$T/claude-args" | grep -qx "$session" || fail "resumed another session"
 grep -qx -- '- the bugflow-reviewer subagent (Review the fix)' "$T/claude-args" || fail "the resume doesn't say what stopped"
+repo_settings "$T/claude-args"
 grep -A1 -x 'Your turn ended while you still had this going in the background:' "$T/claude-args" | grep -q 'reviewer' \
     || fail "the resume's prompt"
 grep -A1 -x -- --max-budget-usd "$T/claude-args" | grep -qx 1.75 || fail "the resume's budget: $(cat "$T/claude-args")"
@@ -877,6 +888,7 @@ starts=$(grep -c ' start ' "$state/runs.log")
 "$ROOT/bin/bugflow" run "$T/repo" || fail "interrupted run"
 [ -e "$T/interrupt-at" ] && fail "the fix wasn't interrupted"
 grep -qx -- --settings "$T/claude-args" || fail "sessions run without the interrupt hook"
+repo_settings "$T/claude-args"
 grep -q '"continue": false' "$T/hook-out" || fail "the hook didn't stop the session"
 # A side job's session isn't stopped for the update (its run waits for it instead): no hook.
 [ "$(awk '/device data for #4/ { d = 1 } d && s { print; exit } d && $0 == "--settings" { s = 1 }' "$T/claude-args")" = '{}' ] \
@@ -929,6 +941,7 @@ grep -A20 -x -- --resume "$T/claude-args" | grep -A1 -x -- --system-prompt-snaps
 grep -A24 -x -- --resume "$T/claude-args" | grep -A8 -x -- --append-system-prompt \
     | grep -q '^You fix approved bug reports for Demo' || fail "resume without its instructions"
 grep -q '/rename Demo · .* · PR #9 for #5' "$T/claude-args" || fail "resumed session not renamed"
+repo_settings "$T/claude-args"
 [ "$(grep -c '"result"' "${stopped#* }")" = 2 ] || fail "resumed session not in its log"
 grep -q '^api repos/me/demo-bugs/issues/5 --jq' "$T/gh-calls" || fail "#5's fix not checked once it ended"
 # On what's left of its budget: small's $2, less the stopped go's $0.10.
@@ -1284,6 +1297,7 @@ grep -A2 -x -- --append-system-prompt "$T/claude-args" | grep -q "^You are bugfl
 grep -qF 'bugflow-optimize` and, in `me/demo`, the label that makes it a' "$T/claude-args" \
     || fail "the optimizer's rendered rules"
 grep -qx 'Demo · .* · optimize' "$T/claude-args" || fail "the optimizer's session name"
+repo_settings "$T/claude-args"
 grep -q '{{' "$T/claude-args" && fail "unrendered placeholder in the optimizer's"
 last=$(cat "$state/optimize.last")
 [ $(($(date +%s) - last)) -lt 60 ] || fail "the optimizer's go not marked"
@@ -1531,6 +1545,7 @@ logged | grep -q "start $fixer (small: sonnet, medium): #5: review of PR #9 has 
 { grep -qx -- "--resume" <<<"$args" && grep -qx "$fixer" <<<"$args"; } || fail "resumed the fixer's session"
 grep -A24 -x -- --resume <<<"$args" | grep -qx -- --append-system-prompt || fail "review round without its instructions"
 grep -q 'this is round 1 of 2' <<<"$args" || fail "resume prompt"
+repo_settings "$L/claude-args"
 grep -q 'app.txt:1`: wrong value' <<<"$args" || fail "resume prompt has the findings"
 # Every fixer session (and its resumes) has the reviewer subagent for its own review (step 4b), on the review's model.
 grep -q '"bugflow-reviewer": {.*"tools": \["Read", "Glob", "Grep", "Write"\], "model": "claude-opus-5-5"' <<<"$args" \

@@ -553,6 +553,12 @@ security add-generic-password -U -a "$USER" -s bugflow-claude -w
 
 The second command asks for the token twice. A run that can't log in posts a macOS notification.
 
+**Your own Claude Code settings** (`~/.claude/settings.json`) don't apply to the fixer's sessions or the optimizer's:
+they load only the repo's (`--setting-sources project,local`: `.claude/settings.json` and `.claude/settings.local.json`
+in the checkout), so a hook meant for sessions you're at, such as a Stop hook that waits for you, never holds one up.
+Your plugins, `env`, permission rules and `~/.claude/CLAUDE.md` stay out too: what the fixer needs of them goes in the
+repo's own settings or CLAUDE.md.
+
 **Notifications** (a run that can't log in; the app updates below) come from bugflow's notifier, a small app that
 `bin/bugflow install` builds from [`notifier/`](notifier) as `~/.claude/bugflow/Notifier.app` (it needs Swift: Xcode
 or `xcode-select --install`). It shows up as **Bugflow** in System Settings › Notifications. Install posts a first
