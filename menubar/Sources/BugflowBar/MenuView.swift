@@ -77,13 +77,13 @@ struct MenuView: View {
                 Text("Updated \(Format.ago(store.refreshed))").scaledFont(.caption).foregroundStyle(.secondary)
             }
             Button {
-                Task { await store.refresh() }
+                store.refreshAndWake()
             } label: {
                 Image(systemName: "arrow.clockwise")
             }
             .buttonStyle(.borderless)
             .disabled(store.refreshing)
-            .help("Ask GitHub again (on its own each time the menu opens, and every \(Store.githubEvery / 60) minutes)")
+            .help("Ask GitHub again, and have the fixer check now (both also each time the menu opens; the menu alone every \(Store.githubEvery / 60) minutes)")
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
     }

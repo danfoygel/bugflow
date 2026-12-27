@@ -233,7 +233,7 @@ REVIEW = {"model": "claude-opus-5-5", "effort": "high", "budget_usd": 10}
 # Due once at least min_hours have passed since its last go and min_fixes of the fixer's PRs have merged since.
 OPTIMIZE = {"model": "opus", "effort": "high", "budget_usd": 15, "min_fixes": 10, "min_hours": 24}
 OPTIMIZE_FIRST_DAYS = 7      # its first go looks back this far from the first check (optimize.since)
-OPTIMIZE_ASK_EVERY = 3600    # seconds between its GitHub counts while it isn't due, though the runner wakes every 5 min
+OPTIMIZE_ASK_EVERY = 3600    # seconds between its GitHub counts while it isn't due, though the runner checks every 1-2 min
 OPTIMIZE_LABEL = "bugflow-optimize"
 OPTIMIZE_MARK = "<!-- bugflow-optimize -->"
 OPTIMIZE_MAX_ISSUES = 3      # new issues a go in each repo: the runner files no more, whatever the session proposes
@@ -3950,7 +3950,7 @@ def optimize_due(cfg, now=None):
     first go, the stretch starts OPTIMIZE_FIRST_DAYS before the first check, kept in optimize.since so the fixes add up
     from there as they do after a go (a stretch that moved with each check would never reach min_fixes in a repo
     with fewer a week). Never before min_hours have passed since `since`; after that GitHub is asked at most every
-    OPTIMIZE_ASK_EVERY (optimize.checked), since the runner wakes every two minutes."""
+    OPTIMIZE_ASK_EVERY (optimize.checked), since the runner checks every minute or two."""
     settings = cfg.optimize()
     if settings is None:
         return None

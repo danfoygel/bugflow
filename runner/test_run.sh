@@ -800,6 +800,34 @@ for _ in $(seq 300); do [ "$(grep -c ' end ' "$state/runs.log")" -ge $((ends + 3
 [ "$(grep -c ' end ' "$state/runs.log")" -ge $((ends + 3)) ] || fail "a change on GitHub didn't start a check"
 for _ in $(seq 25); do [ -d "$state/run.lock" ] || [ -n "$(ls -A "$state/claims")" ] || break; sleep 0.2; done
 rm "$T/watch-etag"; : >"$T/claude-args"
+# bugflow wake (the menubar's refresh): has launchd start its job, which checks every repo before the wake is due, with
+# nothing changed on GitHub. The very jobs the last run had still wait, and the next wake stays.
+mkdir -p "$T/me/Library/LaunchAgents"
+printf '#!/bin/bash\necho "$*" >>"%s"\n' "$T/launchctl-calls" >"$T/bin/launchctl"; chmod +x "$T/bin/launchctl"
+HOME="$T/me" "$ROOT/bin/bugflow" wake 2>/dev/null && fail "woke a fixer that isn't installed"
+[ -e "$T/home/runner.asked" ] && fail "asked a fixer that isn't installed"
+touch "$T/me/Library/LaunchAgents/bugflow.runner.plist"
+HOME="$T/me" "$ROOT/bin/bugflow" wake || fail "wake"
+grep -qx "kickstart gui/$(id -u)/bugflow.runner" "$T/launchctl-calls" || fail "wake didn't start launchd's job"
+next=$(($(date +%s) + 100)); echo $next >"$T/home/runner.next"; : >"$T/gh-calls"
+"$ROOT/bin/bugflow" run --wake || fail "asked run, same jobs"
+[ -e "$T/home/runner.asked" ] && fail "the ask wasn't taken"
+for _ in $(seq 100); do grep -q 'labels=approved' "$T/gh-calls" && [ ! -d "$state/run.lock" ] && break; sleep 0.2; done
+grep -q 'labels=approved' "$T/gh-calls" || fail "a wake didn't check the repo"
+[ -s "$T/claude-args" ] && fail "a wake started the very jobs the last run had"
+[ "$(cat "$T/home/runner.next")" = $next ] || fail "a wake's check moved the next wake"
+# With a run going, the ask is passed to it, and no side job starts beside it.
+HOME="$T/me" "$ROOT/bin/bugflow" wake || fail "wake beside a run"
+mkdir "$state/run.lock"; echo $$ >"$state/run.lock/pid"
+"$ROOT/bin/bugflow" run --wake "$T/repo" || fail "asked run beside a held lock"
+[ -e "$state/run.lock/asked" ] || fail "a wake didn't ask the run going to look for new work"
+[ -s "$T/claude-args" ] && fail "a wake started side jobs beside a held lock"
+rm -r "$state/run.lock"
+# Paused: nothing asked, nothing started.
+: >"$T/launchctl-calls"; touch "$T/home/fixer.paused"
+HOME="$T/me" "$ROOT/bin/bugflow" wake >/dev/null || fail "wake while paused"
+if [ -e "$T/home/runner.asked" ] || [ -s "$T/launchctl-calls" ]; then fail "woke a paused fixer"; fi
+rm "$T/home/fixer.paused" "$T/bin/launchctl"
 # Then each registered repo in the background, still running after `run` exits.
 echo 0 >"$T/home/runner.next"
 ends=$(grep -c ' end ' "$state/runs.log")
@@ -2207,6 +2235,15 @@ echo '[{"number": 6, "labels": []}, {"number": 5, "labels": [{"name": "size-smal
 wait $run || fail "run that found new work"
 [ "$(most "$line")" = 2 ] || fail "new work waited for the fix going: $(tail -n +"$line" "$state/runs.log")"
 [ "$(tail -n +"$line" "$state/runs.log" | grep -c 'start .*#5: approved')" = 1 ] || fail "started the fix going again"
+# The same with its next recheck far off, but asked (bugflow wake beside the run): right away.
+echo '[{"number": 5, "labels": [{"name": "size-small"}]}]' >"$T/approved.json"
+line=$(from)
+BUGFLOW_FIXERS=2 BUGFLOW_LANE_RECHECK=600 "$ROOT/bin/bugflow" run "$T/repo" & run=$!
+for _ in $(seq 100); do tail -n +"$line" "$state/runs.log" | grep -q 'start .*#5: approved' && break; sleep 0.05; done
+echo '[{"number": 6, "labels": []}, {"number": 5, "labels": [{"name": "size-small"}]}]' >"$T/approved.json"
+touch "$state/run.lock/asked"
+wait $run || fail "run asked for new work"
+[ "$(most "$line")" = 2 ] || fail "an asked run didn't look for new work: $(tail -n +"$line" "$state/runs.log")"
 # bugflow update --interrupt stops #6's fix in slot 2: saved in slot 2's resume, and the next run resumes it there.
 echo 1 >"$T/slow-fix"; echo 'fix #6' >"$T/interrupt-at"
 BUGFLOW_FIXERS=2 "$ROOT/bin/bugflow" run "$T/repo" || fail "interrupted run (lanes)"

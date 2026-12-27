@@ -22,6 +22,8 @@
 #                                          --force runs even with nothing to do (a test: it ends "Nothing to close or fix.")
 #                                          and --wake (launchd's) only when it's due: a minute after work, else two;
 #                                          and between, the repos whose issues or PRs changed on GitHub (watch)
+#   bugflow wake                           have launchd's fixer check every repo now rather than when it's next due (the
+#                                          menubar app's refresh); nothing while it's paused
 #   bugflow check [<checkout>…]            only say what a check finds
 #   bugflow status [--json] [<checkout>…]  the open bug reports and PRs, and what each is waiting for (--json: as
 #                                          data, for the menubar app in menubar/)
@@ -90,7 +92,8 @@
 #   bugflow apps run [--dry-run] [--wake]  one pass of the updates (--wake, launchd's: only when it's due)
 #
 # State: $BUGFLOW_HOME (default ~/.claude/bugflow): `repos` (one checkout per line), runner.next (when the next
-# `run --wake` goes ahead, in epoch seconds; apps.next is the updates'), watch (each watched repo's ETag: runner/
+# `run --wake` goes ahead, in epoch seconds; apps.next is the updates'), runner.asked (`bugflow wake`'s, for the next
+# `run --wake` to take), watch (each watched repo's ETag: runner/
 # bugflow.py watch), fixer.paused, apps.paused and
 # optimizer.paused (`bugflow pause`: when it was paused), and per repo <owner>--<name>/
 # with registered (when `bugflow register` added it, for the menubar), optimize.last, optimize.since and optimize.checked (when the optimizer last started, where its count starts
@@ -98,7 +101,7 @@
 # .prompt.txt (what it was asked; a fixer session's instructions also on their own in .instructions.txt), check.log (warnings and stopped fixes, for the owner), jobs.last (the last run's
 # jobs: the same again wait two minutes, not one), resume and resume-<n> (a session `update --interrupt` stopped in
 # fixer slot 1 or <n>, which the next run resumes first), run.lock (with queue: the sessions the run still has lined up; launchd when it's launchd's run,
-# which a pause stops; interrupt, update --interrupt's ask to stop) and claims/ (the jobs going, a folder per issue:
+# which a pause stops; interrupt, update --interrupt's ask to stop; asked, a `bugflow wake`'s to look for new work) and claims/ (the jobs going, a folder per issue:
 # claim), reviews.log (each merge of a fix once its checks passed, and with
 # review.local each local review's outcome) and with review.local reviews/ (its marks); what each review read and wrote is in ~/Library/Caches/bugflow/reviews (BUGFLOW_REVIEW_DIR).
 # Claude's login: a long-lived token (`claude setup-token`) in the keychain item $BUGFLOW_KEYCHAIN_ITEM (default
@@ -157,8 +160,9 @@ APPS_LABEL=bugflow.apps
 APPS_PLIST="$HOME/Library/LaunchAgents/$APPS_LABEL.plist"
 # launchd starts both jobs every minute; each goes ahead only once its next wake is due: a minute after a run that did
 # something, two (the fixer's) or five (the updates', runner/apps.py's) after one that didn't. The fixer's goes ahead
-# sooner too, for the repos whose issues or PRs changed (watch).
+# sooner too, for the repos whose issues or PRs changed (watch), or for all of them when asked (`bugflow wake`).
 NEXT="$HOME_DIR/runner.next"
+ASKED_FILE="$HOME_DIR/runner.asked"
 WAKE_BUSY=60
 WAKE_IDLE=120
 # How long the app's simulator stays booted after the last session that may have used it (sims_idle).
@@ -176,9 +180,12 @@ UPDATE_LOCK="$HOME_DIR/update.lock"
 UPDATE_ID=""
 # Whether this is launchd's run (`run --wake`), which a pause stops; one by hand goes ahead.
 BY_LAUNCHD=0
-# Whether it's launchd's run before its wake was due, for the repos whose issues or PRs changed on GitHub (watch): it
-# starts nothing a scheduled check wouldn't start sooner anyway (run_one, run_source).
+# Whether it's launchd's run before its wake was due, for the repos whose issues or PRs changed on GitHub (watch) or
+# because it was asked (`bugflow wake`): jobs the last run had already, and side jobs beside a run going, are left to the
+# next scheduled check (run_one, run_source).
 WATCHED=""
+# Whether `bugflow wake` asked for launchd's run: a repo's run that's going looks for new work now too (run_lanes).
+ASKED=""
 export PATH="${BUGFLOW_PATH:+$BUGFLOW_PATH:}$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # Before every Claude session (a fix, a resume, a local review or risk check, the optimizer): keeps the Mac from
 # sleeping for as long as the session lives. launchd's run in the background isn't user activity, so idle sleep went
@@ -255,7 +262,7 @@ run_going() { local holder; holder=$(cat "$1/pid" 2>/dev/null); [ -n "$holder" ]
 # The side jobs: sessions that needn't wait their turn in the fixer's worktree. Device data and the local review of a
 # push write no code; the close-out of merged or closed fixes builds and tests main, but in a worktree of its own
 # (CLOSEOUT_WORKTREE), so a fix PR's issue closes within a check of its merge, not once the run going has done every
-# fix it lined up. Each starts as soon as a check finds it, beside the run's other sessions and whatever run holds the
+# fix it lined up. Each starts as soon as a scheduled check finds it, beside the run's other sessions and whatever run holds the
 # repo's lock (a fix can take an hour or two): run_source and side_pass start them (side_jobs), each in a process of
 # its own under a claim (on its issue; the close-out's on its worktree). The rest (reviews, fixes and the owner notes)
 # go one at a time, under run.lock, each claiming its issue as it starts. At most SIDE_MAX side jobs per repo at once
@@ -1176,9 +1183,14 @@ run_one() {
     # (side_pass).
     if ! mkdir "$lock" 2>/dev/null; then
         local holder; holder=$(cat "$lock/pid" 2>/dev/null)
-        # Not for a check a change on GitHub started (WATCHED): with a run going, the change is most likely that
-        # run's own (a label, a comment, a push), and the next scheduled check starts any side job it left.
-        if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then [ -n "$WATCHED" ] || side_pass; return 0; fi
+        # Not for a check before its time (WATCHED): with a run going, a change on GitHub is most likely that run's
+        # own (a label, a comment, a push), and the next scheduled check starts any side job it left. Asked for
+        # (`bugflow wake`), the run going looks for new work itself (run_lanes).
+        if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+            [ -z "$ASKED" ] || { : >"$lock/asked"; } 2>/dev/null
+            [ -n "$WATCHED" ] || side_pass
+            return 0
+        fi
         rm -rf "$lock"; mkdir "$lock" || return 0
     fi
     # Its sessions can be stopped for an update (interrupt_hooks): `update --interrupt` asks only a run that says so.
@@ -1364,8 +1376,9 @@ run_source() {
         worked=1
         printf '%s\n' "$jobs" >"$state/jobs$tag.last"
     elif [ -n "$WATCHED" ]; then
-        # A change on GitHub, and still the very jobs the last run had: nothing new. Starting them again on every
-        # change (a failing job's own writes among them) would undo that wait, so they're the next scheduled check's.
+        # A check before its time, and still the very jobs the last run had: nothing new. Starting them again on every
+        # change on GitHub (a failing job's own writes among them) or menubar refresh would undo that wait, so they're
+        # the next scheduled check's.
         return 0
     fi
 
@@ -1626,7 +1639,8 @@ others_waiting() {
 # order; slot - for any). Each starts, in order, as soon as it can have a fixer slot (fixer_slot: at most FIXERS on the
 # Mac, whichever repos they're in), in a process of its own (lane), in a worktree of its own (slot <n>'s, the first
 # free one whose worktree isn't stuck, or a resume's own); and the run waits for them all. So a fix going for hours no
-# longer holds up the rest: the run asks GitHub every LANE_RECHECK seconds for new work (recheck), does its 👍s and
+# longer holds up the rest: the run asks GitHub for new work (recheck) every LANE_RECHECK seconds, and when a
+# `bugflow wake` asks it to ($lock/asked), does its 👍s and
 # quick jobs at once, and starts its sessions beside the fixes going, until a job turns up that wants nothing beside it
 # (the owner notes, or a close-out to retry): then the sessions not started yet are left, and the next run starts that
 # first, once these are done. While the Mac's memory is tight, none starts (memory_tight): the run waits, holding
@@ -1660,7 +1674,8 @@ run_lanes() {
         [ -n "$stop" ] || start_lanes
         going=$(lanes_going)
         if [ "$going" -eq 0 ] && { [ -n "$stop" ] || [ -z "$pending" ]; }; then break; fi
-        if [ -z "$stop$drain" ] && [ "$(date +%s)" -ge $next ]; then
+        if [ -z "$stop$drain" ] && { [ "$(date +%s)" -ge $next ] || [ -e "$lock/asked" ]; }; then
+            rm -f "$lock/asked"
             recheck
             next=$(($(date +%s) + LANE_RECHECK))
             continue
@@ -2113,15 +2128,20 @@ cmd_run() {
     # (run_one). Resumed, it goes ahead at once if its time came meanwhile. Before it's due, only the repos whose
     # issues or PRs changed on GitHub since launchd's last start, a minute ago (watch: free when none did), and the
     # next wake stays as it was. Asked at every start, due or not, so a change a check has seen is never news later.
+    # `bugflow wake` before it's due: every repo, in the same way.
     sims_idle
     local checkout list=() changed=""
     if [ $wake = 1 ]; then
         BY_LAUNCHD=1
         [ -e "$FIXER_PAUSED" ] && return 0
+        if [ -e "$ASKED_FILE" ]; then rm -f "$ASKED_FILE"; ASKED=1; fi
         while IFS= read -r checkout; do [ -n "$checkout" ] && list+=("$checkout"); done < <(checkouts "$@")
         [ ${#list[@]} -eq 0 ] || changed=$(py watch "${list[@]}" 2>/dev/null)
         if wake_due; then
             wake_in $WAKE_IDLE
+            changed=""
+        elif [ -n "$ASKED" ]; then
+            WATCHED=1
             changed=""
         elif [ -z "$changed" ]; then
             return 0
@@ -2140,6 +2160,17 @@ cmd_run() {
             (run_one "$checkout" "$force") </dev/null >/dev/null 2>&1 &
         fi
     done < <(if [ -n "$changed" ]; then printf '%s\n' "$changed"; else checkouts "$@"; fi)
+}
+
+# The menubar app's refresh: launchd's fixer job started now, to check every repo (cmd_run takes $ASKED_FILE). Started by
+# launchd rather than here, so its sessions get the job's environment and priority and outlive the app. With the job
+# going already, its next start, within a minute, takes the ask.
+cmd_wake() {
+    [ $# -eq 0 ] || die "usage: bugflow wake"
+    if [ -e "$FIXER_PAUSED" ]; then echo "The fixer is paused: bugflow resume fixer"; return 0; fi
+    [ -f "$PLIST" ] || die "launchd's fixer runs aren't installed: bugflow install"
+    : >"$ASKED_FILE"
+    launchctl kickstart "gui/$(id -u)/$LABEL" >/dev/null || die "launchd couldn't start $LABEL"
 }
 
 cmd_check() {
@@ -2746,6 +2777,7 @@ command=${1:-}
 shift || true
 case "$command" in
     run) cmd_run "$@" ;;
+    wake) cmd_wake "$@" ;;
     check) cmd_check "$@" ;;
     status) cmd_status "$@" ;;
     stats) cmd_stats "$@" ;;

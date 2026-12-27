@@ -216,6 +216,7 @@ bin/bugflow config <checkout>     # check a repo's config and print what it says
 bin/bugflow verify [<dir>]        # run the repo's verify commands in a worktree, as the fixer does
 bin/bugflow install | uninstall   # the launchd job, bugflow.runner
 bin/bugflow open <checkout> <session>  # a run's session in the Claude desktop app, to read or continue
+bin/bugflow wake                       # have launchd's fixer check now (the menubar's refresh)
 bin/bugflow pause | resume [fixer]     # stop or restart launchd's runs (the menubar's Pause fixer)
 bin/bugflow pause | resume optimizer   # stop or restart the optimizer (the menubar's Pause optimizer)
 ```
@@ -227,7 +228,9 @@ registered repo's issues or PRs changed since it last asked (a comment, a 👍 a
 review, a merge; not a 👍 reaction on a PR, which GitHub doesn't count as an update, so the scheduled checks find it),
 and checks those repos right away: one conditional request per repo, which GitHub answers with "not modified" when
 nothing changed, and that answer counts against no rate limit. So an approval starts its fix within a minute or so,
-and a quiet stretch costs almost nothing. `bugflow run` on its own checks right away.
+and a quiet stretch costs almost nothing. Opening the [menubar app](#the-menubar-app)'s menu, or its refresh button, has
+the fixer check every repo right away (`bugflow wake`), and a run with fixes going look for new work; jobs the last run
+had already still wait for the scheduled check. `bugflow run` on its own checks right away.
 Each Claude session runs under `caffeinate -i -s`, so the Mac doesn't idle-sleep while one goes (and, on AC power,
 holds off system sleep too): a launchd job in the background isn't activity that keeps it awake. Closing a laptop's
 lid still sleeps it, unless it's running closed on power with an external display.
@@ -244,7 +247,7 @@ Mac, across all repos** (`FIXERS` in `bin/bugflow`; lower it on a Mac with less 
 builds with their simulators would swap). Each takes a slot (`$BUGFLOW_HOME/slots`) as it starts and gives it back as it
 ends, and a run with work waiting starts the next as soon as a slot frees up. A repo with nothing going gets the next
 free slot before a repo that has a fix going already takes another, so one busy repo can't keep the rest waiting. While a
-fix goes and a slot is free, the run checks GitHub for new work every two minutes and starts it beside the fixes going,
+fix goes and a slot is free, the run checks GitHub for new work every two minutes (and on a menubar refresh) and starts it beside the fixes going,
 so a new approval no longer waits behind a fix that takes an hour. That stops once the owner notes or a close-out to
 retry turn up: those want nothing beside them, so the run leaves the sessions it hasn't started yet, and the next run
 does them first, once the fixes going have ended.
@@ -261,7 +264,7 @@ them: a housekeeping session
 that closes out every merged or closed fix (it builds and tests main in a worktree of its own,
 `.claude/worktrees/bugflow-closeout`), one for each issue that needs [device data](#device-data), and with
 `review.local` the review of a push no review has looked at. Those don't wait for a run going either: while a fix
-holds the repo for an hour or two, each check (every two minutes, or on a change) starts the new ones it finds, so a fix's issue
+holds the repo for an hour or two, each scheduled check (every two minutes) starts the new ones it finds, so a fix's issue
 closes within minutes of its PR's merge. A check that fails in a close-out beside a fix's build and tests decides
 nothing (they share the simulators and caches): that issue is left as it is, and the next run closes it out first,
 with every other close-out waiting and nothing beside it. Each goes under a claim (`claims/` in the repo's state: on its issue, or the close-out's on
@@ -783,7 +786,7 @@ the lights and the menu's width grow with it, and the size is kept across launch
 menubar/build.sh --install   # builds Bugflow.app into ~/Applications and opens it ("Open at login" is in its menu)
 ```
 
-It asks GitHub through `bin/bugflow status --json` each time the menu opens, every 3 minutes, and when a run ends
+It asks GitHub through `bin/bugflow status --json` each time the menu opens (which wakes the fixer too), every 3 minutes, and when a run ends
 (about a second: every repo's lists at once over one connection, the closed issues kept in each repo's `status.cache`
 between hourly whole reads), and the app updates through `bin/bugflow apps status --json` (local: the last fetch of
 main, and what the updates last saw on each
