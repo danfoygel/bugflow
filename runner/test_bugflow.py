@@ -3746,7 +3746,7 @@ class OptimizeTests(unittest.TestCase):
             "issue-4.md": "# Pathy\n\nSee /Users/someone/Library/Caches/x.",
             "issue-45.md": "# Mailer\n\nReported by sam.smith@example.com.",
             "issue-5.md": "# Second\n\n" + bugflow.OPTIMIZE_MARK + "\nBody.",
-            "issue-6.md": "# Third\n\n" + bugflow.OPTIMIZE_BYLINE + "\n\nBody.",
+            "issue-6.md": "# Optimizer: Third\n\nBody.",
             "issue-7.md": "# Fourth\n\nBody.",
             "comment-3.md": "Worse now: 20 minutes.",
             "comment-9.md": "On a closed one.",
@@ -3770,14 +3770,13 @@ class OptimizeTests(unittest.TestCase):
         said = bugflow.optimize_post(self.cfg, folder, datetime(2026, 12, 5, tzinfo=timezone.utc))
         creates = [(c, body) for c, body in posted if c[1:3] == ["issue", "create"]]
         self.assertEqual([c[c.index("--title") + 1] for c, _ in creates],
-                         ["Skip UI tests when only Kit/ changed", "Second", "Third"])
+                         ["Optimizer: Skip UI tests when only Kit/ changed", "Optimizer: Second", "Optimizer: Third"])
         for command, text in creates:
             self.assertEqual(command[command.index("--label") + 1], "bugflow-optimize")
             self.assertEqual(command.count("--label"), 1)
             self.assertEqual(command[command.index("--repo") + 1], "me/demo")
-            self.assertTrue(text.startswith(bugflow.OPTIMIZE_MARK + "\nCreated by *Optimizer*\n\n"))
+            self.assertTrue(text.startswith(bugflow.OPTIMIZE_MARK + "\n"))
             self.assertEqual(text.count(bugflow.OPTIMIZE_MARK), 1)
-            self.assertEqual(text.count(bugflow.OPTIMIZE_BYLINE), 1)
         comments = [(c, body) for c, body in posted if c[1:3] == ["issue", "comment"]]
         self.assertEqual([c[3] for c, _ in comments], ["3"])
         self.assertEqual(comments[0][1], bugflow.OPTIMIZE_MARK + "\nWorse now: 20 minutes.")
@@ -3813,7 +3812,7 @@ class OptimizeTests(unittest.TestCase):
             with open(os.path.join(out, name), "w") as f:
                 f.write(text)
         lists = {"me/demo": [{"number": 3, "title": "Ours", "state": "OPEN"}],
-                 "me/bugflow": [{"number": 8, "title": "Old bugflow idea", "state": "OPEN"}]}
+                 "me/bugflow": [{"number": 8, "title": "Optimizer: Old bugflow idea", "state": "OPEN"}]}
         bugflow.gh = lambda *args: lists[args[args.index("--repo") + 1]]
         posted = []
         real = bugflow.subprocess.run
@@ -3825,8 +3824,8 @@ class OptimizeTests(unittest.TestCase):
         self.addCleanup(setattr, bugflow.subprocess, "run", real)
         said = "\n".join(bugflow.optimize_post(self.cfg, folder))
         creates = {c[c.index("--title") + 1]: c[c.index("--repo") + 1] for c in posted if c[1:3] == ["issue", "create"]}
-        self.assertEqual(creates, {"Note the test target in CLAUDE.md": "me/demo",
-                                   "Cache the fixer's build between sessions": "me/bugflow"})
+        self.assertEqual(creates, {"Optimizer: Note the test target in CLAUDE.md": "me/demo",
+                                   "Optimizer: Cache the fixer's build between sessions": "me/bugflow"})
         labels = [c[c.index("--repo") + 1] for c in posted if c[1:3] == ["label", "create"]]
         self.assertEqual(sorted(labels), ["me/bugflow", "me/demo"])
         comments = [(c[3], c[c.index("--repo") + 1]) for c in posted if c[1:3] == ["issue", "comment"]]
@@ -3881,7 +3880,8 @@ class OptimizeTests(unittest.TestCase):
         bugflow.optimize_post(both, folder)
         labels = {c[c.index("--title") + 1]: [c[i + 1] for i, a in enumerate(c) if a == "--label"]
                   for c in posted if c[1:3] == ["issue", "create"]}
-        self.assertEqual(labels, {"Ours": ["bugflow-optimize", "audit"], "Theirs": ["bugflow-optimize", "bug"]})
+        self.assertEqual(labels, {"Optimizer: Ours": ["bugflow-optimize", "audit"],
+                                  "Optimizer: Theirs": ["bugflow-optimize", "bug"]})
         self.assertEqual(reads, ["repos/me/bugflow/contents/.github/bugflow.json?ref=main"])
         comments = [c for c in posted if c[1:3] == ["issue", "comment"]]
         self.assertEqual(len(comments), 1)
@@ -3956,7 +3956,7 @@ class OptimizeTests(unittest.TestCase):
         creates = [c for c in posted if c[1:3] == ["issue", "create"]]
         self.assertEqual([c.count("--label") for c in creates], [2, 1])
         self.assertIn("issue-1.md: filed without audit (could not add label: 'audit' not found)", said)
-        self.assertIn("opened https://github.com/me/demo/issues/2: Ours again", said)
+        self.assertIn("opened https://github.com/me/demo/issues/2: Optimizer: Ours again", said)
         self.assertNotIn("couldn't post", said)
         # Any other failure isn't retried: GitHub may have made the issue anyway, and a second would be a duplicate.
         posted.clear()
@@ -3999,7 +3999,7 @@ class OptimizeTests(unittest.TestCase):
         self.addCleanup(setattr, bugflow.subprocess, "run", real)
         said = "\n".join(bugflow.optimize_post(cfg, folder))
         creates = [c[c.index("--title") + 1] for c in posted if c[1:3] == ["issue", "create"]]
-        self.assertEqual(creates, ["One", "Three", "Four"])   # in the files' order: bugflow-issue-* first
+        self.assertEqual(creates, ["Optimizer: One", "Optimizer: Three", "Optimizer: Four"])   # in the files' order: bugflow-issue-* first
         self.assertIn("\nissue-1.md: not posted, an issue with that title is open", said)
         self.assertIn(f"\nissue-2.md: not posted, over the 3 new issues a go in {bugflow.BUGFLOW_REPO}", said)
 

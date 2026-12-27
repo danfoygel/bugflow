@@ -518,7 +518,7 @@ bugflow checkout's `bin`, `runner` and `plugin`, and Write only
 to its proposals; no Bash and no GitHub (`--permission-mode dontAsk`: anything else is refused, never asked). The runner
 fetches what it needs from GitHub first (the issues filed so far in both repos, and the fixes merged since, with their
 review summaries) and files its proposals once it ends, as you, through `gh`: an `issue-<n>.md` a new issue in the code
-repo (its first line the title, its body under "Created by *Optimizer*"), a `comment-<N>.md` a comment on its open
+repo (its first line the title, after "Optimizer: "), a `comment-<N>.md` a comment on its open
 `bugflow-optimize` issue N, and
 `bugflow-issue-<n>.md` and `bugflow-comment-<N>.md` the same in bugflow's repo (creating the label in a repo that hasn't
 it). It refuses a proposal that holds a token or key, an email address or a path on this Mac, or repeats the title of an
