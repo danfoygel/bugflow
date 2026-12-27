@@ -32,7 +32,6 @@ jobs:
       - name: Runner
         run: |
           python3 runner/tests.py
-          python3 .github/changelog.py check
           runner/test_run.sh
           runner/test_apps.sh
       - name: Lint

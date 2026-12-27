@@ -817,7 +817,6 @@ Callers use `@v1`. [`release.yml`](.github/workflows/release.yml) moves it to ma
 a merged change reaches every code repo within minutes. It only moves forward, and a PR labeled `breaking` (one
 callers must adapt to) freezes it, however many merges follow: tag `v2`, move the callers by hand, and point
 `release.yml` at it. The plugin's version is in [`plugin/.claude-plugin/plugin.json`](plugin/.claude-plugin/plugin.json).
-See [CHANGELOG.md](CHANGELOG.md).
 
 The Mac runs the fixer, the app updates and the menubar app from its bugflow checkout, which nothing updates by itself.
 `bugflow update` does: it quits the menubar app, switches the checkout to main and fast-forwards it to origin's (merging
