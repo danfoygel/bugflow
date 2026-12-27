@@ -97,7 +97,21 @@ final class Store: ObservableObject {
     /// running again). Not in --snapshot, which never start()s: its drawings keep the data they were given.
     func menuOpened() {
         guard started else { return }
+        refreshAndWake()
+    }
+
+    /// A refresh the owner made (the menu opened, or its button): asks GitHub again, and has the fixer check now too
+    /// rather than when it's next due, so a 👍 just given isn't left waiting. Not the refreshes on a timer or after a
+    /// run, which would only add checks.
+    func refreshAndWake() {
         Task { await refresh() }
+        Task { await wakeFixer() }
+    }
+
+    /// `bugflow wake`: nothing while the fixer is paused. A failure isn't shown: the fixer's own checks go on.
+    private func wakeFixer() async {
+        guard let bin = Setup.bugflowBin else { return }
+        _ = await Shell.run("/bin/bash", [bin, "wake"], env: ["BUGFLOW_HOME": Setup.home])
     }
 
     /// Asks GitHub (`bugflow status --json`) and, unless `apps` is false, the app updates (in the background). Asked
