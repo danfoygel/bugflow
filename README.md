@@ -557,7 +557,8 @@ The second command asks for the token twice. A run that can't log in posts a mac
 they load only the repo's (`--setting-sources project,local`: `.claude/settings.json` and `.claude/settings.local.json`
 in the checkout), so a hook meant for sessions you're at, such as a Stop hook that waits for you, never holds one up.
 Your plugins, `env`, permission rules and `~/.claude/CLAUDE.md` stay out too: what the fixer needs of them goes in the
-repo's own settings or CLAUDE.md.
+repo's own settings or CLAUDE.md. So do your `autoMode` rules, which have no such place: Claude Code doesn't read them
+from a repo's settings, so the fixer runs on auto mode's defaults.
 
 **Notifications** (a run that can't log in; the app updates below) come from bugflow's notifier, a small app that
 `bin/bugflow install` builds from [`notifier/`](notifier) as `~/.claude/bugflow/Notifier.app` (it needs Swift: Xcode
