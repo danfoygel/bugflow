@@ -143,8 +143,15 @@ CLAUDE=${BUGFLOW_CLAUDE:-claude}   # a stand-in for tests (runner/test_run.sh)
 # Mac (~10,000 tokens, in the first message, so never cached) the fixer never used, and no Workflow tool, whose own
 # description grows by most of that once skills are off: together ~9,000 tokens less a session. And never `gh issue
 # reopen`: no step reopens an issue, and a close-out of one GitHub closed at the merge leaves it closed for the owner.
+# With the repo's settings only (REPO_SETTINGS), not the owner's own (~/.claude/settings.json), whose hooks are for
+# sessions someone is at: a Stop hook that waits for the owner held every fixer session for its 10 minutes, and its
+# message took the place of the summary. That leaves out the owner's plugins, env, permission rules and
+# ~/.claude/CLAUDE.md too, none of which a session needs: its model, effort, permission mode and login come from here.
+# The interrupt hook still loads (--settings isn't one of these sources). On the /renames too, whose resume would run
+# SessionStart hooks.
+REPO_SETTINGS=(--setting-sources "project,local")
 SESSION_FLAGS=(--strict-mcp-config --exclude-dynamic-system-prompt-sections --system-prompt-snapshot on
-    --disable-slash-commands --disallowedTools Workflow "Bash(gh issue reopen:*)")
+    --disable-slash-commands "${REPO_SETTINGS[@]}" --disallowedTools Workflow "Bash(gh issue reopen:*)")
 # With review.local, the fixer reviews its own change before it pushes (SKILL.md's step 4b): a subagent of its session,
 # defined here (reviewer_flags) so it has only the file tools (Read, Glob and Grep to read the change, Write for its
 # comments) and the review's model and effort. Its prompt file says what to review; this only says to follow it. It
@@ -914,7 +921,8 @@ asked to end."
         fi
         title=$(py result title "$r_log")
         [ -n "$title" ] && [ -n "$r_started" ] \
-            && "$CLAUDE" -p --resume "$r_session" "/rename $r_started · $title" </dev/null >/dev/null 2>&1
+            && "$CLAUDE" -p --resume "$r_session" "/rename $r_started · $title" "${REPO_SETTINGS[@]}" \
+                </dev/null >/dev/null 2>&1
         last_status=$(py result how "$r_log")
     fi
     last_session=$r_session last_log=$r_log last_tier=$r_tier last_model=$r_model last_effort=$r_effort
@@ -1038,7 +1046,8 @@ characters, by issue number only (no names, no report text), e.g. \`Title: Close
         return 1
     fi
     title=$(py result title "$log")
-    [ -n "$title" ] && "$CLAUDE" -p --resume "$session" "/rename $started · $title" </dev/null >/dev/null 2>&1
+    [ -n "$title" ] && "$CLAUDE" -p --resume "$session" "/rename $started · $title" "${REPO_SETTINGS[@]}" \
+        </dev/null >/dev/null 2>&1
 
     last_status=$(py result how "$log")
     last_session=$session last_log=$log last_tier=$tier last_model=$model last_effort=$effort last_budget=$budget
@@ -1340,7 +1349,8 @@ instructions call for (or none), and end with the summary and the Title line the
         [ -n "$line" ] && echo "$(stamp) the optimizer: $line" >>"$state/check.log"
     done <<<"$posted"
     title=$(py result title "$log")
-    [ -n "$title" ] && "$CLAUDE" -p --resume "$session" "/rename $started · $title" </dev/null >/dev/null 2>&1
+    [ -n "$title" ] && "$CLAUDE" -p --resume "$session" "/rename $started · $title" "${REPO_SETTINGS[@]}" \
+        </dev/null >/dev/null 2>&1
     return 0
 }
 
