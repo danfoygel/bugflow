@@ -1733,6 +1733,32 @@ class BrokenMainTests(Base):
         self.run_update()                                             # the same commit isn't built or filed again
         self.assertEqual(self.gh.count(["issue", "create"]), 1)
 
+    def mac_update(self):
+        self.app["mac"] = {"scheme": "DemoMac", "product": "DemoMac.app", "bundle_id": "me.demo"}
+        apps.save_app(self.app)
+        self.assertIsNone(quiet(apps.build_main, apps.mac_app(self.app), self.target, "main")[0])
+
+    def test_a_mac_build_says_what_has_to_pass(self):
+        self.mac_update()
+        [body] = self.bodies
+        self.assertIn("xcodebuild -project Demo.xcodeproj -scheme DemoMac -destination 'platform=macOS'", body)
+        self.assertIn("-derivedDataPath build/mac", body)
+        self.assertIn("this Mac doesn't get it", body)
+
+    def test_a_mac_build_broken_too_is_said_once_on_the_open_issue(self):
+        url = "https://github.com/me/demo-bugs/issues/9"
+        self.run_update()
+        self.assertNotIn("DemoMac", self.bodies[0])
+        self.issues = [url]
+        self.mac_update()
+        self.assertEqual(self.gh.count(["issue", "comment"]), 1)
+        self.assertEqual(self.gh.count(["issue", "create"]), 1)
+        commit(self.co, "c")
+        sh(self.co, "git", "push", "-q", "origin", "main")
+        self.target = sh(self.co, "git", "rev-parse", "HEAD")
+        self.mac_update()                                             # the next commit, the same issue open
+        self.assertEqual(self.gh.count(["issue", "comment"]), 1)
+
     def bugflow_json(self, **values):
         with open(os.path.join(self.co, ".github", "bugflow.json"), "w") as f:
             json.dump(dict({"app": "Demo", "code_repo": "me/demo", "bugs_repo": "me/demo-bugs", "owner": "me"},
@@ -2133,6 +2159,13 @@ class MacTests(Base):
         self.assertEqual((worked, self.version(), self.leftovers()), (False, "1", []))
         self.assertIn("Operation not permitted", why)
         self.assertEqual(self.calls[-1], "open")
+
+    def test_another_app_of_that_name_is_never_replaced(self):
+        self.bundle(os.path.join(self.folder, "DemoMac.app"), "3", "com.other")
+        worked, why = apps.install_on_mac(self.mac, self.bundle(os.path.join(self.tmp, "new.app"), "7"))
+        self.assertFalse(worked)
+        self.assertIn("another app (com.other)", why)
+        self.assertEqual(self.calls, [])
 
     def test_an_install_cut_off_midway_is_put_right(self):
         os.rename(self.installed(), os.path.join(self.folder, ".DemoMac.app.bugflow-old"))

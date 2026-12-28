@@ -665,7 +665,8 @@ bin/bugflow install                                     # the launchd jobs, bugf
   opened again in the background if it was running. Being in the same place, it stays a login item, and its data isn't
   touched. It has a build of its own, in `build/mac` of the updates' checkout, and a commit that fails there still
   reaches the devices, and the other way round. Every new main that changes any app code replaces it, the iOS app's
-  included.
+  included. When it doesn't build, the fixer's `broken-main` issue gives the command that has to pass, as `verify` may
+  not build the Mac app; if the devices' build has an issue open already, that's a comment on it.
 - **What it won't overwrite:** a device whose last install came from a branch is **held** while that branch is being
   tested: until the branch is in main, its PR merges or closes, the branch is deleted, or `bugflow apps release`. So
   install branch builds with `bugflow apps install` (it refuses a branch behind main, which would undo main's work on

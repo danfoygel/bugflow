@@ -639,6 +639,14 @@ def install_on_mac(app, product, launch=False, polite=False):
     fails the old one goes back. Opened again (in the background) if it was running. polite: not when a window of it
     has been opened since the updates looked."""
     path = mac_path(app)
+    if os.path.isdir(path):
+        try:
+            with open(info_plist(path), "rb") as f:
+                there = plistlib.load(f).get("CFBundleIdentifier")
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            there = None
+        if there != app["bundle_id"]:
+            return False, f"{path} is another app ({there or 'it does not say which'}): move it away first"
     folder, name = os.path.split(path)
     new, old = (os.path.join(folder, f".{name}.bugflow-{which}") for which in ("new", "old"))
     if os.path.isdir(old) and not os.path.exists(path):
@@ -1931,6 +1939,32 @@ def excerpt(text, src):
     return "\n".join(lines[-EXCERPT:])
 
 
+def compile_command(app):
+    """What compiles the build the updates make, for the fixer: a repo's `verify` often builds only something else (the
+    Simulator's, never the Mac app). Unsigned, as it's never run."""
+    project = "xcodegen generate && " if app.get("xcodegen") else ""
+    where, folder = ("platform=macOS", f"build/{MAC}") if is_mac(app) else ("generic/platform=iOS", "build")
+    return (f"{project}xcodebuild {' '.join(where_of(app))} -scheme {app['scheme']} -destination '{where}' "
+            f"-derivedDataPath {folder} CODE_SIGNING_ALLOWED=NO build")
+
+
+def tell_broken_main(app, bugs, url, target, main):
+    """The open broken-main issue is for the other of the app's two builds (its devices', its Mac app's), as this one
+    has filed nothing: says there, once, that this one doesn't build either, and what has to pass too."""
+    filed = filed_path(app)
+    if not app.get("mac") or os.path.exists(filed):
+        return
+    what = "The Mac app" if is_mac(app) else "The devices' build"
+    code, out = run(["gh", "issue", "comment", url, "--repo", bugs, "--body",
+                     f"<!-- claude-desktop -->\n{what} ({app['name']}) didn't build, or its tests didn't pass, at "
+                     f"{target} either. This has to pass too before {main} is fixed:\n\n```\n{compile_command(app)}\n```"],
+                    timeout=60)
+    if code == 0:
+        write_lines(filed, [url])
+    else:
+        event(f"{app['name']}: couldn't say on {url} that it doesn't build either: {out.strip()[-300:]}")
+
+
 def file_broken_main(app, src, target, main, log):
     """Hands main's failed build to bugflow's fixer, when the app's repo has one on this Mac (its checkout registered
     with `bugflow register`, and .github/bugflow.json on main): an issue in the bug repo labeled broken-main, approved
@@ -1963,6 +1997,7 @@ def file_broken_main(app, src, target, main, log):
         return None
     if found:
         event(f"{app['name']}: {main} at {short} didn't build either: left to {found[0]['url']}")
+        tell_broken_main(app, bugs, found[0]["url"], target, main)
         return found[0]["url"]
     filed = filed_path(app)
     if os.path.exists(filed):
@@ -1986,7 +2021,9 @@ def file_broken_main(app, src, target, main, log):
             f"Filed approved, and not triaged. **The plan: make {main} build and pass its tests again**, with the "
             f"smallest change that keeps what each merged PR meant to do (often two PRs that each built alone, and "
             f"don't fit together). Never by reverting a PR wholesale, or by skipping or weakening a test. The fix's "
-            f"PR waits for a person to merge it.\n\n{where}")
+            f"PR waits for a person to merge it.\n\n"
+            + (f"**This is the Mac app's build**, which `verify` may not make. {main} is fixed only once this passes "
+               f"too:\n\n```\n{compile_command(app)}\n```\n\n" if is_mac(app) else "") + where)
     labels = [BROKEN, "approved", "size-small"] + ([bug_label] if bug_label else [])
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
         f.write(body)
