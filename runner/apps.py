@@ -1,5 +1,6 @@
-"""bugflow's app installs: development builds of the owner's iOS apps on the family's devices, installed by hand from a
-worktree, and from main by themselves, the way the App Store updates an app. bin/bugflow calls it.
+"""bugflow's app installs: development builds of the owner's iOS apps on the family's devices (and of their Mac apps on
+this Mac), installed by hand from a worktree, and from main by themselves, the way the App Store updates an app.
+bin/bugflow calls it.
 
   apps.py devices [list]                      the devices, and which are on the network now; paired ones not listed
   apps.py devices add <name> <udid> [groups]  groups: comma-separated (kids,family)
@@ -8,13 +9,17 @@ worktree, and from main by themselves, the way the App Store updates an app. bin
                                               each app and where each of its devices stands (fetches; installs nothing);
                                               --json: as data, with each app's installs, from the last fetch; with
                                               --contains, each device also says which of those commits its build has
-  apps.py apps add <checkout> [--to <devices>] [--scheme <s>] [--test <command>]
+  apps.py apps add <checkout> [--to <devices>] [--scheme <s>] [--mac <scheme>] [--test <command>]
                                               register an app; with --to its main goes to those devices by itself
-                                              (names, groups or `all`; `--to ""` turns that off). Again to change it
+                                              (names, groups or `all`; `--to ""` turns that off). With --mac, the
+                                              repo's Mac app (that scheme) goes on this Mac too, as the device `mac`
+                                              (`--mac ""` turns that off). Again to change it
   apps.py apps remove <checkout>
   apps.py apps install [<devices>…] [--launch] [--wait <min>] [--no-build]
                                               from an app's checkout or worktree: this branch's build, on the app's
                                               devices if none are named
+  apps.py apps compile <directory>            in a checkout or worktree of an app: whether every build the updates make
+                                              of it compiles (unsigned; installs nothing), for the fixer
   apps.py apps hold|release <device>… [--app <checkout>]
                                               keep the updates off a device, or give it back (the app of the current
                                               directory, or every app)
@@ -46,6 +51,11 @@ own stay at the project's (usually 1); a build of main from here isn't one of th
 devicectl gave up on can land anyway). Notifies at each install, and
 once a day about a device held, or behind and unseen, for 3 days.
 
+This Mac, for an app with --mac, is the device `mac` (never one of `all`): the copy in /Applications (or
+~/Applications) is replaced while none of its windows is on screen (a menubar app's popover is one), or the Mac is
+locked, and opened again if it was running. It has its own build (build/mac in the checkout) and its own failure
+marks, so a commit whose Mac app doesn't build still reaches the devices, and the other way round.
+
 State in $BUGFLOW_HOME (default ~/.claude/bugflow): devices (private: never in a repo), installs.log (every install
 from here: time, app, device, branch, commit, build number, and `update` or `hand`), apps.log (the updates' events),
 apps.paused (`bugflow pause installs`, or the menubar app's Pause installs: when it was paused), and per app
@@ -60,6 +70,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import plistlib
 import re
 import shutil
@@ -83,6 +94,9 @@ WAKE_IDLE = 300    # and this long after one that didn't
 NAME = re.compile(r"^[a-z][a-z0-9-]*$")
 NOT_ANSWERING = "not answering: wake it, same Wi-Fi, or a cable"
 DROPPED = "connection dropped"
+MAC = "mac"            # this Mac, as a device: in `apps` commands, installs.log and the state files
+MAC_UDID = "this-mac"
+MAC_KNOWN = {MAC_UDID: ("This Mac", True)}   # paired()'s answer for it
 ASK_PAUSES = (5, 15)   # a device that didn't answer (NOT_ANSWERING, DROPPED) is asked again after these: install_due()
 
 
@@ -179,6 +193,10 @@ def title(name):
     return name[:1].upper() + name[1:]
 
 
+def device_of(name):
+    return "this Mac" if name == MAC else f"{title(name)}'s device"
+
+
 class Lock:
     """A directory lock with its holder's pid; a dead holder's lock is taken over."""
 
@@ -240,17 +258,21 @@ def devices():
 
 
 def expand(specs):
-    """Device names, groups or `all` → [(name, udid)], each once, in the devices file's order."""
+    """Device names, groups or `all` → [(name, udid)], each once, in the devices file's order; `mac`, which has to be
+    named, last."""
     every = devices()
     wanted = set()
     for spec in specs:
         for part in [p for p in spec.split(",") if p]:
+            if part == MAC:
+                wanted.add(MAC)
+                continue
             hits = [d[0] for d in every if part in ("all", d[0]) or part in d[2]]
             if not hits:
                 names = " ".join(d[0] for d in every) or "none: bugflow devices add <name> <udid>"
                 raise Failure(f'no device or group "{part}" (devices: {names})')
             wanted.update(hits)
-    return [(d[0], d[1]) for d in every if d[0] in wanted]
+    return [(d[0], d[1]) for d in every if d[0] in wanted] + ([(MAC, MAC_UDID)] if MAC in wanted else [])
 
 
 def devicectl_json(args, timeout):
@@ -455,6 +477,8 @@ def cmd_devices(args):
     if args.action == "add":
         if not NAME.match(args.name):
             raise Failure("a device's name: lowercase letters, digits and dashes, starting with a letter")
+        if args.name == MAC:
+            raise Failure(f'"{MAC}" is this Mac (bugflow apps add <checkout> --mac <scheme>): name the device otherwise')
         if not re.match(r"^[0-9A-Fa-f-]{20,}$", args.udid):
             raise Failure(f"{args.udid} doesn't look like a UDID (bugflow devices lists the paired ones)")
         lines = [line for line in read_lines(os.path.join(HOME, "devices")) if line.split()[:1] != [args.name]]
@@ -492,6 +516,182 @@ def cmd_devices(args):
         for name, udid in others:
             print(f"  {name}: bugflow devices add <name> {udid} [groups]")
     return 0
+
+
+# ---------------------------------------------------------------------------------------------------------- this Mac
+
+# What macOS says of the app at a path, by its path (another copy has the same bundle ID: a build folder's): its
+# processes, whether one has a window on screen (a menubar app's icon isn't one here, its open popover is), and whether
+# the Mac is locked. None of it needs a privacy permission. With "quit", asks the app to quit, as its Quit menu does: it
+# can refuse (unsaved changes), and is never killed.
+MAC_SCRIPT = """
+function run(argv) {
+  ObjC.import('AppKit'); ObjC.import('CoreGraphics');
+  const pids = [], all = $.NSWorkspace.sharedWorkspace.runningApplications;
+  for (let i = 0; i < all.count; i++) {
+    const app = all.objectAtIndex(i);
+    if (app.bundleURL.isNil() || ObjC.unwrap(app.bundleURL.path) !== argv[0]) continue;
+    pids.push(app.processIdentifier);
+    if (argv[1] === 'quit') app.terminate;
+  }
+  const windows = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1, 0)));
+  const session = ObjC.deepUnwrap(ObjC.castRefToObject($.CGSessionCopyCurrentDictionary()));
+  if (!windows || !session) throw new Error('no window list');
+  return JSON.stringify({running: pids.length > 0, locked: !!session.CGSSessionScreenIsLocked,
+                         window: windows.some(w => pids.includes(w.kCGWindowOwnerPID))});
+}
+"""
+
+
+def mac_app(app):
+    """The app's Mac app as an app of its own (`apps add --mac`): the same repo, checkout and test, its own scheme,
+    product and bundle ID, going to `mac`. None without one."""
+    found = app.get("mac")
+    return dict(app, platform=MAC, to=[MAC], name=found["scheme"], ios_product=app["product"], **found) \
+        if found else None
+
+
+def is_mac(app):
+    return app.get("platform") == MAC
+
+
+def split(app, targets):
+    """Targets by the app that goes on them: [(the app, the devices), (its Mac app, this Mac)], the empty ones left
+    out."""
+    found = [(app, [t for t in targets if t[0] != MAC])]
+    if any(name == MAC for name, _ in targets):
+        if not mac_app(app):
+            raise Failure(f"{app['name']} has no Mac app here: bugflow apps add {app['checkout']} --mac <scheme>")
+        found.append((mac_app(app), [(MAC, MAC_UDID)]))
+    return [(one, some) for one, some in found if some]
+
+
+def mark(app, short):
+    """The name a commit's failure goes by (failed-<mark>, broken-<mark>.log): the Mac app's is its own."""
+    return f"mac-{short}" if is_mac(app) else short
+
+
+def log_path(app):
+    return os.path.join(state_dir(app["repo"]), "build-mac.log" if is_mac(app) else "build.log")
+
+
+def filed_path(app):
+    return os.path.join(state_dir(app["repo"]), "broken-filed-mac" if is_mac(app) else "broken-filed")
+
+
+def nobody_gets_it(app):
+    return "this Mac doesn't get it" if is_mac(app) else "no device gets it"
+
+
+def info_plist(product):
+    """A built app's Info.plist: in Contents/ in a Mac app, at the top in an iOS one."""
+    inside = os.path.join(product, "Contents", "Info.plist")
+    return inside if os.path.exists(inside) else os.path.join(product, "Info.plist")
+
+
+def mac_path(app):
+    """Where the Mac app is, or goes: /Applications, or ~/Applications when it's only there."""
+    places = [os.path.join(folder, app["product"]) for folder in MAC_FOLDERS]
+    return next((path for path in places if os.path.isdir(path)), places[0])
+
+
+MAC_FOLDERS = ("/Applications", os.path.expanduser("~/Applications"))
+
+
+def mac_version(app):
+    """installed_version() for this Mac: the CFBundleVersion of the app's copy, or "none" with none, or only the App
+    Store's, or some other app's of that name."""
+    path = mac_path(app)
+    try:
+        with open(info_plist(path), "rb") as f:
+            info = plistlib.load(f)
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return "none"
+    if info.get("CFBundleIdentifier") != app["bundle_id"] or os.path.exists(os.path.join(path, "Contents", "_MASReceipt")):
+        return "none"
+    return str(info.get("CFBundleVersion", "?"))
+
+
+def mac_inventory(app):
+    """inventory() for this Mac: always looked at now, as it costs nothing."""
+    version = mac_version(app)
+    return {MAC: {"at": now(), "apps": {} if version == "none" else {app["bundle_id"]: version}}}
+
+
+def mac_state(path, quit_=False):
+    """{running, window, locked} of the app at path (MAC_SCRIPT), or None when macOS doesn't say."""
+    code, out = run(["osascript", "-l", "JavaScript", "-e", MAC_SCRIPT, path] + (["quit"] if quit_ else []), timeout=30)
+    try:
+        found = json.loads(out) if code == 0 else None
+    except ValueError:
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def mac_free(path):
+    """Whether the app at path can be replaced without interrupting anyone: none of its windows is on screen, or the Mac
+    is locked. None when macOS doesn't say."""
+    found = mac_state(path)
+    return None if found is None else found["locked"] or not found["window"]
+
+
+def install_on_mac(app, product, launch=False, polite=False):
+    """Puts the built Mac app in place of the one there: (worked, what went wrong). The new copy is made and its
+    signature checked beside the old one first, so all that happens after the app quits is two renames; when the second
+    fails the old one goes back. Opened again (in the background) if it was running. polite: not when a window of it
+    has been opened since the updates looked."""
+    path = mac_path(app)
+    if os.path.isdir(path):
+        try:
+            with open(info_plist(path), "rb") as f:
+                there = plistlib.load(f).get("CFBundleIdentifier")
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            there = None
+        if there != app["bundle_id"]:
+            return False, f"{path} is another app ({there or 'it does not say which'}): move it away first"
+    folder, name = os.path.split(path)
+    new, old = (os.path.join(folder, f".{name}.bugflow-{which}") for which in ("new", "old"))
+    if os.path.isdir(old) and not os.path.exists(path):
+        os.rename(old, path)   # an install cut off between the two renames
+    try:
+        for left in (new, old):
+            shutil.rmtree(left, ignore_errors=True)
+        os.makedirs(folder, exist_ok=True)
+        code, out = run(["ditto", product, new], timeout=300)
+        if code == 0:
+            code, out = run(["codesign", "--verify", "--deep", "--strict", new], timeout=180)
+        if code != 0:
+            return False, f"couldn't copy it to {folder}: {out.strip()[-200:]}"
+        if polite and mac_free(path) is not True:
+            return False, "its window was opened meanwhile"
+        before = mac_state(path, quit_=True)
+        if before is None:
+            return False, "macOS didn't say whether it's running"
+        for _ in range(30):
+            if not before["running"] or not (mac_state(path) or {"running": True})["running"]:
+                break
+            sleep(0.5)
+        else:
+            return False, "it didn't quit when asked (unsaved changes?)"
+        try:
+            if os.path.exists(path):
+                os.rename(path, old)
+            os.rename(new, path)
+        except OSError as error:
+            if os.path.isdir(old) and not os.path.exists(path):
+                os.rename(old, path)
+            if before["running"]:
+                run(["open", "-g", path], timeout=60)
+            return False, f"couldn't replace {path}: {error.strerror}"
+        if before["running"] or launch:
+            code, out = run(["open", "-g", path], timeout=60)
+            if code != 0:
+                notify(f"{app['name']} on this Mac was updated, but didn't open again: {out.strip()[-200:]}")
+        return True, ""
+    finally:
+        shutil.rmtree(new, ignore_errors=True)
+        if os.path.exists(path):
+            shutil.rmtree(old, ignore_errors=True)
 
 
 # ------------------------------------------------------------------------------------------------------------- apps
@@ -574,9 +774,9 @@ def json_in(out, opener):
     raise ValueError(f"no JSON starting with {opener}")
 
 
-def detect(src, scheme=None):
+def detect(src, scheme=None, platform="iOS"):
     """Where an app's Xcode project is and what it builds: {xcodegen, project or workspace, scheme, product,
-    bundle_id}. In a checkout of it, generating the project first when there's a project.yml."""
+    bundle_id}, for iOS or macOS. In a checkout of it, generating the project first when there's a project.yml."""
     found = {"xcodegen": os.path.isfile(os.path.join(src, "project.yml"))}
     if found["xcodegen"]:
         code, out = run(["xcodegen", "generate", "--quiet"], cwd=src, timeout=300)
@@ -604,16 +804,16 @@ def detect(src, scheme=None):
         raise Failure(f"which scheme? --scheme one of: {', '.join(schemes) or 'none found'}")
     found["scheme"] = chosen
     code, out = run(["xcodebuild", "-showBuildSettings", "-json", *where, "-scheme", chosen,
-                     "-destination", "generic/platform=iOS"], cwd=src, timeout=300)
+                     "-destination", f"generic/platform={platform}"], cwd=src, timeout=300)
     try:
         targets = json_in(out, "[")
     except ValueError:
         raise Failure(f"xcodebuild -showBuildSettings failed in {src}: {out.strip()[-300:]}")
     apps = [t["buildSettings"] for t in targets
             if t.get("buildSettings", {}).get("PRODUCT_TYPE") == "com.apple.product-type.application"
-            and t["buildSettings"].get("PLATFORM_NAME") == "iphoneos"]
+            and t["buildSettings"].get("PLATFORM_NAME") == ("macosx" if platform == "macOS" else "iphoneos")]
     if not apps:
-        raise Failure(f"scheme {chosen} builds no iOS app")
+        raise Failure(f"scheme {chosen} builds no {platform} app")
     found["product"] = apps[0]["FULL_PRODUCT_NAME"]
     found["bundle_id"] = apps[0]["PRODUCT_BUNDLE_IDENTIFIER"]
     return found
@@ -645,6 +845,8 @@ def cmd_apps_add(args):
     app.update({"repo": repo, "checkout": checkout})
     if args.to is not None:
         app["to"] = [p for p in args.to.split(",") if p]
+        if MAC in app["to"]:
+            raise Failure("this Mac gets the repo's Mac app: --mac <scheme>, not --to mac")
         expand(app["to"])
     app.setdefault("to", [])
     if args.test is not None:
@@ -652,10 +854,26 @@ def cmd_apps_add(args):
     src = ensure_checkout(app)
     app.update(detect(src, args.scheme or app.get("scheme")))
     app["name"] = app["scheme"]
+    scheme = args.mac if args.mac is not None else (app.get("mac") or {}).get("scheme")
+    if scheme:
+        app["mac"] = {key: value for key, value in detect(src, scheme, "macOS").items()
+                      if key in ("scheme", "product", "bundle_id")}
+    else:
+        app.pop("mac", None)
     save_app(app)
     to = ", ".join(app["to"]) or "nothing by itself (--to <devices> to turn on the updates)"
     print(f"{app['name']} ({repo}): {app['bundle_id']} from scheme {app['scheme']}; main goes to {to}")
     print(f"before each build: {app.get('test') or 'nothing (--test <command> runs one, e.g. the unit tests)'}")
+    mac = mac_app(app)
+    if mac:
+        where = mac_path(mac)
+        print(f"{mac['name']}: {mac['bundle_id']}, on this Mac; main goes to {where}")
+        if not os.path.isdir(where):
+            print(f"It isn't there yet, and the updates never add an app: bugflow apps release {MAC} --install --app "
+                  f"{checkout} puts it there")
+        elif not last_install(repo, MAC):
+            print(f"It's held, as nothing from here put it there: bugflow apps release {MAC} --app {checkout} to start "
+                  "updating it")
     if app["to"]:
         print("A device with no install from here is held (it may be testing a build from elsewhere): "
               f"bugflow apps release {','.join(app['to'])} --app {checkout} to start updating it")
@@ -674,14 +892,22 @@ def cmd_apps_remove(args):
 
 # ------------------------------------------------------------------------------------------------- building, installing
 
+def build_folder(app, src):
+    """Where src's build of the app goes (its derived data): the Mac app's is beside the devices', in the same ignored
+    folder, so neither replaces the other."""
+    return os.path.join(src, "build", MAC) if is_mac(app) else os.path.join(src, "build")
+
+
 def product_path(app, src):
+    if is_mac(app):
+        return os.path.join(build_folder(app, src), "Build", "Products", "Debug", app["product"])
     return os.path.join(src, "build", "Build", "Products", "Debug-iphoneos", app["product"])
 
 
 def built(app, src):
     """What src/build holds, as the last build here wrote it: {commit, version} or None."""
     try:
-        with open(os.path.join(src, "build", ".bugflow-built")) as f:
+        with open(os.path.join(build_folder(app, src), ".bugflow-built")) as f:
             found = json.load(f)
     except (OSError, ValueError):
         return None
@@ -740,7 +966,7 @@ def prepare(app, src, say=print):
         before = bugflow.pinned_versions(os.path.join(keep, str(n)) for n, path in enumerate(moved)
                                          if os.path.basename(path) == "Package.resolved")
         resolves = [(["xcodebuild", "-resolvePackageDependencies", *where_of(app), "-scheme", app["scheme"],
-                      "-derivedDataPath", "build"], src)]
+                      "-derivedDataPath", os.path.relpath(build_folder(app, src), src)], src)]
         # A Swift package of the repo's own (its tests, `swift test`), when its pins or its .build state were moved.
         for path in moved:
             folder = os.path.dirname(path)
@@ -766,6 +992,11 @@ def prepare(app, src, say=print):
         shutil.rmtree(keep, ignore_errors=True)
 
 
+def destination(app):
+    """What the app is built for: any device, or this Mac (only its own kind of processor)."""
+    return f"platform=macOS,arch={platform.machine()}" if is_mac(app) else "generic/platform=iOS"
+
+
 def build(app, src, say=print, prepared=False):
     """Builds src for devices, prepared first (prepare) unless it is already. CFBundleVersion is HEAD's commit count
     (Xcode's own builds keep the project's): the install log records it, so the updates can tell from a device when
@@ -778,20 +1009,20 @@ def build(app, src, say=print, prepared=False):
     if not prepared:
         prepare(app, src, say)
     where = where_of(app)
-    code, out = run(["xcodebuild", *where, "-scheme", app["scheme"], "-destination", "generic/platform=iOS",
-                     "-derivedDataPath", "build", "-allowProvisioningUpdates", f"CURRENT_PROJECT_VERSION={count}",
+    code, out = run(["xcodebuild", *where, "-scheme", app["scheme"], "-destination", destination(app),
+                     "-derivedDataPath", os.path.relpath(build_folder(app, src), src), "-allowProvisioningUpdates", f"CURRENT_PROJECT_VERSION={count}",
                      "build"], cwd=src, timeout=3600)
     if code != 0:
         errors = sorted({line.strip() for line in out.splitlines() if "error:" in line})[:20]
         raise Failure("build failed:\n" + ("\n".join(errors) or out.strip()[-1500:]))
     product = product_path(app, src)
     try:
-        with open(os.path.join(product, "Info.plist"), "rb") as f:
+        with open(info_plist(product), "rb") as f:
             version = str(plistlib.load(f).get("CFBundleVersion", "?"))
     except (OSError, plistlib.InvalidFileException, ValueError):
         raise Failure(f"no app at {product} after the build")
     found = {"commit": head + ("-dirty" if dirty else ""), "version": version}
-    with open(os.path.join(src, "build", ".bugflow-built"), "w") as f:
+    with open(os.path.join(build_folder(app, src), ".bugflow-built"), "w") as f:
         json.dump(found, f)
     return found
 
@@ -840,6 +1071,14 @@ def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK
                     installing()
 
         def attempt_one(name, udid):
+            if name == MAC:
+                worked, out = install_on_mac(app, plain, launch, polite=how == "update")
+                if worked:
+                    with log, open(os.path.join(HOME, "installs.log"), "a") as f:
+                        f.write(f"{stamp()} {app['repo'].replace('/', '--')} {name} {branch} {found['commit']} "
+                                f"{found['version']} {how}\n")
+                results[name] = "installed" if worked else f"NOT installed: {out}"
+                return
             copy = products[name] != plain
             sent = ["device", "install", "app", "--device", udid, products[name]]
             worked, out = attempt(sent, deadline, give_up=refused) if copy else attempt(sent, deadline)
@@ -911,7 +1150,7 @@ def bundle_name(app, product):
     """The name a built app shows under its icon: its Info.plist's CFBundleDisplayName, else CFBundleName, else the
     app's (its scheme's) name."""
     try:
-        with open(os.path.join(product, "Info.plist"), "rb") as f:
+        with open(info_plist(product), "rb") as f:
             info = plistlib.load(f)
     except (OSError, ValueError, plistlib.InvalidFileException):
         info = {}
@@ -1054,6 +1293,7 @@ def cmd_apps_install(args):
     src = git(os.getcwd(), "rev-parse", "--show-toplevel")[1] or os.getcwd()
     app = app_for(src)
     targets = expand(args.devices or app["to"]) if (args.devices or app["to"]) else None
+    chosen = split(app, targets or [])
     if not targets:
         raise Failure(f"which devices? {app['name']} has none: name them, or bugflow apps add <checkout> --to <devices>")
     main = default_branch(src)
@@ -1063,18 +1303,23 @@ def cmd_apps_install(args):
         behind = git(src, "rev-list", "--count", f"HEAD..origin/{main}")[1]
         raise Failure(f"this branch is {behind} commits behind origin/{main}: merge {main} first (a stale build "
                       f"undoes {main}'s work on a device)")
-    if args.no_build:
-        found = built(app, src)
-        head = git(src, "rev-parse", "HEAD")[1]
-        if not found or found["commit"].split("-")[0] != head:
-            raise Failure(f"build/ holds {found['commit'][:7] if found else 'no build from here'}, not HEAD "
-                          f"({head[:7]}): run without --no-build")
-    else:
-        build(app, src)
+    for one, _ in chosen:
+        if args.no_build:
+            found = built(one, src)
+            head = git(src, "rev-parse", "HEAD")[1]
+            if not found or found["commit"].split("-")[0] != head:
+                raise Failure(f"{os.path.relpath(build_folder(one, src), src)}/ holds "
+                              f"{found['commit'][:7] if found else 'no build from here'}, not HEAD "
+                              f"({head[:7]}): run without --no-build")
+        else:
+            build(one, src)
     branch = git(src, "rev-parse", "--abbrev-ref", "HEAD")[1]
-    results = install(app, src, targets, branch, args.launch, args.wait)
-    if results is None:
-        raise Failure("another install has held the devices for 15 minutes")
+    results = {}
+    for one, some in chosen:
+        done = install(one, src, some, branch, args.launch, args.wait)
+        if done is None:
+            raise Failure("another install has held the devices for 15 minutes")
+        results.update(done)
     return 0 if all(r.startswith("installed") for r in results.values()) else 1
 
 
@@ -1237,7 +1482,8 @@ def verdict(app, device, target, main):
 
 
 def cmd_hold(args, hold):
-    names = [n for n, _ in expand(args.devices)]
+    targets = expand(args.devices)
+    names = [n for n, _ in targets]
     now_ = not hold and getattr(args, "install", False)
     if args.app:
         apps = [app_for(args.app)]
@@ -1247,12 +1493,16 @@ def cmd_hold(args, hold):
         except Failure:
             if now_:
                 raise Failure("which app? --app <checkout>, or run it from the app's checkout")
-            apps = all_apps()
+            apps = [app for app in all_apps() if app.get("mac") or names != [MAC]]
+    if args.app or len(apps) == 1:
+        split(apps[0], targets)   # refuses `mac` for an app with no Mac app
     # With --install, main is fetched and checked first: one that didn't build or pass its tests leaves every hold.
-    found = main_to_install(apps[0]) if now_ else None
+    found = [(one, [n for n, _ in some], main_to_install(one)) for one, some in split(apps[0], targets)] if now_ else []
     for app in apps:
         state = state_dir(app["repo"])
         for name in names:
+            if name == MAC and not app.get("mac"):
+                continue
             if hold:
                 write_lines(os.path.join(state, f"hold-{name}"), [stamp()])
                 if os.path.exists(os.path.join(state, f"release-{name}")):
@@ -1265,8 +1515,18 @@ def cmd_hold(args, hold):
                 write_lines(os.path.join(state, f"release-{name}"), [" ".join(last[:3]) if last else ""])
                 print(f"{app['name']} on {name}: released" if now_ else
                       f"{app['name']} on {name}: released; the updates bring it to main when they next see it"
-                      if app.get("to") else f"{app['name']} on {name}: released (the app has no updates turned on)")
-    return install_main(apps[0], names, *found) if now_ else 0
+                      if app.get("mac" if name == MAC else "to") else f"{app['name']} on {name}: released (the app has no updates turned on)")
+    if not now_:
+        return 0
+    worst, failures = 0, []
+    for one, some, (main, target) in found:
+        try:
+            worst = max(worst, install_main(one, some, main, target))
+        except Failure as failure:
+            failures.append(str(failure))   # the Mac app's build is no reason to keep the devices from theirs
+    if failures:
+        raise Failure("; ".join(failures))
+    return worst
 
 
 def main_to_install(app, say=print):
@@ -1280,9 +1540,9 @@ def main_to_install(app, say=print):
     if code != 0:
         raise Failure(f"no origin/{main} in {checkout}")
     state = state_dir(app["repo"])
-    if failure_of(state, target[:7]) == "build":
+    if failure_of(state, mark(app, target[:7])) == "build":
         raise Failure(f"{main} at {target[:7]} didn't build or pass its tests, so there's nothing to install "
-                      f"({os.path.join(state, 'build.log')})")
+                      f"({log_path(app)})")
     return main, target
 
 
@@ -1294,7 +1554,7 @@ def install_main(app, names, main, target, say=print):
     see it. A device that got this same main while this waited for the lock (Install now pressed twice, or a pass of
     the updates) isn't installed on again, which would only quit the app once more."""
     state, short = state_dir(app["repo"]), target[:7]
-    log = os.path.join(state, "build.log")
+    log = log_path(app)
     before = {name: last_install(app["repo"], name) for name in names}
     lock = Lock(os.path.join(HOME, "apps-run.lock"), f"installing {app['name']} by hand")
     if not lock.acquire(WAIT_LOCK, say):
@@ -1311,7 +1571,7 @@ def install_main(app, names, main, target, say=print):
         src = build_main(app, target, main)[0] if left else None
         if left and not src:
             why = ("couldn't be signed here: it needs a provisioning profile the updates can't make: " + SIGNING_FIX
-                   if failure_of(state, short) == "signing" else "didn't build or pass its tests")
+                   if failure_of(state, mark(app, short)) == "signing" else "didn't build or pass its tests")
             raise Failure(f"{main} at {short} {why} ({log})")
         installed = install(app, src, expand(left), main, say=say) if left else {}
     finally:
@@ -1465,7 +1725,9 @@ def done_waiting(app, name):
         os.remove(path)
 
 
-def waiting_why(since):
+def waiting_why(since, name=None):
+    if name == MAC:
+        return f"waiting for its window to close, since {stamp(since)[5:16]}: an install would quit it under you"
     return f"waiting for it to be locked, since {stamp(since)[5:16]}: an install would interrupt whoever's using it"
 
 
@@ -1540,7 +1802,7 @@ def update(app, known, dry, say=print, apps_on=None):
         if stuck:
             shown, shown_why = "unanswered", f"{shown_why} · not answering since {stamp(stuck[0])[5:16]}: {stuck[1]}"
         elif since_wait:
-            shown, shown_why = "waiting", f"{shown_why} · {waiting_why(since_wait)}"
+            shown, shown_why = "waiting", f"{shown_why} · {waiting_why(since_wait, name)}"
         on_icon, wanted, pending = names_on(app, name, on)
         named = (f' · shown as "{on_icon}"' if on_icon and on_icon != own_name(app) else "") + (
             f' · "{pending}" from its next install' if pending else "") + (
@@ -1567,18 +1829,18 @@ def update(app, known, dry, say=print, apps_on=None):
                             f"{int((now() - last_seen[name]) // 86400)} days, and its {app['name']} is behind {main}")
         elif state == "held" and since and now() - since >= DAYS * 86400:
             notify_once(f"held {app['repo']} {name} {today}",
-                        f"{app['name']} on {title(name)}'s device: {why}. {main} has moved on: "
+                        f"{app['name']} on {device_of(name)}: {why}. {main} has moved on: "
                         f"bugflow apps release {name} gives it back")
     # Build each commit of main once, ahead of the devices turning up, and only pass on one whose tests pass.
     state = state_dir(app["repo"])
-    failure = failure_of(state, short) if behind else None
-    if failure == "signing" and (dry or not retry_due(state, short)):
+    failure = failure_of(state, mark(app, short)) if behind else None
+    if failure == "signing" and (dry or not retry_due(state, mark(app, short))):
         say(f"  {main} at {short} couldn't be signed here: it needs a provisioning profile the updates can't make "
-            f"(they can't reach Xcode's accounts): {SIGNING_FIX} ({os.path.join(state, 'build.log')})")
+            f"(they can't reach Xcode's accounts): {SIGNING_FIX} ({log_path(app)})")
         return False
     if failure == "build":
-        say(f"  {main} at {short} didn't build or pass its tests, so no device gets it: waiting for the next commit "
-            f"({os.path.join(state, 'build.log')})")
+        say(f"  {main} at {short} didn't build or pass its tests, so {nobody_gets_it(app)}: waiting for the next commit "
+            f"({log_path(app)})")
         return False
     if dry or not behind:
         return False
@@ -1615,6 +1877,7 @@ def build_main(app, target, main):
     build.log and failed-<short> say why one failed, with one notification for the commit; a signing failure is tried
     again hourly by the updates."""
     state, short = state_dir(app["repo"]), target[:7]
+    failed = os.path.join(state, f"failed-{mark(app, short)}")
     src = ensure_checkout(app)
     have = built(app, src)
     if have and have["commit"] == target:
@@ -1629,34 +1892,36 @@ def build_main(app, target, main):
         changed = prepare(app, src, say=lines.append)
         if changed:
             event(f"{app['name']}: Swift packages updated: {', '.join(changed)}")
-        if app.get("test"):
+        # Passed already for this commit, when the devices' build of it is there.
+        phones = built(dict(app, platform=None, product=app["ios_product"]), src) if is_mac(app) else None
+        if app.get("test") and not (phones and phones["commit"] == target):
             code, out = run(["/bin/bash", "-c", app["test"]], cwd=src, timeout=3600)
             lines.append(out)
             if code != 0:
                 raise Failure(f"{app['test']} failed")
         have = build(app, src, say=lines.append, prepared=True)
     except Failure as failure:
-        log = os.path.join(state, "build.log")
+        log = log_path(app)
         write_lines(log, lines + [str(failure)])
         if signing_failed(str(failure)):
             # Not the commit's fault: marked, and tried again hourly until a build from Xcode or Terminal has
             # made the profile. One notification for the commit, however many tries.
-            write_lines(os.path.join(state, f"failed-{short}"), [stamp(), "signing"])
-            notify_once(f"failed {app['repo']} {short} signing", f"{app['name']}: {main} at {short} couldn't be signed: "
+            write_lines(failed, [stamp(), "signing"])
+            notify_once(f"failed {app['repo']} {mark(app, short)} signing", f"{app['name']}: {main} at {short} couldn't be signed: "
                         f"it needs a provisioning profile the updates can't make (they can't reach Xcode's "
                         f"accounts). To fix, {SIGNING_FIX}", log)
             return None, True
-        write_lines(os.path.join(state, f"failed-{short}"), [stamp()])
+        write_lines(failed, [stamp()])
         filed = file_broken_main(app, src, target, main, "\n".join(lines + [str(failure)]))
-        notify_once(f"failed {app['repo']} {short}", f"{app['name']}: {main} at {short} didn't build or pass "
-                    f"its tests, so no device gets it " + (f"(the fixer has it: {filed})" if filed else f"({log})"),
+        notify_once(f"failed {app['repo']} {mark(app, short)}", f"{app['name']}: {main} at {short} didn't build or pass "
+                    f"its tests, so {nobody_gets_it(app)} " + (f"(the fixer has it: {filed})" if filed else f"({log})"),
                     filed or log)
         return None, True
-    write_lines(os.path.join(state, "build.log"), lines)
-    if os.path.exists(os.path.join(state, "broken-filed")):
-        os.remove(os.path.join(state, "broken-filed"))   # main builds again: the next failure is handed over anew
-    if os.path.exists(os.path.join(state, f"failed-{short}")):
-        os.remove(os.path.join(state, f"failed-{short}"))   # a signing failure, fixed since
+    write_lines(log_path(app), lines)
+    if os.path.exists(filed_path(app)):
+        os.remove(filed_path(app))   # main builds again: the next failure is handed over anew
+    if os.path.exists(failed):
+        os.remove(failed)   # a signing failure, fixed since
     note_main_build(state, have["version"], target)
     event(f"{app['name']}: built {main} at {short} (build {have['version']})")
     return src, True
@@ -1677,6 +1942,30 @@ def excerpt(text, src):
     text = text.replace(src.rstrip("/") + "/", "").replace(os.path.expanduser("~"), "~")
     lines = [line[:300] for line in text.strip().splitlines()]
     return "\n".join(lines[-EXCERPT:])
+
+
+def cmd_apps_compile(args):
+    """`apps compile`: every build the updates make of the app (its devices', its Mac app's), made in a checkout or
+    worktree, for the fixer of a broken main: a repo's `verify` often builds only something else (the Simulator's,
+    never the Mac app). Unsigned, and nothing is installed or run. What to build comes from this Mac's app.json, so
+    the fixer never needs a command from an issue, which others may write on. 0 when they all build."""
+    src = git(args.directory, "rev-parse", "--show-toplevel")[1]
+    app = app_for(args.directory)
+    if app.get("xcodegen"):
+        code, out = run(["xcodegen", "generate", "--quiet"], cwd=src, timeout=300)
+        if code != 0:
+            raise Failure(f"xcodegen failed: {out.strip()[-500:]}")
+    mac, failed = mac_app(app), 0
+    for one in ([app] if app.get("to") or not mac else []) + ([mac] if mac else []):
+        code, out = run(["xcodebuild", *where_of(one), "-scheme", one["scheme"], "-destination", destination(one),
+                         "-derivedDataPath", os.path.relpath(build_folder(one, src), src), "CODE_SIGNING_ALLOWED=NO",
+                         "build"], cwd=src, timeout=3600)
+        print(f"{one['name']} for {'the Mac' if is_mac(one) else 'devices'}: {'builds' if code == 0 else 'does NOT build'}")
+        if code != 0:
+            failed = 1
+            errors = sorted({line.strip() for line in out.splitlines() if "error:" in line})[:20]
+            print("\n".join(errors) or out.strip()[-1500:])
+    return failed
 
 
 def file_broken_main(app, src, target, main, log):
@@ -1712,12 +2001,12 @@ def file_broken_main(app, src, target, main, log):
     if found:
         event(f"{app['name']}: {main} at {short} didn't build either: left to {found[0]['url']}")
         return found[0]["url"]
-    filed = os.path.join(state, "broken-filed")
+    filed = filed_path(app)
     if os.path.exists(filed):
         event(f"{app['name']}: {main} at {short} didn't build either, and {main} hasn't built here since "
               f"{(read_lines(filed) or ['the last one'])[0]} was closed: not handed to the fixer again")
         return None
-    kept = os.path.join(state, f"broken-{short}.log")
+    kept = os.path.join(state, f"broken-{mark(app, short)}.log")
     write_lines(kept, [log])
     kept = kept.replace(os.path.expanduser("~"), "~")
     # Made here, not only by `bugflow labels`: a repo set up before it has the others but not this one.
@@ -1729,12 +2018,14 @@ def file_broken_main(app, src, target, main, log):
     else:
         where = (f"The end of the build log (paths are the checkout's; all of it is on the Mac, in `{kept}`):\n\n"
                  f"````\n{excerpt(log, src)}\n````\n")
-    body = (f"<!-- bugflow-broken-main -->\nbugflow's app updates couldn't build {app['name']} for devices at {target}, {main}'s newest commit, or "
-            f"its tests didn't pass, so no device gets it until {main} builds again.\n\n"
+    body = (f"<!-- bugflow-broken-main -->\nbugflow's app updates couldn't build {app['name']} for {'the Mac' if is_mac(app) else 'devices'} at {target}, {main}'s newest commit, or "
+            f"its tests didn't pass, so {nobody_gets_it(app)} until {main} builds again.\n\n"
             f"Filed approved, and not triaged. **The plan: make {main} build and pass its tests again**, with the "
             f"smallest change that keeps what each merged PR meant to do (often two PRs that each built alone, and "
             f"don't fit together). Never by reverting a PR wholesale, or by skipping or weakening a test. The fix's "
-            f"PR waits for a person to merge it.\n\n{where}")
+            f"PR waits for a person to merge it.\n\n"
+            + (f"This is the Mac app's build, which `verify` may not make: `bugflow apps compile` does.\n\n"
+               if is_mac(app) else "") + where)
     labels = [BROKEN, "approved", "size-small"] + ([bug_label] if bug_label else [])
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
         f.write(body)
@@ -1761,7 +2052,7 @@ def install_due(app, src, due, target, main, lock, say):
         state_now, why, _ = verdict(app, name, target, main)
         if state_now != "update":
             continue
-        version, out = installed_version(udid, app["bundle_id"])
+        version, out = (mac_version(app), "") if name == MAC else installed_version(udid, app["bundle_id"])
         # A phone a while asleep on Wi-Fi often fails the first ask while its tunnel comes back up: asked again a few
         # times. Locked (or its disk image not mounted) won't change in seconds, so isn't.
         for pause in ASK_PAUSES:
@@ -1792,13 +2083,22 @@ def install_due(app, src, due, target, main, lock, say):
         forget_tries(app, name, version)
         if unlogged(app, name, version, why):
             notify_once(f"unlogged {app['repo']} {name} {version}",
-                        f"{app['name']} on {title(name)}'s device is a build the install log doesn't know "
+                        f"{app['name']} on {device_of(name)} is a build the install log doesn't know "
                         f"(build {version}, from Xcode?), so the updates leave it: bugflow apps release {name}")
             continue
-        # Only while it's locked: an install quits the app, under whoever might be using it.
-        is_locked = locked(udid)
+        # Only while it's locked (on this Mac, while no window of the app is open): an install quits the app, under
+        # whoever might be using it.
+        is_locked = mac_free(mac_path(app)) if name == MAC else locked(udid)
         if is_locked is not True:
             days = wait_for_lock(app, name, target)
+            if name == MAC:
+                say(f"  {name}: {'its window is open' if is_locked is False else 'macOS did not say whether it is in use'}"
+                    ": waiting for it to close")
+                if days >= DAYS:
+                    notify_once(f"waiting {app['repo']} {name} {datetime.fromtimestamp(now()).strftime('%Y-%m-%d')}",
+                                f"{app['name']} on this Mac had a window open whenever the updates went to install it, "
+                                f"on {days} days: close it, or bugflow apps release {name} --install puts {main} on now")
+                continue
             say(f"  {name}: {'in use (unlocked)' if is_locked is False else 'did not say whether it is locked'}: "
                 "waiting for it to be locked")
             if days >= DAYS:
@@ -1819,7 +2119,7 @@ def install_due(app, src, due, target, main, lock, say):
                 os.remove(release)
             done_waiting(app, name)
             answered(app, name)
-            notify(f"{app['name']} on {title(name)}'s device: {main} at {short}")
+            notify(f"{app['name']} on {device_of(name)}: {main} at {short}")
         else:
             event(f"{app['name']} on {name}: {result or 'no result'}")
     return any(results.get(name, "").startswith("installed") for name, _ in go)
@@ -1852,7 +2152,7 @@ def cmd_apps_run(args, say=print):
     wake = getattr(args, "wake", False)
     if wake and (paused() or not wake_due()):
         return 0   # resumed, a pass goes ahead at once if its time came meanwhile
-    apps = [a for a in all_apps() if a.get("to")]
+    apps = [a for a in all_apps() if a.get("to") or a.get("mac")]
     if not apps:
         say("No app has devices to update: bugflow apps add <checkout> --to <devices>")
         if wake:
@@ -1872,16 +2172,17 @@ def cmd_apps_run(args, say=print):
         reached = {}
         for app in apps:
             try:
-                reached.update(expand(app["to"]))
+                reached.update(expand(app.get("to") or []))
             except Failure:
                 pass   # update() says so for that app
         here = {name for name, udid in reached.items() if known and known.get(udid, ("", False))[1]}
         apps_on = inventory(sorted(reached.items()), here, args.dry_run)
-        for app in apps:
+        for app in [one for a in apps for one in ([a] if a.get("to") else []) + ([mac_app(a)] if a.get("mac") else [])]:
             if wake and paused():
                 break   # paused meanwhile: the app it was on finished, nothing more starts
+            on = (MAC_KNOWN, mac_inventory(app)) if is_mac(app) else (known, apps_on)
             try:
-                acted = update(app, known, args.dry_run, say, apps_on) or acted
+                acted = update(app, on[0], args.dry_run, say, on[1]) or acted
             except Failure as failure:
                 say(f"{app['name']}: {failure}")
                 if not args.dry_run:
@@ -1969,16 +2270,16 @@ def report(app, apps_on, last_seen, known=None, contains=()):
     main = default_branch(checkout)
     own = own_name(app)
     entry = {"name": app["name"], "repo": app["repo"], "checkout": checkout, "bundle_id": app["bundle_id"],
-             "main": main, "updates": bool(app.get("to")), "own_name": own, "devices": [], "installs": installs(app)}
+             "main": main, "updates": bool(app.get("to") or app.get("mac")), "own_name": own, "devices": [], "installs": installs(app)}
     code, target = git(checkout, "rev-parse", "--verify", "-q", f"origin/{main}")
     if code != 0:
         entry["error"] = f"no origin/{main} in {checkout}"
         return entry
     entry["commit"] = target
     state_path = state_dir(app["repo"])
-    failure = failure_of(state_path, target[:7])
+    failure = failure_of(state_path, mark(app, target[:7]))
     if failure:
-        entry.update(failed=target[:7], failed_why=failure, build_log=os.path.join(state_path, "build.log"))
+        entry.update(failed=target[:7], failed_why=failure, build_log=log_path(app))
     try:
         targets = expand(app.get("to") or [])
     except Failure as failure:
@@ -2007,12 +2308,23 @@ def report(app, apps_on, last_seen, known=None, contains=()):
             if stuck:
                 state, why, since = "unanswered", stuck[1], stuck[0]
             elif since_wait:
-                state, why, since = "waiting", waiting_why(since_wait), since_wait
+                state, why, since = "waiting", waiting_why(since_wait, name), since_wait
             device.update(state=state, why=why, since=since or None)
             # A current device has all of main, even what its build doesn't (main moved on only outside the app).
             device["contains"] = containing(checkout, contains, build_commit(app, name, version),
                                             target if state == "current" else None)
         entry["devices"].append(device)
+    mac = mac_app(app) if not is_mac(app) else None
+    if mac:
+        # This Mac is one more of the app's devices. `failed` stays the devices' own: this Mac's row says when its
+        # build is what failed.
+        found = report(mac, mac_inventory(mac), last_seen, MAC_KNOWN, contains)
+        for device in found["devices"]:
+            if found.get("failed") and device["state"] == "update":
+                device["why"] = (f"{found['main']} at {found['failed']} "
+                                 + ("couldn't be signed here" if found["failed_why"] == "signing" else
+                                    "didn't build or pass its tests") + f" ({found['build_log']})")
+        entry["devices"] += found["devices"]
     return entry
 
 
@@ -2033,7 +2345,7 @@ def status_json(contains=()):
             out.append(report(app, apps_on, last_seen, known, contains))
         except Failure as failure:
             out.append({"name": app.get("name", "?"), "repo": app.get("repo", "?"),
-                        "checkout": app.get("checkout", ""), "updates": bool(app.get("to")), "devices": [],
+                        "checkout": app.get("checkout", ""), "updates": bool(app.get("to") or app.get("mac")), "devices": [],
                         "installs": installs(app), "error": str(failure)})
     return out
 
@@ -2049,7 +2361,7 @@ def cmd_apps_status(args):
     since = paused()
     if since:
         print(f"The updates are paused (since {since}): bugflow resume installs")
-    manual = [a for a in apps if not a.get("to")]
+    manual = [a for a in apps if not a.get("to") and not a.get("mac")]
     for app in manual:
         print(f"{app['name']}: installed by hand only (bugflow apps add {app['checkout']} --to <devices>)")
     cmd_apps_run(argparse.Namespace(dry_run=True))
@@ -2081,6 +2393,7 @@ def parser():
     add.add_argument("checkout")
     add.add_argument("--to")
     add.add_argument("--scheme")
+    add.add_argument("--mac", metavar="SCHEME")
     add.add_argument("--test")
     apps.add_parser("remove").add_argument("checkout")
     inst = apps.add_parser("install")
@@ -2088,6 +2401,7 @@ def parser():
     inst.add_argument("--launch", action="store_true")
     inst.add_argument("--wait", type=int, default=3)
     inst.add_argument("--no-build", action="store_true")
+    apps.add_parser("compile").add_argument("directory")
     for action in ("hold", "release"):
         hold = apps.add_parser(action)
         hold.add_argument("devices", nargs="+")
@@ -2115,7 +2429,7 @@ def main(argv):
             if action in ("hold", "release"):
                 return cmd_hold(args, action == "hold")
             return {"status": cmd_apps_status, "add": cmd_apps_add, "remove": cmd_apps_remove,
-                    "install": cmd_apps_install, "name": cmd_apps_name, "run": cmd_apps_run}[action](args)
+                    "install": cmd_apps_install, "compile": cmd_apps_compile, "name": cmd_apps_name, "run": cmd_apps_run}[action](args)
     except Failure as failure:
         print(f"bugflow: {failure}", file=sys.stderr)
         return 1

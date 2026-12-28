@@ -47,6 +47,10 @@ struct AppDevice: Codable, Hashable, Identifiable {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
+    /// This Mac (runner/apps.py's MAC), for an app with `apps add --mac`: it waits for the app's window to close, not
+    /// for a lock, and is always reachable.
+    var isMac: Bool { name == "mac" }
+
     var behind: Bool { installed == true && state == "update" }
     var held: Bool { installed == true && state == "held" }
     var waiting: Bool { installed == true && state == "waiting" }
@@ -132,7 +136,9 @@ struct AppStatus: Codable, Identifiable {
             parts.append("\(behind) need\(behind == 1 ? "s" : "") an update")
         }
         if unanswered > 0 { parts.append("\(unanswered) not answering") }
-        if waiting > 0 { parts.append("\(waiting) waiting for the device to be locked") }
+        let macWaits = devices.contains { $0.waiting && $0.isMac }
+        if waiting > (macWaits ? 1 : 0) { parts.append("\(waiting - (macWaits ? 1 : 0)) waiting for the device to be locked") }
+        if macWaits { parts.append("this Mac waiting for its window to close") }
         if held > 0 { parts.append("\(held) held") }
         if on > 0 && behind == 0 && held == 0 && waiting == 0 && unanswered == 0 { parts.append(on == 1 ? "up to date" : "all up to date") }
         if unknown > 0 { parts.append("\(unknown) not looked at yet") }
@@ -160,7 +166,7 @@ struct AppStatus: Codable, Identifiable {
         case "current": return "up to date"
         case "update": return "needs an update"
         case "held": return "held"
-        case "waiting": return "waiting for device to be locked"
+        case "waiting": return device.isMac ? "waiting for its window to close" : "waiting for device to be locked"
         case "unanswered": return "not answering"
         case "absent": return "not installed"
         default: return device.state

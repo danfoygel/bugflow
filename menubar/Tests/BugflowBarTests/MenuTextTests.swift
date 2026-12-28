@@ -471,6 +471,15 @@ final class MenuTextTests: XCTestCase {
         XCTAssertTrue(status.details.contains("lee: not answering · build 300 · \(why)"), status.details)
     }
 
+    func testThisMacWaitsForItsWindowNotForALock() {
+        let status = app([device("dan", "waiting", installed: true), device("mac", "waiting", installed: true)])
+        XCTAssertEqual(status.summary, "Installed on 2 of 2 devices · 1 waiting for the device to be locked"
+                       + " · this Mac waiting for its window to close")
+        XCTAssertEqual(status.stateText(status.devices[1]), "waiting for its window to close")
+        XCTAssertEqual(app([device("mac", "waiting", installed: true)]).summary,
+                       "Installed on 1 of 1 device · this Mac waiting for its window to close")
+    }
+
     func testAppSummaryWhenAllAreCurrent() {
         XCTAssertEqual(app([device("dan", "current", installed: true), device("sam", "absent", installed: false)]).summary,
                        "Installed on 1 of 2 devices · up to date")

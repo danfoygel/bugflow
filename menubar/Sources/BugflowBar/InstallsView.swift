@@ -232,7 +232,7 @@ private struct InstallMainButton: View {
                     Button("Install \(main)") { Task { await store.installMain(app, on: device) } }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text(message + " It has to be on the network" + (device.state == "absent" || testing != nil ? "."
+                    Text(message + (device.isMac ? " The app opens again if it was open" : " It has to be on the network") + (device.state == "absent" || testing != nil ? "."
                          : "; if the install doesn't go through, the updates bring it to \(main) when they next see it."))
                 }
         }
@@ -246,6 +246,8 @@ private struct InstallMainButton: View {
         }
         if let testing { return "Release \(device.name) from \(testing) and install \(main)\(commit) on it now" }
         switch device.state {
+        case "waiting" where device.isMac:
+            return "Don't wait for its window to close: install \(main)\(commit) on this Mac now"
         case "waiting": return "Don't wait for \(device.name) to be locked: install \(main)\(commit) on it now"
         case "held": return "Override the hold: release \(device.name) and install \(main)\(commit) on it now"
         default: return "Install \(main)\(commit) on \(device.name) now"
@@ -262,6 +264,9 @@ private struct InstallMainButton: View {
         case "unanswered":
             return "It didn't say which build it has when the updates went to install \(main): \(device.why). "
                 + "This tries to replace \(build) with \(main)\(commit) now, quitting the app if it's open."
+        case "waiting" where device.isMac:
+            return "It's waiting for the app's window to close, so the install doesn't quit it while you're using it. "
+                + "This replaces \(build) with \(main)\(commit) now."
         case "waiting":
             return "It's waiting for the device to be locked, so the install doesn't quit the app under whoever's "
                 + "using it. This replaces \(build) with \(main)\(commit) now."
@@ -295,6 +300,8 @@ private struct DeviceIcon: View {
             Image(systemName: "arrow.down.circle").foregroundStyle(.orange)
         case (_, "held"):
             Image(systemName: "pause.circle").foregroundStyle(.secondary)
+        case (_, "waiting") where device.isMac:
+            Image(systemName: "macwindow").foregroundStyle(.secondary)
         case (_, "waiting"):
             Image(systemName: "lock.circle").foregroundStyle(.secondary)
         case (_, "unanswered"):
