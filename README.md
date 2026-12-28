@@ -759,8 +759,8 @@ output from the length of its text and tool calls and the stream's thinking-toke
 replaces it. The estimate is usually within a few percent, and reads 15 to 25% low for a session with subagents, whose responses
 are only partly in the stream. A click opens the issue, or its PR when what's red is there. For an app with [updates](#apps-on-the-familys-devices),
 the strip ends with a light for each device that has the app, marked with the device's short name: once a fix is
-merged it stays listed, green on each device whose build has the merge commit, yellow on one the updates will get to (blinking only while it's being installed on),
-red on one only you can (not answering), and grayed out on a held one, until every device that isn't held has it. So
+merged it stays listed, green on each device whose build has the merge commit, yellow on one the updates will get to (blinking only while it's being installed on; one off the network says "once it's back on the network"),
+red on one only you can (on the network but not answering), and grayed out on a held one, until every device that isn't held has it. So
 does every other PR merged in the last 30 days (yours, a bot's): it's on its way to the devices just the same.
 bugflow's own repo gets one more column, marked with a laptop: the bugflow running on this Mac (the checkout launchd's
 jobs run, which the menubar app is built from too). Each change merged in the last 30 days, a fix or any other PR (yours, a bot's),

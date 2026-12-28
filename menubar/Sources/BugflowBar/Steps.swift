@@ -227,9 +227,10 @@ enum Devices {
     }
 
     /// Each target device's light for an item: green once its build has the fix's merge commit; red where only the
-    /// owner can get it there (not answering); yellow where the updates will (behind, waiting to be locked); grayed
-    /// out (skip) where it's held, since it's testing something else on purpose; not reached yet (todo) for anything
-    /// not merged. `installing`: the devices being installed on now (Store.key), whose yellow blinks.
+    /// owner can get it there (on the network, not answering); yellow where the updates will (behind, waiting to be
+    /// locked, or off the network now, whatever it last said: they go on once it's back); grayed out (skip) where
+    /// it's held, since it's testing something else on purpose; not reached yet (todo) for anything not merged.
+    /// `installing`: the devices being installed on now (Store.key), whose yellow blinks.
     /// With `running` (bugflow's own repo), the bugflow running here's light last (here).
     static func lights(_ item: StatusItem, _ app: AppStatus?, installing: Set<String> = [],
                        running: RunningBugflow? = nil) -> [DeviceLight] {
@@ -248,9 +249,13 @@ enum Devices {
             if let app, installing.contains(Store.key(app, device)) {
                 return DeviceLight(name: device.name, light: .auto, reason: "installing now", blink: true)
             }
+            // Only a plain no: nil is a bugflow from before the report said.
+            let away = device.reachable == false
             switch device.state {
             case "held":
                 return DeviceLight(name: device.name, light: .skip, reason: "held")
+            case "unanswered" where away, "waiting" where away:
+                return DeviceLight(name: device.name, light: .auto, reason: offNetwork)
             case "unanswered":
                 return DeviceLight(name: device.name, light: .you, reason: "not answering")
             case "waiting":
@@ -260,10 +265,13 @@ enum Devices {
                     return DeviceLight(name: device.name, light: .auto,
                                        reason: "once main builds (it doesn't at \(failed): the fixer is on it)")
                 }
-                return DeviceLight(name: device.name, light: .auto, reason: "next update")
+                return DeviceLight(name: device.name, light: .auto, reason: away ? offNetwork : "next update")
             }
         } + (running.map { [here(item, $0)] } ?? [])
     }
+
+    /// A device's reason while it's off the network: the updates can't reach it, and there's nothing to fix.
+    static let offNetwork = "once it's back on the network"
 
     /// The symbol of the bugflow running here's column, on its lights.
     static let hereSymbol = "laptopcomputer"

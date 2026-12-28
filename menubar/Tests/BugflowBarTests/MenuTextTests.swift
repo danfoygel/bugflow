@@ -253,6 +253,23 @@ final class MenuTextTests: XCTestCase {
         let unanswered = Devices.lights(fixed, app([has, device("pat", "unanswered", installed: true)]))
         XCTAssertEqual(unanswered.map(\.light), [.done, .you])
         XCTAssertEqual(Devices.caption(unanswered), "Merged · not answering: pat · has it: dan")
+        // Off the network now: yellow and one reason, whether or not it was asked before it left. Held stays held, a
+        // main that doesn't build is still what's in the way, and one on the network not answering is still red.
+        let away = ["unanswered", "update", "waiting", "held"].map { state -> AppDevice in
+            var gone = device(state, state, installed: true)
+            gone.reachable = false
+            return gone
+        }
+        var here = device("pat", "unanswered", installed: true)
+        here.reachable = true
+        let gone = Devices.lights(fixed, app(away + [here]))
+        XCTAssertEqual(gone.map(\.light), [.auto, .auto, .auto, .skip, .you])
+        XCTAssertEqual(Devices.caption(gone),
+                       "Merged · not answering: pat · once it's back on the network: unanswered, update, waiting")
+        var broken = app([away[1]])
+        broken.failed = "abc1234"
+        XCTAssertEqual(Devices.lights(fixed, broken).map(\.reason),
+                       ["once main builds (it doesn't at abc1234: the fixer is on it)"])
         XCTAssertEqual(Devices.short(["dan", "stella", "simon", "sim2", "Mo"]),
                        ["dan": "Da", "stella": "St", "simon": "Simo", "sim2": "Sim2", "Mo": "Mo"])
 
