@@ -18,6 +18,8 @@ bin/bugflow calls it.
   apps.py apps install [<devices>…] [--launch] [--wait <min>] [--no-build]
                                               from an app's checkout or worktree: this branch's build, on the app's
                                               devices if none are named
+  apps.py apps compile <directory>            in a checkout or worktree of an app: whether every build the updates make
+                                              of it compiles (unsigned; installs nothing), for the fixer
   apps.py apps hold|release <device>… [--app <checkout>]
                                               keep the updates off a device, or give it back (the app of the current
                                               directory, or every app)
@@ -990,6 +992,11 @@ def prepare(app, src, say=print):
         shutil.rmtree(keep, ignore_errors=True)
 
 
+def destination(app):
+    """What the app is built for: any device, or this Mac (only its own kind of processor)."""
+    return f"platform=macOS,arch={platform.machine()}" if is_mac(app) else "generic/platform=iOS"
+
+
 def build(app, src, say=print, prepared=False):
     """Builds src for devices, prepared first (prepare) unless it is already. CFBundleVersion is HEAD's commit count
     (Xcode's own builds keep the project's): the install log records it, so the updates can tell from a device when
@@ -1002,9 +1009,7 @@ def build(app, src, say=print, prepared=False):
     if not prepared:
         prepare(app, src, say)
     where = where_of(app)
-    # For the Mac, only its own kind of processor.
-    destination = f"platform=macOS,arch={platform.machine()}" if is_mac(app) else "generic/platform=iOS"
-    code, out = run(["xcodebuild", *where, "-scheme", app["scheme"], "-destination", destination,
+    code, out = run(["xcodebuild", *where, "-scheme", app["scheme"], "-destination", destination(app),
                      "-derivedDataPath", os.path.relpath(build_folder(app, src), src), "-allowProvisioningUpdates", f"CURRENT_PROJECT_VERSION={count}",
                      "build"], cwd=src, timeout=3600)
     if code != 0:
@@ -1939,30 +1944,28 @@ def excerpt(text, src):
     return "\n".join(lines[-EXCERPT:])
 
 
-def compile_command(app):
-    """What compiles the build the updates make, for the fixer: a repo's `verify` often builds only something else (the
-    Simulator's, never the Mac app). Unsigned, as it's never run."""
-    project = "xcodegen generate && " if app.get("xcodegen") else ""
-    where, folder = ("platform=macOS", f"build/{MAC}") if is_mac(app) else ("generic/platform=iOS", "build")
-    return (f"{project}xcodebuild {' '.join(where_of(app))} -scheme {app['scheme']} -destination '{where}' "
-            f"-derivedDataPath {folder} CODE_SIGNING_ALLOWED=NO build")
-
-
-def tell_broken_main(app, bugs, url, target, main):
-    """The open broken-main issue is for the other of the app's two builds (its devices', its Mac app's), as this one
-    has filed nothing: says there, once, that this one doesn't build either, and what has to pass too."""
-    filed = filed_path(app)
-    if not app.get("mac") or os.path.exists(filed):
-        return
-    what = "The Mac app" if is_mac(app) else "The devices' build"
-    code, out = run(["gh", "issue", "comment", url, "--repo", bugs, "--body",
-                     f"<!-- claude-desktop -->\n{what} ({app['name']}) didn't build, or its tests didn't pass, at "
-                     f"{target} either. This has to pass too before {main} is fixed:\n\n```\n{compile_command(app)}\n```"],
-                    timeout=60)
-    if code == 0:
-        write_lines(filed, [url])
-    else:
-        event(f"{app['name']}: couldn't say on {url} that it doesn't build either: {out.strip()[-300:]}")
+def cmd_apps_compile(args):
+    """`apps compile`: every build the updates make of the app (its devices', its Mac app's), made in a checkout or
+    worktree, for the fixer of a broken main: a repo's `verify` often builds only something else (the Simulator's,
+    never the Mac app). Unsigned, and nothing is installed or run. What to build comes from this Mac's app.json, so
+    the fixer never needs a command from an issue, which others may write on. 0 when they all build."""
+    src = git(args.directory, "rev-parse", "--show-toplevel")[1]
+    app = app_for(args.directory)
+    if app.get("xcodegen"):
+        code, out = run(["xcodegen", "generate", "--quiet"], cwd=src, timeout=300)
+        if code != 0:
+            raise Failure(f"xcodegen failed: {out.strip()[-500:]}")
+    mac, failed = mac_app(app), 0
+    for one in ([app] if app.get("to") or not mac else []) + ([mac] if mac else []):
+        code, out = run(["xcodebuild", *where_of(one), "-scheme", one["scheme"], "-destination", destination(one),
+                         "-derivedDataPath", os.path.relpath(build_folder(one, src), src), "CODE_SIGNING_ALLOWED=NO",
+                         "build"], cwd=src, timeout=3600)
+        print(f"{one['name']} for {'the Mac' if is_mac(one) else 'devices'}: {'builds' if code == 0 else 'does NOT build'}")
+        if code != 0:
+            failed = 1
+            errors = sorted({line.strip() for line in out.splitlines() if "error:" in line})[:20]
+            print("\n".join(errors) or out.strip()[-1500:])
+    return failed
 
 
 def file_broken_main(app, src, target, main, log):
@@ -1997,7 +2000,6 @@ def file_broken_main(app, src, target, main, log):
         return None
     if found:
         event(f"{app['name']}: {main} at {short} didn't build either: left to {found[0]['url']}")
-        tell_broken_main(app, bugs, found[0]["url"], target, main)
         return found[0]["url"]
     filed = filed_path(app)
     if os.path.exists(filed):
@@ -2022,8 +2024,8 @@ def file_broken_main(app, src, target, main, log):
             f"smallest change that keeps what each merged PR meant to do (often two PRs that each built alone, and "
             f"don't fit together). Never by reverting a PR wholesale, or by skipping or weakening a test. The fix's "
             f"PR waits for a person to merge it.\n\n"
-            + (f"**This is the Mac app's build**, which `verify` may not make. {main} is fixed only once this passes "
-               f"too:\n\n```\n{compile_command(app)}\n```\n\n" if is_mac(app) else "") + where)
+            + (f"This is the Mac app's build, which `verify` may not make: `bugflow apps compile` does.\n\n"
+               if is_mac(app) else "") + where)
     labels = [BROKEN, "approved", "size-small"] + ([bug_label] if bug_label else [])
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
         f.write(body)
@@ -2399,6 +2401,7 @@ def parser():
     inst.add_argument("--launch", action="store_true")
     inst.add_argument("--wait", type=int, default=3)
     inst.add_argument("--no-build", action="store_true")
+    apps.add_parser("compile").add_argument("directory")
     for action in ("hold", "release"):
         hold = apps.add_parser(action)
         hold.add_argument("devices", nargs="+")
@@ -2426,7 +2429,7 @@ def main(argv):
             if action in ("hold", "release"):
                 return cmd_hold(args, action == "hold")
             return {"status": cmd_apps_status, "add": cmd_apps_add, "remove": cmd_apps_remove,
-                    "install": cmd_apps_install, "name": cmd_apps_name, "run": cmd_apps_run}[action](args)
+                    "install": cmd_apps_install, "compile": cmd_apps_compile, "name": cmd_apps_name, "run": cmd_apps_run}[action](args)
     except Failure as failure:
         print(f"bugflow: {failure}", file=sys.stderr)
         return 1

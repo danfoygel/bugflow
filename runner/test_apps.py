@@ -1738,26 +1738,18 @@ class BrokenMainTests(Base):
         apps.save_app(self.app)
         self.assertIsNone(quiet(apps.build_main, apps.mac_app(self.app), self.target, "main")[0])
 
-    def test_a_mac_build_says_what_has_to_pass(self):
+    def test_a_mac_build_is_filed_with_no_command_to_copy(self):
         self.mac_update()
         [body] = self.bodies
-        self.assertIn("xcodebuild -project Demo.xcodeproj -scheme DemoMac -destination 'platform=macOS'", body)
-        self.assertIn("-derivedDataPath build/mac", body)
+        self.assertIn("`bugflow apps compile` does", body)
         self.assertIn("this Mac doesn't get it", body)
+        self.assertNotIn("xcodebuild", body)
 
-    def test_a_mac_build_broken_too_is_said_once_on_the_open_issue(self):
-        url = "https://github.com/me/demo-bugs/issues/9"
+    def test_a_mac_build_broken_too_is_left_to_the_open_issue(self):
         self.run_update()
-        self.assertNotIn("DemoMac", self.bodies[0])
-        self.issues = [url]
-        self.mac_update()
-        self.assertEqual(self.gh.count(["issue", "comment"]), 1)
+        self.issues = ["https://github.com/me/demo-bugs/issues/9"]
+        self.mac_update()   # its fixer compiles both builds (apps compile)
         self.assertEqual(self.gh.count(["issue", "create"]), 1)
-        commit(self.co, "c")
-        sh(self.co, "git", "push", "-q", "origin", "main")
-        self.target = sh(self.co, "git", "rev-parse", "HEAD")
-        self.mac_update()                                             # the next commit, the same issue open
-        self.assertEqual(self.gh.count(["issue", "comment"]), 1)
 
     def bugflow_json(self, **values):
         with open(os.path.join(self.co, ".github", "bugflow.json"), "w") as f:
@@ -2230,6 +2222,21 @@ class MacTests(Base):
         apps.save_app({k: v for k, v in self.app.items() if k != "mac"})
         with self.assertRaisesRegex(apps.Failure, "has no Mac app"):
             quiet(apps.cmd_hold, apps.argparse.Namespace(devices=["mac"], app=self.co, install=False), False)
+
+    def test_compile_makes_every_build_the_updates_make(self):
+        ran, broken = [], set()
+        def run(cmd, cwd=None, timeout=600):
+            if cmd[0] == "xcodebuild":
+                scheme = cmd[cmd.index("-scheme") + 1]
+                ran.append((scheme, cmd[cmd.index("-derivedDataPath") + 1], "CODE_SIGNING_ALLOWED=NO" in cmd))
+                return (65, "x.swift:1:1: error: no") if scheme in broken else (0, "")
+            return self.saved["run"](cmd, cwd, timeout)
+        apps.run = run
+        self.assertEqual(quiet(apps.main, ["apps.py", "apps", "compile", self.co]), 0)
+        self.assertEqual(ran, [("Demo", "build", True), ("DemoMac", os.path.join("build", "mac"), True)])
+        broken.add("DemoMac")   # the devices' build passing isn't enough
+        self.assertEqual(quiet(apps.main, ["apps.py", "apps", "compile", self.co]), 1)
+        self.assertEqual(self.calls, [])   # nothing copied, quit or opened
 
     def test_built_for_macos_in_its_own_folder(self):
         ran = []
