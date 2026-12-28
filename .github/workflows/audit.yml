@@ -690,7 +690,7 @@ jobs:
               issue_labels = ["audit", category_label[category]]
               if report_label and report_label not in issue_labels:
                   issue_labels.append(report_label)
-              args = ["issue", "create", "--repo", repo, "--title", f"[{severity}] {title}", "--body-file", "-"]
+              args = ["issue", "create", "--repo", repo, "--title", f"Audit: [{severity}] {title}", "--body-file", "-"]
               for name in issue_labels:
                   args += ["--label", name]
               url = gh(*args, input=text).strip()
