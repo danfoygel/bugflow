@@ -125,6 +125,7 @@ so it checks that the repo is private before it audits and again before it files
   that looks like it holds a token (Anthropic, GitHub, AWS, Slack, a private key) and keeping it off the summary page:
   the run's `audit-findings` and `audit-session` artifacts still have it, for 30 and 7 days. A session that runs
   out of turns still has what it wrote by then filed, and its run fails, so the next run audits again.
+- **Titles:** `Audit: [<severity>] <title>`.
 - **Never twice:** each issue ends with `<!-- audit-id: <slug> -->`, and Claude reuses an earlier issue's slug for the
   same problem. A slug that's open, or closed as not planned or a duplicate, isn't filed again: close an issue as
   *not planned* to silence it for good. One closed as completed whose problem is back is filed again, as a regression.
