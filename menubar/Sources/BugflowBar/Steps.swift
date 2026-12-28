@@ -254,7 +254,7 @@ enum Devices {
             case "unanswered":
                 return DeviceLight(name: device.name, light: .you, reason: "not answering")
             case "waiting":
-                return DeviceLight(name: device.name, light: .auto, reason: "once it's locked")
+                return DeviceLight(name: device.name, light: .auto, reason: device.isMac ? "once its window is closed" : "once it's locked")
             default:
                 if let failed = app?.failed {
                     return DeviceLight(name: device.name, light: .auto,

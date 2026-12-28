@@ -1978,5 +1978,240 @@ class Notify(unittest.TestCase):
         self.assertEqual([c[0] for c in self.calls], [notifier])
 
 
+class MacTests(Base):
+    """`apps add --mac`: this Mac as the device `mac`."""
+
+    def setUp(self):
+        super().setUp()
+        self.app["mac"] = {"scheme": "DemoMac", "product": "DemoMac.app", "bundle_id": "me.demo"}
+        apps.save_app(self.app)
+        self.mac = apps.mac_app(self.app)
+        self.folder = os.path.join(self.tmp, "Applications")
+        self.calls, self.state, self.quits = [], {"running": True, "window": False, "locked": False}, True
+        self.fail = set()
+        for name, value in (("MAC_FOLDERS", (self.folder, os.path.join(self.tmp, "Home"))),
+                            ("mac_state", self.mac_state)):
+            patch = mock.patch.object(apps, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        apps.run = self.run_
+        self.built = []
+
+    def mac_state(self, path, quit_=False):
+        before = self.state and dict(self.state)
+        if quit_:
+            self.calls.append("quit")
+            if self.quits and self.state:
+                self.state["running"] = False
+        return before
+
+    def run_(self, cmd, cwd=None, timeout=600):
+        if cmd[0] in ("ditto", "codesign", "open"):
+            self.calls.append(cmd[0])
+            if cmd[0] in self.fail:
+                return 1, "it failed"
+            if cmd[0] == "ditto":
+                shutil.copytree(cmd[1], cmd[2])
+            return 0, ""
+        return self.saved["run"](cmd, cwd, timeout)
+
+    def bundle(self, path, version, bundle_id="me.demo"):
+        os.makedirs(os.path.join(path, "Contents"), exist_ok=True)
+        with open(os.path.join(path, "Contents", "Info.plist"), "wb") as f:
+            apps.plistlib.dump({"CFBundleVersion": version, "CFBundleIdentifier": bundle_id}, f)
+        return path
+
+    def installed(self, version="1"):
+        return self.bundle(os.path.join(self.folder, "DemoMac.app"), version)
+
+    def fake_build(self, broken=()):
+        def build(app, src, say=print, prepared=False):
+            self.built.append(app["name"])
+            if app["name"] in broken:
+                raise apps.Failure("build failed:\nerror: no")
+            head = apps.git(src, "rev-parse", "HEAD")[1]
+            product = apps.product_path(app, src)
+            self.bundle(product, "7") if apps.is_mac(app) else os.makedirs(product, exist_ok=True)
+            with open(os.path.join(apps.build_folder(app, src), ".bugflow-built"), "w") as f:
+                json.dump({"commit": head, "version": "7"}, f)
+        def build_and_read(app, src, say=print, prepared=False):
+            build(app, src, say, prepared)
+            return apps.built(app, src)
+        apps.build = build_and_read
+
+    def pass_(self, app=None):
+        app = app or self.mac
+        return quiet_out(lambda: apps.update(app, apps.MAC_KNOWN, False, print, apps.mac_inventory(app)))
+
+    def release(self):
+        apps.write_lines(os.path.join(apps.state_dir("me/demo"), "release-mac"), [""])
+
+    def version(self):
+        return apps.mac_version(self.mac)
+
+    def leftovers(self):
+        return [name for name in os.listdir(self.folder) if name.startswith(".")]
+
+    def test_mac_has_to_be_named(self):
+        self.assertEqual(apps.expand(["mac"]), [("mac", apps.MAC_UDID)])
+        self.assertNotIn("mac", [n for n, _ in apps.expand(["all"])])
+        with self.assertRaisesRegex(apps.Failure, "is this Mac"):
+            quiet(apps.cmd_devices, apps.argparse.Namespace(action="add", name="mac", udid="0" * 24, groups=None))
+
+    def test_held_until_released_then_replaced_and_opened_again(self):
+        self.installed()
+        self.fake_build()
+        self.assertIn("held", self.pass_())
+        self.assertEqual((self.version(), self.built), ("1", []))
+        self.release()
+        self.pass_()
+        self.assertEqual(self.version(), "7")
+        self.assertEqual(self.calls, ["ditto", "codesign", "quit", "open"])
+        self.assertEqual(self.leftovers(), [])
+        self.assertEqual(apps.last_install("me/demo", "mac")[1:], ("main", self.target, "7"))
+        self.assertIn("DemoMac on this Mac: main at", self.notes[-1])
+        self.assertIn("current", self.pass_())
+        self.assertEqual(self.built, ["DemoMac"])
+
+    def test_not_opened_when_it_was_not_running(self):
+        self.installed()
+        self.fake_build()
+        self.release()
+        self.state["running"] = False
+        self.pass_()
+        self.assertEqual(self.version(), "7")
+        self.assertNotIn("open", self.calls)
+
+    def test_waits_while_its_window_is_open(self):
+        self.installed()
+        self.fake_build()
+        self.release()
+        self.state["window"] = True
+        self.assertIn("waiting for it to close", self.pass_())
+        self.assertEqual((self.version(), self.calls), ("1", []))
+        device = apps.report(self.app, {}, {"mac": time.time()}, {})["devices"][-1]
+        self.assertEqual((device["name"], device["state"], device["reachable"]), ("mac", "waiting", True))
+        self.assertIn("window to close", device["why"])
+        self.state["locked"] = True   # nobody's at it, whatever is open
+        self.pass_()
+        self.assertEqual(self.version(), "7")
+
+    def test_waits_when_macos_does_not_say(self):
+        self.installed()
+        self.fake_build()
+        self.release()
+        self.state = None
+        self.pass_()
+        self.assertEqual((self.version(), self.calls), ("1", []))
+
+    def test_an_app_that_is_not_there_is_never_added_by_the_updates(self):
+        self.fake_build()
+        self.release()
+        self.assertIn("left alone", self.pass_())
+        self.installed()
+        os.makedirs(os.path.join(self.folder, "DemoMac.app", "Contents", "_MASReceipt"))
+        self.assertIn("left alone", self.pass_())   # the App Store's
+        self.assertEqual(self.built, [])
+
+    def test_the_old_one_stays_when_the_swap_cannot_be_done(self):
+        self.installed()
+        new = self.bundle(os.path.join(self.tmp, "new.app"), "7")
+        for failing in ("ditto", "codesign"):
+            self.fail = {failing}
+            self.assertFalse(apps.install_on_mac(self.mac, new)[0])
+        self.assertNotIn("quit", self.calls)   # a copy that's no good never quits the app
+        self.fail, self.quits = set(), False
+        self.assertIn("didn't quit", apps.install_on_mac(self.mac, new)[1])
+        self.assertEqual((self.version(), self.leftovers()), ("1", []))
+        self.quits, rename = True, os.rename
+        def refuses(a, b):
+            if a.endswith("bugflow-new"):
+                raise PermissionError(1, "Operation not permitted")
+            rename(a, b)
+        with mock.patch.object(apps.os, "rename", refuses):
+            worked, why = apps.install_on_mac(self.mac, new)
+        self.assertEqual((worked, self.version(), self.leftovers()), (False, "1", []))
+        self.assertIn("Operation not permitted", why)
+        self.assertEqual(self.calls[-1], "open")
+
+    def test_an_install_cut_off_midway_is_put_right(self):
+        os.rename(self.installed(), os.path.join(self.folder, ".DemoMac.app.bugflow-old"))
+        self.fail = {"ditto"}
+        apps.install_on_mac(self.mac, self.bundle(os.path.join(self.tmp, "new.app"), "7"))
+        self.assertEqual((self.version(), self.leftovers()), ("1", []))
+
+    def test_a_window_opened_meanwhile_stops_the_updates_not_a_hand_install(self):
+        self.installed()
+        new = self.bundle(os.path.join(self.tmp, "new.app"), "7")
+        self.state["window"] = True
+        self.assertFalse(apps.install_on_mac(self.mac, new, polite=True)[0])
+        self.assertNotIn("quit", self.calls)
+        self.assertTrue(apps.install_on_mac(self.mac, new)[0])
+
+    def test_a_broken_mac_build_is_its_own(self):
+        self.installed()
+        self.release()
+        self.fake_build(broken=("DemoMac",))
+        self.pass_()
+        state, short = apps.state_dir("me/demo"), self.target[:7]
+        self.assertEqual(apps.failure_of(state, f"mac-{short}"), "build")
+        self.assertIsNone(apps.failure_of(state, short))
+        self.assertIn("this Mac doesn't get it", self.notes[-1])
+        self.assertIn("this Mac doesn't get it", self.pass_())   # not built again
+        self.assertEqual(self.built, ["DemoMac"])
+        entry = apps.report(self.app, {}, {}, {})
+        self.assertNotIn("failed", entry)
+        self.assertIn("didn't build", entry["devices"][-1]["why"])
+        self.assertTrue(quiet(apps.build_main, self.app, self.target, "main")[0])
+
+    def test_the_tests_run_once_for_both_builds(self):
+        ran = os.path.join(self.tmp, "ran")
+        self.app["test"] = f"echo x >> {ran}"
+        with open(os.path.join(self.co, ".git", "info", "exclude"), "a") as f:
+            f.write("build/\n")   # as every app's .gitignore says
+        self.mac = apps.mac_app(self.app)
+        self.fake_build()
+        for app in (self.app, self.mac):
+            self.assertTrue(quiet(apps.build_main, app, self.target, "main")[1])
+        self.assertEqual(self.built, ["Demo", "DemoMac"])
+        self.assertEqual(len(apps.read_lines(ran)), 1)
+        self.assertFalse(quiet(apps.build_main, self.app, self.target, "main")[1])   # the Mac's build left it
+
+    def test_a_pass_goes_to_the_mac_with_no_device_listed(self):
+        self.installed()
+        self.fake_build()
+        self.release()
+        apps.save_app(dict(self.app, to=[]))
+        apps.paired = lambda: None
+        quiet(apps.cmd_apps_run, apps.argparse.Namespace(dry_run=False), lambda text: None)
+        self.assertEqual(self.version(), "7")
+
+    def test_release_install_now_puts_it_on_whatever_is_open(self):
+        self.fake_build()
+        self.state["window"] = True
+        args = apps.argparse.Namespace(devices=["mac"], app=self.co, install=True)
+        self.assertEqual(quiet(apps.cmd_hold, args, False), 0)
+        self.assertEqual(self.version(), "7")
+
+    def test_an_app_without_a_mac_app_refuses_it(self):
+        apps.save_app({k: v for k, v in self.app.items() if k != "mac"})
+        with self.assertRaisesRegex(apps.Failure, "has no Mac app"):
+            quiet(apps.cmd_hold, apps.argparse.Namespace(devices=["mac"], app=self.co, install=False), False)
+
+    def test_built_for_macos_in_its_own_folder(self):
+        ran = []
+        def run(cmd, cwd=None, timeout=600):
+            if cmd[0] == "xcodebuild":
+                ran.append(cmd)
+                self.bundle(os.path.join(cwd, "build", "mac", "Build", "Products", "Debug", "DemoMac.app"), "2")
+                return 0, ""
+            return self.saved["run"](cmd, cwd, timeout)
+        apps.run = run
+        self.assertEqual(quiet(self.saved["build"], self.mac, self.co, print, True)["version"], "2")
+        self.assertIn("DemoMac", ran[0])
+        self.assertTrue(any(part.startswith("platform=macOS") for part in ran[0]))
+        self.assertEqual(ran[0][ran[0].index("-derivedDataPath") + 1], os.path.join("build", "mac"))
+
+
 if __name__ == "__main__":
     unittest.main()

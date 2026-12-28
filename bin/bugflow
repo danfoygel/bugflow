@@ -75,10 +75,11 @@
 #   bugflow apps [status] [--json]         each app's devices: current, update, held, or - (no developer build of
 #                                          it there, so left alone), and why; the last events (--json: as data,
 #                                          with every install of each app, for the menubar app)
-#   bugflow apps add <checkout> [--to <devices>] [--scheme <s>] [--test <command>]
+#   bugflow apps add <checkout> [--to <devices>] [--scheme <s>] [--mac <scheme>] [--test <command>]
 #                                          register an app; with --to, its main goes to those devices by itself, the
 #                                          way the App Store updates an app (launchd's bugflow.apps: a minute after a
-#                                          pass that built or installed, else five)
+#                                          pass that built or installed, else five); with --mac, the repo's Mac app
+#                                          goes on this Mac too, as the device `mac`
 #   bugflow apps remove <checkout>
 #   bugflow apps install [<devices>…] [--launch] [--wait <min>] [--no-build]
 #                                          from an app's checkout or worktree: this branch's build on its devices; a

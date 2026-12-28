@@ -601,6 +601,7 @@ bin/bugflow apps hold sam | release sam                 # keep the updates off a
 bin/bugflow apps release sam --install --app ~/Dev/MyApp # override the hold: main on it now (Install now, in the app)
 bin/bugflow apps name sam "Sam's App" --app ~/Dev/MyApp  # the name under its icon on sam, from its next install
 bin/bugflow apps name sam --clear --app ~/Dev/MyApp     # its own name again; `apps name` alone lists them
+bin/bugflow apps add ~/Dev/MyApp --mac MyAppMac         # its Mac app too, on this Mac: the device `mac`
 bin/bugflow pause | resume installs                     # stop or restart the updates (the menubar's Pause installs)
 bin/bugflow install                                     # the launchd jobs, bugflow.apps among them
 ```
@@ -652,6 +653,19 @@ bin/bugflow install                                     # the launchd jobs, bugf
   and hasn't been unlocked since. Until it's unlocked once, its developer disk image isn't mounted, and it answers
   nothing, locked or not; unlocked once on the Mac's Wi-Fi, it answers until its next restart. The app isn't
   launched. The Mac has to be awake and on the same network.
+- **A Mac app, on this Mac:** when a repo also builds a Mac app, `apps add <checkout> --mac <scheme>` has the updates
+  keep this Mac's copy on main too (`--mac ""` turns that off). This Mac is then one more of the app's devices, `mac`:
+  in `bugflow apps`, the menubar's App installs, `hold`, `release` and `apps install`, but never one of `all`. The copy
+  is the one in `/Applications` (or `~/Applications`, when it's only there); like a device's, it's only ever replaced,
+  never added, except by `release mac --install`. An App Store copy is left alone. It's held until a first
+  `bugflow apps release mac`. The updates replace it **only while none of its windows is on screen** (a menubar app's
+  open popover is a window, its icon isn't), or while the Mac is locked; until then it shows as **waiting for its window
+  to close**. The new copy is made and its signature checked next to the old one, then the app is asked to quit, as its
+  Quit menu does (one that won't, over unsaved changes say, is left alone and tried again next pass), swapped, and
+  opened again in the background if it was running. Being in the same place, it stays a login item, and its data isn't
+  touched. It has a build of its own, in `build/mac` of the updates' checkout, and a commit that fails there still
+  reaches the devices, and the other way round. Every new main that changes any app code replaces it, the iOS app's
+  included.
 - **What it won't overwrite:** a device whose last install came from a branch is **held** while that branch is being
   tested: until the branch is in main, its PR merges or closes, the branch is deleted, or `bugflow apps release`. So
   install branch builds with `bugflow apps install` (it refuses a branch behind main, which would undo main's work on
