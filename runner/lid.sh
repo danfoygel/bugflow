@@ -58,10 +58,11 @@ while :; do
     case "$power" in
         *"drawing from 'AC Power'"*) closed="" ;;
         *"drawing from '"*)
-            # One grace a closing: `closed` stays through the sleep that follows and the brief wakes in it.
+            # Only for a Mac held as the lid closed (or was unplugged): once it's let go, a session that starts in one of
+            # the brief wakes macOS makes doesn't keep it up, maybe in a bag.
             if lid_closed; then
                 closed=${closed:-$SECONDS}
-                [ $((SECONDS - closed)) -lt "$grace" ] || want=0
+                if [ "$held" != 1 ] || [ $((SECONDS - closed)) -ge "$grace" ]; then want=0; fi
             else closed=""
             fi
             percent=$(grep -oE '[0-9]+%' <<<"$power" | head -1)

@@ -2412,6 +2412,11 @@ session $claude claude-desktop busy; wait_calls "$off" "$on" "$off" "$on"
 kill $claude; wait $claude 2>/dev/null; wait_calls "$off" "$on" "$off" "$on" "$off"
 kill $helper; wait $helper; rm -rf "$T/sessions"
 trap 'kill $helper 2>/dev/null' EXIT
+# Closed on battery with no work: a session that starts then (in a brief wake) gets no grace. Plugged in, it's held.
+echo Yes >"$T/lid"; battery; idle; start 0 60; wait_calls "$off"
+work; sleep 1; wait_calls "$off"
+ac; wait_calls "$off" "$on"
+kill $helper; wait $helper
 # Closed on battery with work going: held already as the lid closes, and on through the grace. Plugged in within it, held
 # for good; unplugged again, for one more grace, then asleep, and no other while the lid stays closed.
 echo No >"$T/lid"; battery; work; start 0 4; wait_calls "$on"
