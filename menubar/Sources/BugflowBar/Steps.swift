@@ -81,6 +81,12 @@ struct StatusItem: Codable, Hashable, Identifiable {
         return url
     }
 
+    /// The pages `items` link to, in their order, each once: bug reports fixed together share a PR.
+    static func pages(_ items: [StatusItem]) -> [String] {
+        var seen = Set<String>()
+        return items.map(\.link).filter { seen.insert($0).inserted }
+    }
+
     /// The menu's rows as boxes: the bug reports handled together in one, each other item alone. Handled together:
     /// a grouped fix (runner/bugflow.py fix_groups), from when the fixer lines it up (their `fixGroup`), while a
     /// session going now fixes them as one (one of `reasons`, the sessions' going now, is `#N: approved, with #M,

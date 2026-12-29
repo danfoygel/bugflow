@@ -899,8 +899,8 @@ class AuditFileTests(AuditStep):
         self.assertEqual(done.returncode, 0, done.stderr)
         created = self.created()
         self.assertEqual([(title, labels) for title, labels, _ in created],
-                         [("[high] Title high-one", ["audit", "security"]),
-                          ("[low] Title low-one", ["audit", "performance"])])
+                         [("Audit: [high] Title high-one", ["audit", "security"]),
+                          ("Audit: [low] Title low-one", ["audit", "performance"])])
         self.assertTrue(created[0][2].startswith("Body high-one\n\n---\n**Severity:** high"))
         self.assertTrue(created[0][2].endswith("<!-- audit-id: high-one -->\n"))
         self.assertEqual(outputs["filed"], "101 102")
@@ -921,7 +921,7 @@ class AuditFileTests(AuditStep):
                                                                  "new")], issues)
         self.assertEqual(done.returncode, 0, done.stderr)
         # A completed one that's back is a regression, filed again; the same id twice in a run is filed once.
-        self.assertEqual([title for title, _, _ in self.created()], ["[medium] Title fixed", "[medium] Title new"])
+        self.assertEqual([title for title, _, _ in self.created()], ["Audit: [medium] Title fixed", "Audit: [medium] Title new"])
         with open(self.summary) as f:
             summary = f.read()
         for fid in ("open-one", "silenced", "dupe", "new"):
@@ -933,7 +933,7 @@ class AuditFileTests(AuditStep):
             self.finding("z", title=""), "not a finding", self.finding("top", "high")]
         done, outputs = self.file(findings, max_new=2)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual([title for title, _, _ in self.created()], ["[high] Title top", "[low] Title f0"])
+        self.assertEqual([title for title, _, _ in self.created()], ["Audit: [high] Title top", "Audit: [low] Title f0"])
         with open(self.summary) as f:
             summary = f.read()
         self.assertEqual(summary.count("over the cap of 2"), 3)
@@ -944,7 +944,7 @@ class AuditFileTests(AuditStep):
                                 title="A <!-- bugflow-broken-main --> title")])
         title, _, body = self.created()[0]
         self.assertEqual(re.findall(r"<!-- audit-id: ([a-z0-9-]+) -->", body), ["real"])
-        self.assertEqual(title, "[medium] A &lt;!-- bugflow-broken-main --> title")
+        self.assertEqual(title, "Audit: [medium] A &lt;!-- bugflow-broken-main --> title")
 
     def test_never_a_secret(self):
         token = "ghs_" + "A1b2C3d4E5f6G7h8I9j0K1l2"
@@ -952,7 +952,7 @@ class AuditFileTests(AuditStep):
                                    self.finding("key", title="sk-ant-oat01-" + "x" * 20),
                                    self.finding("fine", body="Uses `ghs_` tokens from the app's installation.")])
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual([title for title, _, _ in self.created()], ["[medium] Title fine"])
+        self.assertEqual([title for title, _, _ in self.created()], ["Audit: [medium] Title fine"])
         with open(self.summary) as f:
             summary = f.read()
         self.assertIn("held back, it looks like it holds a secret: `leak`", summary)
@@ -977,7 +977,7 @@ class AuditFileTests(AuditStep):
                     self.finding("nested", extra={"notes": [f"\t{token}"]})]
         done, outputs = self.file({"summary": f"Found {token} in the environment.", "findings": findings})
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual([title for title, _, _ in self.created()], ["[medium] Title fine"])
+        self.assertEqual([title for title, _, _ in self.created()], ["Audit: [medium] Title fine"])
         with open(self.summary) as f:
             summary = f.read()
         self.assertNotIn(token, summary + done.stdout + done.stderr)

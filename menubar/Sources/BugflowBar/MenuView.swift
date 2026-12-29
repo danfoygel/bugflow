@@ -10,6 +10,11 @@ struct MenuView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
+            if let failure = store.loginFailure {
+                LoginWarning(failure)
+            } else if let token = store.missingToken {
+                LoginWarning(token)
+            }
             if !store.memoryHolds.isEmpty {
                 MemoryWarning(holds: store.memoryHolds, memory: store.memory)
             }
@@ -145,6 +150,36 @@ struct LidButton: View {
     }
 }
 
+/// At the top of the menu, about the fixer's login, with a button to the README's steps: red while Claude can't log in
+/// (the icon's red dot; heavier than the memory warning, which passes on its own: nothing runs until the owner acts),
+/// orange while the fixer only lacks a token of its own, and still runs.
+struct LoginWarning: View {
+    let title: String
+    let detail: String
+    let color: Color
+
+    init(_ failure: LoginFailure) { (title, detail, color) = (failure.title(), LoginFailure.detail, .red) }
+    init(_ token: MissingToken) { (title, detail, color) = (MissingToken.title, token.detail, .orange) }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(color)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).scaledFont(.callout).fontWeight(.semibold).foregroundStyle(color)
+                Text(detail).scaledFont(.caption).foregroundStyle(.secondary)
+                Button("How to fix") { open(LoginFailure.help) }
+                    .scaledFont(.caption)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 6).fill(color.opacity(0.15)))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(color.opacity(0.5)))
+        .padding(.horizontal, 14).padding(.bottom, 10)
+    }
+}
+
 /// At the top of the menu while memory pressure holds fixer sessions back (the icon's red dot): what waits, since when,
 /// and how the Mac's memory stands.
 struct MemoryWarning: View {
@@ -168,8 +203,8 @@ struct MemoryWarning: View {
     }
 }
 
-/// Pauses or resumes launchd's fixer runs, the app updates or the optimizer (`bugflow pause|resume`); paused, it offers
-/// Resume, in orange. A session or install going finishes either way, and running or installing by hand still works
+/// Pauses or resumes launchd's fixer runs, the app updates or the optimizer (`bugflow pause|resume`), saying how many
+/// are going now; paused, it offers Resume, in orange. A session or install going finishes either way, and running or installing by hand still works
 /// (but for the optimizer, which a paused run by hand doesn't start either).
 struct PauseButton: View {
     @EnvironmentObject var store: Store
@@ -180,7 +215,7 @@ struct PauseButton: View {
         Button {
             Task { await store.setPaused(what, since == nil) }
         } label: {
-            Label(since == nil ? "Pause \(what.rawValue)" : "Resume \(what.rawValue)",
+            Label(since == nil ? what.pauseTitle(going: store.going(what)) : "Resume \(what.rawValue)",
                   systemImage: since == nil ? "pause.fill" : "play.fill")
                 .foregroundStyle(since == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(.orange))
         }
@@ -367,14 +402,15 @@ struct RepoSection: View {
                 .scaledFont(.caption, weight: .semibold)
                 .foregroundStyle(Color.light(.you))
                 .lineLimit(1)
+            let pages = StatusItem.pages(forOwner)
             Button("Open all") {
                 closeMenu()
-                open(all: forOwner.map(\.link))
+                open(all: pages)
             }
                 .buttonStyle(.link)
                 .scaledFont(.caption)
-                .help(forOwner.count == 1 ? "Open the item waiting for you in your browser"
-                      : "Open the \(forOwner.count) items waiting for you, each in its own browser tab")
+                .help(pages.count == 1 ? "Open the page waiting for you in your browser"
+                      : "Open the \(pages.count) pages waiting for you, each in its own browser tab")
         }
     }
 

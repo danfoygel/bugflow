@@ -59,6 +59,16 @@ final class MenuTextTests: XCTestCase {
         XCTAssertEqual(status.forOwner(fixing: []).map(\.link), ["u1", "p20", "u4"])
     }
 
+    func testOpenAllOpensAPageOnce() {
+        let merge: [Light] = [.done, .done, .done, .done, .done, .done, .you, .todo]
+        let status = repo([
+            item(1, pr: 20, merge),
+            item(2, [.you, .todo, .todo, .todo, .todo, .todo, .todo, .todo]),
+            item(3, pr: 20, merge),  // fixed together with #1
+        ])
+        XCTAssertEqual(StatusItem.pages(status.forOwner(fixing: [])), ["p20", "u2"])
+    }
+
     func testNothingTheFixerIsOnWaitsOnTheOwner() {
         let conflicts = item(2, pr: 20, [.done, .done, .done, .done, .done, .done, .skip, .you])
         let status = repo([item(1, [.you, .todo, .todo, .todo, .todo, .todo, .todo, .todo]), conflicts])
@@ -523,6 +533,24 @@ final class MenuTextTests: XCTestCase {
         XCTAssertTrue(Store.optimizerShown(repos: try repos(#"[{"checkout": "/a", "optimizes": true}]"#), paused: false))
         XCTAssertTrue(Store.optimizerShown(repos: try repos(#"[{"checkout": "/a"}]"#), paused: false))
         XCTAssertFalse(Store.optimizerShown(repos: [], paused: false))
+    }
+
+    /// The Pause buttons say how many are going now, and nothing of it with none.
+    func testPauseTitleCountsWhatIsGoing() {
+        XCTAssertEqual(Pausable.allCases.map { $0.pauseTitle(going: 0) },
+                       ["Pause fixer", "Pause installs", "Pause optimizer"])
+        XCTAssertEqual(Pausable.allCases.map { $0.pauseTitle(going: 1) },
+                       ["Pause 1 fixer", "Pause 1 install", "Pause 1 optimizer"])
+        XCTAssertEqual(Pausable.allCases.map { $0.pauseTitle(going: 3) },
+                       ["Pause 3 fixers", "Pause 3 installs", "Pause 3 optimizers"])
+    }
+
+    func testOptimizerSessionsArentCountedAsFixers() {
+        let runs = ["small", "review", "optimize"].map {
+            FixerRun(app: "App", session: $0, started: nil, tier: $0, reasons: [], issues: [], state: .running)
+        }
+        XCTAssertEqual(Store.sessions(of: .fixer, in: runs), 2)
+        XCTAssertEqual(Store.sessions(of: .optimizer, in: runs), 1)
     }
 
     /// The pause files bin/bugflow writes: there while paused, the time it was paused their own.

@@ -125,6 +125,7 @@ so it checks that the repo is private before it audits and again before it files
   that looks like it holds a token (Anthropic, GitHub, AWS, Slack, a private key) and keeping it off the summary page:
   the run's `audit-findings` and `audit-session` artifacts still have it, for 30 and 7 days. A session that runs
   out of turns still has what it wrote by then filed, and its run fails, so the next run audits again.
+- **Titles:** `Audit: [<severity>] <title>`.
 - **Never twice:** each issue ends with `<!-- audit-id: <slug> -->`, and Claude reuses an earlier issue's slug for the
   same problem. A slug that's open, or closed as not planned or a duplicate, isn't filed again: close an issue as
   *not planned* to silence it for good. One closed as completed whose problem is back is filed again, as a regression.
@@ -582,7 +583,10 @@ claude setup-token
 security add-generic-password -U -a "$USER" -s bugflow-claude -w
 ```
 
-The second command asks for the token twice. A run that can't log in posts a macOS notification.
+The second command asks for the token twice. A run that can't log in posts a macOS notification, and until a session gets
+an answer from Claude again the menubar's ladybug has a red dot and the menu says at its top since when the fixer has been
+stopped (`login.failed` in `~/.claude/bugflow`). With no token under that name, sessions use the Mac's own `claude` login,
+which ends on a set date and stops them all: the menu says so in orange, with no dot, until there's one (`token.missing`).
 
 **Your own Claude Code settings** (`~/.claude/settings.json`) don't apply to the fixer's sessions or the optimizer's:
 they load only the repo's (`--setting-sources project,local`: `.claude/settings.json` and `.claude/settings.local.json`
@@ -802,9 +806,9 @@ the PRs opened, and how long bugflow's agents ran and what they cost, on GitHub 
 rows', so your own Claude sessions aren't in them); its tooltip breaks them down. The GitHub side comes from
 `bin/bugflow stats`, kept in each repo's `stats.cache`: asked for at most every 10 minutes, and then only for what
 changed since. The menu works the totals out only when a run ends, GitHub's side changes or a day passes.
-With anything red, **N for you** and **Open all** next to the repo's name open each in its own browser tab. With
-nothing listed, the repo is just its name, figures and links, unless its app's status can't be read: then that error shows
-under it in red.
+With anything red, **N for you** and **Open all** next to the repo's name open each in its own browser tab (bug
+reports fixed together share a PR, which opens once). With nothing listed, the repo is just its name, figures and
+links, unless its app's status can't be read: then that error shows under it in red.
 Each repo also lists your Claude Code sessions running in the desktop app in its checkout or a worktree inside it, with how
 long each has been working, waiting for you or idle; a click opens the session in the app. A session that opened a listed
 PR (or has Auto-fix on for it) is under that PR's row, or under the bug report's when the PR fixes one; the rest, those on
@@ -827,12 +831,13 @@ just above it), and **Next check**, approved issues it didn't find, which the ne
 run's stream; **Open** opens its session in the Claude desktop app, to read or continue (finished sessions no longer
 open there on their own). For a repo whose app is registered for [app
 updates](#apps-on-the-familys-devices) (while any of its devices needs an update, the ladybug icon has an orange dot;
-a red one, while memory pressure holds fixes back, comes first),
+a red one, while [Claude can't log in](#the-fixer-on-the-mac) or memory pressure holds fixes back, comes first),
 **Installs** opens every install of it from this Mac, newest first:
 when, which device, by the updates or by hand, the build number, commit and branch, with each device's state above.
 **Pause fixer**, **Pause installs** and **Pause optimizer**, under the menu's title, stop launchd's fixer runs, app
 updates and [the optimizer](#the-optimizer) (`bugflow pause`): a session or install going finishes, and nothing new
-starts until you click **Resume** (each says, in orange, that it's paused). Running the fixer
+starts until you click **Resume** (each says, in orange, that it's paused). While some are going, the button says how
+many ("Pause 3 fixers"). Running the fixer
 or installing by hand still works; a run by hand doesn't start a paused optimizer. Pause installs shows only with an
 app that gets the updates, and Pause optimizer only with a repo the optimizer is on for (or while either is paused).
 ⌘+ (or ⌘=) makes the text bigger in the menu and every window, ⌘− smaller and ⌘0 puts it back, from 80% to 200%;

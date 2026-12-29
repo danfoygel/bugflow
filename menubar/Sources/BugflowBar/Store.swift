@@ -66,6 +66,11 @@ final class Store: ObservableObject {
     @Published var lid: LidWork?
     /// `bugflow lid` is changing it now (it may be waiting for the owner's password).
     @Published private(set) var changingLid = false
+    /// Set while Claude can't log in, so no fixer session can run (bin/bugflow login_down), read with the runs: the
+    /// menubar icon's red dot and the warning at the top of the menu. Snapshot sets it to draw the warning.
+    @Published var loginFailure: LoginFailure?
+    /// Set while the fixer's own token isn't in the keychain (bin/bugflow token_check): a milder warning, with no dot.
+    @Published var missingToken: MissingToken?
 
     static let githubEvery: UInt64 = 180
     private var started = false
@@ -78,9 +83,11 @@ final class Store: ObservableObject {
     }
     /// Whether any app has a device that needs an update: the menubar icon shows an orange dot.
     var devicesBehind: Bool { apps.contains(where: \.needsAttention) }
-    /// The menubar icon's dot: red while memory pressure holds fixer sessions back, orange while a device needs an
-    /// update, none otherwise.
-    var iconDot: MenuIcon.Dot? { !memoryHolds.isEmpty ? .memory : devicesBehind ? .devices : nil }
+    /// The menubar icon's dot: red while Claude can't log in or memory pressure holds fixer sessions back, orange while
+    /// a device needs an update, none otherwise.
+    var iconDot: MenuIcon.Dot? {
+        loginFailure != nil ? .login : !memoryHolds.isEmpty ? .memory : devicesBehind ? .devices : nil
+    }
 
     func start() {
         guard !started else { return }
@@ -323,6 +330,20 @@ final class Store: ObservableObject {
         }
     }
 
+    /// How many are going now, for its Pause button: the fixer's sessions (side jobs and runs by hand too), the
+    /// devices getting a build, or the optimizer's sessions.
+    func going(_ what: Pausable) -> Int {
+        switch what {
+        case .fixer, .optimizer: return Self.sessions(of: what, in: running)
+        case .installs: return installing.union(installingNow).count
+        }
+    }
+
+    /// The optimizer's sessions are in the same runs.log as the fixer's: each counts only as its own.
+    nonisolated static func sessions(of what: Pausable, in running: [FixerRun]) -> Int {
+        running.filter { $0.steps.contains(.optimize) == (what == .optimizer) }.count
+    }
+
     /// Pauses or resumes launchd's fixer runs, app updates or the optimizer: `bugflow pause|resume
     /// <fixer|installs|optimizer>`. A session or install going finishes either way.
     func setPaused(_ what: Pausable, _ on: Bool) async {
@@ -366,6 +387,10 @@ final class Store: ObservableObject {
         if fixer != fixerPaused { fixerPaused = fixer }
         if installs != installsPaused { installsPaused = installs }
         if optimizer != optimizerPaused { optimizerPaused = optimizer }
+        let login = LoginFailure.read(home: Setup.home)
+        if login != loginFailure { loginFailure = login }
+        let token = MissingToken.read(home: Setup.home)
+        if token != missingToken { missingToken = token }
         let holds = MemoryHold.read(home: Setup.home)
         if holds != memoryHolds { memoryHolds = holds }
         let info = holds.isEmpty ? nil : MemoryInfo.read()
@@ -454,6 +479,13 @@ enum Pausable: String, CaseIterable {
         case .installs: return "apps.paused"
         case .optimizer: return "optimizer.paused"
         }
+    }
+
+    /// Its Pause button's text: "Pause 3 fixers" with some going now, "Pause fixer" with none.
+    func pauseTitle(going: Int) -> String {
+        guard going > 0 else { return "Pause \(rawValue)" }
+        let one = self == .installs ? "install" : rawValue
+        return "Pause \(going) \(one)\(going == 1 ? "" : "s")"
     }
 
     /// When it was paused (the file's time), or nil while it isn't.
