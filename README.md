@@ -346,14 +346,20 @@ merge. You approve on GitHub as before.
 
 ### Screenshots and your 👍
 
-A PR that changes what the app shows must show it: screenshots (or a short recording) in its description, from the
-fixer and from [`shipit`](#shipping-a-change-shipit) alike. The fixer labels such a PR `screenshots`, and the review
-says on its summary's **On screen:** line whether a PR changes the screen and whether it shows it, so one the fixer
-didn't label is caught too (it goes back to the fixer once).
+A PR that changes what the app shows must show it: screenshots (or short recordings) from before and after in its
+description, from the fixer and from [`shipit`](#shipping-a-change-shipit) alike. The review decides from the code
+whether a PR changes the screen, on its summary's **On screen:** line. Whether the description shows it is checked in
+code, not by Claude or by a label: two different images or recordings at least, with "before" and "after" in their
+labels, file names, a table row or a heading. So no explanation stands in for them. Test data that doesn't cover the case
+is no reason either: the fixer and `shipit` add to it.
 
-- **No screenshots:** when the fixer can't get one that shows the change, for whatever reason, it still opens the PR,
-  labeled `needs-screenshots`, with a "⏸ No screenshots" comment saying why and what would help. It's on hold: it
-  never merges by itself. Reply on the PR and the next run takes them as you say; or 👍 it to merge without them.
+- **Blocked: needs before/after screenshots:** a fix without them goes back to the fixer once. If it still has none, or
+  the fixer says it can't take them (a "⛔ Blocked" comment with what it tried and what would help), the PR is labeled
+  `needs-screenshots`, says so in a comment, and stops there: `bugflow status` and the menubar show it as blocked,
+  waiting on you. Reply on the PR and the next run takes them as you say; or 👍 it to go ahead without them (a low-risk
+  one merges then).
+- **Your own PRs** are held to the same: without them the "Claude review" status fails with that same line, whatever the
+  review's verdict, with the label and a comment. Add them to the description and comment `/review`.
 - **Waiting for you:** once a PR on screen has its screenshots, its review looks good and its checks have passed, the
   runner labels it `awaiting-approval` and comments "👀 Waiting for your 👍" (`bugflow status` and the menubar show
   it as waiting on you). React 👍 to the PR, or comment just 👍, and the runner merges it within minutes; anything
@@ -370,8 +376,14 @@ didn't label is caught too (it goes back to the fixer once).
   through anyway. When none of a PR's 👍s counted that way, the runner says so on it ("👍 That didn't count") once no
   such session is going, so you know to give another.
 - A review whose summary doesn't say **On screen:** (an older one, or one that left it out) fails closed: the PR
-  waits for your 👍 as if it changed the screen. High-risk and sensitive-area fixes and `hold` (a change to `.github/`, a skipped test, a fix of a
-  broken main) stay yours to merge. Low-risk fixes with nothing on screen merge by themselves, as before.
+  waits for your 👍 as if it changed the screen. So does one whose review looks good but lists findings, or doesn't
+  say **Findings:** None. High-risk and sensitive-area fixes and `hold` (a change to `.github/`, a skipped test, a fix of a
+  broken main) stay yours to merge.
+**What merges by itself** is a fix that meets all of these: you approved its issue (each of them, in a grouped fix) with
+a 👍 or `/approve`, not only the label; its review looks good to merge and lists no findings; it's rated low risk; and
+nothing on screen changes and the PR has no screenshots. Its checks must have passed too, with no conflicts, no comment
+of yours since its last commit, and none of the holds here (`hold`, a changed `.github/`, a skipped test, a re-review
+after the fixer reworded the PR).
 
 ### Verify
 
@@ -469,12 +481,12 @@ of the fixer for each round. Now a round is a few minutes inside the session tha
   label and the "Claude review" status, refusing an answer that looks like it holds a token or key.
 - **Through your account:** it posts and merges with `gh`, as you; each of its comments carries
   `<!-- bugflow-review -->`, so the checks and the fixer tell them from your own words. A merge needs a low-risk
-  rating with nothing on screen (or [your 👍](#screenshots-and-your-)), "looks good to merge", no `hold` label, no conflicts, no comment from you since the last commit, every check
+  rating with nothing on screen and no findings listed (or [your 👍](#screenshots-and-your-)), "looks good to merge", no `hold` label, no conflicts, no comment from you since the last commit, every check
   on the commit finished and passed, and only the commit that was reviewed. A fix whose checks were still running at
   its review (or one the Review workflow reviewed: it no longer merges) is merged by the runner's next check once
   they've passed (`reviews.log` says so); failing ones go to the fixer. A fix that changes `.github/` or deletes or
-  skips a test, or whose branch isn't its issue's (`claude/bug-N-…`, or `claude/issue-N-…` for a code repo issue), is
-  labeled `hold` for you instead, with a comment saying why.
+  skips a test, or whose branch isn't its issue's (`claude/bug-N-…`, or `claude/issue-N-…` for a code repo issue), or whose issue you never
+  approved in a comment, is labeled `hold` for you instead, with a comment saying why.
 - **Rounds:** the fixer's own review has its two rounds inside the session; the runner's review's findings go back
   to the fixer session (resumed) up to its two rounds; after that the PR is yours, as before. A
   push the review hasn't seen (yours, or a run that stopped before its review) gets a review at the next check. A
@@ -833,8 +845,8 @@ the menu (and `menu-paused.png`, as it shows a pause, without pausing anything, 
 | `recommend-fix` / `-investigate` / `-close` | triage's recommendation (an approval makes it `recommend-fix`); removing it re-runs triage (not the runner's own swap as it approves) | `fixer` | opened by the fixer |
 | `approved` | the owner approved the plan; a changed plan or a reopen takes it off | `risk-low` / `sensitive-area` / `risk-high` | the risk check's rating (every reviewed PR; only the fixer's act on it) |
 | `fixing` | a fixer run has claimed it | `hold` | never merge automatically |
-| `pr-open` | its fix PR is open | `screenshots` | the fixer put screenshots of the fix in its body |
-| `size-small` / `size-large` | triage's size of the fix: the fixer's model; swap it to override | `needs-screenshots` | changes what's on screen, but has no screenshots: on hold for the owner |
+| `pr-open` | its fix PR is open | `screenshots` | the fixer put before and after screenshots in its body |
+| `size-small` / `size-large` | triage's size of the fix: the fixer's model; swap it to override | `needs-screenshots` | blocked: changes what's on screen, but has no before/after screenshots; waits for the owner |
 | `needs-device` | triage needs data from a device: the fixer pulls it, then triage plans again; add it to retry | `awaiting-approval` | ready but for the owner's 👍, which merges it |
 | `device-unreachable` | no device was on the network for a day, so the runner gave up on its device data; swap it for `needs-device` to retry | | |
 | `bug_label`, if set | a bug report | `bugflow-optimize` | [the optimizer](#the-optimizer)'s: a change that would make the fixer faster, cheaper or better |

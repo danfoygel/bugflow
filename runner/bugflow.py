@@ -154,13 +154,27 @@ CLOUD_COST = re.compile(r"<!-- bugflow-cost: (triage|review|risk) ([0-9]+(?:\.[0
 # before this still reads it); none on comments from before the workflows wrote it.
 CLOUD_TIME = re.compile(r"<!-- bugflow-time: (triage|review|risk) ([0-9]+) run=([0-9]+-[0-9]+) -->")
 
-# A PR that changes what's on screen shows it in screenshots (or a recording), and merges only on the owner's 👍.
-# The fixer labels it `screenshots`, or, when it can't take any, `needs-screenshots`: on hold for the owner. The
-# review says which PRs change the screen, in its summary's **On screen:** line, so one the fixer didn't label still
-# waits. Once one is ready but for the 👍, the runner labels it `awaiting-approval` (review.py ask).
+# A PR that changes what's on screen shows it in before and after screenshots (or recordings), and a fix that does
+# merges only on the owner's 👍. The review says which PRs change the screen, in its summary's **On screen:** line, and
+# shows_before_after reads whether the description has both, so neither the author's word nor the `screenshots` label
+# stands in for them. One without them is blocked, labeled `needs-screenshots`: by the fixer when it can't take them, by
+# the runner once the fixer has had its go (review.py ask), or by the review on the owner's own PR. Once a fix is ready
+# but for the 👍, the runner labels it `awaiting-approval` (review.py ask).
 SCREENSHOTS = "screenshots"
 NO_SCREENSHOTS = "needs-screenshots"
 AWAITING = "awaiting-approval"
+SHOTS_BLOCKED = "Blocked: needs before/after screenshots"  # also the review's status, there and in the Review workflow
+# An image or recording in a PR's description: ![alt](url), <img> or <video>, a link to a video, a bare attachment.
+# The same rules are in the Review workflow's "Check the screenshots", which test_workflows holds to these.
+MEDIA = re.compile(r"!\[(?P<alt>[^\]\n]*)\]\((?P<url>[^)\s]+)[^)\n]*\)|<(?:img|video)\b(?P<tag>[^>]*)>|"
+                   r"\[(?P<text>[^\]\n]*)\]\((?P<video>[^)\s]+\.(?:mp4|mov|webm|gif)[^)\s]*)\)|"
+                   r"(?P<bare>https://github\.com/user-attachments/assets/[\w-]+)", re.I)
+NOT_SHOWN = re.compile(r"<!--.*?-->|^[ \t]*(```|~~~).*?^[ \t]*\1[^\n]*$", re.S | re.M)  # comments and code blocks
+SHOT_LABEL = re.compile(r"^[ \t]*(?:\||#|(?:[-*][ \t]+)?\*\*).*$", re.M)  # a table row, a heading, a bold label
+# The review's **Findings:** entry, from its first word (on the next line when it's a list), and what says there are none.
+FINDINGS = re.compile(r"^[ \t]*(?:[-*][ \t]+)?\*\*Findings:?\*\*:?\s*(.*)$", re.I | re.M)
+NO_FINDINGS = re.compile(r"[-*_ \t]*(?:none|no findings)\b[*_]*[ \t]*(?:$|[.,;:(–—-])", re.I)
+OFF_DIFF = "**On lines outside the diff:**"  # review.py's summary_text: findings that fit on no line of the diff
 # The review's line, at the start of a line or a bullet (a quote of it mid-line isn't one), with the colon in or
 # after the bold:
 # its first word, yes or no.
@@ -727,6 +741,21 @@ def approval(cfg, item):
     """Whether a comment is the owner's approval of the issue's plan (APPROVES)."""
     text = body(item)
     return from_owner(cfg, item) and ("/approve" in text or bool(APPROVES.match(text)))
+
+
+def unapproved(cfg, issue, read=None):
+    """The first of the issues the open fix for `issue` closes (rest_issue's, with comments: itself, then those its "Fix
+    ready" comment says it's **Fixed together with:**) that the owner never approved in a comment (approval), only a
+    label, or None: such a fix merges only by hand or on a 👍 on its PR."""
+    comments = issue.get("comments") or []
+    if not any(approval(cfg, c) for c in comments):
+        return issue["number"]
+    ready = [c for c in comments if FIX_READY in body(c) and by_owner(cfg.owner, c)]
+    together = re.search(r"\*\*Fixed together with:?\*\*:?(.*)", body(ready[-1])) if ready else None
+    for n in re.findall(r"#(\d+)", together.group(1)) if together else ():
+        if not any(approval(cfg, c) for c in issue_comments(cfg.bugs_repo, int(n), read)):
+            return int(n)
+    return None
 
 
 def pending_approval(cfg, issue):
@@ -1367,33 +1396,93 @@ def screen_said(summary):
     return True if "yes" in words else False if words == {"no"} else None
 
 
-def thumbs_wait(labels, summary):
-    """Why a low-risk fixer PR whose review looks good waits for the owner's 👍 rather than merging by itself, or None:
-    "screenshots" when it changes the screen without showing it (labeled `needs-screenshots`, or the review says it's on
-    screen and it has no `screenshots` label), "again" when its review is the fixer's re-review of the same commit or
-    after a change to the PR's text (REREVIEWED_MARK), "screen" when it shows it, "unsure" when the review doesn't say
-    and the fixer labeled it neither way (it fails closed). A high-risk or sensitive-area one never merges by itself, 👍 or
-    not."""
-    said = screen_said(summary)
-    if NO_SCREENSHOTS in labels or (said and SCREENSHOTS not in labels):
-        return "screenshots"
+def media(text):
+    """The images and recordings in a PR's description, as (what labels it, its URL), but for those in an HTML comment
+    or a code block."""
+    found = []
+    for m in MEDIA.finditer(NOT_SHOWN.sub("", text or "")):
+        tag = m["tag"] or ""
+        src = re.search(r"""src=["']?([^"'\s>]+)""", tag)
+        url = m["url"] or m["video"] or m["bare"] or (src.group(1) if src else tag)
+        found.append((f"{m['alt'] or ''} {m['text'] or ''} {tag} {url.split('?')[0].rsplit('/', 1)[-1]}", url))
+    return found
+
+
+def shows_before_after(text):
+    """Whether a PR's description shows a change before and after: two different images or recordings at least (or one
+    whose own label says both), with "before" and "after" in their labels or file names, a table row, a heading or a
+    bold label. The words in a sentence don't count: "after this change" is in most descriptions."""
+    shots = media(text)
+
+    def both(words):
+        return all(re.search(rf"(?<![a-z]){word}(?![a-z])", words, re.I) for word in ("before", "after"))
+
+    if any(both(label) for label, _ in shots):
+        return True
+    labels = [label for label, _ in shots] + SHOT_LABEL.findall(NOT_SHOWN.sub("", text or ""))
+    return len({url for _, url in shots}) >= 2 and both("\n".join(labels))
+
+
+def lists_findings(summary):
+    """Whether a review summary lists findings, whatever its verdict ("looks good to merge" can come with some), or
+    doesn't say: only **Findings:** None, with none outside the diff, is no."""
     text = body(summary or {})
-    if (REREVIEWED_MARK in text or ANSWERED_MARK in text
-            or any(found.strip(" \t*.").lower() not in ("none", "n/a") for found in CLOSED_ON_ANSWER.findall(text))):
+    said = FINDINGS.findall(text)
+    return OFF_DIFF in text or not said or not all(NO_FINDINGS.match(first) for first in said)
+
+
+def thumbs_wait(labels, summary, text=""):
+    """Why a low-risk fixer PR whose review looks good waits for the owner's 👍 rather than merging by itself, or None.
+    `text` is the PR's description.
+    "screenshots": it changes the screen (the review says so, or it's labeled `screenshots`) and doesn't show it before
+    and after (shows_before_after), or it's labeled `needs-screenshots`; "again": its review is the fixer's re-review
+    of the same commit or after a change to the PR's text (REREVIEWED_MARK); "screen": it shows it, or has images at
+    all; "unsure": the review doesn't say, and the fixer labeled it neither way (it fails closed); "findings": the
+    review looks good but lists findings, or doesn't say there are none. A high-risk or sensitive-area one never
+    merges by itself, 👍 or not."""
+    said = screen_said(summary)
+    if NO_SCREENSHOTS in labels or ((said or SCREENSHOTS in labels) and not shows_before_after(text)):
+        return "screenshots"
+    review = body(summary or {})
+    if (REREVIEWED_MARK in review or ANSWERED_MARK in review
+            or any(found.strip(" \t*.").lower() not in ("none", "n/a") for found in CLOSED_ON_ANSWER.findall(review))):
         return "again"
-    if SCREENSHOTS in labels:
+    if said or SCREENSHOTS in labels or media(text):
         return "screen"
-    return "unsure" if said is None else None
+    if said is None:
+        return "unsure"
+    return "findings" if lists_findings(summary) else None
+
+
+def shots_wait(cfg, pr, fixer):
+    """Who an open PR whose review of its last commit looks good waits on for its missing before and after screenshots
+    (thumbs_wait's "screenshots"): "fixer", "owner", or None when it isn't missing any, or the owner's 👍 took a fix
+    without them. `pr` with labels, body, commits, comments, headRefOid and, when fetched, reactions; `fixer`: it's a
+    fix. The fixer gets one go at them per PR: no reply of its since the first review that said the screen changes, and
+    no `needs-screenshots`, which says it couldn't."""
+    labels = {label["name"] for label in pr["labels"]}
+    summaries = [c for c in pr["comments"] if is_summary(cfg.owner, c)]
+    if (not summaries or when(summaries[-1]["createdAt"]) < max(when(c["committedDate"]) for c in pr["commits"])
+            or not verdict_looks_good(summaries[-1])
+            or thumbs_wait(labels, summaries[-1], body(pr)) != "screenshots"):
+        return None
+    if not fixer:
+        return "owner"
+    if approved(cfg, pr, pr.get("reactions") or ()):
+        return None
+    first = when(next((c for c in summaries if screen_said(c)), summaries[-1])["createdAt"])
+    tried = any(MARK in body(c) and when(c["createdAt"]) > first for c in pr["comments"])
+    return "owner" if tried or NO_SCREENSHOTS in labels else "fixer"
 
 
 def merge_state(cfg, pr, inline, reactions):
     """"ready" when the runner should merge an open fix PR now; when it would but for the owner's 👍, "thumbs", or
     "hold" for one that changes the screen without showing it (thumbs_wait's "screenshots"); else None. `pr` as
-    merge_blocker's, with headRefOid, author and isCrossRepository; `reactions` as approved's. Ready: what the Review
+    merge_blocker's, with body, headRefOid, author and isCrossRepository; `reactions` as approved's. Ready: what the Review
     workflow's review or the local review found ready but for its checks, still running then. The owner's, from a
     branch in the repo, the fixer's, its latest review and risk rating, both of the head commit, say looks good and
-    rate it low, and the review's status agrees; then either nothing is on screen (thumbs_wait), or the owner gave it a
-    👍 since its latest review. A 👍 never lifts a high or sensitive-area rating: the fixer posts as the owner too."""
+    rate it low, and the review's status agrees; then either nothing is on screen and the review lists no findings
+    (thumbs_wait), or the owner gave it a 👍 since its latest review. A 👍 never lifts a high or sensitive-area rating: the fixer posts as the owner too."""
     sha = pr.get("headRefOid") or ""
     labels = {label["name"] for label in pr["labels"]}
     if not sha or "fixer" not in labels or "risk-low" not in labels:
@@ -1419,7 +1508,7 @@ def merge_state(cfg, pr, inline, reactions):
         return None
     if merge_blocker(cfg.owner, pr, inline) is not None:
         return None
-    wait = thumbs_wait(labels, summaries[-1])
+    wait = thumbs_wait(labels, summaries[-1], body(pr))
     if not wait or approved(cfg, pr, reactions):
         return "ready"
     return "hold" if wait == "screenshots" else "thumbs"
@@ -1434,11 +1523,11 @@ def open_pr_work(cfg, issue, number):
     """Why the fix PR for `issue`, still open, needs a run (the skill's step 1b), or None: (kind, reason), the kind
     review (feedback to address, conflicts with main to resolve, failing checks to fix, or screenshots the review
     says it needs), merge (a fix merge_state finds ready: the runner merges it, no Claude), ask (one ready but for
-    the owner's 👍 to label `awaiting-approval`, one no longer so to unlabel, or one whose 👍 didn't count to say so
-    on: the runner does it, no Claude),
+    the owner's 👍 to label `awaiting-approval`, one no longer so to unlabel, one whose 👍 didn't count to say so on, or
+    one blocked on its screenshots to label `needs-screenshots`: the runner does it, no Claude),
     localreview (a push the local review hasn't looked at), notify (only telling the owner it's theirs now) or warning (only telling the owner, in check.log)."""
     pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json",
-            "headRefOid,state,mergeable,labels,commits,comments,reviews,statusCheckRollup,author,isCrossRepository")
+            "headRefOid,state,body,mergeable,labels,commits,comments,reviews,statusCheckRollup,author,isCrossRepository")
     inline = gh("api", f"repos/{cfg.code_repo}/pulls/{number}/comments", "--paginate", "--slurp")
     inline = [c for page in inline for c in page]
     comments, reviews = pr["comments"], pr["reviews"]
@@ -1487,15 +1576,15 @@ def open_pr_work(cfg, issue, number):
         return "ask", (f"{cfg.ref(issue)}: PR #{number} " + ("is ready but for" if state == "thumbs" else "no longer waits for")
                        + f" {cfg.owner_name}'s 👍")
     summaries = [c for c in comments if is_summary(cfg.owner, c)]
-    # The review looks good and says it changes what's on screen, but the fixer neither showed it nor said why it
-    # can't: back to the fixer once per PR (it answers with screenshots or `needs-screenshots`; whatever it says, it's
-    # the owner's after that). Once means no reply of the fixer's since the first review that said so. A review with
-    # findings goes the findings' way below, with their two-round cap, and the fixer sees the screenshots there too.
-    first = next((when(c["createdAt"]) for c in summaries if screen_said(c)), None)
-    if (summaries and when(summaries[-1]["createdAt"]) > cutoff and verdict_looks_good(summaries[-1])
-            and screen_said(summaries[-1]) and not labels & {SCREENSHOTS, NO_SCREENSHOTS}
-            and not any(MARK in body(c) and when(c["createdAt"]) > first for c in comments)):
-        return "review", f"{cfg.ref(issue)}: PR #{number} changes what's on screen but has no screenshots"
+    # The review looks good, but the PR changes what's on screen and doesn't show it before and after: back to the fixer
+    # once per PR (it answers with the screenshots or `needs-screenshots`), then it's blocked for the owner, labeled and
+    # said so on it, whatever the fixer answered. A review with findings goes the findings' way below, with their
+    # two-round cap, and the fixer sees the screenshots there too.
+    shots = shots_wait(cfg, dict(pr, reactions=liked), True)
+    if shots == "fixer":
+        return "review", f"{cfg.ref(issue)}: PR #{number} changes what's on screen but has no before/after screenshots"
+    if shots and NO_SCREENSHOTS not in labels:
+        return "ask", f"{cfg.ref(issue)}: PR #{number} is blocked: it needs before/after screenshots"
     if not summaries or when(summaries[-1]["createdAt"]) <= cutoff or verdict_looks_good(summaries[-1]):
         return None
     rounds = sum(ADDRESSED in body(c) for c in comments)
@@ -2135,12 +2224,18 @@ def pr_state(cfg, pr, fix_prs):
     if issue and any(feedback(cfg, c) and when(c["createdAt"]) > last_commit for c in comments):
         return "fixer", f"{cfg.owner_name}'s comment, for bugs {issue}"
     if verdict_looks_good(summaries[-1]):
-        # bugflow's runner merges the fixer's low-risk PRs itself (unless labeled hold): with nothing on screen at
-        # once, one on screen on the owner's 👍 (a reaction counts too: fetch_status gets them).
+        shots = shots_wait(cfg, pr, bool(issue) or "fixer" in labels)
+        if shots == "fixer" and issue:
+            return "fixer", f"before/after screenshots, for bugs {issue}"
+        if shots:
+            if not issue and autofix(pr, summaries[-1]["createdAt"]):
+                return "autofix", "before/after screenshots"
+            return "screenshots", ""
+        # bugflow's runner merges the fixer's low-risk PRs itself (unless labeled hold): with nothing on screen and
+        # no findings at once, any other on the owner's 👍 (a reaction counts too: fetch_status gets them).
         if "fixer" in labels and "risk-low" in labels and "hold" not in labels:
-            wait = thumbs_wait(labels, summaries[-1])
-            if wait and not approved(cfg, pr, pr.get("reactions") or ()):
-                return ("screenshots", "") if wait == "screenshots" else ("thumbs", "")
+            if thumbs_wait(labels, summaries[-1], body(pr)) and not approved(cfg, pr, pr.get("reactions") or ()):
+                return "thumbs", ""
             return "automerge", ""
         return "merge", ("high risk" if "risk-high" in labels else "sensitive area" if SENSITIVE in labels
                          else "on hold" if "hold" in labels else "")
@@ -2166,14 +2261,14 @@ ISSUE_GROUPS = (
     ("pr", "Waiting on their PR (pr-open)", False),
 )
 PR_GROUPS = (
-    ("thumbs", "Waiting on {who}'s 👍 to merge (the fixer's, low risk, on screen with screenshots, review looks good)",
+    ("thumbs", "Waiting on {who}'s 👍 to merge (the fixer's, low risk, on screen with screenshots or with findings listed)",
      True),
-    ("screenshots", "Waiting on {who}: on hold, no screenshots of what it changes on screen", True),
+    ("screenshots", "Blocked, waiting on {who}: needs before/after screenshots of what it changes on screen", True),
     ("merge", "Waiting on {who} to merge (review looks good)", True),
-    ("automerge", "Merging automatically (the fixer's, low risk, nothing on screen or a 👍, review looks good)", False),
+    ("automerge", "Merging automatically (the fixer's, low risk, nothing on screen and no findings, or a 👍)", False),
     ("findings", "Waiting on {who}: review findings to fix", True),
-    ("autofix", "Waiting on a Claude session's Auto-fix: review findings, conflicts or failing checks", False),
-    ("fixer", "Waiting on the fixer: review findings, {who}'s comments, conflicts or failing checks", False),
+    ("autofix", "Waiting on a Claude session's Auto-fix: review findings, screenshots, conflicts or failing checks", False),
+    ("fixer", "Waiting on the fixer: review findings, screenshots, {who}'s comments, conflicts or failing checks", False),
     ("review", "Waiting on Claude's review (pushed since the last one)", False),
     ("conflicts", "Waiting on {who}: merge conflicts with main", True),
     ("failing", "Waiting on {who}: failing checks", True),
@@ -2226,11 +2321,12 @@ def caption(steps, conflicting=False):
     `conflicting` (its PR conflicts with main), led by that, unless the line is already the merge step's (which says
     who merges main in): a line from an earlier step (a high risk rating, say) would hide it. On the owner's own PR
     with no Claude session at them, that says what to do about them (SHIPIT). A device data step leads only when no
-    other step waits the same way."""
+    other step waits the same way, and missing screenshots (SHOTS_BLOCKED) lead whenever they're what blocks it."""
     conflicts = CONFLICTS + SHIPIT if any(s["why"] == CONFLICTS + SHIPIT for s in steps) else CONFLICTS
     for state in ("you", "auto"):
         # A device not reached is the owner's to retry, but not the line: what triage made of the report is.
-        found = sorted((s for s in steps if s["state"] == state and s["why"]), key=lambda s: s.get("key") == "device")
+        found = sorted((s for s in steps if s["state"] == state and s["why"]),
+                       key=lambda s: (s.get("key") == "device", not s["why"].startswith(SHOTS_BLOCKED)))
         if found:
             lead = conflicts + " · " if conflicting and found[0].get("key") != "merge" else ""
             return lead + found[0]["why"]
@@ -2315,23 +2411,32 @@ def pr_steps(cfg, pr, issue):
                                                                      if fixer and not conflicting else ""))
 
     summary = summaries[-1] if summaries else None
-    wait = thumbs_wait(labels, summary) if fixer else None
+    wait = thumbs_wait(labels, summary, body(pr))
     thumbs = fixer and approved(cfg, pr, pr.get("reactions") or ())
     if not fixer:
-        out["screenshots"] = step("skip", "Your own PR")
+        # The owner's own: shown before and after too, or its review's status fails (review.yml).
+        if NO_SCREENSHOTS not in labels and (not reviewed_head or not (screen_said(summary) or wait == "screenshots")):
+            out["screenshots"] = step("skip", "Your own PR")
+        elif wait != "screenshots":
+            out["screenshots"] = step("done", "Shown before and after")
+        elif summary and autofix(pr, summary["createdAt"]):
+            out["screenshots"] = step("auto", "Its Claude session adds before/after screenshots", by="session")
+        else:
+            out["screenshots"] = step("you", f"{SHOTS_BLOCKED}. Add them to its description, then comment /review")
     elif thumbs and wait is not None:
         out["screenshots"] = step("done", f"{cfg.owner_name} gave it a 👍")
-    elif NO_SCREENSHOTS in labels:
-        out["screenshots"] = step("you", "On hold, no screenshots: reply on the PR, or 👍 to merge without")
+    elif NO_SCREENSHOTS in labels or shots_wait(cfg, pr, True) == "owner":
+        out["screenshots"] = step("you", f"{SHOTS_BLOCKED}. Reply on the PR with how to take them, or 👍 to merge without")
     elif not reviewed_head and SCREENSHOTS not in labels:
         out["screenshots"] = step("todo", "Once it's reviewed")
-    elif wait is None:
+    elif wait is None or (wait == "findings" and not (good and low)):
         out["screenshots"] = step("skip", "Nothing on screen")
     elif wait == "screenshots":
-        out["screenshots"] = step("auto", "The fixer adds screenshots")
+        out["screenshots"] = step("auto", "The fixer adds before/after screenshots")
     elif good and checks == "" and low and "hold" not in labels and pr.get("mergeable") != "CONFLICTING":
         out["screenshots"] = step("you", "👍 to merge: check its screenshots" if wait == "screen"
                                   else "👍 to merge: its review followed a change to its description" if wait == "again"
+                                  else "👍 to merge: its review looks good but lists findings" if wait == "findings"
                                   else "👍 to merge: the review didn't say whether it changes the screen")
     else:
         out["screenshots"] = step("todo", "On " + cfg.owner_name + "'s 👍, once it's reviewed and checked")
@@ -2346,6 +2451,8 @@ def pr_steps(cfg, pr, issue):
             out["merge"] = step("you", CONFLICTS + (left_by_autofix(pr) or ("" if fixer else SHIPIT)))
     elif not good or checks != "" or pr.get("isDraft"):
         out["merge"] = step("todo", "Once it's reviewed and its checks pass")
+    elif wait == "screenshots" and out["screenshots"]["state"] in ("you", "auto"):
+        out["merge"] = step("todo", "Once it shows before/after screenshots")
     elif not fixer:
         out["merge"] = step("you", "Ready: merge it")
     elif "hold" in labels:
@@ -2798,7 +2905,7 @@ ISSUE_FIELDS = f"number title url createdAt {LABELS} {COMMENTS}"
 PR_PARTS = (f"number title url isDraft createdAt headRefOid headRefName {LABELS} "
             f"commits(last: {NESTED}) {{nodes {{commit {{committedDate}}}}}} "
             f"reactions(last: {NESTED}, content: THUMBS_UP) {{nodes {{content createdAt user {{login}}}}}}",
-            f"number {COMMENTS}",
+            f"number body {COMMENTS}",
             "number mergeable head: commits(last: 1) {nodes {commit {statusCheckRollup {contexts(first: 100) {nodes {"
             "__typename ... on CheckRun {name status conclusion startedAt completedAt checkSuite {workflowRun {workflow {name}}}} "
             "... on StatusContext {context state createdAt}}}}}}}")
@@ -2972,7 +3079,7 @@ def status_gh(node, repo, pr=False):
         out["comments"] = comments["nodes"]
     if not pr:
         return out
-    out.update({key: node.get(key) for key in ("isDraft", "mergeable", "headRefOid", "headRefName")})
+    out.update({key: node.get(key) for key in ("body", "isDraft", "mergeable", "headRefOid", "headRefName")})
     out["commits"] = [{"committedDate": c["commit"]["committedDate"]} for c in node["commits"]["nodes"]]
     head = node["head"]["nodes"]
     rollup = head and head[0]["commit"]["statusCheckRollup"]

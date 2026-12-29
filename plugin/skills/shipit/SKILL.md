@@ -41,30 +41,34 @@ the `## Fix` section (what never to touch, slow builds to run in the background)
    unrelated edits. A message saying what changed and why, in the repo's style. The repo's hooks apply: if one refuses
    the commit, fix what it found and commit again; never `--no-verify`.
 5. **Screenshots.** A change to what's shown on screen (a screen, text, layout, colour, image or animation) MUST have
-   screenshots of it working, or a short recording where stills can't show it, in the PR. Take them from this
+   screenshots from before and after, or short recordings where stills can't show it, in the PR: the same screen, data
+   and size, the before from a build of `origin/main` (in a temporary worktree), and for something new, the place it
+   goes, without it. The review blocks a PR without both, and takes no reason for it. Take them from this
    worktree's build the way the `## Fix` notes say (or the way the project runs: a simulator's `xcrun simctl io
    <device> screenshot`, `screencapture -l <window id>`, a headless browser), with test or sample data, cropped to the
-   part that changed, and a before beside the after where it only shows next to how it was. Capture the app's window
+   part that changed. When that data doesn't cover the case, add to it (the sample data, a fixture, a debug way in to the
+   screen) until it does: that's part of this change, never a reason to go without. Capture the app's window
    or the simulator, never the whole screen (other windows, notifications). Read each one back for personal data (names,
    emails, messages, accounts, anything not sample data) as well as for the change: the branch, and in a public repo
    the world, keeps them even after it's deleted. Retake or crop out what shouldn't be there; if you can't, ask the
    owner before pushing. Push them on a branch of their own, never this one (they'd reach main): `git worktree add --orphan -b <branch>-screenshots
    <dir>`, copy them in, commit `Screenshots for <branch> [skip ci]` and push. A change with nothing on screen has
-   none. If you can't get one that shows the change, for whatever reason, don't leave them out quietly: the PR goes
+   none. If you still can't get them, for a reason more data can't fix, don't leave them out quietly: the PR goes
    up in step 6 with a **Screenshots** section saying what you tried and why it didn't work, labeled
-   `needs-screenshots` (`gh label create needs-screenshots --color d93f0b --description "On hold: changes what's on
-   screen but has no screenshots" 2>/dev/null` first), and it's on hold: no auto-merge, whatever the owner said, and
-   your report asks the owner how to get them.
+   `needs-screenshots` (`gh label create needs-screenshots --color d93f0b --description "Blocked: changes what's
+   on screen, needs before/after screenshots" 2>/dev/null` first), and it's blocked: stop there, no auto-merge, whatever
+   the owner said, and your report opens with **Blocked: needs before/after screenshots**, what you tried and what you
+   need from the owner. Once they're in, take the label off and comment `/review` on the PR.
 6. **Push and PR.** `git push -u origin HEAD`. No PR yet: `gh pr create --base main` with a title and a body: what
    changed, why, how it was tested, what needs a device or a person to confirm, and a **Screenshots** section (each
-   image by its commit's full sha, `![after](https://github.com/<owner>/<repo>/blob/<sha>/after.png?raw=true)`, a
-   before and after side by side in a `| Before | After |` table), labeled `screenshots` when it has them. An open PR
+   image by its commit's full sha, `![after](https://github.com/<owner>/<repo>/blob/<sha>/after.png?raw=true)`, the
+   before and after side by side in a `| Before | After |` table, which the review looks for), labeled `screenshots` when it has them. An open PR
    whose screen changed again gets new screenshots and its **Screenshots** section replaced (`gh pr edit
    --body-file`). An open PR: the push updates it;
    add a PR comment only when the new commits change something the description says. bugflow's Review workflow
    reviews it a couple of minutes after the push (and rates its risk, and says on its **On screen:** line whether it
    changes the screen and shows it). Turn on auto-merge (`gh pr merge --auto --merge`) only when the owner said so,
-   and never on a PR on hold for its screenshots ("ship it and merge", "auto-merge"): with a ruleset requiring the "Claude
+   and never on a PR blocked on its screenshots ("ship it and merge", "auto-merge"): with a ruleset requiring the "Claude
    review" status it merges once the review looks good; without one, as soon as the required checks pass.
 
 There's no install step. If the repo's app gets bugflow's app updates (there's an `app.json` with a `to` in

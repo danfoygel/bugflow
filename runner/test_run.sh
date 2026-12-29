@@ -1116,17 +1116,17 @@ echo "\$*" >>"$T/gh-calls"
 # The owner pausing the fixer while launchd's run checks.
 [ -e "$T/pause-during" ] && touch "$T/home/fixer.paused"
 fix='{"author": {"login": "me"}, "body": "### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/7", "createdAt": "2026-01-01T00:00:00Z"}'
-good='{"author": {"login": "github-actions"}, "body": "### 🤖 Review (Claude)\\n**Verdict:** looks good to merge\\n**On screen:** no\\n**Reviewed:** \`abc1234\`", "createdAt": "2026-01-03T00:00:00Z"}'
+good='{"author": {"login": "github-actions"}, "body": "### 🤖 Review (Claude)\\n**Verdict:** looks good to merge\\n**Findings:** None.\\n**On screen:** no\\n**Reviewed:** \`abc1234\`", "createdAt": "2026-01-03T00:00:00Z"}'
 low='{"author": {"login": "github-actions"}, "body": "### 🛡 Risk (Claude): low\\n**Checked:** \`abc1234\`", "createdAt": "2026-01-03T00:00:01Z"}'
 fixrest='{"user": {"login": "me"}, "body": "### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/7", "created_at": "2026-01-01T00:00:00Z"}'
 case "\$*" in
   *"/issues?state=open&labels=pr-open&"*) echo '[{"number": 3, "labels": [], "comments": 1}]' ;;
-  "api repos/me/demo-bugs/issues/3/comments"*) echo "[[\$fixrest]]" ;;
+  "api repos/me/demo-bugs/issues/3/comments"*) echo "[[{\"user\": {\"login\": \"me\"}, \"body\": \"👍\", \"created_at\": \"2025-12-31T00:00:00Z\"}, \$fixrest]]" ;;
   *"/issues?"*) echo '[]' ;;
   "api repos/me/demo/pulls/7") echo '{"state": "open", "merged_at": null}' ;;
   "api repos/me/demo-bugs/issues/3") echo '{"number": 3, "state": "open", "labels": [{"name": "pr-open"}], "comments": 1}' ;;
   "pr view 7 "*) echo "{\"headRefOid\": \"abc1234def\", \"headRefName\": \"claude/bug-3-fix\", \"state\": \"OPEN\",
-    \"mergeable\": \"MERGEABLE\",
+    \"mergeable\": \"MERGEABLE\", \"body\": \"\$(cat "$T/pr-body" 2>/dev/null)\",
     \"labels\": [{\"name\": \"fixer\"}, {\"name\": \"risk-low\"}\$(cat "$T/more-labels" 2>/dev/null)], \"reviews\": [],
     \"author\": {\"login\": \"me\"}, \"isCrossRepository\": false,
     \"commits\": [{\"committedDate\": \"2026-01-02T00:00:00Z\"}], \"comments\": [\$good, \$low],
@@ -1150,13 +1150,14 @@ grep -q '#3: PR #7 is ready to merge .*: #3: merged PR #7 (abc1234)' "$state/rev
 [ -s "$T/claude-args" ] && fail "started Claude to merge"
 # One with screenshots waits for the owner's 👍 instead: labeled awaiting-approval and said so, with no session.
 : >"$T/gh-calls"; printf ', {"name": "screenshots"}' >"$T/more-labels"
+printf '![before](https://x/1.png) ![after](https://x/2.png)' >"$T/pr-body"
 "$ROOT/bin/bugflow" run "$T/repo" || fail "ask run"
 grep -qx 'pr edit 7 --repo me/demo --add-label awaiting-approval' "$T/gh-calls" || fail "labeled awaiting-approval"
 grep -q '^pr merge ' "$T/gh-calls" && fail "merged without a 👍"
 grep -q "#3: PR #7 is ready but for Sam's 👍: #3: PR #7 labeled awaiting-approval" "$state/reviews.log" \
     || fail "reviews.log ask"
 [ -s "$T/claude-args" ] && fail "started Claude to ask"
-rm "$T/more-labels"
+rm "$T/more-labels" "$T/pr-body"
 # With code_issues, the code repo's own issues are bug reports too: a pass of their own after the bug repository's,
 # its sessions told so (BUGFLOW_SOURCE=code), on issue-N branches, and named demo#N in the logs and session names.
 # Both repos have an approved #6: each pass claims, fixes and names only its own.
@@ -1383,7 +1384,7 @@ case "\$*" in
   *"/issues?"*) echo '[]' ;;
   "api repos/me/demo-bugs/issues/5 --jq"*) echo pr-open ;;
   "api repos/me/demo-bugs/issues/5") echo '{"number": 5, "state": "open", "labels": [{"name": "pr-open"}], "comments": 1}' ;;
-  "api repos/me/demo-bugs/issues/5/comments"*) echo "[[\$fixrest]]" ;;
+  "api repos/me/demo-bugs/issues/5/comments"*) echo "[[{\"user\": {\"login\": \"me\"}, \"body\": \"👍\", \"created_at\": \"2025-12-31T00:00:00Z\"}, \$fixrest]]" ;;
   "api repos/me/demo/pulls/9") echo '{"state": "open", "merged_at": null}' ;;
   "pr view 9 "*) echo "{\"number\": 9, \"state\": \"OPEN\", \"isDraft\": false, \"isCrossRepository\": false,
     \"author\": {\"login\": \"me\"}, \"headRefOid\": \"\$(cat "$L/head")\", \"headRefName\": \"claude/bug-5-x\",

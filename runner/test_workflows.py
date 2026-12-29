@@ -13,6 +13,7 @@ import tempfile
 import unittest
 
 import bugflow
+from test_bugflow import SHOTS, SHOWN
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir)
 WORKFLOWS = os.path.join(ROOT, ".github", "workflows")
@@ -488,6 +489,83 @@ class RiskFailsClosedTests(unittest.TestCase):
             out = f.read()
         with open(calls) as f:
             return out, f.read()
+
+
+class ScreenshotsStepTests(unittest.TestCase):
+    """review.yml's "Check the screenshots" and what "Set the verdict" makes of it."""
+
+    def step(self, name, summary, body="", labels=(), env=()):
+        """(what the step put in its output, what it had gh do)."""
+        work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, work, True)
+        os.makedirs(os.path.join(work, "bin"))
+        calls, gh = os.path.join(work, "calls"), os.path.join(work, "bin", "gh")
+        with open(os.path.join(work, "pr.json"), "w") as f:
+            json.dump({"body": body, "labels": [{"name": name} for name in labels]}, f)
+        with open(os.path.join(work, "summary.md"), "w") as f:
+            f.write(summary)
+        with open(gh, "w") as f:
+            f.write(f'#!/bin/bash\necho "$*" >> {calls}\n'
+                    f'case "$*" in "pr view "*) cat {work}/pr.json ;; "pr comment "*) cat >> {calls} ;; esac\n')
+        os.chmod(gh, os.stat(gh).st_mode | stat.S_IEXEC)
+        script = os.path.join(work, "step.sh")
+        with open(script, "w") as f:
+            f.write(step_script(read("review.yml"), name))
+        done = subprocess.run(["bash", "-e", script], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              env=dict(os.environ, PATH=os.path.join(work, "bin") + os.pathsep + os.environ["PATH"],
+                                       GITHUB_REPOSITORY="me/app", GITHUB_OUTPUT=os.path.join(work, "out"),
+                                       RUNNER_TEMP=work, PR="7", SUMMARY=os.path.join(work, "summary.md"),
+                                       **dict({"FIXER": "false", "OWNER_NAME": "Me"}, **dict(env))))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with open(os.path.join(work, "out")) as f, open(calls) as g:
+            return f.read(), g.read()
+
+    def check(self, said, body="", labels=(), **env):
+        return self.step("Check the screenshots", f"**Verdict:** looks good to merge\n**On screen:** {said}\n", body,
+                         labels, env)
+
+    def test_the_same_rules_as_the_runner(self):
+        text = step_script(read("review.yml"), "Check the screenshots")
+        code = text.split("<<'EOF'\n")[1].split("with open(sys.argv[1])")[0]
+        found = {}
+        exec(code, found)
+        for body, shown in SHOWN:
+            self.assertEqual(found["shows_before_after"](body), shown, body)
+        for name in ("MEDIA", "NOT_SHOWN", "SHOT_LABEL", "ON_SCREEN"):
+            self.assertEqual(found[name], getattr(bugflow, name), name)
+
+    def test_a_change_on_screen_without_them_is_blocked(self):
+        out, calls = self.check("yes, without them", "The test data doesn't support this scenario.")
+        self.assertEqual(out, "state=blocked\n")
+        self.assertIn("pr edit 7 --repo me/app --add-label needs-screenshots", calls)
+        self.assertIn("### ⛔ Blocked: needs before/after screenshots\n", calls)
+        self.assertIn("comment `/review`", calls)
+        # Said once: not on a PR labeled already, nor on the fixer's, which the runner sends back.
+        self.assertNotIn("pr comment", self.check("yes", "", ["needs-screenshots"])[1])
+        out, calls = self.check("yes", "", ["fixer"], FIXER="true")
+        self.assertEqual((out, "pr edit" in calls, "pr comment" in calls), ("state=blocked\n", False, False))
+
+    def test_shown_or_nothing_on_screen_is_clear(self):
+        for said, body in (("yes, with before and after screenshots", SHOTS), ("no", "")):
+            out, calls = self.check(said, body)
+            self.assertEqual((out, "pr edit" in calls), ("state=clear\n", False))
+        # The author's own label holds it, until they're there.
+        self.assertEqual(self.check("no", "", ["needs-screenshots"])[0], "state=blocked\n")
+        out, calls = self.check("yes", SHOTS, ["needs-screenshots"])
+        self.assertEqual(out, "state=clear\n")
+        self.assertIn("--remove-label needs-screenshots", calls)
+
+    def test_the_status(self):
+        good, bad = "**Verdict:** looks good to merge\n", "**Verdict:** merge after fixes\n"
+        for summary, fixer, shots, state, said in [
+                (good, "false", "clear", "success", "looks good to merge"),
+                (good, "false", "blocked", "failure", bugflow.SHOTS_BLOCKED),
+                (good, "false", "", "error", "Couldn't check for screenshots: comment /review"),
+                (good, "true", "blocked", "success", "looks good to merge"),
+                (bad, "false", "blocked", "failure", "merge after fixes")]:
+            out, calls = self.step("Set the verdict", summary, env={"FIXER": fixer, "SHOTS": shots})
+            self.assertIn(f"state={state}\n", out)
+            self.assertIn(f"-f state={state} -f context=Claude review -f description={said}", calls)
 
 
 class NoteWaitingTests(unittest.TestCase):

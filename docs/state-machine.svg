@@ -167,14 +167,14 @@
 <text class="mu" text-anchor="middle"><tspan x="136" y="1259">review findings, conflicts</tspan><tspan x="136" y="1274">with main, failing checks,</tspan><tspan x="136" y="1289">missing screenshots, or</tspan><tspan x="136" y="1304">your comment on the PR</tspan></text>
 
 <rect class="state" x="300" y="1215" width="200" height="105" rx="8"/>
-<text class="st" x="400" y="1239" text-anchor="middle">On hold: no screenshots</text>
+<text class="st" x="400" y="1239" text-anchor="middle">Blocked: no before/after</text>
 <text class="mono" x="400" y="1259" text-anchor="middle">needs-screenshots</text>
 <text class="mu" text-anchor="middle"><tspan x="400" y="1279">changes the screen, but the</tspan><tspan x="400" y="1294">fixer couldn't show it</tspan></text>
 
 <rect class="state" x="740" y="1215" width="210" height="105" rx="8"/>
 <text class="st" x="845" y="1239" text-anchor="middle">Waiting for your 👍</text>
 <text class="mono" x="845" y="1259" text-anchor="middle">awaiting-approval</text>
-<text class="mu" text-anchor="middle"><tspan x="845" y="1279">changes the screen (see the</tspan><tspan x="845" y="1294">screenshots), or the review</tspan><tspan x="845" y="1309">didn't say whether it does</tspan></text>
+<text class="mu" text-anchor="middle"><tspan x="845" y="1279">changes the screen (see the</tspan><tspan x="845" y="1294">screenshots), or the review</tspan><tspan x="845" y="1309">is unsure or lists findings</tspan></text>
 
 <rect class="state" x="975" y="1215" width="190" height="137" rx="8"/>
 <text class="st" x="1070" y="1239" text-anchor="middle">Yours to merge</text>

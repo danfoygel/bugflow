@@ -28,10 +28,14 @@ You can't build or run anything here. Reason from the code.
 - Breaking a rule or convention in CLAUDE.md, and new logic without tests where the repo expects them.
 {{privacy}}
 - Whether the PR does what its description says, and nothing unrelated.
-- Whether it changes what the app shows on screen (a screen, text, layout, colour, image or animation), and if so,
-  whether its description shows that in screenshots or a recording. Say it on the **On screen:** line below: a
-  change on screen waits for {{owner_name}}'s 👍 before it merges, and one without screenshots is held. Missing
-  screenshots aren't a finding by themselves.
+- Whether it changes what the app shows on screen (a screen, text, layout, colour, image or animation). Decide that
+  from the code, whatever the description says, and say it on the **On screen:** line below. If it does, its
+  description must show the change in screenshots (or recordings) from before and after, of the same screen and data. No
+  reason to leave them out will do: when the test or sample data doesn't cover the case, the data has to be added to so
+  it does. Name there the screen and state they must show and, if that's what's missing, the data to add. A PR without
+  them is blocked until {{owner_name}} acts: bugflow checks the description for them itself, and they may be going in
+  while you read, so missing ones don't change your verdict and aren't a finding. Ones that show something other than
+  the change, going by their labels, are.
 
 ## Notes for this app
 {{review}}
@@ -50,8 +54,9 @@ confirm it.
 
   ### 🤖 Review (Claude)
   **Verdict:** looks good to merge / merge after fixes / needs another look
-  **Findings:** a numbered list, most serious first, each one line with `path/File:line` (or "None.").
-  **On screen:** yes, with screenshots / yes, with no screenshots / no; then what changes on screen, if anything.
+  **Findings:** a numbered list, most serious first, each one line with `path/File:line` (or "None."). Every
+  comment in `comments.json` is in it too: a fix with any listed doesn't merge by itself.
+  **On screen:** yes, with before and after screenshots / yes, without them / no; then what changes on screen, if anything.
   **Not checked:** what needs a device, build or run to confirm, if anything.
 
 ## Rules

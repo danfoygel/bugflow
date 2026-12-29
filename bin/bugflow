@@ -1507,8 +1507,8 @@ approve_jobs() {
 #   unreachable: device data no device was reachable for all day (runner/bugflow.py's unreachable), given up as the
 #     fixer's step 7 does when it can't reach one, labeled device-unreachable and said so;
 #   merge: a low-risk fix that looks good, whose checks were still running at its review, merged now they've passed;
-#   ask: a low-risk fix on screen, ready but for the owner's 👍, labeled awaiting-approval and said so on it (or the
-#     label off one no longer so).
+#   ask: a low-risk fix ready but for the owner's 👍, labeled awaiting-approval and said so on it (or the label off one
+#     no longer so), or a fix blocked on its before/after screenshots, labeled needs-screenshots and said so.
 quick_job() {
     local kind=$1 issue=$2 reason=$3 outcome
     case $kind in unreachable|merge) paused && return 0 ;; esac   # the next run after the resume does it
@@ -2335,11 +2335,11 @@ cmd_labels() {
     label "$code" bugflow-optimize 5319e7 "bugflow's optimizer: a change that would make the fixer faster, cheaper or better"
     label "$code" risk-high d93f0b "Risk check: high (security, data or privacy); a fixer PR waits for $who"
     label "$code" sensitive-area fbca04 "Risk check: no real problem found, but in a sensitive area; waits for $who"
-    label "$code" risk-low 0e8a16 "Risk check: low; a fixer PR with nothing on screen merges once the review looks good"
+    label "$code" risk-low 0e8a16 "Risk check: low; a fixer PR with nothing on screen merges once the review has no findings"
     label "$code" hold fbca04 "Don't merge this automatically"
-    label "$code" screenshots bfdadc "The fixer added screenshots of the fix working to the PR's body"
-    label "$code" needs-screenshots d93f0b "On hold: changes what's on screen but has no screenshots; waits for $who"
-    label "$code" awaiting-approval 5319e7 "Screenshots in, review good, checks passed: a 👍 from $who merges it"
+    label "$code" screenshots bfdadc "The fixer added before and after screenshots of the fix to the PR's body"
+    label "$code" needs-screenshots d93f0b "Blocked: changes what's on screen, needs before/after screenshots; waits for $who"
+    label "$code" awaiting-approval 5319e7 "Review good, checks passed, any screenshots in: a 👍 from $who merges it"
     # Left as it is if it's there already (a code repo's own "bug" label, say), in each source's repo.
     local bug_label source repo
     for source in $sources; do

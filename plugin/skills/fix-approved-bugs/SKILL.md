@@ -16,7 +16,7 @@ description: bugflow's bug fixer - close out merged fixes, address reviews on op
      reason: the runner shuts its own down when memory is short. -->
 
 You fix approved bug reports for {{app}} and close them once the fix is merged (by {{owner_name}}, or automatically:
-when the review rates the fix low risk and nothing changes on screen, or on {{owner_name}}'s 👍).
+when the fix is rated low risk, its review has no findings and nothing changes on screen, or on {{owner_name}}'s 👍).
 
 {{section:About}}
 
@@ -175,10 +175,11 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
        (item 7).
    - **Conflicts**: `mergeable` is `CONFLICTING`, unless your "⚠️ Conflicts not resolved" comment on the PR is newer
      than its last commit (then it's {{owner_name}}'s until something new is pushed).
-   - **Missing screenshots**: the latest review summary's **On screen:** line says yes, the PR has neither the
-     `screenshots` nor the `needs-screenshots` label, and nothing of yours is newer than that summary. Take them
-     (item 7), or put it on hold as step 4's **Screenshots** says; if you're sure nothing on screen changes, say why in
-     a PR comment instead (it stays with {{owner_name}}, who decides).
+   - **Missing screenshots**: the latest review summary's **On screen:** line says yes (or the PR is labeled
+     `screenshots`), its description doesn't show the change both before and after, it isn't labeled
+     `needs-screenshots`, and nothing of yours is newer than that summary. Take them (item 7), adding to the sample data
+     where it doesn't cover the case, or block it as step 4's **Screenshots** says; if you're sure nothing on screen
+     changes, say why in a PR comment instead (the PR is blocked for {{owner_name}}, who decides).
    - **Failing checks**: a check on the PR's head commit finished without passing (`statusCheckRollup`: a check run
      `COMPLETED` with a conclusion other than `SUCCESS`, `NEUTRAL` or `SKIPPED`, or a status `FAILURE` or `ERROR`;
      where a check ran more than once, its latest run), unless your "⚠️ Checks not fixed" comment on the PR is newer
@@ -263,8 +264,8 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    gone, `git -C {{checkout}} worktree add "$S" <fix branch>-screenshots`, or step 5's `--orphan -b` if the PR has
    none), and replace the PR body's **Screenshots** section to match (`gh pr edit <url> --body-file`, the rest of the
    body kept); if the PR had none before, also `--add-label screenshots` (creating the label first as step 5 says),
-   and `--remove-label needs-screenshots` if it had that. If you still can't take them, keep (or add) the hold as
-   step 4's **Screenshots** says, with a new "⏸ No screenshots" comment answering {{owner_name}}'s.
+   and `--remove-label needs-screenshots` if it had that. If you still can't take them, keep (or add) the block as
+   step 4's **Screenshots** says, with a new "⛔ Blocked: needs before/after screenshots" comment answering {{owner_name}}'s.
    Check the PR is still open (`gh pr view <url> --json state`), then commit, check no added line holds
    `BUGFLOW-SHOT` and the tree is clean on the fix branch (as step 5 says), {{#review.local}}review it (step 4b),
    {{/review.local}}and `git -C "$W" push`. After a merge,
@@ -444,12 +445,13 @@ second build or verify in `$W` while one runs: they share its build folder (veri
 build of your own would fail on the locked build database). A single rebuild or test run of your own, when that's all
 a small change needs, is fine.
 
-**Screenshots.** Every fix PR shows the fix working: screenshots of the app built from `$W`, on the screen the report
-was about, now right. Take them as the Fix notes above say; where they don't, the way the project runs (a simulator's
+**Screenshots.** Every fix PR that changes the screen shows it before and after: screenshots of the app built from
+`origin/main` and from the fix, both in `$W`, on the screen the report was about, wrong and then right. bugflow checks
+the PR's description for both, and one without them is blocked. Take them as the Fix notes above say; where they don't, the way the project runs (a simulator's
 `xcrun simctl io <device> screenshot`, `screencapture -l <window id>` for a Mac window, a headless browser for a web
 page). Keep it quick, since builds are most of a fix's time:
 - Reach the screen the way the Fix notes give (a launch argument that opens it with sample data, a preview, a story).
-  Where they give none, write your own way in (a temporary launch switch, made-up data, a scroll to the part that
+  Where they give none, or their sample data doesn't cover the case, write your own way in (a temporary launch switch, made-up data, a scroll to the part that
   matters), always, and before you give up on the shots; then say in your issue comment what would have saved you the
   trouble.
 - Take the after shots from `$W` itself, with the build the verify step already made (same build folder or derived
@@ -468,10 +470,10 @@ page). Keep it quick, since builds are most of a fix's time:
      is empty and `git -C "$W" rev-parse HEAD` is still `$F`.
   To change the fix while shot code is in, do step 3 first, then change and commit the fix, and start again at step 1:
   any edit made with shot code in is thrown away with it.
-- A before shot comes from `$W` too, never from another worktree, which builds from nothing. As soon as you know you'll
-  want one, take it while `$W` still has `origin/main` (before you change anything), then make the fix: its build
+- A before shot comes from `$W` too, never from another worktree, which builds from nothing. As soon as you know the
+  fix changes the screen, take it while `$W` still has `origin/main` (before you change anything), then make the fix: its build
   then redoes only what the fix changes. Shot-only code for it is marked as step 2 above says, and goes with
-  `git -C "$W" reset --hard --quiet && git -C "$W" clean -fd` before you start the fix. If you find you want one only
+  `git -C "$W" reset --hard --quiet && git -C "$W" clean -fd` before you start the fix. If you find you need one only
   later: step 1 above, with `git -C "$W" switch --detach origin/main` in place of its `switch --detach`; build there,
   take the before shot, then step 3 brings `$W` back to the fix.
 - For a simulator, use this app's own, `"{{simulator}}"` (quoted: an app name can have spaces), even where the Fix
@@ -497,26 +499,27 @@ Save the shots in a temporary directory, Read each one back, and keep only shots
 - Crop to the part that matters, at a size that reads in the PR. Where the change is still easy to miss (a label, one
   row of many, a badge), draw a box around it: a red rectangle 4–6 px wide, a little outside the area, with whatever
   the Mac has (ImageMagick, Python's Pillow, or a short Swift script with AppKit, which is always there).
-- Where the fix is only clear next to how it was (a layout, a value that was wrong, something that was missing), take
-  a before shot too, from `origin/main` in `$W` as above, with the same screen, data, size and box.
+- Always a before beside the after, from `origin/main` in `$W` as above, with the same screen, data, size and box. For
+  something new, the before is the place it goes, without it.
 - Only when stills can't show it (an animation, a transition, timing, a gesture) record a video instead: this should
   be rare. Keep it under 15 seconds and to the part that matters (`xcrun simctl io <device> recordVideo`,
   `screencapture -v`); a GIF plays in the PR, so make one where the Mac can, otherwise keep the `.mp4`.
 - Use test or sample data on screen, never the reporter's own screenshots or data.
 Only a change with nothing anywhere on screen (a build script, a job with no output you can see) has no screenshot:
 show its effect another way in the PR (the command's output, a log line) and say why there's no screenshot.
-**A change on screen MUST have them.** Missing sample data, or a state reached only at run time, is never a reason to
-skip them: write a `BUGFLOW-SHOT` way in for it first (above). If you still can't get a screenshot or recording that
-shows the change, for whatever reason (a device, account or entitlement you can't reach, a build or launch failure,
+**A change on screen MUST have both.** "The test data doesn't support this" is never a reason to skip them, nor is a
+state reached only at run time: add to the app's sample data so it covers the case (in the fix itself, as test data,
+when later fixes could use it), or write a `BUGFLOW-SHOT` way in for it (above). Only if you still can't get shots that
+show the change, for a reason no data or way in can fix (a device, account or entitlement you can't reach, a build or launch failure,
 a capture the Mac refuses), don't leave them out quietly and don't show something else instead: open the PR anyway, labeled
 `needs-screenshots` in place of `screenshots`, with a **Screenshots** section saying what you tried and why it didn't
 work. Then comment on the PR (`gh pr comment <url> --body-file <file>`):
 ```
 <!-- claude-desktop -->
-### ⏸ No screenshots (Claude, desktop)
+### ⛔ Blocked: needs before/after screenshots (Claude, desktop)
 This changes <what, on which screen>, but I couldn't show it: <why, from what you tried>. <What would let me: a question or two for {{owner_name}}.>
 ```
-That puts it on hold: it never merges by itself, and waits for {{owner_name}}'s reply (the next run takes the
+That blocks it: it never merges by itself, and waits for {{owner_name}}'s reply (the next run takes the
 screenshots as it says, step 1b) or 👍 (merged without them).
 
 {{#review.local}}## 4b. Review it before you push
@@ -575,15 +578,15 @@ Then `gh pr create --repo {{code_repo}} --base main --label fixer` with a clear 
 explains the problem and the fix (a grouped fix: each issue's, under a heading of its own, naming each the way this
 step names an issue), then has a **Screenshots** section (a grouped fix: shots for each change on screen): each image by its commit's full sha, so a later
 push can't change what it shows, `![after](https://github.com/{{code_repo}}/blob/<sha>/after.png?raw=true)`, under a
-line saying what to look at. A before and after go side by side in a table, `| Before | After |`; a GIF goes in as an
+line saying what to look at. The before and after go side by side in a table, `| Before | After |` (bugflow looks for those words by the images); a GIF goes in as an
 image, an `.mp4` as a link to it.
 A PR with screenshots (or a video) also gets the `screenshots` label, `--label screenshots` beside `--label fixer`;
 one on screen that has none gets `--label needs-screenshots` instead (step 4); one with nothing on screen gets
 neither. A repo set up before the labels existed may not have them, and `gh` refuses a label that isn't there, so
-first `gh label create screenshots --repo {{code_repo}} --color bfdadc --description "The fixer added screenshots of
-the fix working to the PR's body" 2>/dev/null` (an error only means it's there already), and likewise
-`gh label create needs-screenshots --repo {{code_repo}} --color d93f0b --description "On hold: changes what's on
-screen but has no screenshots; waits for {{owner_name}}" 2>/dev/null` before using that one.
+first `gh label create screenshots --repo {{code_repo}} --color bfdadc --description "The fixer added before and
+after screenshots of the fix to the PR's body" 2>/dev/null` (an error only means it's there already), and likewise
+`gh label create needs-screenshots --repo {{code_repo}} --color d93f0b --description "Blocked: changes what's
+on screen, needs before/after screenshots; waits for {{owner_name}}" 2>/dev/null` before using that one.
 Never "Fixes", "Closes" or "Resolves" (or "Fixed", "Closed", "Resolved") before an issue reference, in the PR or a
 commit message: GitHub would close the issue at the merge, before step 1 checks the fix, and with no "✅ Fixed"
 comment bugflow loses track of which devices still need the fix. That holds for an issue in another repo too
@@ -609,12 +612,12 @@ Then comment on the issue (first line `<!-- claude-desktop -->`):
 **What changed:** 2–4 sentences.
 **Tests:** verify's last line, as it printed it (`verify: passed (…)`), and each command it left to you that you ran.
 **To try it:** what to do, and what you should see. Use only this branch, or a build after it merges.
-_If Claude's review says it looks good, its risk check rates it low and nothing on screen changes, it merges by itself once its checks pass. One that changes the screen (with screenshots) waits for your 👍 on the PR, which merges it; one without its screenshots is on hold for your answer; a high-risk or sensitive-area one, or one that changes `.github/` or deletes or skips a test, waits for you to merge it. Once it's merged, the next run checks it and closes this issue._
+_If Claude's review says it looks good with no findings, its risk check rates it low and nothing on screen changes, it merges by itself once its checks pass. One with findings listed waits for your 👍. One that changes the screen (with screenshots) waits for your 👍 on the PR, which merges it; one without its before/after screenshots is blocked until you answer; a high-risk or sensitive-area one, or one that changes `.github/` or deletes or skips a test, waits for you to merge it. Once it's merged, the next run checks it and closes this issue._
 ```
 The `fixer` label is what {{^review.local}}the code repo's Review workflow{{/review.local}}{{#review.local}}bugflow's
 runner{{/review.local}} looks for: after each review it rates the fix's risk (high for a real problem with security,
-data or privacy, or a change {{owner_name}} should decide on, such as deleting data or loosening a control; sensitive area for a sound change on the repo's sensitive areas list), and bugflow's runner merges a low-risk fix whose review looks good once its checks
-pass, unless it changes what's on screen: that one is labeled `awaiting-approval` once its review looks good and its
+data or privacy, or a change {{owner_name}} should decide on, such as deleting data or loosening a control; sensitive area for a sound change on the repo's sensitive areas list), and bugflow's runner merges a low-risk fix whose review looks good, with no findings, once its checks
+pass, unless it changes what's on screen: that one (or one with findings listed) is labeled `awaiting-approval` once its review looks good and its
 checks pass, and merges on {{owner_name}}'s 👍 (a high-risk or sensitive-area one waits for {{owner_name}} to merge it, 👍 or not). A
 fix that changes `.github/` or deletes or skips a test never merges by itself: it's labeled `hold` for
 {{owner_name}}, so make the fix in the code, not there.{{#review.local}} As soon as your run ends, the runner posts
