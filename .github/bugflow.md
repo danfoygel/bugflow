@@ -42,7 +42,7 @@ runs (the runner, the skills, the reusable workflows, the templates).
 
 ## Fix
 
-- Never run `bin/bugflow install`, `uninstall`, `register`, `unregister`, `run` or `labels` against the real setup,
+- Never run `bin/bugflow install`, `uninstall`, `register`, `unregister`, `run`, `lid` or `labels` against the real setup,
   and never touch launchd, the keychain, `~/.claude/bugflow` or `~/Applications`. Test the runner only through
   `runner/test_run.sh` and the unit tests; `bin/bugflow config`, `check` and `status` (read-only) are fine.
 - Never run `menubar/build.sh --install` (it replaces Dan's running app); `swift test --package-path menubar` is enough.

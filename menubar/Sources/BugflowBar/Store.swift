@@ -61,6 +61,11 @@ final class Store: ObservableObject {
     @Published var memoryHolds: [MemoryHold] = []
     @Published var memory: MemoryInfo?
 
+    /// Work with the lid closed (`bugflow lid`), read with the runs: nil on a Mac without a lid, or before the first look.
+    /// Snapshot sets it to draw the button's states.
+    @Published var lid: LidWork?
+    /// `bugflow lid` is changing it now (it may be waiting for the owner's password).
+    @Published private(set) var changingLid = false
     /// Set while Claude can't log in, so no fixer session can run (bin/bugflow login_down), read with the runs: the
     /// menubar icon's red dot and the warning at the top of the menu. Snapshot sets it to draw the warning.
     @Published var loginFailure: LoginFailure?
@@ -96,6 +101,7 @@ final class Store: ObservableObject {
         Task {
             while true {
                 pollRuns()
+                await pollLid()
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
             }
         }
@@ -354,6 +360,25 @@ final class Store: ObservableObject {
             problem = err.split(separator: "\n").last.map(String.init) ?? "bugflow \(on ? "pause" : "resume") failed (exit \(status))"
         }
         pollRuns()
+    }
+
+    func pollLid() async {
+        guard let bin = Setup.bugflowBin else { return }
+        let now = await LidWork.read(home: Setup.home, bin: bin)
+        if now != lid { lid = now }
+    }
+
+    /// The lid button: `bugflow lid pause` when it's on, `bugflow lid on` otherwise (which asks for the owner's password
+    /// in macOS's own dialog when it has the helper to install; 130 when they cancelled that).
+    func toggleLid() async {
+        guard let bin = Setup.bugflowBin, let lid, !changingLid else { return }
+        changingLid = true
+        defer { changingLid = false }
+        let (status, _, err) = await Shell.run("/bin/bash", [bin, "lid", lid.click], env: ["BUGFLOW_HOME": Setup.home])
+        if status != 0 && status != 130 {
+            problem = err.split(separator: "\n").last.map(String.init) ?? "bugflow lid \(lid.click) failed (exit \(status))"
+        }
+        await pollLid()
     }
 
     func pollRuns() {

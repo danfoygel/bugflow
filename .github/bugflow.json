@@ -8,7 +8,7 @@
   "verify": [
     { "run": "python3 runner/tests.py", "parallel": true },
     { "run": "runner/test_run.sh", "parallel": true },
-    { "run": "shellcheck bin/bugflow runner/test_run.sh", "parallel": true },
+    { "run": "shellcheck bin/bugflow runner/lid.sh runner/test_run.sh", "parallel": true },
     { "run": "actionlint -shellcheck= .github/workflows/*.yml templates/*.yml", "parallel": true },
     { "run": "swift test --package-path menubar", "if": "^menubar/", "note": "XCTest's 'Executed N tests' line is the count; the last line ('Test run with 0 tests') is swift-testing's, not the total" }
   ],
