@@ -246,7 +246,8 @@ that, it picks up where it was. It asks for your password, to install a small ro
 root-owned copy of [`runner/lid.sh`](runner/lid.sh)), which sets `pmset disablesleep` while there's a session, so until
 it's done the Mac doesn't sleep from the Apple menu either, plugged in or not; at 10% battery or less it lets go. So it
 does when the closed Mac gets too hot (macOS rates its thermal pressure as trapping heat, or logs a thermal emergency):
-it sleeps, even partway through a session, and isn't held awake again for ten minutes. A
+it sleeps, even partway through a session (with an external display it's let go, but not put to sleep), and isn't held
+awake again for ten minutes. A
 desktop session that's open but idle, or waiting for your answer, doesn't count. `disablesleep` isn't in `pmset`'s
 manual, nor the file Claude Code keeps a session's status in (`~/.claude/sessions`) in its docs, so an update of either
 could change them. `bugflow lid` says whether it's on and holding, `/var/log/bugflow.lid.log` has each switch, and
