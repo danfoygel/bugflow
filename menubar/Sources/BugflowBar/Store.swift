@@ -61,6 +61,12 @@ final class Store: ObservableObject {
     @Published var memoryHolds: [MemoryHold] = []
     @Published var memory: MemoryInfo?
 
+    /// Set while Claude can't log in, so no fixer session can run (bin/bugflow login_down), read with the runs: the
+    /// menubar icon's red dot and the warning at the top of the menu. Snapshot sets it to draw the warning.
+    @Published var loginFailure: LoginFailure?
+    /// Set while the fixer's own token isn't in the keychain (bin/bugflow token_check): a milder warning, with no dot.
+    @Published var missingToken: MissingToken?
+
     static let githubEvery: UInt64 = 180
     private var started = false
 
@@ -72,9 +78,11 @@ final class Store: ObservableObject {
     }
     /// Whether any app has a device that needs an update: the menubar icon shows an orange dot.
     var devicesBehind: Bool { apps.contains(where: \.needsAttention) }
-    /// The menubar icon's dot: red while memory pressure holds fixer sessions back, orange while a device needs an
-    /// update, none otherwise.
-    var iconDot: MenuIcon.Dot? { !memoryHolds.isEmpty ? .memory : devicesBehind ? .devices : nil }
+    /// The menubar icon's dot: red while Claude can't log in or memory pressure holds fixer sessions back, orange while
+    /// a device needs an update, none otherwise.
+    var iconDot: MenuIcon.Dot? {
+        loginFailure != nil ? .login : !memoryHolds.isEmpty ? .memory : devicesBehind ? .devices : nil
+    }
 
     func start() {
         guard !started else { return }
@@ -340,6 +348,10 @@ final class Store: ObservableObject {
         if fixer != fixerPaused { fixerPaused = fixer }
         if installs != installsPaused { installsPaused = installs }
         if optimizer != optimizerPaused { optimizerPaused = optimizer }
+        let login = LoginFailure.read(home: Setup.home)
+        if login != loginFailure { loginFailure = login }
+        let token = MissingToken.read(home: Setup.home)
+        if token != missingToken { missingToken = token }
         let holds = MemoryHold.read(home: Setup.home)
         if holds != memoryHolds { memoryHolds = holds }
         let info = holds.isEmpty ? nil : MemoryInfo.read()

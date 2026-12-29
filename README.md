@@ -555,7 +555,10 @@ claude setup-token
 security add-generic-password -U -a "$USER" -s bugflow-claude -w
 ```
 
-The second command asks for the token twice. A run that can't log in posts a macOS notification.
+The second command asks for the token twice. A run that can't log in posts a macOS notification, and until a session gets
+an answer from Claude again the menubar's ladybug has a red dot and the menu says at its top since when the fixer has been
+stopped (`login.failed` in `~/.claude/bugflow`). With no token under that name, sessions use the Mac's own `claude` login,
+which ends on a set date and stops them all: the menu says so in orange, with no dot, until there's one (`token.missing`).
 
 **Your own Claude Code settings** (`~/.claude/settings.json`) don't apply to the fixer's sessions or the optimizer's:
 they load only the repo's (`--setting-sources project,local`: `.claude/settings.json` and `.claude/settings.local.json`
@@ -800,7 +803,7 @@ just above it), and **Next check**, approved issues it didn't find, which the ne
 run's stream; **Open** opens its session in the Claude desktop app, to read or continue (finished sessions no longer
 open there on their own). For a repo whose app is registered for [app
 updates](#apps-on-the-familys-devices) (while any of its devices needs an update, the ladybug icon has an orange dot;
-a red one, while memory pressure holds fixes back, comes first),
+a red one, while [Claude can't log in](#the-fixer-on-the-mac) or memory pressure holds fixes back, comes first),
 **Installs** opens every install of it from this Mac, newest first:
 when, which device, by the updates or by hand, the build number, commit and branch, with each device's state above.
 **Pause fixer**, **Pause installs** and **Pause optimizer**, under the menu's title, stop launchd's fixer runs, app

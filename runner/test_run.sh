@@ -209,6 +209,7 @@ fixer_copy "$T/cut" || fail "fixer_copy cut"
 fixer_copy "$T/cutreview" || fail "fixer_copy cutreview"
 fixer_copy "$T/lanes" || fail "fixer_copy lanes"
 fixer_copy "$T/sweep" || fail "fixer_copy sweep"
+fixer_copy "$T/login" || fail "fixer_copy login"
 
 # The fixer's runs: a first one, a lock held (side jobs beside a run going), close-outs.
 (
@@ -2320,6 +2321,59 @@ grep -qx 'simctl shutdown bugflow-Idle' "$T/xcrun-calls" || fail "idle simulator
 rm -rf "$T/pressure" "$T/home/me--idle"
 echo "lanes: ok, ${SECONDS}s"
 ) >"$T/lanes.out" 2>&1 & part lanes
+
+# Claude can't log in: home/login.failed says since when, for the menubar, until Claude has answered in a session since
+# (one still going too). A session that failed on a login of the app's own, Claude answering, doesn't count.
+(
+T="$T/login" && state="$T/home/me--demo" && failed="$T/home/login.failed"
+export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_OPTIMIZE_DIR="$T/optimize"
+printf '#!/bin/sh\necho "$*" >>"%s/notified"\n' "$T" >"$T/bin/osascript" && chmod +x "$T/bin/osascript"
+# Each session: an assistant message by claude-model's, then claude-says as its error.
+cat >"$T/bin/claude" <<SH
+#!/bin/bash
+echo "{\"type\":\"assistant\",\"message\":{\"model\":\"\$(cat "$T/claude-model")\",\"content\":[]}}"
+echo "{\"type\": \"result\", \"is_error\": true, \"total_cost_usd\": 0, \"result\": \"\$(cat "$T/claude-says")\"}"
+exit 1
+SH
+echo '[{"number": 6, "labels": []}]' >"$T/approved.json"
+"$ROOT/bin/bugflow" register "$T/repo" >/dev/null || fail "register (login)"
+echo claude-opus >"$T/claude-model"; echo "The app's login screen still fails" >"$T/claude-says"
+"$ROOT/bin/bugflow" run "$T/repo"
+grep -q 'end .*login screen' "$state/runs.log" || fail "no session ran (login)"
+[ -e "$failed" ] && fail "a session Claude answered in counted as a failed login"
+echo '<synthetic>' >"$T/claude-model"; echo 'Failed to authenticate: run claude auth login' >"$T/claude-says"
+before=$(date +%s)
+"$ROOT/bin/bugflow" run "$T/repo"
+[ "$(cat "$failed" 2>/dev/null || echo 0)" -ge "$before" ] || fail "no login.failed after a failed login"
+grep -q "couldn't log in" "$T/notified" || fail "no notification of the failed login"
+# Failing again keeps when it began.
+echo 1000 >"$failed"
+"$ROOT/bin/bugflow" run "$T/repo"
+[ "$(cat "$failed")" = 1000 ] || fail "a second failed login changed since when: $(cat "$failed")"
+# launchd's next start, with nothing due and the fixer paused: still failed, until a session's stream has an answer.
+touch "$T/home/fixer.paused"
+"$ROOT/bin/bugflow" run --wake || fail "run --wake (login)"
+[ -e "$failed" ] || fail "login.failed gone with no session logged in"
+sleep 0.05
+echo '{"type":"assistant","message":{"model":"claude-opus","content":[]}}' >"$state/runs/going.jsonl"
+"$ROOT/bin/bugflow" run --wake || fail "run --wake after a login"
+[ -e "$failed" ] && fail "login.failed kept once Claude answered"
+# The fixer's token: token.missing names the keychain item while there's none, and stays as it was when the keychain
+# can't say (locked).
+missing="$T/home/token.missing"
+cat >"$T/bin/security" <<SH
+#!/bin/sh
+exit "\$(cat "$T/security-exit")"
+SH
+chmod +x "$T/bin/security"
+wake() { echo "$1" >"$T/security-exit"; "$ROOT/bin/bugflow" run --wake || fail "run --wake (keychain $1)"; }
+rm -f "$missing"
+wake 36; [ -e "$missing" ] && fail "a locked keychain counted as no token"
+wake 44; [ "$(cat "$missing" 2>/dev/null)" = "$BUGFLOW_KEYCHAIN_ITEM" ] || fail "no token.missing without a token"
+wake 36; [ -e "$missing" ] || fail "a locked keychain counted as a token"
+wake 0; [ -e "$missing" ] && fail "token.missing kept with a token there"
+echo "login: ok, ${SECONDS}s"
+) >"$T/login.out" 2>&1 & part login
 
 # Each part's output once it's done, and whether all passed.
 failed=""
