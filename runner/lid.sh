@@ -24,11 +24,13 @@ fixing() { pgrep -f '^([^ ]*/)?caffeinate -i -s ' >/dev/null; }
 # documented: without it, only bugflow's sessions count. The process is checked too, as one that was killed leaves its
 # file behind.
 desktop_busy() {
-    local file pid
+    local file pid text
     for file in "$sessions"/[0-9]*.json; do
         [ -f "$file" ] || continue
-        grep -q '"entrypoint": *"claude-desktop"' "$file" || continue
-        grep -q '"status": *"busy"' "$file" || continue
+        # Read once: it may be rewritten at any moment, and two reads could mix the old and the new.
+        text=$(cat "$file" 2>/dev/null)
+        grep -q '"entrypoint": *"claude-desktop"' <<<"$text" || continue
+        grep -q '"status": *"busy"' <<<"$text" || continue
         pid=${file##*/}; pid=${pid%.json}
         case "$(ps -o command= -p "$pid" 2>/dev/null)" in claude|claude\ *|*/claude|*/claude\ *) return 0 ;; esac
     done

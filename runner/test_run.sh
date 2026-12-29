@@ -1261,7 +1261,8 @@ grep -q '^pr list .*--label fixer' "$T/gh-calls" && fail "the optimizer counted 
 : >"$T/gh-calls"; : >"$T/claude-args"; starts=$(grep -c ' start ' "$state/runs.log")
 "$ROOT/bin/bugflow" run "$T/repo" || fail "run with the optimizer due"
 [ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 1)) ] || fail "the optimizer's session"
-logged | tail -2 | grep -q 'start .* (optimize: opus, high): 10 fixes merged since ' \
+# (Its lines whole before grep, which under pipefail would otherwise fail the pipe when grep -q quits early.)
+grep -q 'start .* (optimize: opus, high): 10 fixes merged since ' <<<"$(logged | tail -2)" \
     || fail "runs.log optimize start: $(tail -2 "$state/runs.log")"
 grep -q 'merged:>=' "$T/gh-calls" || fail "the optimizer's count"
 grep -q '^label create bugflow-optimize --repo me/demo ' "$T/gh-calls" || fail "the optimizer's label"

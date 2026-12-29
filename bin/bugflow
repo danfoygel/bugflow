@@ -1610,7 +1610,8 @@ memory_hold() {
         echo "$(stamp) memory pressure is $name ($(memory_info)): $waiting fixer session(s) wait to start until it" \
             "eases" >>"$state/check.log"
     fi
-    echo "$level $waiting" >"$dir/held"
+    # In one step, so a reader (the menubar app) never finds it empty.
+    echo "$level $waiting" >"$dir/held.tmp" && mv "$dir/held.tmp" "$dir/held"
     claim_pid "$dir"
 }
 memory_release() {
