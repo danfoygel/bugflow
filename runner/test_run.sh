@@ -2417,6 +2417,9 @@ echo Yes >"$T/lid"; battery; idle; start 0 60; wait_calls "$off"
 work; sleep 1; wait_calls "$off"
 ac; wait_calls "$off" "$on"
 kill $helper; wait $helper
+# Started after a helper that was killed holding it, closed on battery: let go, and put to sleep.
+echo 1 >"$T/disabled"; battery; work; start 0; wait_calls "$off" sleepnow
+kill $helper; wait $helper
 # Closed on battery with work going: held already as the lid closes, and on through the grace. Plugged in within it, held
 # for good; unplugged again, for one more grace, then asleep, and no other while the lid stays closed.
 echo No >"$T/lid"; battery; work; start 0 4; wait_calls "$on"

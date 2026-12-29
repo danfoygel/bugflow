@@ -18,7 +18,9 @@ pause=${2:-2}
 linger=${3:-30}
 grace=${4:-60}
 low=10    # on battery with this % left or less, never held: whether disablesleep stops low-battery sleep too isn't known
-held=""   # the disablesleep last set here: 1, 0, or empty before the first
+held=""   # the disablesleep last set: 1, 0, or empty before the first
+# Still set from a helper that was killed, and that launchd started this one after: this one's to let go of.
+pmset -g 2>/dev/null | grep -qE 'SleepDisabled[[:space:]]+1' && held=1
 until=0   # when the last session seen stops counting, in this shell's SECONDS
 closed="" # when the lid was first seen closed on battery, in SECONDS; empty while it's open or plugged in
 
