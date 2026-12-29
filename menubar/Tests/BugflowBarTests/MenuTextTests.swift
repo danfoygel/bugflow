@@ -59,6 +59,16 @@ final class MenuTextTests: XCTestCase {
         XCTAssertEqual(status.forOwner(fixing: []).map(\.link), ["u1", "p20", "u4"])
     }
 
+    func testOpenAllOpensAPageOnce() {
+        let merge: [Light] = [.done, .done, .done, .done, .done, .done, .you, .todo]
+        let status = repo([
+            item(1, pr: 20, merge),
+            item(2, [.you, .todo, .todo, .todo, .todo, .todo, .todo, .todo]),
+            item(3, pr: 20, merge),  // fixed together with #1
+        ])
+        XCTAssertEqual(StatusItem.pages(status.forOwner(fixing: [])), ["p20", "u2"])
+    }
+
     func testNothingTheFixerIsOnWaitsOnTheOwner() {
         let conflicts = item(2, pr: 20, [.done, .done, .done, .done, .done, .done, .skip, .you])
         let status = repo([item(1, [.you, .todo, .todo, .todo, .todo, .todo, .todo, .todo]), conflicts])

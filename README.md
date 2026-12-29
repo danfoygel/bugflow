@@ -778,9 +778,9 @@ the PRs opened, and how long bugflow's agents ran and what they cost, on GitHub 
 rows', so your own Claude sessions aren't in them); its tooltip breaks them down. The GitHub side comes from
 `bin/bugflow stats`, kept in each repo's `stats.cache`: asked for at most every 10 minutes, and then only for what
 changed since. The menu works the totals out only when a run ends, GitHub's side changes or a day passes.
-With anything red, **N for you** and **Open all** next to the repo's name open each in its own browser tab. With
-nothing listed, the repo is just its name, figures and links, unless its app's status can't be read: then that error shows
-under it in red.
+With anything red, **N for you** and **Open all** next to the repo's name open each in its own browser tab (bug
+reports fixed together share a PR, which opens once). With nothing listed, the repo is just its name, figures and
+links, unless its app's status can't be read: then that error shows under it in red.
 Each repo also lists your Claude Code sessions running in the desktop app in its checkout or a worktree inside it, with how
 long each has been working, waiting for you or idle; a click opens the session in the app. A session that opened a listed
 PR (or has Auto-fix on for it) is under that PR's row, or under the bug report's when the PR fixes one; the rest, those on
