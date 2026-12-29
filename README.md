@@ -244,12 +244,21 @@ they're done and goes to sleep (unless it has an external display); not plugged 
 off as the lid closes, so the Mac locks as your settings say (System Settings > Lock Screen). Plugged in later than
 that, it picks up where it was. It asks for your password, to install a small root launchd job, `bugflow.lid` (a
 root-owned copy of [`runner/lid.sh`](runner/lid.sh)), which sets `pmset disablesleep` while there's a session, so until
-it's done the Mac doesn't sleep from the Apple menu either, plugged in or not; at 10% battery or less it lets go. A
+it's done the Mac doesn't sleep from the Apple menu either, plugged in or not; at 10% battery or less it lets go. So it
+does when the closed Mac gets too hot (macOS rates its thermal pressure as trapping heat, or logs a thermal emergency):
+it sleeps, even partway through a session, and isn't held awake again for ten minutes. A
 desktop session that's open but idle, or waiting for your answer, doesn't count. `disablesleep` isn't in `pmset`'s
 manual, nor the file Claude Code keeps a session's status in (`~/.claude/sessions`) in its docs, so an update of either
 could change them. `bugflow lid` says whether it's on and holding, `/var/log/bugflow.lid.log` has each switch, and
 `bugflow lid off` (or `bugflow uninstall`) removes it. An update that changes the helper says to run `bugflow lid on`
 again.
+
+**With the lid closed, the fixer runs one session at a time**, across all repos, as a closed Mac cools badly (with an
+external display too, and with `bugflow lid` on or off). Closing it with several going stops all but one, each at the
+end of the tool call it's on, as `bugflow update --interrupt` does; they resume where they were, one after another, or
+all at once when you open it. A side job (device data, a local review, a close-out) can't be stopped partway, so one
+going finishes, and no other starts beside a session. A fix's own review and risk check still go together, and the
+owner notes and the optimizer don't wait for another repo's session. The desktop app's sessions aren't limited.
 
 **Pause fixer** in the [menubar app](#the-menubar-app) (or `bugflow pause fixer`) stops launchd's runs: a session
 going finishes, and no other starts, so a run with more jobs lined up leaves them for later: merges of low-risk fixes
@@ -259,8 +268,8 @@ still goes. **Resume fixer** (`bugflow resume fixer`) lets the next check go ahe
 Each run that finds work starts one Claude session per job. The ones that work in a fixer worktree go side by side,
 each in a worktree of its own so their changes don't collide: a session for each open PR with review feedback, merge
 conflicts or failing checks, then one for each approved issue, oldest first. **At most four of these go at once on the
-Mac, across all repos** (`FIXERS` in `bin/bugflow`; lower it on a Mac with less than 24 GB of memory, where four Xcode
-builds with their simulators would swap). Each takes a slot (`$BUGFLOW_HOME/slots`) as it starts and gives it back as it
+Mac, across all repos** (one with the lid closed). `FIXERS` in `bin/bugflow` sets that: lower it on a Mac with less than
+24 GB of memory, where four Xcode builds with their simulators would swap. Each takes a slot (`$BUGFLOW_HOME/slots`) as it starts and gives it back as it
 ends, and a run with work waiting starts the next as soon as a slot frees up. A repo with nothing going gets the next
 free slot before a repo that has a fix going already takes another, so one busy repo can't keep the rest waiting. While a
 fix goes and a slot is free, the run checks GitHub for new work every two minutes (and on a menubar refresh) and starts it beside the fixes going,

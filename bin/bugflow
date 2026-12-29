@@ -44,8 +44,8 @@
 #                                          notifications open what they're about when clicked
 #   bugflow lid [on | off]                 with the lid closed, delay this Mac's sleep until the Claude sessions going
 #                                          are done, bugflow's and the desktop app's, if it's plugged in within a
-#                                          minute: a root launchd job (runner/lid.sh; asks for your password). Alone,
-#                                          says whether it's on
+#                                          minute and doesn't get too hot: a root launchd job (runner/lid.sh; asks
+#                                          for your password). Alone, says whether it's on
 #   bugflow logs [<checkout>]              where the logs are, and the last runs
 #   bugflow verify [<dir>]                 run the repo's `verify` commands in <dir> (default: here), a fix's worktree,
 #                                          in one go: a line per command and the end of each failing one's log, exit 0
@@ -106,9 +106,9 @@
 # with registered (when `bugflow register` added it, for the menubar), optimize.last, optimize.since and optimize.checked (when the optimizer last started, where its count starts
 # before its first go, and when it last counted the merged fixes; its digests are in OPTIMIZE_DIR), runs.log (a start and an end line per session, each with how long the Mac had slept: asleep), runs/<time>-<session>.jsonl (each run's stream) and
 # .prompt.txt (what it was asked; a fixer session's instructions also on their own in .instructions.txt), check.log (warnings and stopped fixes, for the owner), jobs.last (the last run's
-# jobs: the same again wait two minutes, not one), resume and resume-<n> (a session `update --interrupt` stopped in
-# fixer slot 1 or <n>, which the next run resumes first), run.lock (with queue: the sessions the run still has lined up; launchd when it's launchd's run,
-# which a pause stops; interrupt, update --interrupt's ask to stop; asked, a `bugflow wake`'s to look for new work) and claims/ (the jobs going, a folder per issue:
+# jobs: the same again wait two minutes, not one), resume and resume-<n> (a session `update --interrupt` or a closed lid stopped in
+# fixer slot 1 or <n>, which the next run resumes first, if this one doesn't), run.lock (with queue: the sessions the run still has lined up; launchd when it's launchd's run,
+# which a pause stops; interrupt, update --interrupt's ask to stop; pause-<n>, a closed lid's to slot <n>'s session: lid_pauses; asked, a `bugflow wake`'s to look for new work) and claims/ (the jobs going, a folder per issue:
 # claim), reviews.log (each merge of a fix once its checks passed, and with
 # review.local each local review's outcome) and with review.local reviews/ (its marks); what each review read and wrote is in ~/Library/Caches/bugflow/reviews (BUGFLOW_REVIEW_DIR).
 # Claude's login: a long-lived token (`claude setup-token`) in the keychain item $BUGFLOW_KEYCHAIN_ITEM (default
@@ -298,6 +298,8 @@ CLOSEOUT_WORKTREE=bugflow-closeout
 # "bugflow-<app>-<n>", so fixes beside each other never share a build folder or a screen. The rest (the close-out, the
 # owner notes, device data, local reviews and risk checks, the optimizer) take no slot. Four Xcode builds with their
 # simulators is about what 24 GB of memory holds without swapping: lower it here on a smaller Mac.
+# With the lid closed, one at a time (lid_full), as a closed Mac cools badly: the rest are stopped as for an update, and
+# resumed by the same run in turn, or at once when it's opened (lid_pauses).
 FIXERS=${BUGFLOW_FIXERS:-4}
 SLOTS_DIR="$HOME_DIR/slots"
 # How often a run with fixes going looks for one that ended (seconds: bash 3.2 has no `wait -n`), and, while it has a
@@ -638,28 +640,37 @@ keep_leftovers() {
 # `stopped` beside it (interrupt_hooks <lock> [<stopped file>]: a fixer slot's session leaves stopped-<n>, so the run
 # knows which of its sessions stopped). Between two steps, never inside one, so `--resume` carries on cleanly. The run
 # starts nothing more (paused), and the session is resumed first thing by the next run (resume_session), after the
-# update.
+# update. With a third argument, <pause file>, the session stops the same way once that's there (lid_pauses), and its
+# mark says `lid`.
 interrupt_hooks() {
     "${PYTHON[@]}" -c 'import json, shlex, sys
 lock = shlex.quote(sys.argv[1])
 mark = shlex.quote(sys.argv[2])
 stop = json.dumps({"continue": False, "stopReason": "bugflow is updating itself; it resumes this session after"})
-command = f"[ -e {lock}/interrupt ] || exit 0; touch {mark}; echo {shlex.quote(stop)}"
+command = f"if [ -e {lock}/interrupt ]; then touch {mark}; echo {shlex.quote(stop)}; "
+if len(sys.argv) > 3:
+    wait = json.dumps({"continue": False, "stopReason": "bugflow runs one session at a time while the lid is closed; it resumes this one after"})
+    command += f"elif [ -e {shlex.quote(sys.argv[3])} ]; then echo lid >{mark}; echo {shlex.quote(wait)}; "
+command += "fi"
 print(json.dumps({"hooks": {"PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": command}]}]}}))
-' "$1" "${2:-$1/stopped}"
+' "$1" "${2:-$1/stopped}" ${3:+"$3"}
 }
 # What resume_session needs, in $state/resume (resume_file's: resume-<n> for a session in fixer slot <n> but the
 # first): save_resume <session> <log> <tier> <model> <effort> <budget> <kind>
 # <issue> <reasons> <started> <spent> (kind: run_one's, which says what follows the session once it's done; started:
 # the start of its name, for its rename, if any; spent: what it has cost since it started its job, in dollars). A
 # `<key>=<value>` line each, read back by load_resume as data, never run; with the checkout, when it was stopped
-# (epoch seconds: now, unless RESUME_STOPPED keeps an earlier one), and the source its job is from (BUGFLOW_SOURCE).
-RESUME_KEYS="session log tier model effort budget kind issue reasons started spent checkout stopped source"
+# (epoch seconds: now, unless RESUME_STOPPED keeps an earlier one), the source its job is from (BUGFLOW_SOURCE), and
+# what it was stopped for (RESUME_CAUSE), as the logs say it.
+RESUME_KEYS="session log tier model effort budget kind issue reasons started spent checkout stopped source cause"
+UPDATE_CAUSE="bugflow's update"
+LID_CAUSE="the lid closing"
 save_resume() {
     local names i=0 value
     read -ra names <<<"$RESUME_KEYS"
     {
-        for value in "$@" "$checkout" "${RESUME_STOPPED:-$(date +%s)}" "${BUGFLOW_SOURCE:-bugs}"; do
+        for value in "$@" "$checkout" "${RESUME_STOPPED:-$(date +%s)}" "${BUGFLOW_SOURCE:-bugs}" \
+            "${RESUME_CAUSE:-$UPDATE_CAUSE}"; do
             printf '%s=%s\n' "${names[$i]}" "${value//$'\n'/ }"
             i=$((i + 1))
         done
@@ -683,21 +694,27 @@ RESUME_MAX=86400
 # And past this, it's dropped even when GitHub can't take the issue back (an issue deleted, access lost), so one
 # issue can't hold up the repo's runs for good; check.log says its claim may be left.
 RESUME_DROP=$((3 * RESUME_MAX))
-# Whether the session that just ended was stopped for the update (its hook left `stopped`, or a fixer slot's
+# Whether the session that just ended was stopped for the update, or for the closed lid (its hook left `stopped`, or a fixer slot's
 # stopped-<n>: stop_mark): then it's saved to resume
 # (save_resume's arguments up to started, then what it had spent before this go, if it's been resumed), with what it
 # has spent so far, and the jobs left count as new work for the next run. Claude's total_cost_usd is a resumed
 # session's running total, not this go's, so it's that or what it had spent before, whichever is more; never the two
 # added. (A resume's --max-budget-usd counts only its own go, so the resume gets the budget less this.) A cost the log
-# doesn't give counts as the whole budget. 0 when it was.
+# doesn't give counts as the whole budget. One stopped for the lid leaves again-<n> in the run's lock, for the run to
+# resume it itself (run_lanes). 0 when it was.
 stopped_for_update() {
     local mark=${stop_mark:-$lock/stopped}
     [ -e "$mark" ] || return 1
+    local RESUME_CAUSE=$UPDATE_CAUSE then="the next run resumes it"
+    if [ "$(cat "$mark")" = lid ]; then
+        RESUME_CAUSE=$LID_CAUSE then="it resumes once no other session is going, or the lid is open"
+        : >"$lock/again-${mark##*-}"
+    fi
     rm -f "$mark" "$state"/jobs*.last
     local cost; cost=$(py result summary "$2"); cost=${cost%% *}
     if [[ $cost =~ ^\$[0-9]+(\.[0-9]+)?$ ]]; then cost=${cost#\$}; else cost=$6; fi
     save_resume "${@:1:10}" "$(awk -v a="${11:-0}" -v b="$cost" 'BEGIN { printf "%.2f", (a > b ? a : b) }')"
-    echo "$(stamp) stopped $1 for bugflow's update: the next run resumes it" >>"$state/runs.log"
+    echo "$(stamp) stopped $1 for $RESUME_CAUSE: $then" >>"$state/runs.log"
 }
 # The app's own simulators, "bugflow-<app>" and a fixer slot's "bugflow-<app>-<n>" (the skill's, slot_simulator): its
 # fixes leave them booted from one to the next, so each skips
@@ -822,7 +839,7 @@ state_and_labels() {
 # In check.log, once while it lasts (it's tried again every run, and nothing else in the repo runs meanwhile): GitHub
 # couldn't say about resume_session's issue, so its resume is kept for the next run.
 github_down() {
-    local why="couldn't ask GitHub about $refp#$r_issue to resume the session bugflow's update stopped ($r_session):"
+    local why="couldn't ask GitHub about $refp#$r_issue to resume the session $r_cause stopped ($r_session):"
     why+=" trying again next run"
     [ "$(tail -1 "$state/check.log" 2>/dev/null | cut -d' ' -f3-)" = "$why" ] || echo "$(stamp) $why" >>"$state/check.log"
 }
@@ -834,16 +851,16 @@ github_down() {
 give_up_resume() {
     local why=$1
     case $r_kind in
-        fix) unstick_fix "$r_issue" "$r_reasons" "stopped for bugflow's update $why, and not resumed" ;;
+        fix) unstick_fix "$r_issue" "$r_reasons" "stopped for $r_cause $why, and not resumed" ;;
         device) unstick_device "$r_issue" ;;
     esac
     if [ $? -eq 2 ]; then
         if [ $(($(date +%s) - r_stopped)) -le $RESUME_DROP ]; then github_down; return 1; fi
-        echo "$(stamp) $refp#$r_issue: dropped the session bugflow's update stopped ($r_session) three days ago:" \
+        echo "$(stamp) $refp#$r_issue: dropped the session $r_cause stopped ($r_session) three days ago:" \
             "GitHub couldn't take the issue back all that time, so it may still be labeled fixing" >>"$state/check.log"
     fi
     rm -f "$(resume_file)"
-    echo "$(stamp) $r_session: not resumed, stopped for bugflow's update $why" >>"$state/runs.log"
+    echo "$(stamp) $r_session: not resumed, stopped for $r_cause $why" >>"$state/runs.log"
 }
 
 # Another checkout's session in $state/resume (the state is the repo's, shared by its checkouts): only that checkout
@@ -853,7 +870,7 @@ give_up_resume() {
 RESUME_GONE=3600
 other_resume() {
     local r_session r_log r_tier r_model r_effort r_budget r_kind r_issue r_reasons r_started r_checkout r_spent=0
-    local r_stopped=0 age
+    local r_stopped=0 r_cause=$UPDATE_CAUSE age
     load_resume "$(resume_file)" || return 1
     age=$(($(date +%s) - r_stopped))
     if [ ! -d "$r_checkout" ] && [ $age -gt $RESUME_GONE ]; then give_up_resume "in $r_checkout, which is gone"
@@ -870,7 +887,7 @@ other_resume() {
 # session out of budget would). 0, or 1 when Claude couldn't log in or GitHub couldn't say (it's saved to resume again).
 resume_session() {
     local r_session r_log r_tier r_model r_effort r_budget r_kind r_issue r_reasons r_started r_checkout r_spent=0
-    local r_stopped=0 prompt code summary title left why
+    local r_stopped=0 r_cause=$UPDATE_CAUSE prompt code summary title left why now
     load_resume "$(resume_file)" || return 0
     local saved=("$r_session" "$r_log" "$r_tier" "$r_model" "$r_effort" "$r_budget" "$r_kind" "$r_issue" "$r_reasons"
                  "$r_started")
@@ -889,7 +906,7 @@ resume_session() {
             [ "$r_kind" = fix ] && unlabel_fixing "$r_issue" "$r_reasons"
             # Its labels may have moved on because the session finished its job just before it was stopped (a fix
             # that opened its PR): a push of its own is still reviewed by a later run's localreview job.
-            why="$refp#$r_issue: didn't resume the $r_kind session bugflow's update stopped ($r_session): the issue no"
+            why="$refp#$r_issue: didn't resume the $r_kind session $r_cause stopped ($r_session): the issue no"
             why+=" longer wants it (closed, its labels changed, or the session had finished its job)"
             # A fix stopped just after a push leaves that push, with no session to follow it up.
             [ "$r_kind" = fix ] && why+="; anything it pushed is on a claude/$prefix-$r_issue-… branch, maybe with a PR"
@@ -900,17 +917,20 @@ resume_session() {
     [[ $r_spent =~ ^[0-9]+(\.[0-9]+)?$ ]] || r_spent=$r_budget
     left=$(awk -v b="$r_budget" -v s="$r_spent" 'BEGIN { printf "%.2f", b - s }')
     if awk -v l="$left" 'BEGIN { exit !(l < 0.01) }'; then
-        echo "$(stamp) $r_session: not resumed after bugflow's update, its budget spent (\$$r_spent of \$$r_budget)" \
+        echo "$(stamp) $r_session: not resumed after $r_cause, its budget spent (\$$r_spent of \$$r_budget)" \
             >>"$state/runs.log"
-        last_status="out of budget when it was stopped for bugflow's update"
+        last_status="out of budget when it was stopped for $r_cause"
         rm -f "$(resume_file)"
     else
-        prompt="bugflow stopped this session to update itself, at the end of a tool call (between two of your steps, never
-inside one), and it's updated now. Carry on with your job from where you left off: first check where things stand (the
+        why="to update itself" now="it's updated now"
+        [ "$r_cause" != "$LID_CAUSE" ] \
+            || why="to run one at a time with this Mac's lid closed" now="it's this one's turn now"
+        prompt="bugflow stopped this session $why, at the end of a tool call (between two of your steps, never
+inside one), and $now. Carry on with your job from where you left off: first check where things stand (the
 worktree, the branch, anything you'd pushed or posted), then finish as your instructions say, and end the way you were
 asked to end."
         sessions_run=1
-        echo "$(stamp) start $r_session ($r_tier: $r_model, $r_effort$(asleep)): $r_reasons (resumed after bugflow's update)" \
+        echo "$(stamp) start $r_session ($r_tier: $r_model, $r_effort$(asleep)): $r_reasons (resumed after $r_cause)" \
             >>"$state/runs.log"
         local again; instructions_again "$r_log"
         BUGFLOW_SESSION_LOG=$r_log ${KEEP_AWAKE[@]+"${KEEP_AWAKE[@]}"} "$CLAUDE" -p "$prompt" --resume "$r_session" \
@@ -925,7 +945,7 @@ asked to end."
         echo "$(stamp) end   $r_session (exit $code$(asleep)): $summary" >>"$state/runs.log"
         stopped_for_update "${saved[@]}" "$r_spent" && return 0
         if login_failed $code "$summary" "$r_log"; then
-            RESUME_STOPPED=$r_stopped save_resume "${saved[@]}" "$r_spent"
+            RESUME_STOPPED=$r_stopped RESUME_CAUSE=$r_cause save_resume "${saved[@]}" "$r_spent"
             notify "Claude couldn't log in: run claude setup-token (see bugflow's README)" \
                 "https://github.com/danfoygel/bugflow#the-fixer-on-the-mac"
             return 1
@@ -1247,7 +1267,7 @@ run_one() {
         source=$(sed -n 's/^source=//p' "$f")
         source=${source:-bugs}
         if [ -n "$sources" ] && ! grep -qx "$source" <<<"$sources"; then
-            echo "$(stamp) dropped the session bugflow's update stopped ($(sed -n 's/^session=//p' "$f")):" \
+            echo "$(stamp) dropped the session $(sed -n 's/^cause=//p' "$f" | grep . || echo "$UPDATE_CAUSE") stopped ($(sed -n 's/^session=//p' "$f")):" \
                 "it was for the $source source, which bugflow.json no longer has" >>"$state/check.log"
             rm -f "$f"
         elif grep -qxF "checkout=$checkout" "$f"; then
@@ -1278,6 +1298,11 @@ run_one() {
     done
     run_lanes
     case $? in 0) ;; 3) return 0 ;; *) return 1 ;; esac
+    # A session stopped for the lid and not resumed yet (a side job has its issue): the next run's, before the optimizer
+    # resets its worktree.
+    while IFS= read -r f; do
+        [ -n "$f" ] && grep -qxF "checkout=$checkout" "$f" && return 0
+    done < <(resumes)
     # Once the fixes are done, the optimizer, when it's due.
     optimize </dev/null
 }
@@ -1567,6 +1592,37 @@ fixer_slot() {
     done
     return 1
 }
+# Whether the lid is closed (never on a Mac without one). BUGFLOW_LID_FILE: a file that's there while it is, for the
+# tests, whatever the lid of the Mac running them.
+lid_closed() {
+    if [ -n "${BUGFLOW_LID_FILE:-}" ]; then [ -e "$BUGFLOW_LID_FILE" ]; return; fi
+    case "$(ioreg -r -k AppleClamshellState -d 1 2>/dev/null)" in *'"AppleClamshellState" = Yes'*) ;; *) return 1 ;; esac
+}
+# The first fixer slot on the Mac with a session going, whichever repo's; 1 when none has.
+slot_going() {
+    local n
+    for ((n = 1; n <= FIXERS; n++)); do claim_held "$SLOTS_DIR/$n" && echo "$n" && return 0; done
+    return 1
+}
+# Whether the lid is closed and the one session it leaves room for is going: a fixer slot's or a side job's, any repo's.
+lid_full() {
+    local dir
+    lid_closed || return 1
+    slot_going >/dev/null && return 0
+    for dir in "$HOME_DIR"/*/claims/*; do [ -e "$dir/side" ] && claim_live "$dir" && return 0; done
+    return 1
+}
+# With the lid closed, asks each of the run's sessions to stop (interrupt_hooks' pause file) but the Mac's first
+# (slot_going: every run picks the same one); takes back the asks not acted on yet once it's open, or it's their turn.
+lid_pauses() {
+    local n kept=""
+    ! lid_closed || kept=$(slot_going)
+    for n in ${lane_pid[@]+"${!lane_pid[@]}"}; do
+        if [ -n "$kept" ] && [ -n "${lane_pid[n]}" ] && [ "${lane_held[n]}" != "$kept" ]; then : >"$lock/pause-$n"
+        else rm -f "$lock/pause-$n"
+        fi
+    done
+}
 # The Mac's memory pressure, as macOS rates it (sysctl kern.memorystatus_vm_pressure_level): 1 normal, 2 warning, 4
 # critical; then the percentage of memory free (kern.memorystatus_level). Nothing where it can't say (not a Mac), which
 # counts as normal.
@@ -1671,9 +1727,11 @@ others_waiting() {
 # on the Mac's memory. Paused (or asked to stop for bugflow's update), it starts nothing more, and the sessions going
 # finish (or stop). 0, 3 when it stopped (paused, or a session stopped for the update), 1 when one couldn't go on
 # (Claude couldn't log in): the others going are let finish either way.
+# A session stopped for the closed lid (lid_pauses) goes back to the front of `pending`, to resume in its slot: once no
+# other session is going, or at once when the lid is open.
 # run_lanes resume: the sessions to resume, and nothing new (a run that resumes does only that).
 run_lanes() {
-    local lane_pid=() sims_down=() n code result=0 stop="" drain=${1:+1} going next slot_dir="" started=""
+    local lane_pid=() lane_held=() sims_down=() n code result=0 stop="" drain=${1:+1} going next slot_dir="" started="" source
     next=$(($(date +%s) + LANE_RECHECK))
     while :; do
         for n in ${lane_pid[@]+"${!lane_pid[@]}"}; do
@@ -1682,6 +1740,12 @@ run_lanes() {
             wait "${lane_pid[n]}"
             code=$?
             lane_pid[n]=""
+            if [ -e "$lock/again-$n" ]; then
+                rm -f "$lock/again-$n" "$lock/pause-$n"
+                [ $code -ne 3 ] || code=0   # it ends only the session's go, not the run
+                source=$(sed -n 's/^source=//p' "$(slot_resume "$n")")
+                pending="$n"$'\t'"$source"$'\t'"resume"$'\t'"-"$'\t'"-"$'\t'"$(slot_resume "$n")"$'\n'"$pending"
+            fi
             case $code in
                 1) stop=1 result=1 ;;
                 3) stop=1; [ $result = 1 ] || result=3 ;;
@@ -1693,6 +1757,7 @@ run_lanes() {
             [ $result = 1 ] || result=3
             rm -f "$state"/jobs*.last
         fi
+        lid_pauses
         [ -n "$stop" ] || start_lanes
         going=$(lanes_going)
         if [ "$going" -eq 0 ] && { [ -n "$stop" ] || [ -z "$pending" ]; }; then break; fi
@@ -1731,8 +1796,13 @@ start_lanes() {
         [ "$going" -eq 0 ] || ! others_waiting || return 0
         job=${pending%%$'\n'*}
         IFS=$'\t' read -r pin source kind issue tier reason <<<"$job"
-        slot=$(lane_slot "$pin") || return 0
-        if ! fixer_slot; then
+        if ! slot=$(lane_slot "$pin"); then
+            # Nothing going, yet no slot free: each has a stopped session this run couldn't resume (a side job had its
+            # issue). The next run does, before any new work.
+            [ "$going" -gt 0 ] || { stop=1; rm -f "$state"/jobs*.last; }
+            return 0
+        fi
+        if lid_full || ! fixer_slot; then
             [ "$going" -gt 0 ] || wait_mark
             return 0
         fi
@@ -1757,12 +1827,13 @@ start_lanes() {
         # A subshell of its own, not a bare `lane &`: bash 3.2 never runs the EXIT trap of a function put in the
         # background, so its claims would stay.
         (lane "$slot" "$source" "$kind" "$issue" "$tier" "$reason") </dev/null &
-        lane_pid[slot]=$! sims_down[slot]=""
+        lane_pid[slot]=$! lane_held[slot]=${slot_dir##*/} sims_down[slot]=""
         claimed="" slot_dir=""
     done
 }
 # The repo's slot for a job: lane_slot <pin> (a resume's slot, or - for any): the pinned one, or the first free one
-# whose worktree isn't stuck, else the first free one (it may be clean by now). 1 when none is free.
+# whose worktree isn't stuck, else the first free one (it may be clean by now). Never one whose worktree has the work of
+# a session still to resume. 1 when none is free.
 lane_slot() {
     local n stuck=""
     if [ "$1" != - ]; then
@@ -1771,6 +1842,7 @@ lane_slot() {
     fi
     for ((n = 1; n <= FIXERS; n++)); do
         [ -z "${lane_pid[n]:-}" ] || continue
+        grep -qxF "checkout=$checkout" "$(slot_resume $n)" 2>/dev/null && continue
         if [ -e "$(slot_stuck $n)" ]; then [ -n "$stuck" ] || stuck=$n; continue; fi
         echo $n
         return 0
@@ -1812,7 +1884,9 @@ recheck() {
     [ -n "$added" ] && { worked=1; with_lock queue enqueue "$added"; }
     if [ -n "$drain" ] && [ -n "$pending" ]; then
         while IFS=$'\t' read -r _ _ _ _ tier reason; do dequeue "$tier"$'\t'"$reason"; done <<<"${pending%$'\n'}"
-        pending=""
+        # But a session stopped for the lid is this run's to resume still.
+        pending=$(awk -F'\t' '$3 == "resume"' <<<"$pending")
+        [ -z "$pending" ] || pending+=$'\n'
         rm -f "$state"/jobs*.last
         unwait
         memory_release quiet
@@ -1824,7 +1898,7 @@ recheck() {
 # <reason>, kind review, fix or resume (reason: its resume file). Its claims (its issue's, which start_lanes took, and
 # its fixer slot's) take this process's pid and go when it ends. It works in slot <n>'s worktree and simulator, and a
 # session of its stopped for bugflow's update leaves stopped-<n> in the run's lock and is saved in slot <n>'s resume
-# file, for the next run to resume there. Exits 0, 1 when Claude couldn't log in, or 3 when stopped for the update.
+# file, for the next run to resume there (this one, when it was for the closed lid: again-<n>). Exits 0, 1 when Claude couldn't log in, or 3 when stopped for the update.
 lane() {
     local slot=$1 kind=$3 issue=$4 tier=$5 reason=$6 code w with what queue_line
     export BUGFLOW_SOURCE=$2
@@ -1839,7 +1913,7 @@ lane() {
     trap 'wait; exit 143' TERM INT HUP
     w=$(slot_worktree "$slot")
     resume_at=$(slot_resume "$slot") stop_mark="$lock/stopped-$slot"
-    [ "$hooks" = '{}' ] || hooks=$(interrupt_hooks "$lock" "$stop_mark") || hooks='{}'
+    [ "$hooks" = '{}' ] || hooks=$(interrupt_hooks "$lock" "$stop_mark" "$lock/pause-$slot") || hooks='{}'
     # The run's, when it's this source's already (run_source's last).
     [ "${env_source:-}" = "$BUGFLOW_SOURCE" ] || session_env || exit 1
     if [ "$kind" = resume ]; then
@@ -1897,7 +1971,8 @@ they're all labeled fixing already; a $tier run)."
 # lines, for the status); then device data and localreview, each under a claim on its issue. Each is started in a
 # process of its own (side_job), unless one is going for it already (a close-out going, whichever issues it has:
 # those it hasn't wait for the next check after it ends; or a review or fix of the issue) or SIDE_MAX are going. Not
-# while paused: the next run after the resume starts them. Uses run_one's locals, with this source's instructions and
+# while paused: the next run after the resume starts them; nor with the lid closed beside another session (lid_full): a
+# later check does. Uses run_one's locals, with this source's instructions and
 # session_env's done. When the next check comes is left to the jobs, as run_source has it (one that keeps coming
 # back, a review that can't post, say, starts again in two minutes, not one).
 side_jobs() {
@@ -1909,7 +1984,7 @@ side_jobs() {
         grep -qxF "$key" <<<"$tried" && continue   # the next run's, under its lock
         closes+="$reason"$'\n' closing+="$key"$'\n'
     done <<<"$1"
-    if [ -n "$closes" ] && ! paused && claim closeout side; then
+    if [ -n "$closes" ] && ! paused && ! lid_full && claim closeout side; then
         printf '%s' "$closing" >"$claimed/issues"
         (side_job close 0 housekeeping "${closes%$'\n'}") </dev/null >/dev/null 2>&1 &
         claimed=""
@@ -1917,6 +1992,7 @@ side_jobs() {
     while IFS=$'\t' read -r kind issue tier reason; do
         case $kind in device|localreview) ;; *) continue ;; esac
         paused && return 0
+        lid_full && return 0
         retrying && return 0
         [ "$(side_count)" -lt $SIDE_MAX ] || return 0
         claim "$issue" side || continue
@@ -1972,6 +2048,7 @@ side_pass() {
     retry_fixing
     # Not even a check of GitHub when none could start (the close-out takes no slot, so not when it's going too).
     paused && return 0
+    lid_full && return 0
     [ "$(side_count)" -lt $SIDE_MAX ] || ! claim_held "$state/claims/closeout" || return 0
     sources=$(py sources "$checkout" 2>/dev/null) || sources=bugs
     for source in $sources; do

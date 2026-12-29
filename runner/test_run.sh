@@ -90,7 +90,18 @@ echo "source=\${BUGFLOW_SOURCE:-}" >>"$T/claude-sources"
 rmdir "$T/claude-log.lock"
 # A slow device data session, for checks racing for its claim; and slow fixes, for fixes side by side.
 [[ "\$2" == *"device data for"* ]] && [ -e "$T/slow-device" ] && sleep 2
-[[ "\$2" == *"Your job this run: fix "* ]] && [ -e "$T/slow-fix" ] && sleep "\$(cat "$T/slow-fix")"
+# With hooked, a slow fix runs its hook (--settings) all the while, as at the end of each tool call, and ends if told to.
+if [[ "\$2" == *"Your job this run: fix "* ]] && [ -e "$T/slow-fix" ]; then
+  if [ -e "$T/hooked" ]; then
+    hook=\$(printf '%s\n' "\$@" | grep -A1 -x -- --settings | tail -1 | python3 -c 'import json, sys
+print(json.load(sys.stdin)["hooks"]["PostToolUse"][0]["hooks"][0]["command"])')
+    for _ in \$(seq \$((\$(cat "$T/slow-fix") * 10))); do
+      sleep 0.1
+      [ -z "\$(sh -c "\$hook")" ] || { echo '{"type": "result", "total_cost_usd": 0.1, "result": ""}'; exit 0; }
+    done
+  else sleep "\$(cat "$T/slow-fix")"
+  fi
+fi
 # The owner pausing the fixer while this session goes; and whether its run is launchd's.
 [ -e "$T/pause-during" ] && touch "$T/home/fixer.paused"
 [ -e "$T/home/me--demo/run.lock/launchd" ] && echo launchd >>"$T/launchd-marks"
@@ -167,6 +178,8 @@ export BUGFLOW_FIXERS=1 BUGFLOW_LANE_POLL=0.05
 # The Mac's memory pressure, from a file that isn't there (normal), whatever the Mac running this is going through: the
 # lanes part sets its own.
 export BUGFLOW_PRESSURE_FILE="$T/pressure"
+# Its lid, the same way: open, but where the closed part closes it.
+export BUGFLOW_LID_FILE="$T/lid-closed"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 # The test's parts (the fixer's runs in four, the local review, the fixer's worktree and bugflow update) share nothing
 # but the above: each has its own BUGFLOW_HOME, repos and stand-ins. So they go at once, each in a subshell of its own
@@ -196,6 +209,13 @@ next_in() { local d=$(($(cat "$T/home/runner.next") - $(date +%s))); [ "$d" -ge 
 # other parts going) can be many seconds later.
 next_from() { local n; n=$(cat "$T/home/runner.next"); [ "$n" -ge $(($1 + $2)) ] && [ "$n" -le $(($(date +%s) + $2)) ]; }
 
+# most <since line>: the most fix sessions going at once in runs.log from that line on.
+most() {
+    tail -n +"$1" "$state/runs.log" | awk '/ start .*: approved/ { n++; if (n > m) m = n; s[$4] = 1 }
+        / end / && ($4 in s) { n--; delete s[$4] } END { print m + 0 }'
+}
+from() { local n; n=$(wc -l 2>/dev/null <"$state/runs.log") || n=0; echo $((n + 1)); }
+
 # fixer_copy <dir>: another $T, for a part of the fixer's runs below: its repo, and the stand-ins recording there.
 fixer_copy() {
     mkdir -p "$1/bin" "$1/home" && cp -R "$T/repo" "$1/" || return 1
@@ -209,6 +229,7 @@ fixer_copy "$T/device" || fail "fixer_copy device"
 fixer_copy "$T/cut" || fail "fixer_copy cut"
 fixer_copy "$T/cutreview" || fail "fixer_copy cutreview"
 fixer_copy "$T/lanes" || fail "fixer_copy lanes"
+fixer_copy "$T/closed" || fail "fixer_copy closed"
 fixer_copy "$T/sweep" || fail "fixer_copy sweep"
 
 # The fixer's runs: a first one, a lock held (side jobs beside a run going), close-outs.
@@ -906,6 +927,13 @@ out=$(sh -c "$hook")
 { [ -e "$H/stopped-1" ] \
     && [ "$out" = '{"continue": false, "stopReason": "bugflow is updating itself; it resumes this session after"}' ]; } \
     || fail "the hook didn't stop once asked: $out"
+# Or its slot's session alone was, for the closed lid; and not when another slot's was.
+rm "$H/interrupt" "$H/stopped-1"; touch "$H/pause-2"
+out=$(sh -c "$hook"); [ -z "$out" ] || fail "the hook stopped slot 1's session for slot 2's pause: $out"
+touch "$H/pause-1"
+out=$(sh -c "$hook")
+{ [ "$(cat "$H/stopped-1")" = lid ] && [[ "$out" == '{"continue": false, '*"while the lid is closed"* ]]; } \
+    || fail "the hook didn't stop for the closed lid: $out"
 rm -rf "$H"
 [ "$(grep -c ' start ' "$state/runs.log")" = $((starts + 2)) ] || fail "started another session once interrupted"
 grep -q "stopped .* for bugflow's update: the next run resumes it" "$state/runs.log" || fail "runs.log stopped line"
@@ -2210,12 +2238,6 @@ export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claud
 export BUGFLOW_PRESSURE_FILE="$T/pressure"
 "$ROOT/bin/bugflow" register "$T/repo" >/dev/null || fail "register (lanes)"
 checkout=$(cd "$T/repo" && pwd -P)
-# most <since line>: the most fix sessions going at once in runs.log from that line on.
-most() {
-    tail -n +"$1" "$state/runs.log" | awk '/ start .*: approved/ { n++; if (n > m) m = n; s[$4] = 1 }
-        / end / && ($4 in s) { n--; delete s[$4] } END { print m + 0 }'
-}
-from() { local n; n=$(wc -l 2>/dev/null <"$state/runs.log") || n=0; echo $((n + 1)); }
 slots_left() { find "$T/home/slots" -mindepth 1 -maxdepth 1 -name '[0-9]*' 2>/dev/null; }
 # #5's and #6's fixes at once, each in its own slot: its worktree and simulator.
 echo 1 >"$T/slow-fix"
@@ -2323,6 +2345,73 @@ rm -rf "$T/pressure" "$T/home/me--idle"
 echo "lanes: ok, ${SECONDS}s"
 ) >"$T/lanes.out" 2>&1 & part lanes
 
+# One fixer session at a time with the lid closed (lid_full, lid_pauses), from a file that stands in for it.
+(
+T="$T/closed" && state="$T/home/me--demo"
+export BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin" BUGFLOW_CLAUDE="$T/bin/claude" BUGFLOW_OPTIMIZE_DIR="$T/optimize"
+export BUGFLOW_LID_FILE="$T/lid-closed"
+"$ROOT/bin/bugflow" register "$T/repo" >/dev/null || fail "register (closed)"
+: >>"$state/runs.log"
+echo '[{"number": 6, "labels": []}, {"number": 5, "labels": [{"name": "size-small"}]}]' >"$T/approved.json"
+# The lid closed with two fixes going: slot 2's is stopped, slot 1's goes on, and the same run resumes slot 2's once
+# it's done, in its own slot. until_log <text>: that's in runs.log, from $line on (up to 10s).
+until_log() {
+    for _ in $(seq 200); do tail -n +"$line" "$state/runs.log" | grep -c "$1" >/dev/null && return 0; sleep 0.05; done
+    fail "no '$1' in runs.log: $(tail -n +"$line" "$state/runs.log")"
+}
+# at <text>: the line it's on in runs.log, from $line on.
+at() { tail -n +"$line" "$state/runs.log" | grep -n "$1" | head -1 | cut -d: -f1; }
+two_going() { for _ in $(seq 200); do [ "$(most "$line")" = 2 ] && return 0; sleep 0.05; done; fail "two fixes didn't start"; }
+touch "$T/hooked"; echo 4 >"$T/slow-fix"; : >"$T/claude-args"
+line=$(from)
+BUGFLOW_FIXERS=3 "$ROOT/bin/bugflow" run "$T/repo" & run=$!
+two_going
+touch "$T/lid-closed"
+until_log 'stopped .* for the lid closing: it resumes once'
+[ -s "$state/resume-2" ] || fail "the lid didn't stop slot 2's session: $(ls "$state")"
+stopped=$(sed -n 's/^session=//p' "$state/resume-2")
+wait $run || fail "run with the lid closed"
+[ -z "$(find "$state" -maxdepth 1 -name 'resume*')" ] || fail "a session stopped for the lid wasn't resumed by its run"
+[ "$(tail -n +"$line" "$state/runs.log" | grep -c ' stopped ')" = 1 ] || fail "the lid didn't stop just one session"
+# other: the fix that wasn't stopped.
+other() { tail -n +"$line" "$state/runs.log" | awk -v s="$stopped" '/ start .*: approved/ && $4 != s { print $4; exit }'; }
+[ "$(at "end   $(other) ")" -lt "$(at "start $stopped .*resumed after the lid closing")" ] \
+    || fail "resumed beside the session going, lid closed: $(tail -n +"$line" "$state/runs.log")"
+grep -q "to run one at a time with this Mac's lid closed" "$T/claude-args" || fail "the resume doesn't say why it stopped"
+# Closed from the start: one at a time, and none beside another repo's fix or side job.
+sleep 60 & holder=$!
+mkdir -p "$T/home/slots/3" && echo $holder >"$T/home/slots/3/pid"
+echo 1 >"$T/slow-fix"
+line=$(from)
+BUGFLOW_FIXERS=3 "$ROOT/bin/bugflow" run "$T/repo" & run=$!
+sleep 1.5
+[ "$(from)" = "$line" ] || fail "started beside another repo's fix, lid closed"
+mkdir -p "$T/home/me--other/claims/bugs-1" && echo $holder >"$T/home/me--other/claims/bugs-1/pid"
+touch "$T/home/me--other/claims/bugs-1/side"; rm -rf "$T/home/slots/3"
+sleep 1
+[ "$(from)" = "$line" ] || fail "started beside another repo's side job, lid closed"
+rm -rf "$T/home/me--other"
+{ kill $holder; wait $holder; } 2>/dev/null
+wait $run || fail "run started with the lid closed"
+[ "$(most "$line")" = 1 ] || fail "not one at a time with the lid closed: $(tail -n +"$line" "$state/runs.log")"
+[ "$(tail -n +"$line" "$state/runs.log" | grep -c 'start .*: approved')" = 2 ] || fail "the lid closed left a fix out"
+rm "$T/lid-closed"
+# Opened again with the first still going: the one stopped resumes beside it at once.
+echo 5 >"$T/slow-fix"
+line=$(from)
+BUGFLOW_FIXERS=3 "$ROOT/bin/bugflow" run "$T/repo" & run=$!
+two_going
+touch "$T/lid-closed"
+until_log 'stopped .* for the lid closing'
+rm "$T/lid-closed"
+wait $run || fail "run with the lid opened again"
+stopped=$(tail -n +"$line" "$state/runs.log" | awk '$3 == "stopped" { print $4; exit }')
+[ "$(at "start $stopped .*resumed after the lid closing")" -lt "$(at "end   $(other) ")" ] \
+    || fail "not resumed as the lid opened: $(tail -n +"$line" "$state/runs.log")"
+rm "$T/hooked" "$T/slow-fix"
+echo "closed: ok, ${SECONDS}s"
+) >"$T/closed.out" 2>&1 & part closed
+
 # --- lid: the root helper (runner/lid.sh) with stand-ins for pmset and ioreg, then `bugflow lid` with ones for sudo and
 # launchctl: nothing here touches the Mac's own sleep, launchd or /Library.
 (
@@ -2365,7 +2454,14 @@ case "\$1" in
   bootout) rm -f "$T/loaded" ;;
 esac
 SH
-chmod +x "$T/bin"/{pmset,ioreg,pgrep,sudo,launchctl}
+# macOS's thermal pressure, and the power log a thermal emergency goes in.
+cat >"$T/bin/notifyutil" <<SH
+#!/bin/bash
+echo "\$2 \$(cat "$T/heat" 2>/dev/null || echo 0)"
+SH
+mkdir -p "$T/powerlogs"
+emergency() { printf "\\0Entering Sleep state due to 'Dark Wake Thermal Emergency'\\0" >>"$T/powerlogs/$(date +%Y.%m.%d).asl"; }
+chmod +x "$T/bin"/{pmset,ioreg,pgrep,sudo,launchctl,notifyutil}
 ac() { echo "Now drawing from 'AC Power'" >"$T/power"; }
 battery() { printf "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t%s%%; discharging\n" "${1:-80}" >"$T/power"; }
 # wait_calls <calls>: the helper's pmset calls come to exactly these (up to 5s), and no more follow.
@@ -2379,7 +2475,7 @@ on="-a disablesleep 1"; off="-a disablesleep 0"; dim=displaysleepnow
 work() { echo "caffeinate -i -s claude -p Fix it" >"$T/ps"; }
 idle() { echo "claude -p Run caffeinate -i -s make" >"$T/ps"; }   # a session's words aren't work of their own
 # start <linger> [<grace>]
-start() { : >"$T/calls"; PATH="$T/bin:$PATH" "$ROOT/runner/lid.sh" "$T/sessions" 0.05 "$1" "${2:-0}" >>"$T/log" 2>&1 & helper=$!; }
+start() { : >"$T/calls"; PATH="$T/bin:$PATH" "$ROOT/runner/lid.sh" "$T/sessions" 0.05 "$1" "${2:-0}" 2 "$T/powerlogs" >>"$T/log" 2>&1 & helper=$!; }
 trap 'kill $helper 2>/dev/null' EXIT
 # Plugged in, closed, no work: left to sleep. A session starts: held awake, the screen off, each once and not at each look.
 echo Yes >"$T/lid"; ac; idle; start 0
@@ -2399,6 +2495,17 @@ echo No >"$T/lid"; wait_calls "$on" "$dim"
 echo Yes >"$T/lid"; wait_calls "$on" "$dim" "$dim"
 echo No >"$T/lid"; idle; wait_calls "$on" "$dim" "$dim" "$off"
 kill $helper; wait $helper
+# Too hot with the lid closed (macOS's pressure at trapping, or a thermal emergency logged since it was held): let go and
+# put to sleep, work or not, and held again only once it's had time to cool. Heavy, a long build's, isn't too hot; nor
+# does an emergency from before count, nor anything with the lid open.
+emergency; echo 2 >"$T/heat"; echo Yes >"$T/lid"; ac; work; start 0; wait_calls "$on" "$dim"
+echo 3 >"$T/heat"; wait_calls "$on" "$dim" "$off" sleepnow
+echo 0 >"$T/heat"; sleep 0.5; wait_calls "$on" "$dim" "$off" sleepnow
+wait_calls "$on" "$dim" "$off" sleepnow "$on" "$dim"
+: >"$T/calls"; emergency; wait_calls "$off" sleepnow
+wait_calls "$off" sleepnow "$on" "$dim"
+echo No >"$T/lid"; sleep 0.3; echo 4 >"$T/heat"; : >"$T/calls"; sleep 0.3; [ -s "$T/calls" ] && fail "let go for heat, lid open: $(cat "$T/calls")"
+rm "$T/heat"; kill $helper; wait $helper
 # A desktop session in a turn is work; an idle one, one waiting for an answer, a terminal's, and one whose process is
 # gone (or whose pid is another program's now) aren't.
 mkdir -p "$T/sessions"; idle; start 0; wait_calls "$off"

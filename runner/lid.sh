@@ -10,19 +10,23 @@
 # interval.
 #
 #   lid.sh <Claude Code's sessions folder> [<seconds between looks>] [<seconds to stay awake after the last session>]
-#          [<seconds to stay awake closed on battery>]
+#          [<seconds to stay awake closed on battery>] [<seconds to cool down>] [<macOS's power logs folder>]
 set -u
 sessions=$1
 pause=${2:-2}
 # Over the gaps between a run's sessions (a fix, then its risk check).
 linger=${3:-30}
 grace=${4:-60}
+cooldown=${5:-600}
+powerlogs=${6:-/var/log/powermanagement}
 low=10    # on battery with this % left or less, never held: whether disablesleep stops low-battery sleep too isn't known
 held=""   # the disablesleep last set: 1, 0, or empty before the first
 # Still set from a helper that was killed, and that launchd started this one after: this one's to let go of.
 pmset -g 2>/dev/null | grep -qE 'SleepDisabled[[:space:]]+1' && held=1
 until=0   # when the last session seen stops counting, in this shell's SECONDS
 closed="" # when the lid was first seen closed on battery, in SECONDS; empty while it's open or plugged in
+cool=0    # until when, in SECONDS, a Mac that got too hot closed isn't held
+heats=""  # the thermal emergencies in today's power log at the last look, while held closed; empty before the first
 dark=""   # 1 once the screen was turned off for this closing of the lid
 
 # bin/bugflow runs each session under a `caffeinate -i -s` (KEEP_AWAKE). Anchored: a session's own command line may
@@ -49,6 +53,19 @@ lid_closed() { ioreg -r -k AppleClamshellState -d 1 | grep -q '"AppleClamshellSt
 # Someone may be using a closed Mac through one.
 external_display() { ioreg -r -c DCPAVServiceProxy -w0 | grep -q '"Location" = "External"'; }
 
+# Whether this Mac is too hot to go on working closed: macOS rates its thermal pressure trapping (3) or sleeping (4), past
+# the "heavy" (2) of a long build; or it logged a thermal emergency since the last look, which would have put it to
+# sleep had it not been held. The log is read directly, as `pmset -g log` takes seconds; its format isn't documented, and
+# without it only the pressure counts.
+too_hot() {
+    local level count before=$heats
+    count=$(grep -aoi 'thermal emergency' "$powerlogs/$(date +%Y.%m.%d).asl" 2>/dev/null | wc -l)
+    heats=$((count))
+    level=$(notifyutil -g com.apple.system.thermalpressurelevel 2>/dev/null)
+    case ${level##* } in 3|4) return 0 ;; esac
+    [ -n "$before" ] && [ "$heats" -gt "$before" ]
+}
+
 # A stop (`bugflow lid off`, a shutdown) must not leave a Mac that never sleeps.
 trap 'pmset -a disablesleep 0; exit 0' TERM INT HUP
 
@@ -73,6 +90,15 @@ while :; do
             [ "${percent%\%}" -gt "$low" ] || want=0 ;;
         *) want=$held ;;   # an answer that names no source changes nothing
     esac
+    # Too hot closed: let go, whatever is going, until it has had time to cool.
+    if [ "$want" = 1 ] && lid_closed; then
+        if too_hot; then
+            [ "$SECONDS" -lt "$cool" ] || echo "$(date '+%F %T') too hot: not held for ${cooldown}s"
+            cool=$((SECONDS + cooldown))
+        fi
+        [ "$SECONDS" -ge "$cool" ] || want=0
+    else heats=""
+    fi
     # Remembered only once it took, so one that failed is tried again.
     if [ "$want" != "$held" ] && pmset -a disablesleep "$want"; then
         was=$held; held=$want
