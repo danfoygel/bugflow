@@ -662,7 +662,8 @@ jobs:
             [ -z "$marker" ] || printf '\n%s\n' "$marker"; } \
             | gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file - >/dev/null
 
-      # A PR that changes what's on screen (the review's **On screen:** line, or `needs-screenshots` on it already) shows it
+      # A PR that changes what's on screen (the review's **On screen:** line, or `needs-screenshots` on it already, unless
+      # the review says no) shows it
       # before and after in its description, read now: judged here, not by Claude, so no reason given for leaving them
       # out counts. The rules are runner/bugflow.py's (MEDIA, shows_before_after, screen_said). One of the owner's
       # own without them is labeled and told so, and fails its status below; the fixer's is the runner's to send back.
@@ -682,7 +683,8 @@ jobs:
                              r"\[(?P<text>[^\]\n]*)\]\((?P<video>[^)\s]+\.(?:mp4|mov|webm|gif)[^)\s]*)\)|"
                              r"(?P<bare>https://github\.com/user-attachments/assets/[\w-]+)", re.I)
           NOT_SHOWN = re.compile(r"<!--.*?-->|^[ \t]*(```|~~~).*?^[ \t]*\1[^\n]*$", re.S | re.M)
-          SHOT_LABEL = re.compile(r"^[ \t]*(?:\||#|(?:[-*][ \t]+)?\*\*).*$", re.M)
+          SHOT_LABEL = re.compile(r"^[ \t]*(?:(?:\||#|(?:[-*][ \t]+)?\*\*).*$|"
+                                  r"(?:[-*][ \t]+)?[*_]*(?:before|after)\b[*_]*[ \t]*(?:\([^)\n]*\))?[ \t]*:?[*_]*[ \t\r]*(?:$|!\[|<|https?:))", re.I | re.M)
           ON_SCREEN = re.compile(r"^[ \t]*(?:[-*][ \t]+)?\*\*On screen:?\*\*:?[ \t]*(\w*)", re.I | re.M)
 
           def media(text):
@@ -713,7 +715,7 @@ jobs:
           except OSError:
               said = set()
           labeled = "needs-screenshots" in {label["name"] for label in pr["labels"]}
-          blocked = ("yes" in said or labeled) and not shows_before_after(pr["body"])
+          blocked = ("yes" in said or (labeled and said != {"no"})) and not shows_before_after(pr["body"])
           print("blocked" if blocked else "clear", "labeled" if labeled else "unlabeled")
           EOF
           read -r state labeled <<<"$(python3 "$RUNNER_TEMP/shots.py" "$RUNNER_TEMP/shots.json")"
@@ -724,7 +726,7 @@ jobs:
                 --description "Blocked: changes what's on screen, needs before/after screenshots; waits for $OWNER_NAME" >/dev/null 2>&1 || true
               gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label needs-screenshots >/dev/null \
                 || echo "::warning::Couldn't label the PR needs-screenshots"
-              printf '### ⛔ Blocked: needs before/after screenshots\n%s\n' "This changes what's on screen, and its description doesn't show that in a before and an after (two images or recordings, labeled so). That's what blocks it, and it waits for $OWNER_NAME: add them to the description, then comment \`/review\`. Test data that doesn't cover the case isn't a reason to leave them out: add to it." \
+              printf '### ⛔ Blocked: needs before/after screenshots\n%s\n' "This changes what's on screen, and its description doesn't show that in a before and an after (two images or recordings, with \"Before\" and \"After\" as a line above each, a table's headings, or in their alt text or file names). That's what blocks it, and it waits for $OWNER_NAME: add them to the description, then comment \`/review\`. Test data that doesn't cover the case isn't a reason to leave them out: add to it." \
                 | gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file - >/dev/null
             elif [ "$state" = clear ] && [ "$labeled" = labeled ]; then
               gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label needs-screenshots >/dev/null \

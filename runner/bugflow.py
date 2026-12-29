@@ -170,7 +170,9 @@ MEDIA = re.compile(r"!\[(?P<alt>[^\]\n]*)\]\((?P<url>[^)\s]+)[^)\n]*\)|<(?:img|v
                    r"\[(?P<text>[^\]\n]*)\]\((?P<video>[^)\s]+\.(?:mp4|mov|webm|gif)[^)\s]*)\)|"
                    r"(?P<bare>https://github\.com/user-attachments/assets/[\w-]+)", re.I)
 NOT_SHOWN = re.compile(r"<!--.*?-->|^[ \t]*(```|~~~).*?^[ \t]*\1[^\n]*$", re.S | re.M)  # comments and code blocks
-SHOT_LABEL = re.compile(r"^[ \t]*(?:\||#|(?:[-*][ \t]+)?\*\*).*$", re.M)  # a table row, a heading, a bold label
+# A table row, a heading or a bold label, or a line of just the word (a `:` or `(dark)` after it), an image after it or not.
+SHOT_LABEL = re.compile(r"^[ \t]*(?:(?:\||#|(?:[-*][ \t]+)?\*\*).*$|"
+                        r"(?:[-*][ \t]+)?[*_]*(?:before|after)\b[*_]*[ \t]*(?:\([^)\n]*\))?[ \t]*:?[*_]*[ \t\r]*(?:$|!\[|<|https?:))", re.I | re.M)
 # The review's **Findings:** entry, from its first word (on the next line when it's a list), and what says there are none.
 FINDINGS = re.compile(r"^[ \t]*(?:[-*][ \t]+)?\*\*Findings:?\*\*:?\s*(.*)$", re.I | re.M)
 NO_FINDINGS = re.compile(r"[-*_ \t]*(?:none|no findings)\b[*_]*[ \t]*(?:$|[.,;:(–—-])", re.I)
@@ -746,7 +748,8 @@ def approval(cfg, item):
 def unapproved(cfg, issue, read=None):
     """The first of the issues the open fix for `issue` closes (rest_issue's, with comments: itself, then those its "Fix
     ready" comment says it's **Fixed together with:**) that the owner never approved in a comment (approval), only a
-    label, or None: such a fix merges only by hand or on a 👍 on its PR."""
+    label, or None: such a fix doesn't merge by itself (review.py's held labels it `hold`, unless it waited for a 👍 on
+    its PR anyway and got it)."""
     comments = issue.get("comments") or []
     if not any(approval(cfg, c) for c in comments):
         return issue["number"]
@@ -1410,8 +1413,8 @@ def media(text):
 
 def shows_before_after(text):
     """Whether a PR's description shows a change before and after: two different images or recordings at least (or one
-    whose own label says both), with "before" and "after" in their labels or file names, a table row, a heading or a
-    bold label. The words in a sentence don't count: "after this change" is in most descriptions."""
+    whose own label says both), with "before" and "after" in their labels or file names, a table row, a heading, a
+    bold label or a line of their own ("Before:"). The words in a sentence don't count: "after this change" is in most descriptions."""
     shots = media(text)
 
     def both(words):
@@ -2426,7 +2429,7 @@ def pr_steps(cfg, pr, issue):
     elif thumbs and wait is not None:
         out["screenshots"] = step("done", f"{cfg.owner_name} gave it a 👍")
     elif NO_SCREENSHOTS in labels or shots_wait(cfg, pr, True) == "owner":
-        out["screenshots"] = step("you", f"{SHOTS_BLOCKED}. Reply on the PR with how to take them, or 👍 to merge without")
+        out["screenshots"] = step("you", f"{SHOTS_BLOCKED}. Reply on the PR with how, or 👍 to go without")
     elif not reviewed_head and SCREENSHOTS not in labels:
         out["screenshots"] = step("todo", "Once it's reviewed")
     elif wait is None or (wait == "findings" and not (good and low)):

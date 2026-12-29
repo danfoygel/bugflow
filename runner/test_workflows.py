@@ -549,11 +549,12 @@ class ScreenshotsStepTests(unittest.TestCase):
         for said, body in (("yes, with before and after screenshots", SHOTS), ("no", "")):
             out, calls = self.check(said, body)
             self.assertEqual((out, "pr edit" in calls), ("state=clear\n", False))
-        # The author's own label holds it, until they're there.
-        self.assertEqual(self.check("no", "", ["needs-screenshots"])[0], "state=blocked\n")
-        out, calls = self.check("yes", SHOTS, ["needs-screenshots"])
-        self.assertEqual(out, "state=clear\n")
-        self.assertIn("--remove-label needs-screenshots", calls)
+        # The label comes off once they're there, or the change is no longer on screen; it holds when that isn't said.
+        self.assertEqual(self.check("maybe", "", ["needs-screenshots"])[0], "state=blocked\n")
+        for said, body in (("yes", SHOTS), ("no", "")):
+            out, calls = self.check(said, body, ["needs-screenshots"])
+            self.assertEqual(out, "state=clear\n")
+            self.assertIn("--remove-label needs-screenshots", calls)
 
     def test_the_status(self):
         good, bad = "**Verdict:** looks good to merge\n", "**Verdict:** merge after fixes\n"

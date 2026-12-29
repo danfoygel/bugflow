@@ -789,8 +789,9 @@ def block_on_shots(cfg, number, labels, fixer):
     gh_text("pr", "edit", number, "--repo", cfg.code_repo, "--add-label", bugflow.NO_SCREENSHOTS)
     gh_text("pr", "comment", number, "--repo", cfg.code_repo, "--body-file", "-",
             input=f"{REVIEW_MARK}\n### ⛔ {bugflow.SHOTS_BLOCKED}\nThis changes what's on screen, and its description "
-                  "doesn't show that in a before and an after (two images or recordings, labeled so). That's what blocks "
-                  "it, and it waits for "
+                  "doesn't show that in a before and an after (two images or recordings, with \"Before\" and "
+                  "\"After\" as a line above each, a table's headings, or in their alt text or file names). That's what "
+                  "blocks it, and it waits for "
                   + (f"{cfg.owner_name}: reply here with how to take them (what sample data to add, say) and the bug "
                      "fixer does, or 👍 to go ahead without them.\n" if fixer else
                      f"{cfg.owner_name}: add them to the description, then comment `/review`. Test data that doesn't "
@@ -835,9 +836,12 @@ def post_review(cfg, d, meta):
     if looks_good and not meta["fixer"]:
         pr = gh("pr", "view", number, "--repo", repo, "--json", "body,labels")
         labels = {label["name"] for label in pr["labels"]}
-        if not bugflow.shows_before_after(pr.get("body")) and (
-                bugflow.screen_said({"body": posted}) or bugflow.NO_SCREENSHOTS in labels):
+        screen = bugflow.screen_said({"body": posted})
+        labeled = bugflow.NO_SCREENSHOTS in labels
+        if not bugflow.shows_before_after(pr.get("body")) and (screen or (labeled and screen is None)):
             blocked = labels
+        elif labeled:  # shown now, or no longer a change on screen
+            gh_text("pr", "edit", number, "--repo", repo, "--remove-label", bugflow.NO_SCREENSHOTS)
     gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-", input=posted)
     write(os.path.join(marks(cfg), f"done-{sha}"), said + "\n")
     set_status(cfg, sha, "success" if looks_good and blocked is None else "failure",

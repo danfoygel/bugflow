@@ -661,6 +661,10 @@ SHOWN = [
     ("### Before\n<img src='https://x/1.png' width=300>\n### After\n<img src='https://x/2.png' width=300>", True),
     ("**Before:**\nhttps://github.com/user-attachments/assets/aa-1\n**After:**\n"
      "https://github.com/user-attachments/assets/bb-2", True),
+    ('Before:\r\n<img width="300" alt="Image" src="https://github.com/user-attachments/assets/aaa" />\r\n\r\nAfter:\r\n'
+     '<img width="300" alt="Image" src="https://github.com/user-attachments/assets/bbb" />\r\n', True),
+    ("before\n![](https://x/1.png)\nafter (dark): ![](https://x/2.png)", True),
+    ("Before this change it was wrong.\nAfter this fix.\n![](https://x/1.png)\n![](https://x/2.png)", False),
     ("[before](https://x/1.mp4) and [after](https://x/2.mp4)", True),
     ("![before and after, side by side](https://x/both.png)", True),
     ("", False), (None, False),
@@ -2171,7 +2175,7 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(states_of(plain), ("ddddddsa", "bugflow merges it at its next check"))
         held = dict(pr7, labels=[{"name": n} for n in ("fixer", "risk-low", "needs-screenshots")])
         self.assertEqual(states_of(held)[1],
-                         f"{bugflow.SHOTS_BLOCKED}. Reply on the PR with how to take them, or 👍 to merge without")
+                         f"{bugflow.SHOTS_BLOCKED}. Reply on the PR with how, or 👍 to go without")
         self.assertEqual(states_of(dict(pr7, body="")), ("dddddda-", "The fixer adds before/after screenshots"))
         listed = dict(nothing, body=nothing["body"].replace("None.", "\n1. `a.py:3` small"))
         self.assertEqual(states_of(dict(plain, comments=[listed, rating])),

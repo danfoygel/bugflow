@@ -350,7 +350,7 @@ A PR that changes what the app shows must show it: screenshots (or short recordi
 description, from the fixer and from [`shipit`](#shipping-a-change-shipit) alike. The review decides from the code
 whether a PR changes the screen, on its summary's **On screen:** line. Whether the description shows it is checked in
 code, not by Claude or by a label: two different images or recordings at least, with "before" and "after" in their
-labels, file names, a table row or a heading. So no explanation stands in for them. Test data that doesn't cover the case
+labels, file names, a table row, a heading or a line of their own. So no explanation stands in for them. Test data that doesn't cover the case
 is no reason either: the fixer and `shipit` add to it.
 
 - **Blocked: needs before/after screenshots:** a fix without them goes back to the fixer once. If it still has none, or
