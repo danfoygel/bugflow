@@ -339,14 +339,15 @@ struct RepoSection: View {
                 .scaledFont(.caption, weight: .semibold)
                 .foregroundStyle(Color.light(.you))
                 .lineLimit(1)
+            let pages = StatusItem.pages(forOwner)
             Button("Open all") {
                 closeMenu()
-                open(all: forOwner.map(\.link))
+                open(all: pages)
             }
                 .buttonStyle(.link)
                 .scaledFont(.caption)
-                .help(forOwner.count == 1 ? "Open the item waiting for you in your browser"
-                      : "Open the \(forOwner.count) items waiting for you, each in its own browser tab")
+                .help(pages.count == 1 ? "Open the page waiting for you in your browser"
+                      : "Open the \(pages.count) pages waiting for you, each in its own browser tab")
         }
     }
 
