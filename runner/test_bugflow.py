@@ -2042,10 +2042,12 @@ class StatusTests(unittest.TestCase):
         sensitive = comment("github-actions", f"{bugflow.RISK} sensitive area\n- the runner", "2026-01-03T00:00:01Z")
         self.assertEqual(states_of(dict(high, comments=[summary, sensitive])),
                          ("dddddydy", "Sensitive area: read why on the PR, then merge it yourself"))
-        # Conflicting too: the caption says so (not only the merge step), and the rating is redone once the fixer
-        # merges main in, so it isn't the owner's to merge yet.
-        self.assertEqual(states_of(dict(high, mergeable="CONFLICTING")),
-                         ("dddddyda", "Conflicts with main · High risk: read why on the PR"))
+        # Conflicting too: the rating is redone once the fixer merges main in, so nothing waits on the owner yet,
+        # until the fixer gives up on the conflicts.
+        self.assertEqual(states_of(dict(high, mergeable="CONFLICTING")), ("ddddd-da", "The fixer merges main in"))
+        gave_up = comment("me", f"{bugflow.MARK}\n### ⚠️ {bugflow.CONFLICTS_LEFT}", "2026-01-05T00:00:00Z")
+        self.assertEqual(states_of(dict(high, mergeable="CONFLICTING", comments=[summary, risky, gave_up])),
+                         ("dddddydy", "Conflicts with main · High risk: read why on the PR"))
         # The rating, not the label: a risk-low label without a rating since the latest review is still being rated.
         self.assertEqual(states_of(dict(liked, comments=[summary])),
                          ("dddddad-", "Claude rates its risk"))
@@ -2503,6 +2505,17 @@ class AutofixTests(unittest.TestCase):
         recent = (datetime.now(timezone.utc) - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.assertEqual(seen(dict(conflicting, autofix=dict(working, active=recent))),
                          ("tdtsa", "Its Claude session's Auto-fix merges main in", "autofix", "conflicts with main"))
+        # A sensitive area rating isn't the owner's to read while the session merges main in, but is once it's blocked.
+        rated = dict(pr, mergeable="CONFLICTING", comments=[
+            clean, comment("github-actions", f"{bugflow.RISK} sensitive area", "2026-01-03T00:00:01Z")])
+        self.assertEqual(seen(dict(rated, autofix=dict(working, active=recent)))[:3],
+                         ("ddtsa", "Its Claude session's Auto-fix merges main in", "autofix"))
+        self.assertEqual(seen(dict(rated, autofix=dict(working, active=recent, blocked=True)))[0], "ddysy")
+        # Findings left after the fixer's rounds wait too while it merges main in, or fixes the checks.
+        for more in ({"mergeable": "CONFLICTING"}, {"statusCheckRollup": failing["statusCheckRollup"]}):
+            states = {k: s["state"] for k, s in bugflow.pr_steps(cfg, dict(rounds, **more), 3).items()}
+            self.assertNotIn("you", states.values())
+            self.assertEqual(states["review"], "todo")
         # GitHub doesn't say when the conflicts came: a session idle for over a day isn't merging main in.
         self.assertEqual(seen(dict(conflicting, autofix=working))[1:3],
                          ("Conflicts with main: its Claude session seems idle", "conflicts"))

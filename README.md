@@ -736,8 +736,9 @@ leaves the first four out; one of the code repo's own issues (`code_issues`) is 
 (triage reading it, the fixer at work, Claude reviewing or rating the risk, checks running), or left to bugflow, steady (the fixer starting it or a merge at the next check)
 or to your own PR's Claude session (below), **red** waits on you (approve, answer triage, close, 👍 the screenshots,
 read a high risk or sensitive area rating, merge your own PR or a high-risk, sensitive-area or held fix, findings after two rounds, checks or conflicts the fixer couldn't fix),
-and a dashed outline isn't reached yet. Such a rating is dashed too while the fixer or your PR's Claude session is
-on the review's findings, since its push is rated again; it's red once they're dealt with, or nobody is on them.
+and a dashed outline isn't reached yet. Nothing on a PR is red while the fixer or your PR's Claude session
+still has work to do on it (the review's findings, your comment, failing checks or conflicts with main), since its push
+is reviewed and rated again: a high rating, say, is dashed until that's dealt with, or nobody is on it.
 Your own PR's findings, failing checks and conflicts are yellow, not red, while
 a Claude Code session in the desktop app has Auto-fix on for it: bugflow reads the app's session files on this Mac
 (`~/Library/Application Support/Claude/claude-code-sessions`), and counts a session that isn't archived, was touched in

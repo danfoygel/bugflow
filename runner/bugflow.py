@@ -2306,9 +2306,6 @@ def pr_steps(cfg, pr, issue):
         out["risk"] = step("auto", "Claude rates its risk", going=True)
     elif low:
         out["risk"] = step("done", "Low risk")
-    elif not good and out["review"]["state"] == "auto":
-        # The fixer or the PR's Claude session is on the review's findings: its push is reviewed and rated again.
-        out["risk"] = step("todo", f"{rating}: rated again after the review's findings are fixed")
     else:
         # Not merged while it conflicts with main: once main is merged in, that push is reviewed and rated again.
         out["risk"] = step("you", f"{rating}: read why on the PR" + (", then merge it yourself"
@@ -2358,7 +2355,29 @@ def pr_steps(cfg, pr, issue):
         out["merge"] = step("auto", "bugflow merges it at its next check")
     else:
         out["merge"] = step("todo", f"On {cfg.owner_name}'s 👍")
+
+    who = worked_on(out)
+    if who:
+        for key, found in out.items():
+            if found["state"] == "you":
+                out[key] = step("todo", (f"{rating}: " if key == "risk" else "") + f"Waits for {who} to finish with the PR")
     return out
+
+
+def worked_on(steps):
+    """Who still has work to do on an open PR with `steps` (pr_steps'), "the fixer" or "its Claude session", or None:
+    the review's findings or the owner's comment, failing checks, or conflicts with main. Nothing on the PR waits on
+    the owner until they're done, since a push is reviewed and rated again. Not a session that has left findings or
+    failing checks (stalled_findings): it isn't counted on for the rest. Nor missing screenshots: the fixer is asked
+    for those only once, so they may be the owner's already."""
+    # A step `going` is a review or the checks running, not work on the PR; merge is also "auto" when bugflow is about
+    # to merge it, but then nothing waits on the owner.
+    left = [s for s in (steps["review"], steps["checks"], steps["merge"]) if s["state"] == "auto" and not s.get("going")]
+    if any(s.get("by") != "session" for s in left):
+        return "the fixer"
+    if left and "you" not in (steps["review"]["state"], steps["checks"]["state"]):
+        return "its Claude session"
+    return None
 
 
 def issue_steps(cfg, issue, group, pr, closing=None, tried=(), held=None):
