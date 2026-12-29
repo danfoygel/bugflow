@@ -2437,7 +2437,7 @@ lid off | grep -q '^Off already' || fail "lid off with nothing installed"
 [ -s "$T/calls" ] && fail "asked for root with nothing to do: $(cat "$T/calls")"
 out=$(lid on) || fail "lid on: $out"
 cmp -s "$ROOT/runner/lid.sh" "$helper_file" || fail "lid on didn't install the helper"
-[ -x "$helper_file" ] && [ -e "$T/loaded" ] || fail "lid on didn't start the helper"
+if [ ! -x "$helper_file" ] || [ ! -e "$T/loaded" ]; then fail "lid on didn't start the helper"; fi
 grep -qF "<string>$helper_file</string>" "$plist" || fail "the plist doesn't run root's copy: $(cat "$plist")"
 grep -qF "<string>${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions</string>" "$plist" || fail "the plist doesn't name the sessions: $(cat "$plist")"
 grep -qF "$ROOT" "$plist" && fail "root's plist names the checkout: $(cat "$plist")"
