@@ -2371,6 +2371,8 @@ rm -f "$missing"
 wake 36; [ -e "$missing" ] && fail "a locked keychain counted as no token"
 wake 44; [ "$(cat "$missing" 2>/dev/null)" = "$BUGFLOW_KEYCHAIN_ITEM" ] || fail "no token.missing without a token"
 wake 36; [ -e "$missing" ] || fail "a locked keychain counted as a token"
+echo old-item >"$missing"
+wake 44; [ "$(cat "$missing")" = "$BUGFLOW_KEYCHAIN_ITEM" ] || fail "token.missing kept another item's name"
 wake 0; [ -e "$missing" ] && fail "token.missing kept with a token there"
 echo "login: ok, ${SECONDS}s"
 ) >"$T/login.out" 2>&1 & part login

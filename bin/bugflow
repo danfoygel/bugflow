@@ -276,7 +276,7 @@ token_check() {
     security find-generic-password -a "$USER" -s "$KEYCHAIN_ITEM" >/dev/null 2>&1
     case $? in
         0) rm -f "$TOKEN_MISSING" ;;
-        44) [ -s "$TOKEN_MISSING" ] || echo "$KEYCHAIN_ITEM" >"$TOKEN_MISSING" ;;
+        44) [ "$(cat "$TOKEN_MISSING" 2>/dev/null)" = "$KEYCHAIN_ITEM" ] || echo "$KEYCHAIN_ITEM" >"$TOKEN_MISSING" ;;
     esac
 }
 # notify <message> [<target>]: a macOS notification. Through bugflow's notifier ($HOME_DIR/Notifier.app, built by
