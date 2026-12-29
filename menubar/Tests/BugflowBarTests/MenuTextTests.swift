@@ -525,6 +525,24 @@ final class MenuTextTests: XCTestCase {
         XCTAssertFalse(Store.optimizerShown(repos: [], paused: false))
     }
 
+    /// The Pause buttons say how many are going now, and nothing of it with none.
+    func testPauseTitleCountsWhatIsGoing() {
+        XCTAssertEqual(Pausable.allCases.map { $0.pauseTitle(going: 0) },
+                       ["Pause fixer", "Pause installs", "Pause optimizer"])
+        XCTAssertEqual(Pausable.allCases.map { $0.pauseTitle(going: 1) },
+                       ["Pause 1 fixer", "Pause 1 install", "Pause 1 optimizer"])
+        XCTAssertEqual(Pausable.allCases.map { $0.pauseTitle(going: 3) },
+                       ["Pause 3 fixers", "Pause 3 installs", "Pause 3 optimizers"])
+    }
+
+    func testOptimizerSessionsArentCountedAsFixers() {
+        let runs = ["small", "review", "optimize"].map {
+            FixerRun(app: "App", session: $0, started: nil, tier: $0, reasons: [], issues: [], state: .running)
+        }
+        XCTAssertEqual(Store.sessions(of: .fixer, in: runs), 2)
+        XCTAssertEqual(Store.sessions(of: .optimizer, in: runs), 1)
+    }
+
     /// The pause files bin/bugflow writes: there while paused, the time it was paused their own.
     func testPausedReadsTheStateDirectorysPauseFiles() throws {
         let home = NSTemporaryDirectory() + "bugflow-pause-\(UUID().uuidString)"

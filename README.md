@@ -808,7 +808,8 @@ a red one, while [Claude can't log in](#the-fixer-on-the-mac) or memory pressure
 when, which device, by the updates or by hand, the build number, commit and branch, with each device's state above.
 **Pause fixer**, **Pause installs** and **Pause optimizer**, under the menu's title, stop launchd's fixer runs, app
 updates and [the optimizer](#the-optimizer) (`bugflow pause`): a session or install going finishes, and nothing new
-starts until you click **Resume** (each says, in orange, that it's paused). Running the fixer
+starts until you click **Resume** (each says, in orange, that it's paused). While some are going, the button says how
+many ("Pause 3 fixers"). Running the fixer
 or installing by hand still works; a run by hand doesn't start a paused optimizer. Pause installs shows only with an
 app that gets the updates, and Pause optimizer only with a repo the optimizer is on for (or while either is paused).
 ⌘+ (or ⌘=) makes the text bigger in the menu and every window, ⌘− smaller and ⌘0 puts it back, from 80% to 200%;

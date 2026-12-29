@@ -175,8 +175,8 @@ struct MemoryWarning: View {
     }
 }
 
-/// Pauses or resumes launchd's fixer runs, the app updates or the optimizer (`bugflow pause|resume`); paused, it offers
-/// Resume, in orange. A session or install going finishes either way, and running or installing by hand still works
+/// Pauses or resumes launchd's fixer runs, the app updates or the optimizer (`bugflow pause|resume`), saying how many
+/// are going now; paused, it offers Resume, in orange. A session or install going finishes either way, and running or installing by hand still works
 /// (but for the optimizer, which a paused run by hand doesn't start either).
 struct PauseButton: View {
     @EnvironmentObject var store: Store
@@ -187,7 +187,7 @@ struct PauseButton: View {
         Button {
             Task { await store.setPaused(what, since == nil) }
         } label: {
-            Label(since == nil ? "Pause \(what.rawValue)" : "Resume \(what.rawValue)",
+            Label(since == nil ? what.pauseTitle(going: store.going(what)) : "Resume \(what.rawValue)",
                   systemImage: since == nil ? "pause.fill" : "play.fill")
                 .foregroundStyle(since == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(.orange))
         }
