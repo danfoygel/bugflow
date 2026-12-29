@@ -42,10 +42,10 @@
 #   bugflow install | uninstall            the launchd jobs: the fixer's, and the app updates' (BUGFLOW_KEYCHAIN_ITEM
 #                                          at install names Claude's token); and the notifier (notifier/), whose
 #                                          notifications open what they're about when clicked
-#   bugflow lid [on | off]                 with the lid closed and this Mac plugged in, delay its sleep until the
-#                                          Claude sessions going are done, bugflow's and the desktop app's: a root
-#                                          launchd job (runner/lid.sh; asks for your password). Alone, says whether
-#                                          it's on
+#   bugflow lid [on | off]                 with the lid closed, delay this Mac's sleep until the Claude sessions going
+#                                          are done, bugflow's and the desktop app's, if it's plugged in within a
+#                                          minute: a root launchd job (runner/lid.sh; asks for your password). Alone,
+#                                          says whether it's on
 #   bugflow logs [<checkout>]              where the logs are, and the last runs
 #   bugflow verify [<dir>]                 run the repo's `verify` commands in <dir> (default: here), a fix's worktree,
 #                                          in one go: a line per command and the end of each failing one's log, exit 0
@@ -2612,7 +2612,8 @@ lid_plist() {
     cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Plugged in with the lid closed, delays this Mac's sleep until the Claude sessions going are done. Written by \`bugflow lid on\`; \`bugflow lid off\`
+<!-- With the lid closed, delays this Mac's sleep until the Claude sessions going are done, if it's plugged in within
+     a minute. Written by \`bugflow lid on\`; \`bugflow lid off\`
      removes it. -->
 <plist version="1.0">
 <dict>
@@ -2670,8 +2671,8 @@ cmd_lid() {
                 die "couldn't start the lid helper (above): bugflow lid on tries again, bugflow lid off removes it"
             fi
             rm -f "$tmp"
-            echo "On: plugged in with its lid closed, this Mac sleeps once the Claude sessions going (bugflow's and the" \
-                "desktop app's) are done. On battery it sleeps as usual. bugflow lid off undoes it." ;;
+            echo "On: with its lid closed, this Mac sleeps once the Claude sessions going (bugflow's and the desktop" \
+                "app's) are done, or after a minute if it isn't plugged in. bugflow lid off undoes it." ;;
         off)
             lid_installed || lid_loaded || { echo "Off already."; return 0; }
             lid_unload || die "couldn't stop the lid helper: bugflow lid off tries again"
@@ -2683,7 +2684,7 @@ cmd_lid() {
             if ! lid_installed; then echo "Off: this Mac sleeps with its lid closed (bugflow lid on)."
             elif ! lid_loaded; then echo "Installed, but launchd isn't running it: bugflow lid on"; return 1
             elif pmset -g | grep -qE 'SleepDisabled[[:space:]]+1'; then echo "On, and holding this Mac awake for the Claude sessions going."
-            else echo "On, and letting this Mac sleep: it's on battery, or no Claude session is working."
+            else echo "On, and letting this Mac sleep: no Claude session is working, or the battery is low."
             fi ;;
         *) die "usage: bugflow lid [on | off]" ;;
     esac

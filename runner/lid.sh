@@ -1,21 +1,26 @@
 #!/bin/bash
-# Delays a plugged-in Mac's sleep, lid closed, until the Claude sessions going are done: bugflow's, and the Claude
-# desktop app's. `bugflow lid on` copies it to /Library/PrivilegedHelperTools and has launchd run that copy as root
-# (bugflow.lid): only root may set pmset's disablesleep, and root never runs a file from the checkout, which the fixer
-# and any session can write.
+# Delays this Mac's sleep, lid closed, until the Claude sessions going are done: bugflow's, and the Claude desktop
+# app's. Plugged in, for as long as they take; on battery, for a minute after the lid closes, to plug it in. `bugflow
+# lid on` copies it to /Library/PrivilegedHelperTools and has launchd run that copy as root (bugflow.lid): only root may
+# set pmset's disablesleep, and root never runs a file from the checkout, which the fixer and any session can write.
 #
-# The sessions' own caffeinate isn't enough: the lid is mostly closed on battery and the Mac plugged in after, when it's
-# already asleep. Plugging in wakes it for a few seconds, and this has to act within them: hence a look every 2 seconds
-# rather than a launchd interval.
+# The sessions' own caffeinate isn't enough: closing the lid sleeps the Mac whatever it says. disablesleep has to be on
+# already when the lid closes, so it's on while a session works, lid open or not. Plugging in a Mac that's already
+# asleep wakes it for a few seconds, and this has to act within them: hence a look every 2 seconds rather than a launchd
+# interval.
 #
 #   lid.sh <Claude Code's sessions folder> [<seconds between looks>] [<seconds to stay awake after the last session>]
+#          [<seconds to stay awake closed on battery>]
 set -u
 sessions=$1
 pause=${2:-2}
 # Over the gaps between a run's sessions (a fix, then its risk check).
 linger=${3:-30}
+grace=${4:-60}
+low=10    # on battery with this % left or less, never held: whether disablesleep stops low-battery sleep too isn't known
 held=""   # the disablesleep last set here: 1, 0, or empty before the first
 until=0   # when the last session seen stops counting, in this shell's SECONDS
+closed="" # when the lid was first seen closed on battery, in SECONDS; empty while it's open or plugged in
 
 # bin/bugflow runs each session under a `caffeinate -i -s` (KEEP_AWAKE). Anchored: a session's own command line may
 # quote it.
@@ -45,15 +50,24 @@ external_display() { ioreg -r -c DCPAVServiceProxy -w0 | grep -q '"Location" = "
 trap 'pmset -a disablesleep 0; exit 0' TERM INT HUP
 
 while :; do
-    # An answer that names no source changes nothing.
-    case "$(pmset -g batt 2>/dev/null)" in
-        *"drawing from 'AC Power'"*)
-            if working; then until=$((SECONDS + linger)); want=1
-            elif [ "$SECONDS" -lt "$until" ]; then want=1
-            else want=0
-            fi ;;
-        *"drawing from '"*) want=0 ;;
-        *) want=$held ;;
+    if working; then until=$((SECONDS + linger)); want=1
+    elif [ "$SECONDS" -lt "$until" ]; then want=1
+    else want=0
+    fi
+    power=$(pmset -g batt 2>/dev/null)
+    case "$power" in
+        *"drawing from 'AC Power'"*) closed="" ;;
+        *"drawing from '"*)
+            # One grace a closing: `closed` stays through the sleep that follows and the brief wakes in it.
+            if lid_closed; then
+                closed=${closed:-$SECONDS}
+                [ $((SECONDS - closed)) -lt "$grace" ] || want=0
+            else closed=""
+            fi
+            percent=$(grep -oE '[0-9]+%' <<<"$power" | head -1)
+            percent=${percent:-100%}
+            [ "${percent%\%}" -gt "$low" ] || want=0 ;;
+        *) want=$held ;;   # an answer that names no source changes nothing
     esac
     # Remembered only once it took, so one that failed is tried again.
     if [ "$want" != "$held" ] && pmset -a disablesleep "$want"; then

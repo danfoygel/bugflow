@@ -2367,7 +2367,7 @@ esac
 SH
 chmod +x "$T/bin"/{pmset,ioreg,pgrep,sudo,launchctl}
 ac() { echo "Now drawing from 'AC Power'" >"$T/power"; }
-battery() { echo "Now drawing from 'Battery Power'" >"$T/power"; }
+battery() { printf "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t%s%%; discharging\n" "${1:-80}" >"$T/power"; }
 # wait_calls <calls>: the helper's pmset calls come to exactly these (up to 5s), and no more follow.
 wait_calls() {
     local want _; want=$(printf '%s\n' "$@")
@@ -2378,7 +2378,8 @@ wait_calls() {
 on="-a disablesleep 1"; off="-a disablesleep 0"
 work() { echo "caffeinate -i -s claude -p Fix it" >"$T/ps"; }
 idle() { echo "claude -p Run caffeinate -i -s make" >"$T/ps"; }   # a session's words aren't work of their own
-start() { : >"$T/calls"; PATH="$T/bin:$PATH" "$ROOT/runner/lid.sh" "$T/sessions" 0.05 "$1" >>"$T/log" 2>&1 & helper=$!; }
+# start <linger> [<grace>]
+start() { : >"$T/calls"; PATH="$T/bin:$PATH" "$ROOT/runner/lid.sh" "$T/sessions" 0.05 "$1" "${2:-0}" >>"$T/log" 2>&1 & helper=$!; }
 trap 'kill $helper 2>/dev/null' EXIT
 # Plugged in, closed, no work: left to sleep. A session starts: held awake, set once and not at each look.
 echo Yes >"$T/lid"; ac; idle; start 0
@@ -2411,8 +2412,20 @@ session $claude claude-desktop busy; wait_calls "$off" "$on" "$off" "$on"
 kill $claude; wait $claude 2>/dev/null; wait_calls "$off" "$on" "$off" "$on" "$off"
 kill $helper; wait $helper; rm -rf "$T/sessions"
 trap 'kill $helper 2>/dev/null' EXIT
-# Within the linger it's held on after the work; unplugged, it sleeps at once all the same, work or not.
-echo Yes >"$T/lid"; work; start 60
+# Closed on battery with work going: held already as the lid closes, and on through the grace. Plugged in within it, held
+# for good; unplugged again, for one more grace, then asleep, and no other while the lid stays closed.
+echo No >"$T/lid"; battery; work; start 0 4; wait_calls "$on"
+echo Yes >"$T/lid"; sleep 1; ac; sleep 4; wait_calls "$on"
+battery; sleep 1; wait_calls "$on"
+sleep 2; wait_calls "$on" "$off" sleepnow
+# Plugged in after that (it wakes for a moment): held. A low battery: let go, grace or not, lid open or not.
+: >"$T/calls"; ac; wait_calls "$on"
+battery 10; wait_calls "$on" "$off" sleepnow
+: >"$T/calls"; echo No >"$T/lid"; battery 11; wait_calls "$on"
+battery 9; wait_calls "$on" "$off"
+kill $helper; wait $helper
+# Within the linger it's held on after the work; past the grace (none here), it sleeps on battery, work or not.
+echo Yes >"$T/lid"; ac; work; start 60
 wait_calls "$on"
 idle; wait_calls "$on"
 work; battery; wait_calls "$on" "$off" sleepnow

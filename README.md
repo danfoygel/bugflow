@@ -217,7 +217,7 @@ bin/bugflow unregister <checkout> # take a checkout out of the runs
 bin/bugflow config <checkout>     # check a repo's config and print what it says
 bin/bugflow verify [<dir>]        # run the repo's verify commands in a worktree, as the fixer does
 bin/bugflow install | uninstall   # the launchd job, bugflow.runner
-bin/bugflow lid [on | off]        # lid closed, plugged in: sleep only once the sessions are done
+bin/bugflow lid [on | off]        # lid closed: sleep only once the sessions are done
 bin/bugflow open <checkout> <session>  # a run's session in the Claude desktop app, to read or continue
 bin/bugflow wake                       # have launchd's fixer check now (the menubar's refresh)
 bin/bugflow pause | resume [fixer]     # stop or restart launchd's runs (the menubar's Pause fixer)
@@ -238,16 +238,17 @@ Each Claude session runs under `caffeinate -i -s`, so the Mac doesn't idle-sleep
 holds off system sleep too): a launchd job in the background isn't activity that keeps it awake. Closing a laptop's
 lid still sleeps it, unless it's running closed on power with an external display, or `bugflow lid on` is set.
 
-`bugflow lid on` delays that sleep on a plugged-in laptop: with the lid closed it stays awake until the Claude sessions
-going are done, bugflow's and the ones working in the Claude desktop app, then goes to sleep (unless it has an external
-display), also when you plug it in after closing the lid. On battery it sleeps at once, as usual. It asks for your
-password, to install a small root launchd job, `bugflow.lid` (a root-owned copy of [`runner/lid.sh`](runner/lid.sh)),
-which sets `pmset disablesleep` while there's a session; until it's done, the Mac doesn't sleep even from the Apple
-menu. A desktop session that's open but idle, or waiting for your answer, doesn't count. `disablesleep` isn't in
-`pmset`'s manual, nor the file Claude Code keeps a session's status in (`~/.claude/sessions`) in its docs, so an update
-of either could change them. `bugflow lid` says whether it's on and holding, `/var/log/bugflow.lid.log` has each switch,
-and `bugflow lid off` (or `bugflow uninstall`) removes it. An update that changes the helper says to run `bugflow lid
-on` again.
+`bugflow lid on` delays that sleep on a laptop until the Claude sessions going are done, bugflow's and the ones working
+in the Claude desktop app. Close the lid on battery and you have a minute to plug it in: it then stays awake until
+they're done and goes to sleep (unless it has an external display); not plugged in by then, it sleeps. Plugged in later
+than that, it picks up where it was. It asks for your password, to install a small root launchd job, `bugflow.lid` (a
+root-owned copy of [`runner/lid.sh`](runner/lid.sh)), which sets `pmset disablesleep` while there's a session, so until
+it's done the Mac doesn't sleep from the Apple menu either, plugged in or not; at 10% battery or less it lets go. A
+desktop session that's open but idle, or waiting for your answer, doesn't count. `disablesleep` isn't in `pmset`'s
+manual, nor the file Claude Code keeps a session's status in (`~/.claude/sessions`) in its docs, so an update of either
+could change them. `bugflow lid` says whether it's on and holding, `/var/log/bugflow.lid.log` has each switch, and
+`bugflow lid off` (or `bugflow uninstall`) removes it. An update that changes the helper says to run `bugflow lid on`
+again.
 
 **Pause fixer** in the [menubar app](#the-menubar-app) (or `bugflow pause fixer`) stops launchd's runs: a session
 going finishes, and no other starts, so a run with more jobs lined up leaves them for later: merges of low-risk fixes
