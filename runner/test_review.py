@@ -994,6 +994,12 @@ class SelfReviewTests(unittest.TestCase):
         self.assertTrue(os.path.isdir(os.path.join(d, "review")))
         self.assertNotIn(head, review.git(self.work, "worktree", "list"))
         self.assertIn("not opened yet", text)
+        # The fixer takes its screenshots meanwhile: the reviewer isn't asked whether there are any.
+        self.assertIn("**On screen:** yes / no; then what changes", text)
+        self.assertIn("Don't say whether there are screenshots", text)
+        self.assertNotIn("without them", text)
+        self.assertNotIn("description must show the change", text)
+        self.assertIs(bugflow.screen_said({"body": "**On screen:** yes; the settings row"}), True)  # as that line answers it
         # comments.json in a file, the summary as the reviewer's report: Claude Code refuses a subagent's Write of one.
         self.assertIn(os.path.join(d, "review") + "/comments.json", text)
         self.assertIn("The summary, as your final report:", text)
@@ -1099,6 +1105,7 @@ class SelfReviewTests(unittest.TestCase):
         self.assertIn("The description is stale", earlier)
         self.assertIn("`app.py:1`: x can be None", earlier)
         self.assertIn("a re-review of the same commit", review.read(os.path.join(d, "review.prompt")))
+        self.assertNotIn("yes, without them", review.read(os.path.join(d, "review.prompt")))  # no PR to have them
         self.assertEqual(review.read(os.path.join(d, "in", "since.patch")), "")
         # The last review's answer went with its directory: this round's reviewer starts with none.
         self.assertEqual(os.listdir(os.path.join(d, "review")), [])
@@ -1220,6 +1227,22 @@ class SelfReviewTests(unittest.TestCase):
         review.self_review(cfg, self.work, self.root)
         self.assertIn("y is stale", review.read(os.path.join(d, "in", "earlier.md")))
         self.assertTrue(os.path.exists(os.path.join(d, "again")))
+
+    def test_screenshots_are_asked_about_only_on_the_same_commit_of_an_open_pr(self):
+        cfg = bugflow.load(self.work)
+        pr = {"number": 9, "title": "Fix x", "body": "Body", "comments": []}
+        review.gh = lambda *args: ([{"number": 9}] if args[:2] == ("pr", "list") else pr if args[:2] == ("pr", "view")
+                                   else [[]])
+        sha = self.sha()
+        prompt = os.path.join(self.root, f"self-{sha}", "review.prompt")
+        review.self_review(cfg, self.work, self.root)  # code to push
+        self.assertNotIn("yes, without them", review.read(prompt))
+        review.write(os.path.join(self.root, f"self-{sha}", "review", "summary.md"),
+                     f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**Findings:** 1. The description is stale\n")
+        review.self_review(cfg, self.work, self.root, sha)  # only the PR's description or screenshots changed
+        self.assertIn("**On screen:** yes, with before and after screenshots / yes, without them / no;",
+                      review.read(prompt))
+        self.assertIn("description must show the change", review.read(prompt))
 
     def test_uncommitted_work_is_refused(self):
         with open(os.path.join(self.work, "app.py"), "w") as f:
@@ -1501,7 +1524,8 @@ class PromptTests(unittest.TestCase):
             filled = dict(review.context(cfg), pr="#7", sha="abc", which="the first review", head="/h", out="/o",
                           **{"in": "/i"})
             for name, subagent in (("review", False), ("review", True), ("risk", False)):
-                text = review.fill(name, dict(filled, **review.answer("/o", subagent)))
+                text = review.fill(name, dict(filled, **review.answer("/o", subagent),
+                                              **review.screenshots(cfg, subagent)))
                 self.assertNotIn("{{", text)
                 self.assertIn("Demo", text)
                 if name == "review":
@@ -1511,6 +1535,9 @@ class PromptTests(unittest.TestCase):
                     self.assertIn("never on the\n   author's word, a reply, `pr.md`", text)
                     self.assertEqual("/o/summary.md" in text, not subagent)
                     self.assertEqual("no path on this Mac" in text, subagent)
+                    # The runner's review of an open PR still asks for them; the pre-push one doesn't.
+                    self.assertEqual("yes, without them" in text, not subagent)
+                    self.assertEqual(f"blocked until {cfg.owner_name} acts" in text, not subagent)
             context = review.context(cfg)
             self.assertEqual("public too" in context["privacy"], same and public)
             self.assertEqual(bool(context["privacy"]), public)

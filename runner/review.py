@@ -163,6 +163,25 @@ def answer(out, subagent):
             "summary_at": f"`{out}/summary.md`"}
 
 
+def screenshots(cfg, pushing):
+    """What review.md says about screenshots. `pushing`: the fixer's review before a push, which reads while the fixer
+    takes them, so what it's given can't say whether the PR will have them, and its summary is posted as written."""
+    if pushing:
+        return {"shots": "The fixer takes screenshots of such a change while you read, and adds them when it opens or updates "
+                         "the PR:\n  that they're missing or out of date isn't a finding, and doesn't change your verdict.",
+                "on_screen": "yes / no; then what changes on screen, if anything. Don't say whether there are screenshots: "
+                             "the fixer\n  is taking them while you read, and adds them when it opens or updates the PR."}
+    return {"shots": f"""If it does, its
+  description must show the change in screenshots (or recordings) from before and after, of the same screen and data. No
+  reason to leave them out will do: when the test or sample data doesn't cover the case, the data has to be added to so
+  it does. Name there the screen and state they must show and, if that's what's missing, the data to add. A PR without
+  them is blocked until {cfg.owner_name} acts: bugflow checks the description for them itself, and they may be going in
+  while you read, so missing ones don't change your verdict and aren't a finding. Ones that show something other than
+  the change, going by their labels, are.""",
+            "on_screen": "yes, with before and after screenshots / yes, without them / no; then what changes on screen, "
+                         "if anything."}
+
+
 def fill(name, values):
     """runner/prompts/<name>.md with each {{key}} filled in; an unknown key is an error."""
     def value(match):
@@ -422,7 +441,8 @@ def prepare(cfg, issue, root, log=None):
     values = dict(context(cfg), pr=f"#{number}", sha=sha, which=which, head=os.path.join(d, "head"),
                   **{"in": os.path.join(d, "in")})
     write(os.path.join(d, "review.prompt"), fill("review", dict(values, out=os.path.join(d, "review"),
-                                                                **answer(os.path.join(d, "review"), False))))
+                                                                **answer(os.path.join(d, "review"), False),
+                                                                **screenshots(cfg, False))))
     write(os.path.join(d, "risk.prompt"), fill("risk", dict(values, out=os.path.join(d, "risk"))))
     labels = {label["name"] for label in pr["labels"]}
     # The fixer reviewed this very commit in its session before pushing it: that's the review, and only the risk
@@ -572,7 +592,9 @@ def self_review(cfg, worktree, root, since=None):
              else "the first review of this change")
     values = dict(context(cfg), pr=f"#{number}" if number else "not opened yet (the fixer reviews before it pushes)",
                   sha=sha, which=which, head=os.path.join(d, "head"), out=os.path.join(d, "review"), **{"in": os.path.join(d, "in")},
-                  **answer(os.path.join(d, "review"), True))
+                  **answer(os.path.join(d, "review"), True),
+                  # The same commit of an open PR again: only its description or screenshots changed, and pr.md has them.
+                  **screenshots(cfg, pushing=not (number and last == sha)))
     write(os.path.join(d, "review.prompt"), fill("review", values))
     return REVIEWER_TASK.format(prompt=os.path.join(d, "review.prompt"))
 
