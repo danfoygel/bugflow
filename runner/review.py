@@ -825,23 +825,28 @@ def post_review(cfg, d, meta):
     if leaks("\n".join([summary, json.dumps(comments), answer])):
         return fail(cfg, meta, "the answer looked like it held a token or key, so nothing was posted")
 
-    lines = diff_lines(read(os.path.join(d, "in", "diff.patch")))
-    on = [c for c in comments if c["line"] in lines.get(c["path"], ())]
-    off = [c for c in comments if c not in on] + post_inline(cfg, meta, on)
-    posted = summary_text(cfg, summary, off, sha, meta.get("self"), meta.get("again"))
     looks_good = said.lower().startswith("looks good")
     # Anyone else's PR with no before and after of what it changes on screen fails its status, as in the Review workflow.
     # The fixer's keeps the verdict: the runner merges it by its own rules (bugflow.shots_wait).
+    # Read before anything is posted, so a GitHub that refuses leaves nothing a retry would post twice.
     blocked = None
     if looks_good and not meta["fixer"]:
         pr = gh("pr", "view", number, "--repo", repo, "--json", "body,labels")
         labels = {label["name"] for label in pr["labels"]}
-        screen = bugflow.screen_said({"body": posted})
+        screen = bugflow.screen_said({"body": summary})
         labeled = bugflow.NO_SCREENSHOTS in labels
         if not bugflow.shows_before_after(pr.get("body")) and (screen or (labeled and screen is None)):
             blocked = labels
         elif labeled:  # shown now, or no longer a change on screen
-            gh_text("pr", "edit", number, "--repo", repo, "--remove-label", bugflow.NO_SCREENSHOTS)
+            try:
+                gh_text("pr", "edit", number, "--repo", repo, "--remove-label", bugflow.NO_SCREENSHOTS)
+            except (RuntimeError, subprocess.TimeoutExpired) as error:
+                print(f"review.py: couldn't take {bugflow.NO_SCREENSHOTS} off PR #{number}: {error}", file=sys.stderr)
+
+    lines = diff_lines(read(os.path.join(d, "in", "diff.patch")))
+    on = [c for c in comments if c["line"] in lines.get(c["path"], ())]
+    off = [c for c in comments if c not in on] + post_inline(cfg, meta, on)
+    posted = summary_text(cfg, summary, off, sha, meta.get("self"), meta.get("again"))
     gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-", input=posted)
     write(os.path.join(marks(cfg), f"done-{sha}"), said + "\n")
     set_status(cfg, sha, "success" if looks_good and blocked is None else "failure",

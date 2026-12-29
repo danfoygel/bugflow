@@ -172,7 +172,8 @@ MEDIA = re.compile(r"!\[(?P<alt>[^\]\n]*)\]\((?P<url>[^)\s]+)[^)\n]*\)|<(?:img|v
 NOT_SHOWN = re.compile(r"<!--.*?-->|^[ \t]*(```|~~~).*?^[ \t]*\1[^\n]*$", re.S | re.M)  # comments and code blocks
 # A table row, a heading or a bold label, or a line of just the word (a `:` or `(dark)` after it), an image after it or not.
 SHOT_LABEL = re.compile(r"^[ \t]*(?:(?:\||#|(?:[-*][ \t]+)?\*\*).*$|"
-                        r"(?:[-*][ \t]+)?[*_]*(?:before|after)\b[*_]*[ \t]*(?:\([^)\n]*\))?[ \t]*:?[*_]*[ \t\r]*(?:$|!\[|<|https?:))", re.I | re.M)
+                        r"(?:[-*][ \t]+)?[*_]*(?:before|after)\b[*_]*[ \t]*(?:\([^)\n]*\))?[ \t]*:?[*_]*[ \t\r]*"
+                        r"(?:$|!\[|<(?:img|video)\b|https://github\.com/user-attachments/))", re.I | re.M)
 # The review's **Findings:** entry, from its first word (on the next line when it's a list), and what says there are none.
 FINDINGS = re.compile(r"^[ \t]*(?:[-*][ \t]+)?\*\*Findings:?\*\*:?\s*(.*)$", re.I | re.M)
 NO_FINDINGS = re.compile(r"[-*_ \t]*(?:none|no findings)\b[*_]*[ \t]*(?:$|[.,;:(–—-])", re.I)

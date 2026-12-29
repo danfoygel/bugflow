@@ -664,6 +664,7 @@ SHOWN = [
     ('Before:\r\n<img width="300" alt="Image" src="https://github.com/user-attachments/assets/aaa" />\r\n\r\nAfter:\r\n'
      '<img width="300" alt="Image" src="https://github.com/user-attachments/assets/bbb" />\r\n', True),
     ("before\n![](https://x/1.png)\nafter (dark): ![](https://x/2.png)", True),
+    ("Before <code>x</code> broke.\nAfter https://x/y it works.\n![](https://x/1.png)\n![](https://x/2.png)", False),
     ("Before this change it was wrong.\nAfter this fix.\n![](https://x/1.png)\n![](https://x/2.png)", False),
     ("[before](https://x/1.mp4) and [after](https://x/2.mp4)", True),
     ("![before and after, side by side](https://x/both.png)", True),

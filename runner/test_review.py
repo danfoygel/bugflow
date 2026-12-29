@@ -808,6 +808,27 @@ class PostFailureTests(unittest.TestCase):
         self.assertIn("--add-label needs-screenshots", calls)
         self.assertIn("add them to the description, then comment `/review`", calls)
 
+    def test_the_label_comes_off_another_pr_once_its_clear(self):
+        import json
+        review.write(os.path.join(self.dir, "meta.json"), json.dumps(
+            {"issue": 5, "pr": "9", "sha": "abc1234", "base": "000", "fixer": False, "rounds": 0}))
+        pr = review.gh("pr", "view")
+        pr["labels"] = [{"name": "needs-screenshots"}]
+        review.gh = via_rest(lambda *args: [[]] if args[0] == "api" else pr)
+        for screen, body, refuse, result in [
+                ("yes", SHOTS, None, "left not the fixer's"), ("no", "", None, "left not the fixer's"),
+                ("no", "", "--remove-label needs-screenshots", "left not the fixer's"),  # refused: the review goes on
+                ("maybe", "", None, "left blocked: it needs before/after screenshots")]:  # not said: it stays
+            self.calls.clear()
+            pr["body"], self.refuse = body, refuse
+            review.write(os.path.join(self.dir, "review", "summary.md"), f"{bugflow.SUMMARY}\n**Verdict:** looks good to "
+                         f"merge\n**Findings:** None.\n**On screen:** {screen}\n")
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(review.post(self.cfg, self.dir), result, screen)
+            calls = "\n".join(self.calls)
+            self.assertEqual("--remove-label needs-screenshots" in calls, screen != "maybe")
+            self.assertIn("-f state=" + ("failure" if screen == "maybe" else "success"), calls)
+
     def test_another_pr_is_rated_but_never_merged(self):
         import json
         review.write(os.path.join(self.dir, "meta.json"), json.dumps(
