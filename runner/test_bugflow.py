@@ -58,6 +58,9 @@ def rest_issue(item):
             "labels": item.get("labels") or [], "comments": len(item.get("comments") or [])}
 
 
+SHOTS = "**Screenshots**\n\n| Before | After |\n|---|---|\n| ![before](https://x/before.png) | ![after](https://x/after.png) |"
+
+
 def via_rest(fake):
     """A stand-in for gh that answers the runner's REST reads (bugflow.labeled, issue_view, issue_comments,
     pr_open_state) from `fake`, a stand-in for gh that answers gh issue list, gh issue view and gh pr view --json
@@ -650,6 +653,38 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(self.run_verify(path), (0, f"{bugflow.CONFIG} has no verify commands: nothing to run.\n"))
 
 
+# A PR's description, and whether it shows a change before and after: test_workflows holds review.yml's copy to these.
+SHOWN = [
+    (SHOTS, True),
+    ("![before](https://x/1.png)\n![after](https://x/2.png)", True),
+    ("![](https://x/before.png?raw=true) ![](https://x/after-dark.png?raw=true)", True),
+    ("### Before\n<img src='https://x/1.png' width=300>\n### After\n<img src='https://x/2.png' width=300>", True),
+    ("**Before:**\nhttps://github.com/user-attachments/assets/aa-1\n**After:**\n"
+     "https://github.com/user-attachments/assets/bb-2", True),
+    ('Before:\r\n<img width="300" alt="Image" src="https://github.com/user-attachments/assets/aaa" />\r\n\r\nAfter:\r\n'
+     '<img width="300" alt="Image" src="https://github.com/user-attachments/assets/bbb" />\r\n', True),
+    ("before\n![](https://x/1.png)\nafter (dark): ![](https://x/2.png)", True),
+    ("Before <code>x</code> broke.\nAfter https://x/y it works.\n![](https://x/1.png)\n![](https://x/2.png)", False),
+    ("Before this change it was wrong.\nAfter this fix.\n![](https://x/1.png)\n![](https://x/2.png)", False),
+    ("[before](https://x/1.mp4) and [after](https://x/2.mp4)", True),
+    ("![before and after, side by side](https://x/both.png)", True),
+    ("", False), (None, False),
+    ("Before this it was wrong; after, it's right.", False),
+    ("![after](https://x/after.png)", False),
+    ("Before this change it was wrong.\n![after](https://x/1.png)\n![after, dark](https://x/2.png)", False),
+    ("| Before | After |\n|---|---|\n| ![](https://x/1.png) | ![](https://x/1.png) |", False),  # the same one twice
+    ("| Before | After |\n|---|---|\n| not possible: the test data doesn't cover it | ![](https://x/1.png) |", False),
+    ("<!-- ![before](https://x/1.png) ![after](https://x/2.png) -->", False),
+    ("```\n![before](https://x/1.png)\n![after](https://x/2.png)\n```", False),
+]
+
+
+class ScreenshotTests(unittest.TestCase):
+    def test_shows_before_after(self):
+        for text, shown in SHOWN:
+            self.assertEqual(bugflow.shows_before_after(text), shown, text)
+
+
 class WorkTests(unittest.TestCase):
     """find_work and open_pr_work against canned `gh` answers."""
 
@@ -680,7 +715,7 @@ class WorkTests(unittest.TestCase):
             return []
         raise AssertionError(f"unexpected gh {args}")
 
-    def pr(self, comments=(), inline=(), state="OPEN", mergeable="MERGEABLE", head="abc1234def", checks=()):
+    def pr(self, comments=(), inline=(), state="OPEN", mergeable="MERGEABLE", head="abc1234def", checks=(), text=""):
         fix = comment("me", f"{bugflow.MARK}\n### {bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/7",
                       "2026-01-01T00:00:00Z")
         self.answers = {
@@ -693,6 +728,7 @@ class WorkTests(unittest.TestCase):
             ("pr", "view", "7"): {"mergeable": mergeable, "commits": [{"committedDate": "2026-01-02T00:00:00Z"}],
                                   "comments": list(comments), "reviews": [], "headRefOid": head,
                                   "statusCheckRollup": list(checks), "state": "OPEN", "labels": [{"name": "fixer"}],
+                                  "body": text,
                                   "author": {"login": "me"}, "isCrossRepository": False},
             ("api",): [list(inline)],
             ("issue", "view", "3"): {"comments": []},
@@ -837,7 +873,7 @@ class WorkTests(unittest.TestCase):
     def test_merges_once_checks_pass(self):
         ok = {"__typename": "CheckRun", "workflowName": "Test", "name": "test", "status": "COMPLETED",
               "conclusion": "SUCCESS", "startedAt": "2026-01-02T01:00:00Z"}
-        good = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** no\n**Reviewed:** `abc1234`",
+        good = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Findings:** None.\n**On screen:** no\n**Reviewed:** `abc1234`",
                        "2026-01-03T00:00:00Z")
         low = comment("github-actions", "### 🛡 Risk (Claude): low\n**Checked:** `abc1234`", "2026-01-03T00:00:01Z")
         reviewed = {"__typename": "StatusContext", "context": "Claude review", "state": "SUCCESS"}
@@ -853,13 +889,13 @@ class WorkTests(unittest.TestCase):
     def test_screenshots_wait_for_a_thumbs_up(self):
         ok = {"__typename": "CheckRun", "workflowName": "Test", "name": "test", "status": "COMPLETED",
               "conclusion": "SUCCESS", "startedAt": "2026-01-02T01:00:00Z"}
-        good = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** yes\n"
+        good = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Findings:** None.\n**On screen:** yes\n"
                        "**Reviewed:** `abc1234`", "2026-01-03T00:00:00Z")
         low = comment("github-actions", "### 🛡 Risk (Claude): low\n**Checked:** `abc1234`", "2026-01-03T00:00:01Z")
         reviewed = {"__typename": "StatusContext", "context": "Claude review", "state": "SUCCESS"}
 
-        def first(labels, comments=(), reactions=()):
-            self.pr(comments=[good, low, *comments], checks=[ok, reviewed])
+        def first(labels, comments=(), reactions=(), text=SHOTS):
+            self.pr(comments=[good, low, *comments], checks=[ok, reviewed], text=text)
             self.answers[("pr", "view", "7")]["labels"] += [{"name": name} for name in ["risk-low", *labels]]
             self.answers = {("api", "repos/me/demo/issues/7/reactions"): [list(reactions)], **self.answers}
             job = bugflow.find_work(self.cfg)[0][0]
@@ -881,22 +917,53 @@ class WorkTests(unittest.TestCase):
                                         "2026-01-03T00:00:01Z"), thumbs], checks=[ok, reviewed])
         self.answers[("pr", "view", "7")]["labels"] += [{"name": "risk-high"}, {"name": "screenshots"}]
         self.assertEqual(self.reasons(), ["#5: approved", "#6: approved"])
-        # Without screenshots it's on hold, not waiting for a 👍: the label comes off.
+        # Without screenshots it's blocked, not waiting for a 👍: the label comes off.
         self.assertEqual(first(["needs-screenshots", "awaiting-approval"]),
                          ("ask", "#3: PR #7 no longer waits for Sam's 👍"))
         self.assertEqual(first(["needs-screenshots"]), ("fix", "#5: approved"))
         self.assertEqual(first(["needs-screenshots"], [thumbs])[0], "merge")  # the owner's 👍 is the input it waited for
-        # On screen by the review's word, without either label: back to the fixer, once.
-        self.assertEqual(first([]), ("review", "#3: PR #7 changes what's on screen but has no screenshots"))
-        answered = comment("me", f"{bugflow.MARK}\nnothing on screen changes", "2026-01-03T00:00:03Z")
-        self.assertEqual(first([], [answered]), ("fix", "#5: approved"))
-        # Once per PR: a later review that says so again (after a push) doesn't send it back a second time.
+        # On screen by the review's word, and not shown before and after, whatever its label says: back to the fixer.
+        missing = ("review", "#3: PR #7 changes what's on screen but has no before/after screenshots")
+        self.assertEqual(first([], text=""), missing)
+        self.assertEqual(first(["screenshots"], text=""), missing)
+        self.assertEqual(first(["screenshots"], text="![after](https://x/after.png)"), missing)
+        # Once per PR: then it's blocked for the owner, whatever the fixer answered, and labeled so once.
+        answered = comment("me", f"{bugflow.MARK}\nthe test data doesn't cover it", "2026-01-03T00:00:03Z")
+        blocked = ("ask", "#3: PR #7 is blocked: it needs before/after screenshots")
+        self.assertEqual(first([], [answered], text=""), blocked)
+        self.assertEqual(first(["needs-screenshots"], [answered], text=""), ("fix", "#5: approved"))
         again = good | {"createdAt": "2026-01-04T00:00:00Z"}
-        self.assertEqual(first([], [answered, again]), ("fix", "#5: approved"))
+        self.assertEqual(first([], [answered, again], text=""), blocked)
+        self.assertEqual(first([], [answered, thumbs | {"createdAt": "2026-01-03T00:00:04Z"}], text="")[0], "merge")
         # A review with findings goes the findings' way, with their two-round cap.
         findings = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes\n**On screen:** yes\n"
                            "**Reviewed:** `abc1234`", "2026-01-03T00:00:02Z")
-        self.assertEqual(first([], [findings]), ("review", "#3: review of PR #7 has findings (round 1)"))
+        self.assertEqual(first([], [findings], text=""), ("review", "#3: review of PR #7 has findings (round 1)"))
+
+    def test_missing_screenshots_on_a_high_risk_fix(self):
+        good = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Findings:** None.\n"
+                       "**On screen:** yes\n**Reviewed:** `abc1234`", "2026-01-03T00:00:00Z")
+        high = comment("github-actions", "### 🛡 Risk (Claude): high\n**Checked:** `abc1234`", "2026-01-03T00:00:01Z")
+        self.pr(comments=[good, high])
+        self.answers[("pr", "view", "7")]["labels"].append({"name": "risk-high"})
+        self.assertEqual(self.reasons()[0], "#3: PR #7 changes what's on screen but has no before/after screenshots")
+
+    def test_findings_in_a_good_review_wait_for_a_thumbs_up(self):
+        ok = {"__typename": "CheckRun", "workflowName": "Test", "name": "test", "status": "COMPLETED",
+              "conclusion": "SUCCESS", "startedAt": "2026-01-02T01:00:00Z"}
+        low = comment("github-actions", "### 🛡 Risk (Claude): low\n**Checked:** `abc1234`", "2026-01-03T00:00:01Z")
+        reviewed = {"__typename": "StatusContext", "context": "Claude review", "state": "SUCCESS"}
+        for findings, kind in [("**Findings:** None.\n", "merge"), ("**Findings:** None\n", "merge"),
+                               ("- **Findings**: none. Finding 1 is fixed.\n", "merge"),
+                               ("**Findings:**\nNone.\n", "merge"), ("**Findings:**\n- None.\n", "merge"),
+                               ("**Findings:**\n1. `a.py:3` small\n", "ask"), ("**Findings:** 1. `a.py:3` small\n", "ask"),
+                               ("**Findings:** None of the earlier ones is fixed.\n", "ask"), ("**Findings:**\n", "ask"),
+                               ("**Findings:** None.\n" + bugflow.OFF_DIFF + "\n- `a.py:9`: far\n", "ask"), ("", "ask")]:
+            good = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n{findings}"
+                           "**On screen:** no\n**Reviewed:** `abc1234`", "2026-01-03T00:00:00Z")
+            self.pr(comments=[good, low], checks=[ok, reviewed])
+            self.answers[("pr", "view", "7")]["labels"].append({"name": "risk-low"})
+            self.assertEqual(bugflow.find_work(self.cfg)[0][0]["kind"], kind, findings)
 
     def test_a_thumbs_up_that_didnt_count_is_said(self):
         from datetime import datetime, timezone
@@ -915,14 +982,14 @@ class WorkTests(unittest.TestCase):
                     f"{local('2026-01-03T00:15:00')} end   o-1 (exit 0): $0.10 done\n")
         ok = {"__typename": "CheckRun", "workflowName": "Test", "name": "test", "status": "COMPLETED",
               "conclusion": "SUCCESS", "startedAt": "2026-01-02T01:00:00Z"}
-        good = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** yes\n"
+        good = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Findings:** None.\n**On screen:** yes\n"
                        "**Reviewed:** `abc1234`", "2026-01-03T00:00:00Z")
         low = comment("github-actions", "### 🛡 Risk (Claude): low\n**Checked:** `abc1234`", "2026-01-03T00:00:01Z")
         reviewed = {"__typename": "StatusContext", "context": "Claude review", "state": "SUCCESS"}
         during = comment("me", "👍", "2026-01-03T00:10:00Z")
 
         def first(comments=(), reactions=()):
-            self.pr(comments=[good, low, *comments], checks=[ok, reviewed])
+            self.pr(comments=[good, low, *comments], checks=[ok, reviewed], text=SHOTS)
             self.answers[("pr", "view", "7")]["labels"] += [{"name": n} for n in ("risk-low", "screenshots", AWAITING)]
             self.answers = {("api", "repos/me/demo/issues/7/reactions"): [list(reactions)], **self.answers}
             job = bugflow.find_work(self.cfg)[0][0]
@@ -1648,7 +1715,7 @@ class StatusTests(unittest.TestCase):
             {"number": 5, "labels": [{"name": "approved"}], "comments": []},
             {"number": 6, "labels": [{"name": "recommend-investigate"}, {"name": "needs-device"}], "comments": []},
         ]
-        summary = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** no",
+        summary = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Findings:** None.\n**On screen:** no",
                           "2026-01-03T00:00:00Z")
         prs = [
             {"number": 7, "isDraft": False, "mergeable": "MERGEABLE", "labels": [{"name": "fixer"}, {"name": "risk-low"}],
@@ -1663,7 +1730,7 @@ class StatusTests(unittest.TestCase):
         self.assertIn("- Waiting on Sam to approve (recommend-fix): 1 (#1)", text)
         self.assertIn("- Waiting on triage: 1 (#2)", text)
         self.assertIn("- Waiting on their PR (pr-open): 1 (#3 (PR #7))", text)
-        self.assertIn("- Merging automatically (the fixer's, low risk, nothing on screen or a 👍, review looks good): "
+        self.assertIn("- Merging automatically (the fixer's, low risk, nothing on screen and no findings, or a 👍): "
                       "1 (#7)", text)
         self.assertIn("- Waiting on Claude's review (pushed since the last one): 1 (#8)", text)
 
@@ -1692,24 +1759,33 @@ class StatusTests(unittest.TestCase):
         cfg = bugflow.load(checkout())
         fix = comment("me", f"### {bugflow.FIX_READY}\nhttps://github.com/me/demo/pull/7", "2026-01-01T00:00:00Z")
         issues = [{"number": 3, "labels": [{"name": "pr-open"}], "comments": [fix]}]
-        good = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** no",
+        good = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Findings:** None.\n**On screen:** no",
                        "2026-01-03T00:00:00Z")
-        on_screen = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** yes",
+        on_screen = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Findings:** None.\n**On screen:** yes",
                             "2026-01-03T00:00:00Z")
 
-        def state(labels, comments=(good,)):
-            pr = {"number": 7, "isDraft": False, "mergeable": "MERGEABLE", "comments": list(comments),
-                  "labels": [{"name": name} for name in ["fixer"] + labels],
+        def state(labels, comments=(good,), text=SHOTS, number=7):
+            pr = {"number": number, "body": text, "isDraft": False, "mergeable": "MERGEABLE", "comments": list(comments),
+                  "labels": [{"name": name} for name in (["fixer"] if number == 7 else []) + labels],
                   "commits": [{"committedDate": "2026-01-02T00:00:00Z"}]}
             return [(p["group"], p["note"]) for p in bugflow.status_data(cfg, issues, [pr])["prs"]][0]
 
-        self.assertEqual(state(["risk-low"]), ("automerge", ""))
+        self.assertEqual(state(["risk-low"], text="Wording"), ("automerge", ""))
+        self.assertEqual(state(["risk-low"]), ("thumbs", ""))  # it has screenshots, whatever the review says
         self.assertEqual(state(["risk-low", "screenshots"]), ("thumbs", ""))
         self.assertEqual(state(["risk-high"]), ("merge", "high risk"))
         self.assertEqual(state(["risk-high", "screenshots"]), ("merge", "high risk"))
         self.assertEqual(state(["sensitive-area", "screenshots"]), ("merge", "sensitive area"))
         self.assertEqual(state(["risk-low", "needs-screenshots"]), ("screenshots", ""))
-        self.assertEqual(state(["risk-low"], [on_screen]), ("screenshots", ""))  # the review says so; no screenshots
+        missing = ("fixer", "before/after screenshots, for bugs #3")
+        self.assertEqual(state(["risk-low"], [on_screen], ""), missing)  # the review says so; no screenshots
+        self.assertEqual(state(["risk-high"], [on_screen], ""), missing)  # whatever its risk
+        tried = comment("me", f"{bugflow.MARK}\nno test data for it", "2026-01-03T00:00:01Z")
+        self.assertEqual(state(["risk-low"], [on_screen, tried], ""), ("screenshots", ""))
+        # The owner's own PR is blocked on them the same way.
+        self.assertEqual(state([], [on_screen], "", number=8), ("screenshots", ""))
+        self.assertEqual(state([], [on_screen], number=8), ("merge", ""))
+        self.assertEqual(state([], [good], "", number=8), ("merge", ""))
         self.assertEqual(state(["risk-low", "screenshots"], [on_screen]), ("thumbs", ""))
         self.assertEqual(state(["risk-low", "screenshots", "hold"]), ("merge", "on hold"))
         unsaid = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge", "2026-01-03T00:00:00Z")
@@ -1717,10 +1793,10 @@ class StatusTests(unittest.TestCase):
         thumbs = comment("me", "👍", "2026-01-03T00:00:01Z")
         self.assertEqual(state(["risk-low", "screenshots"], [good, thumbs]), ("automerge", ""))
         # Measured from the head's first review: a second review of it after the 👍 (a /review) doesn't cancel it.
-        reviewed = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** yes\n"
+        reviewed = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Findings:** None.\n**On screen:** yes\n"
                            "**Reviewed:** `abc1234`", "2026-01-03T00:00:00Z")
         again = reviewed | {"createdAt": "2026-01-03T00:00:05Z"}
-        pr = {"number": 7, "isDraft": False, "mergeable": "MERGEABLE", "headRefOid": "abc1234def",
+        pr = {"number": 7, "isDraft": False, "mergeable": "MERGEABLE", "headRefOid": "abc1234def", "body": SHOTS,
               "comments": [reviewed, thumbs, again], "labels": [{"name": n} for n in ("fixer", "risk-low", "screenshots")],
               "commits": [{"committedDate": "2026-01-02T00:00:00Z"}]}
         self.assertEqual(bugflow.status_data(cfg, issues, [pr])["prs"][0]["group"], "automerge")
@@ -1747,7 +1823,7 @@ class StatusTests(unittest.TestCase):
         text = "\n".join(bugflow.status_lines(cfg, issues, [
             {"number": 7, "isDraft": False, "mergeable": "CONFLICTING", "labels": [], "comments": [],
              "commits": [{"committedDate": "2026-01-02T00:00:00Z"}]}]))
-        self.assertIn("- Waiting on the fixer: review findings, Sam's comments, conflicts or failing checks: 1 "
+        self.assertIn("- Waiting on the fixer: review findings, screenshots, Sam's comments, conflicts or failing checks: 1 "
                       "(#7 conflicts with main, for bugs #3)", text)
 
     def test_nothing_waits_on_the_owner_while_checks_run(self):
@@ -1925,13 +2001,14 @@ class StatusTests(unittest.TestCase):
                   issue(4, ["recommend-fix", "approved", "fixing"]), issue(5, ["recommend-fix"], [blocked]),
                   issue(6, ["pr-open", "approved", "recommend-fix"], [fix]), issue(8, ["broken-main", "approved"]),
                   issue(9, ["pr-open", "approved"], [fix | {"body": fix["body"].replace("/7", "/70")}])]
-        summary = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** yes",
+        summary = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Findings:** None.\n**On screen:** yes",
                           "2026-01-03T00:00:00Z")
         rating = comment("github-actions", f"{bugflow.RISK} low\n- wording only", "2026-01-03T00:00:01Z")
         pr7 = {"number": 7, "title": "Fix 6", "url": "p7", "isDraft": False, "mergeable": "MERGEABLE",
                "labels": [{"name": n} for n in ("fixer", "risk-low", "screenshots")], "createdAt": "2026-01-06T01:00:00Z",
+               "body": SHOTS,
                "commits": [{"committedDate": "2026-01-02T00:00:00Z"}], "comments": [summary, rating]}
-        mine = {"number": 10, "title": "Mine", "url": "p10", "isDraft": False, "mergeable": "MERGEABLE", "labels": [],
+        mine = {"number": 10, "title": "Mine", "url": "p10", "body": SHOTS, "isDraft": False, "mergeable": "MERGEABLE", "labels": [],
                 "createdAt": "2026-01-07T00:00:00Z", "commits": [{"committedDate": "2026-01-02T00:00:00Z"}],
                 "comments": [summary, rating]}
         closed = [issue(11, [], [fixed], "2025-12-01T00:00:00Z"), issue(12, [], [], "2025-12-02T00:00:00Z")]
@@ -1997,7 +2074,7 @@ class StatusTests(unittest.TestCase):
         step = merge_step(9, bugflow.status_data(cfg, issues, [pr7, mine], closed)["items"])
         self.assertEqual(step["why"], "Its PR is merged or closed: a check failed beside another session, so the "
                                       "fixer's next run closes out the issue first, with nothing beside it")
-        self.assertEqual(states(10, "pr"), ("dddsy", "Ready: merge it"))
+        self.assertEqual(states(10, "pr"), ("ddddy", "Ready: merge it"))
         item = next(i for i in found if i["number"] == 11)
         self.assertEqual((states(11)[0], item["fixed"]), ("dddddddd", {"commit": "abc1234def",
                                                                       "merged_at": "2026-01-04T00:00:00Z"}))
@@ -2092,20 +2169,28 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(own(dict(theirs, mergeable="MERGEABLE")), ("ad-s-", "Claude reviews the latest push"))
         # The owner's own is rated too: a high rating is theirs to read, beside the merge that's theirs anyway.
         reviewed = dict(theirs, mergeable="MERGEABLE", commits=pr7["commits"])
-        self.assertEqual(own(dict(reviewed, comments=[summary, risky])), ("ddysy", "High risk: read why on the PR"))
+        self.assertEqual(own(dict(reviewed, comments=[summary, risky])), ("ddydy", "High risk: read why on the PR"))
         self.assertEqual(own(dict(reviewed, comments=[summary, risky], mergeable="CONFLICTING")),
-                         ("ddysy", "Conflicts with main: run shipit in its session · High risk: read why on the PR"))
-        self.assertEqual(own(dict(reviewed, comments=[summary, rating])), ("dddsy", "Ready: merge it"))
+                         ("ddydy", "Conflicts with main: run shipit in its session · High risk: read why on the PR"))
+        self.assertEqual(own(dict(reviewed, comments=[summary, rating])), ("ddddy", "Ready: merge it"))
+        # Changed on screen and not shown before and after: that's what blocks it, said first, whatever its rating.
+        why = f"{bugflow.SHOTS_BLOCKED}. Add them to its description, then comment /review"
+        self.assertEqual(own(dict(reviewed, comments=[summary, rating], body="")), ("dddy-", why))
+        self.assertEqual(own(dict(reviewed, comments=[summary, risky], body="")), ("ddyy-", why))
         bad = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** merge after fixes", "2026-01-03T00:00:00Z")
         self.assertEqual(states_of(dict(pr7, comments=[bad]))[1],
                          "The fixer addresses the review's findings (round 1)")
-        nothing = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** no",
+        nothing = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Findings:** None.\n**On screen:** no",
                           "2026-01-03T00:00:00Z")
-        plain = dict(pr7, comments=[nothing, rating], labels=[{"name": "fixer"}, {"name": "risk-low"}])
+        plain = dict(pr7, comments=[nothing, rating], body="Wording", labels=[{"name": "fixer"}, {"name": "risk-low"}])
         self.assertEqual(states_of(plain), ("ddddddsa", "bugflow merges it at its next check"))
         held = dict(pr7, labels=[{"name": n} for n in ("fixer", "risk-low", "needs-screenshots")])
         self.assertEqual(states_of(held)[1],
-                         "On hold, no screenshots: reply on the PR, or 👍 to merge without")
+                         f"{bugflow.SHOTS_BLOCKED}. Reply on the PR with how, or 👍 to go without")
+        self.assertEqual(states_of(dict(pr7, body="")), ("dddddda-", "The fixer adds before/after screenshots"))
+        listed = dict(nothing, body=nothing["body"].replace("None.", "\n1. `a.py:3` small"))
+        self.assertEqual(states_of(dict(plain, comments=[listed, rating])),
+                         ("ddddddy-", "👍 to merge: its review looks good but lists findings"))
         # A 👍 reaction counts there too, and on one whose review doesn't say whether it's on screen.
         self.assertEqual(states_of(dict(held, reactions=liked["reactions"])),
                          ("ddddddda", "bugflow merges it at its next check"))
@@ -2528,7 +2613,7 @@ class AutofixTests(unittest.TestCase):
         self.assertEqual(seen(dict(conflicting, autofix=working))[1:3],
                          ("Conflicts with main: its Claude session seems idle", "conflicts"))
         text = "\n".join(bugflow.status_lines(cfg, [], [dict(pr, autofix=working)]))
-        self.assertIn("- Waiting on a Claude session's Auto-fix: review findings, conflicts or failing checks: 1 "
+        self.assertIn("- Waiting on a Claude session's Auto-fix: review findings, screenshots, conflicts or failing checks: 1 "
                       "(#10 review findings)", text)
 
     def test_status_json_reads_them(self):
@@ -3017,7 +3102,7 @@ class GraphQLStatusTests(unittest.TestCase):
                          {"commit": "abc1234def", "merged_at": "2026-02-27T00:00:01Z"})
 
     def test_shaped_as_gh_gives_it(self):
-        pr = {"number": 4, "title": "t", "url": "u", "isDraft": False, "mergeable": "MERGEABLE", "createdAt": "c",
+        pr = {"number": 4, "title": "t", "url": "u", "body": "b", "isDraft": False, "mergeable": "MERGEABLE", "createdAt": "c",
               "headRefOid": "abc", "headRefName": "claude/bug-3-x", "labels": [{"name": "fixer"}], "comments": [comment("me", "hi", "x")],
               "commits": [{"committedDate": "2026-01-01T00:00:00Z"}],
               "statusCheckRollup": [{"__typename": "CheckRun", "name": "test", "status": "COMPLETED",

@@ -49,7 +49,7 @@ Copy `BUGFLOW/templates/bugflow.json` and `BUGFLOW/templates/bugflow.md` to the 
   guards a rule or runs unattended) by path, as places to read closely: a sound change there is still low. Only its
   "Sensitive areas" list waits for the owner even when it's right (rated "sensitive area", not high), so keep that short
   (an older `bugflow.md` calls the list "always high": reword it). `Fix` says how to run the app from a worktree and screenshot it (every
-  fix PR that changes the screen must show it in screenshots), with which sample data. If the app can't reach its screens there with sample
+  fix PR that changes the screen must show it in before and after screenshots, or it's blocked), with which sample data. If the app can't reach its screens there with sample
   data (a simulator that stops at sign-in or onboarding, say), offer to add a debug-only way in (a launch argument that
   opens a named screen with sample data) and name it in `Fix`: without one, each fix works out its own, which costs
   minutes of builds every time. Have it give a sign once the screen is up (a file it writes in its data container, a

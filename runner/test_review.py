@@ -9,7 +9,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bugflow  # noqa: E402
 import review  # noqa: E402
-from test_bugflow import VALUES, checkout, comment, via_rest  # noqa: E402
+from test_bugflow import SHOTS, VALUES, checkout, comment, via_rest  # noqa: E402
 
 PATCH = """diff --git a/src/app.py b/src/app.py
 index 1111111..2222222 100644
@@ -75,7 +75,7 @@ class RiskTests(unittest.TestCase):
 RUN = {"__typename": "CheckRun", "workflowName": "Test", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS",
        "startedAt": "2026-01-02T01:00:00Z"}
 REVIEWED_OK = {"__typename": "StatusContext", "context": "Claude review", "state": "SUCCESS"}
-LOOKS_GOOD = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** no\n"
+LOOKS_GOOD = comment("github-actions", f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Findings:** None.\n**On screen:** no\n"
                      "**Reviewed:** `abc1234`",
                      "2026-01-03T00:00:00Z")
 RATED_LOW = comment("github-actions", "### 🛡 Risk (Claude): low\n- wording\n\n**Checked:** `abc1234`",
@@ -175,7 +175,7 @@ class MergeTests(unittest.TestCase):
                             ("- **On screen:** yes\n", "hold"),  # as a bullet
                             ("**On screen:** maybe\n", "thumbs"),  # neither yes nor no: fails closed
                             ("**On screen:**\nyes\n", "thumbs")]:  # the word on the next line: not read
-            summary = LOOKS_GOOD | {"body": f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n{said}"
+            summary = LOOKS_GOOD | {"body": f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Findings:** None.\n{said}"
                                             "**Reviewed:** `abc1234`"}
             self.assertEqual(bugflow.merge_state(cfg, ready | {"comments": [summary, RATED_LOW]}, [], []), state, said)
 
@@ -195,6 +195,7 @@ class MergeTests(unittest.TestCase):
 
         on_screen = LOOKS_GOOD | {"body": LOOKS_GOOD["body"].replace("**On screen:** no", "**On screen:** yes")}
         ready = self.pr(headRefOid="abc1234def", labels=[{"name": "fixer"}, {"name": "risk-low"}, {"name": "screenshots"}],
+                        body=SHOTS,
                         comments=[on_screen, RATED_LOW, comment("me", "👍", "2026-01-03T00:10:00Z")],
                         statusCheckRollup=[RUN, REVIEWED_OK], author={"login": "me"}, isCrossRepository=False)
         self.assertEqual(bugflow.merge_state(cfg, ready, [], []), "ready")
@@ -390,9 +391,9 @@ class MergeLaterTests(unittest.TestCase):
         saved = (review.gh_text, review.gh)
         self.addCleanup(lambda: setattr(review, "gh_text", saved[0]) or setattr(review, "gh", saved[1]))
         review.gh_text = lambda *args, input=None: self.calls.append(" ".join(args) + (input or "")) or ""
-        self.files, self.labels = [], []
+        self.files, self.labels, self.said = [], [], [comment("me", "👍", "2026-01-01T00:00:00Z")]
         review.gh = via_rest(lambda *args: (([self.files] if args[1].endswith("/files") else [[]]) if args[0] == "api"
-                                            else {"comments": [fix], "labels": self.labels} if args[0] == "issue"
+                                            else {"comments": [*self.said, fix], "labels": self.labels} if args[0] == "issue"
                                             else self.pr))
 
     def test_merges_the_checked_commit(self):
@@ -467,6 +468,7 @@ class MergeLaterTests(unittest.TestCase):
 
     def test_a_thumbs_up_merges_one_on_screen_but_never_a_high_risk_fix(self):
         self.pr["labels"].append({"name": "screenshots"})
+        self.pr["body"] = SHOTS
         self.assertTrue(review.merge_later(self.cfg, 5).startswith("#5: left PR #9: not a low-risk fix"))
         self.pr["comments"].append(comment("me", ":+1:", "2026-01-03T00:00:05Z"))
         self.assertEqual(review.merge_later(self.cfg, 5), "#5: merged PR #9 (abc1234)")
@@ -486,10 +488,11 @@ class MergeLaterTests(unittest.TestCase):
 
     def test_ask_labels_it_once(self):
         self.pr["labels"].append({"name": "screenshots"})
+        self.pr["body"] = SHOTS
         self.assertEqual(review.ask(self.cfg, 5), "#5: PR #9 labeled awaiting-approval")
         calls = "\n".join(self.calls)
         self.assertIn("pr edit 9 --repo me/demo --add-label awaiting-approval", calls)
-        self.assertIn("### 👀 Waiting for Sam's 👍\nIt changes what's on screen: check the screenshots", calls)
+        self.assertIn("### 👀 Waiting for Sam's 👍\nIt changes what's on screen: check the before and after screenshots", calls)
         self.assertNotIn("pr merge", calls)
         self.calls.clear()
         self.pr["labels"].append({"name": "awaiting-approval"})
@@ -527,6 +530,7 @@ class MergeLaterTests(unittest.TestCase):
             f.write(f"{local('2026-01-03T00:05:00')} start s-1 (small: sonnet, medium): #3: approved\n"
                     f"{local('2026-01-03T00:15:00')} end   s-1 (exit 0): $0.10 done\n")
         self.pr["labels"] += [{"name": "screenshots"}, {"name": "awaiting-approval"}]
+        self.pr["body"] = SHOTS
         self.pr["comments"].append(comment("me", "👍", "2026-01-03T00:10:00Z"))
         self.assertEqual(review.ask(self.cfg, 5), "#5: said on PR #9 that Sam's 👍 didn't count")
         said = "\n".join(self.calls)
@@ -560,6 +564,7 @@ class MergeLaterTests(unittest.TestCase):
 
     def test_ask_holds_what_the_owner_must_merge_instead(self):
         self.pr["labels"].append({"name": "screenshots"})
+        self.pr["body"] = SHOTS
         self.files = [{"filename": ".github/workflows/test.yml", "status": "modified", "patch": "@@ -1 +1 @@\n-a\n+b"}]
         self.assertEqual(review.ask(self.cfg, 5),
                          "#5: PR #9 not labeled awaiting-approval: held: it changes `.github/workflows/test.yml`")
@@ -567,6 +572,53 @@ class MergeLaterTests(unittest.TestCase):
         self.assertIn("--add-label hold", calls)
         self.assertNotIn("awaiting-approval", calls)
         self.assertNotIn("Waiting for", calls)
+
+    def test_only_work_the_owner_approved_merges_by_itself(self):
+        for said in ([], [comment("someone", "👍", "2026-01-01T00:00:00Z")],
+                     [comment("me", f"{bugflow.MARK}\n/approve", "2026-01-01T00:00:00Z")]):  # the fixer posts as them
+            self.said = said
+            self.calls.clear()
+            self.assertEqual(review.merge_later(self.cfg, 5), "#5: left PR #9: held: Sam never approved #5 with a 👍 or "
+                                                              "`/approve` there")
+            self.assertIn("--add-label hold", self.calls[0])
+            self.assertFalse(any(c.startswith("pr merge") for c in self.calls))
+        # Their 👍 on the PR itself is one.
+        self.calls.clear()
+        self.pr["comments"].append(comment("me", "👍", "2026-01-03T00:00:05Z"))
+        self.assertEqual(review.merge_later(self.cfg, 5), "#5: merged PR #9 (abc1234)")
+
+    def test_every_issue_of_a_grouped_fix_was_approved(self):
+        yes = comment("me", "/approve", "2026-01-01T00:00:00Z")
+        ready = comment("me", f"### {bugflow.FIX_READY}\n**Fixed together with:** #6, #7", "2026-01-01T00:00:01Z")
+        said = {6: [yes], 7: []}
+        seen = []
+
+        def gh(*args):
+            n = int(args[1].split("/issues/")[1].split("/")[0])
+            seen.append(n)
+            return [[{"user": {"login": c["author"]["login"]}, "body": c["body"], "created_at": c["createdAt"]}
+                     for c in said[n]]]
+
+        issue = {"number": 5, "comments": [yes, ready]}
+        self.assertEqual(bugflow.unapproved(self.cfg, issue, gh), 7)
+        said[7] = [yes]
+        self.assertIsNone(bugflow.unapproved(self.cfg, issue, gh))
+        self.assertEqual(seen, [6, 7, 6, 7])
+
+    def test_ask_says_screenshots_block_it_once(self):
+        self.pr["comments"][0] = LOOKS_GOOD | {"body": LOOKS_GOOD["body"].replace("screen:** no", "screen:** yes")}
+        self.assertEqual(review.ask(self.cfg, 5), "#5: PR #9 already labeled as it should be")  # the fixer's go first
+        self.assertEqual(self.calls, [])
+        self.pr["comments"].append(comment("me", f"{bugflow.MARK}\nno test data for it", "2026-01-03T00:00:05Z"))
+        self.assertEqual(review.ask(self.cfg, 5), "#5: PR #9 blocked: it needs before/after screenshots")
+        calls = "\n".join(self.calls)
+        self.assertIn("pr edit 9 --repo me/demo --add-label needs-screenshots", calls)
+        self.assertIn("### ⛔ Blocked: needs before/after screenshots", calls)
+        self.assertIn("it waits for Sam: reply here", calls)
+        self.calls.clear()
+        self.pr["labels"].append({"name": "needs-screenshots"})
+        self.assertEqual(review.ask(self.cfg, 5), "#5: PR #9 already labeled as it should be")
+        self.assertEqual(self.calls, [])
 
     def test_leaves_it_while_checks_run(self):
         self.pr["statusCheckRollup"] = [RUN | {"status": "QUEUED", "conclusion": ""}]
@@ -637,13 +689,15 @@ class PostFailureTests(unittest.TestCase):
         review.write(os.path.join(self.dir, "meta.json"), json.dumps(
             {"issue": 5, "pr": "9", "sha": "abc1234", "base": "000", "fixer": True, "rounds": 0}))
         review.write(os.path.join(self.dir, "review", "summary.md"),
-                     f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** no\n")
+                     f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Findings:** None.\n**On screen:** no\n")
         review.write(os.path.join(self.dir, "risk", "risk.md"), "low\n- wording\n")
         self.calls, self.refuse, self.checks, self.files = [], None, [RUN], []
+        self.approved = [comment("me", "👍", "2026-01-01T00:00:00Z")]
         saved = (review.gh_text, review.gh)
         self.addCleanup(lambda: setattr(review, "gh_text", saved[0]) or setattr(review, "gh", saved[1]))
         review.gh_text = self.gh_text
         review.gh = via_rest(lambda *args: ([self.files] if args[1].endswith("/files") else [[]]) if args[0] == "api"
+                             else {"comments": self.approved} if args[0] == "issue"
                              else {"headRefOid": "abc1234", "headRefName": "claude/bug-5-fix", "state": "OPEN",
                                    "mergeable": "MERGEABLE", "labels": [], "comments": [], "reviews": [],
                                    "commits": [{"committedDate": "2026-01-02T00:00:00Z"}],
@@ -695,16 +749,16 @@ class PostFailureTests(unittest.TestCase):
 
     def test_a_fix_on_screen_waits_for_a_thumbs_up(self):
         pr = review.gh("pr", "view")
-        pr["labels"] = [{"name": "screenshots"}]
+        pr["labels"], pr["body"] = [{"name": "screenshots"}], SHOTS
         review.gh = via_rest(lambda *args: [[]] if args[0] == "api" else pr)
         self.assertEqual(review.post(self.cfg, self.dir), "left waiting for Sam's 👍: it changes what's on screen")
         self.assertNotIn("pr merge", "\n".join(self.calls))
-        # The review says it's on screen, and the PR shows it nowhere: on hold.
-        pr["labels"] = []
+        # The review says it's on screen, and the PR doesn't show it before and after: blocked.
+        pr["labels"], pr["body"] = [], "The test data doesn't cover it.\n![after](https://x/after.png)"
         review.write(os.path.join(self.dir, "review", "summary.md"),
-                     f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**On screen:** yes, with no screenshots\n")
+                     f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Findings:** None.\n**On screen:** yes, without them\n")
         self.assertEqual(review.post(self.cfg, self.dir),
-                         "left on hold: it changes what's on screen, but shows it in no screenshots")
+                         "left blocked: it changes what's on screen, but has no before/after screenshots")
         self.assertNotIn("pr merge", "\n".join(self.calls))
 
     def test_a_same_commit_re_review_waits_for_a_thumbs_up(self):
@@ -725,10 +779,55 @@ class PostFailureTests(unittest.TestCase):
         self.assertEqual(bugflow.thumbs_wait({bugflow.NO_SCREENSHOTS}, {"body": summary}), "screenshots")
         # The mark posted while #200's answers held fixes still holds a PR open since.
         self.assertEqual(bugflow.thumbs_wait(set(), {"body": f"{bugflow.SUMMARY}\n{bugflow.ANSWERED_MARK}\n"}), "again")
-        closed = f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Closed on an answer:** 1. The description\n"
+        closed = f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Findings:** None.\n**Closed on an answer:** 1. The description\n"
         self.assertEqual(bugflow.thumbs_wait(set(), {"body": closed + "**On screen:** no\n"}), "again")
         self.assertIsNone(bugflow.thumbs_wait(set(), {"body": closed.replace("1. The description", "None.")
                                                       + "**On screen:** no\n"}))
+
+    def test_a_good_review_with_findings_waits_for_a_thumbs_up(self):
+        review.write(os.path.join(self.dir, "review", "summary.md"), f"{bugflow.SUMMARY}\n**Verdict:** looks good to "
+                     "merge\n**Findings:**\n1. `a.py:3` small\n**On screen:** no\n")
+        self.assertEqual(review.post(self.cfg, self.dir),
+                         "left waiting for Sam's 👍: its review looks good but lists findings")
+        self.assertNotIn("pr merge", "\n".join(self.calls))
+
+    def test_work_the_owner_never_approved_is_held(self):
+        self.approved = []
+        self.assertEqual(review.post(self.cfg, self.dir), "left held: Sam never approved #5 with a 👍 or `/approve` there")
+        self.assertNotIn("pr merge", "\n".join(self.calls))
+
+    def test_another_pr_without_screenshots_fails_its_status(self):
+        import json
+        review.write(os.path.join(self.dir, "meta.json"), json.dumps(
+            {"issue": 5, "pr": "9", "sha": "abc1234", "base": "000", "fixer": False, "rounds": 0}))
+        review.write(os.path.join(self.dir, "review", "summary.md"), f"{bugflow.SUMMARY}\n**Verdict:** looks good to "
+                     "merge\n**Findings:** None.\n**On screen:** yes, without them\n")
+        self.assertEqual(review.post(self.cfg, self.dir), "left blocked: it needs before/after screenshots")
+        calls = "\n".join(self.calls)
+        self.assertIn(f"-f state=failure -f context=Claude review -f description={bugflow.SHOTS_BLOCKED}", calls)
+        self.assertIn("--add-label needs-screenshots", calls)
+        self.assertIn("add them to the description, then comment `/review`", calls)
+
+    def test_the_label_comes_off_another_pr_once_its_clear(self):
+        import json
+        review.write(os.path.join(self.dir, "meta.json"), json.dumps(
+            {"issue": 5, "pr": "9", "sha": "abc1234", "base": "000", "fixer": False, "rounds": 0}))
+        pr = review.gh("pr", "view")
+        pr["labels"] = [{"name": "needs-screenshots"}]
+        review.gh = via_rest(lambda *args: [[]] if args[0] == "api" else pr)
+        for screen, body, refuse, result in [
+                ("yes", SHOTS, None, "left not the fixer's"), ("no", "", None, "left not the fixer's"),
+                ("no", "", "--remove-label needs-screenshots", "left not the fixer's"),  # refused: the review goes on
+                ("maybe", "", None, "left blocked: it needs before/after screenshots")]:  # not said: it stays
+            self.calls.clear()
+            pr["body"], self.refuse = body, refuse
+            review.write(os.path.join(self.dir, "review", "summary.md"), f"{bugflow.SUMMARY}\n**Verdict:** looks good to "
+                         f"merge\n**Findings:** None.\n**On screen:** {screen}\n")
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(review.post(self.cfg, self.dir), result, screen)
+            calls = "\n".join(self.calls)
+            self.assertEqual("--remove-label needs-screenshots" in calls, screen != "maybe")
+            self.assertIn("-f state=" + ("failure" if screen == "maybe" else "success"), calls)
 
     def test_another_pr_is_rated_but_never_merged(self):
         import json

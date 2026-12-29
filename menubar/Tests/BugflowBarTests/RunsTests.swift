@@ -391,7 +391,7 @@ final class RunsTests: XCTestCase {
         XCTAssertEqual(RunStep.of(tier: "large", reasons: ["#7: needs device data"]), [.deviceData])
         for reason in ["#5: review of PR #31 has findings (round 1)", "#5: PR #31 conflicts with main",
                        "#5: PR #31 has failing checks", "#5: Dan commented on PR #31",
-                       "#5: PR #31 changes what's on screen but has no screenshots"] {
+                       "#5: PR #31 changes what's on screen but has no before/after screenshots"] {
             XCTAssertEqual(RunStep.of(tier: "small", reasons: [reason]), [.addressReview], reason)
         }
         // Before tiers, one session took every job, close-outs first.
