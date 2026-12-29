@@ -753,6 +753,15 @@ def feedback(cfg, item):
     return from_owner(cfg, item) and not THUMBS_UP.match(body(item))
 
 
+def unanswered(cfg, pr):
+    """Whether the owner has commented on an open fix PR (gh pr view's commits, comments) since its last commit and the
+    fixer's last reply, whichever is later, so the fixer has it to answer: check_pr's cutoff, but for the inline
+    comments and reviews, which the status doesn't read. One it answered without a commit isn't its work any more."""
+    handled = max([when(c["committedDate"]) for c in pr["commits"]]
+                  + [when(c["createdAt"]) for c in pr["comments"] if MARK in body(c)])
+    return any(feedback(cfg, c) and when(c["createdAt"]) > handled for c in pr["comments"])
+
+
 def from_review(owner, item):
     """Posted by a review: the Review workflow (github-actions), or the local review (as the owner, marked). The mark
     alone proves nothing: anyone who can comment can type it, BugFiler's reporters too (by_owner)."""
@@ -2059,7 +2068,7 @@ def stalled_findings(cfg, pr, fix):
     last_commit = max(when(c["committedDate"]) for c in pr["commits"])
     if not summaries or when(summaries[-1]["createdAt"]) < last_commit or verdict_looks_good(summaries[-1]):
         return False
-    if fix and (any(feedback(cfg, c) and when(c["createdAt"]) > last_commit for c in comments)
+    if fix and (unanswered(cfg, pr)
                 or (sum(ADDRESSED in body(c) for c in comments) < 2 and SELF_MARK not in body(summaries[-1]))):
         return False
     return not autofix(pr, summaries[-1]["createdAt"])
@@ -2132,7 +2141,7 @@ def pr_state(cfg, pr, fix_prs):
     last_commit = max(when(c["committedDate"]) for c in pr["commits"])
     if not summaries or when(summaries[-1]["createdAt"]) < last_commit:
         return "review", ""
-    if issue and any(feedback(cfg, c) and when(c["createdAt"]) > last_commit for c in comments):
+    if issue and unanswered(cfg, pr):
         return "fixer", f"{cfg.owner_name}'s comment, for bugs {issue}"
     if verdict_looks_good(summaries[-1]):
         # bugflow's runner merges the fixer's low-risk PRs itself (unless labeled hold): with nothing on screen at
@@ -2263,7 +2272,7 @@ def pr_steps(cfg, pr, issue):
                                                          else "its conflicts with main are resolved"))
     elif not reviewed_head:
         out["review"] = step("auto", "Claude reviews the latest push", going=True)
-    elif fixer and any(feedback(cfg, c) and when(c["createdAt"]) > last_commit for c in comments):
+    elif fixer and unanswered(cfg, pr):
         out["review"] = step("auto", f"The fixer answers {cfg.owner_name}'s comment")
     elif good:
         out["review"] = step("done", "Claude's review: looks good to merge")

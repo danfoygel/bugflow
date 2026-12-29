@@ -2048,6 +2048,14 @@ class StatusTests(unittest.TestCase):
         gave_up = comment("me", f"{bugflow.MARK}\n### ⚠️ {bugflow.CONFLICTS_LEFT}", "2026-01-05T00:00:00Z")
         self.assertEqual(states_of(dict(high, mergeable="CONFLICTING", comments=[summary, risky, gave_up])),
                          ("dddddydy", "Conflicts with main · High risk: read why on the PR"))
+        # The owner's comment is the fixer's until it answers, with a push or without: then the PR is the owner's again.
+        asked = dict(high, comments=[summary, risky, comment("me", "Why delete these?", "2026-01-04T00:00:00Z")])
+        self.assertEqual(states_of(asked)[0], "dddad-d-")
+        answered = dict(asked, comments=asked["comments"] + [
+            comment("me", f"{bugflow.MARK}\nThey're unused.", "2026-01-04T01:00:00Z")])
+        self.assertEqual(states_of(answered), ("dddddydy", "High risk: read why on the PR, then merge it yourself"))
+        group = lambda pr: bugflow.status_data(cfg, issues, [pr], closed)["prs"][0]["group"]
+        self.assertEqual((group(asked), group(answered)), ("fixer", "merge"))
         # The rating, not the label: a risk-low label without a rating since the latest review is still being rated.
         self.assertEqual(states_of(dict(liked, comments=[summary])),
                          ("dddddad-", "Claude rates its risk"))
