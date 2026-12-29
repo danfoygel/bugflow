@@ -90,12 +90,14 @@ echo "source=\${BUGFLOW_SOURCE:-}" >>"$T/claude-sources"
 rmdir "$T/claude-log.lock"
 # A slow device data session, for checks racing for its claim; and slow fixes, for fixes side by side.
 [[ "\$2" == *"device data for"* ]] && [ -e "$T/slow-device" ] && sleep 2
-# With hooked, a slow fix runs its hook (--settings) all the while, as at the end of each tool call, and ends if told to.
+# With hooked, a slow fix goes on until that's gone (a minute or two at most), running its hook (--settings) all the
+# while, as at the end of each tool call, and ends if told to.
 if [[ "\$2" == *"Your job this run: fix "* ]] && [ -e "$T/slow-fix" ]; then
   if [ -e "$T/hooked" ]; then
     hook=\$(printf '%s\n' "\$@" | grep -A1 -x -- --settings | tail -1 | python3 -c 'import json, sys
 print(json.load(sys.stdin)["hooks"]["PostToolUse"][0]["hooks"][0]["command"])')
-    for _ in \$(seq \$((\$(cat "$T/slow-fix") * 10))); do
+    for _ in \$(seq 600); do
+      [ -e "$T/hooked" ] || break
       sleep 0.1
       [ -z "\$(sh -c "\$hook")" ] || { echo '{"type": "result", "total_cost_usd": 0.1, "result": ""}'; exit 0; }
     done
@@ -2355,15 +2357,16 @@ export BUGFLOW_LID_FILE="$T/lid-closed"
 : >>"$state/runs.log"
 echo '[{"number": 6, "labels": []}, {"number": 5, "labels": [{"name": "size-small"}]}]' >"$T/approved.json"
 # The lid closed with two fixes going: slot 2's is stopped, slot 1's goes on, and the same run resumes slot 2's once
-# it's done, in its own slot. until_log <text>: that's in runs.log, from $line on (up to 10s).
+# it's done, in its own slot. The fixes go on until the test lets them end (hooked), however slow the machine.
+# until_log <text>: that's in runs.log, from $line on (up to a minute, or several on a busy machine).
 until_log() {
-    for _ in $(seq 200); do tail -n +"$line" "$state/runs.log" | grep -c "$1" >/dev/null && return 0; sleep 0.05; done
+    for _ in $(seq 1200); do tail -n +"$line" "$state/runs.log" | grep -c "$1" >/dev/null && return 0; sleep 0.05; done
     fail "no '$1' in runs.log: $(tail -n +"$line" "$state/runs.log")"
 }
 # at <text>: the line it's on in runs.log, from $line on.
 at() { tail -n +"$line" "$state/runs.log" | grep -n "$1" | head -1 | cut -d: -f1; }
-two_going() { for _ in $(seq 200); do [ "$(most "$line")" = 2 ] && return 0; sleep 0.05; done; fail "two fixes didn't start"; }
-touch "$T/hooked"; echo 4 >"$T/slow-fix"; : >"$T/claude-args"
+two_going() { for _ in $(seq 1200); do [ "$(most "$line")" = 2 ] && return 0; sleep 0.05; done; fail "two fixes didn't start"; }
+touch "$T/hooked"; echo 1 >"$T/slow-fix"; : >"$T/claude-args"
 line=$(from)
 BUGFLOW_FIXERS=3 "$ROOT/bin/bugflow" run "$T/repo" & run=$!
 two_going
@@ -2371,6 +2374,8 @@ touch "$T/lid-closed"
 until_log 'stopped .* for the lid closing: it resumes once'
 [ -s "$state/resume-2" ] || fail "the lid didn't stop slot 2's session: $(ls "$state")"
 stopped=$(sed -n 's/^session=//p' "$state/resume-2")
+sleep 1   # time for a resume that shouldn't come yet
+rm "$T/hooked"
 wait $run || fail "run with the lid closed"
 [ -z "$(find "$state" -maxdepth 1 -name 'resume*')" ] || fail "a session stopped for the lid wasn't resumed by its run"
 [ "$(tail -n +"$line" "$state/runs.log" | grep -c ' stopped ')" = 1 ] || fail "the lid didn't stop just one session"
@@ -2380,7 +2385,7 @@ other() { tail -n +"$line" "$state/runs.log" | awk -v s="$stopped" '/ start .*: 
     || fail "resumed beside the session going, lid closed: $(tail -n +"$line" "$state/runs.log")"
 grep -q "to run one at a time with this Mac's lid closed" "$T/claude-args" || fail "the resume doesn't say why it stopped"
 # Closed from the start: one at a time, and none beside another repo's fix or side job.
-sleep 60 & holder=$!
+sleep 300 & holder=$!
 mkdir -p "$T/home/slots/3" && echo $holder >"$T/home/slots/3/pid"
 echo 1 >"$T/slow-fix"
 line=$(from)
@@ -2398,18 +2403,17 @@ wait $run || fail "run started with the lid closed"
 [ "$(tail -n +"$line" "$state/runs.log" | grep -c 'start .*: approved')" = 2 ] || fail "the lid closed left a fix out"
 rm "$T/lid-closed"
 # Opened again with the first still going: the one stopped resumes beside it at once.
-echo 5 >"$T/slow-fix"
+touch "$T/hooked"
 line=$(from)
 BUGFLOW_FIXERS=3 "$ROOT/bin/bugflow" run "$T/repo" & run=$!
 two_going
 touch "$T/lid-closed"
 until_log 'stopped .* for the lid closing'
 rm "$T/lid-closed"
+until_log 'resumed after the lid closing'
+rm "$T/hooked"
 wait $run || fail "run with the lid opened again"
-stopped=$(tail -n +"$line" "$state/runs.log" | awk '$3 == "stopped" { print $4; exit }')
-[ "$(at "start $stopped .*resumed after the lid closing")" -lt "$(at "end   $(other) ")" ] \
-    || fail "not resumed as the lid opened: $(tail -n +"$line" "$state/runs.log")"
-rm "$T/hooked" "$T/slow-fix"
+rm "$T/slow-fix"
 echo "closed: ok, ${SECONDS}s"
 ) >"$T/closed.out" 2>&1 & part closed
 
