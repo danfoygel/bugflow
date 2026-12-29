@@ -2375,25 +2375,29 @@ wait_calls() {
     sleep 0.2
     [ "$(cat "$T/calls")" = "$want" ] || fail "lid.sh called pmset: $(cat "$T/calls"), not: $want"
 }
-on="-a disablesleep 1"; off="-a disablesleep 0"
+on="-a disablesleep 1"; off="-a disablesleep 0"; dim=displaysleepnow
 work() { echo "caffeinate -i -s claude -p Fix it" >"$T/ps"; }
 idle() { echo "claude -p Run caffeinate -i -s make" >"$T/ps"; }   # a session's words aren't work of their own
 # start <linger> [<grace>]
 start() { : >"$T/calls"; PATH="$T/bin:$PATH" "$ROOT/runner/lid.sh" "$T/sessions" 0.05 "$1" "${2:-0}" >>"$T/log" 2>&1 & helper=$!; }
 trap 'kill $helper 2>/dev/null' EXIT
-# Plugged in, closed, no work: left to sleep. A session starts: held awake, set once and not at each look.
+# Plugged in, closed, no work: left to sleep. A session starts: held awake, the screen off, each once and not at each look.
 echo Yes >"$T/lid"; ac; idle; start 0
 wait_calls "$off"
-work; wait_calls "$off" "$on"
+work; wait_calls "$off" "$on" "$dim"
 # No answer about the power: nothing changes.
-echo "?" >"$T/power"; wait_calls "$off" "$on"
+echo "?" >"$T/power"; wait_calls "$off" "$on" "$dim"
 # The work done: normal sleep back, then asleep.
 : >"$T/calls"; ac; idle; wait_calls "$off" sleepnow
 # Not with an external display, nor with the lid open: someone may be using it.
 : >"$T/calls"; touch "$T/display"; work; wait_calls "$on"
 idle; wait_calls "$on" "$off"; rm "$T/display"
 : >"$T/calls"; echo No >"$T/lid"; work; wait_calls "$on"
-idle; wait_calls "$on" "$off"
+# The lid closed while it's held: the screen goes off, once a closing.
+echo Yes >"$T/lid"; wait_calls "$on" "$dim"
+echo No >"$T/lid"; wait_calls "$on" "$dim"
+echo Yes >"$T/lid"; wait_calls "$on" "$dim" "$dim"
+echo No >"$T/lid"; idle; wait_calls "$on" "$dim" "$dim" "$off"
 kill $helper; wait $helper
 # A desktop session in a turn is work; an idle one, one waiting for an answer, a terminal's, and one whose process is
 # gone (or whose pid is another program's now) aren't.
@@ -2415,7 +2419,7 @@ trap 'kill $helper 2>/dev/null' EXIT
 # Closed on battery with no work: a session that starts then (in a brief wake) gets no grace. Plugged in, it's held.
 echo Yes >"$T/lid"; battery; idle; start 0 60; wait_calls "$off"
 work; sleep 1; wait_calls "$off"
-ac; wait_calls "$off" "$on"
+ac; wait_calls "$off" "$on" "$dim"
 kill $helper; wait $helper
 # Started after a helper that was killed holding it, closed on battery: let go, and put to sleep.
 echo 1 >"$T/disabled"; battery; work; start 0; wait_calls "$off" sleepnow
@@ -2423,20 +2427,20 @@ kill $helper; wait $helper
 # Closed on battery with work going: held already as the lid closes, and on through the grace. Plugged in within it, held
 # for good; unplugged again, for one more grace, then asleep, and no other while the lid stays closed.
 echo No >"$T/lid"; battery; work; start 0 4; wait_calls "$on"
-echo Yes >"$T/lid"; sleep 1; ac; sleep 4; wait_calls "$on"
-battery; sleep 1; wait_calls "$on"
-sleep 2; wait_calls "$on" "$off" sleepnow
+echo Yes >"$T/lid"; sleep 1; ac; sleep 4; wait_calls "$on" "$dim"
+battery; sleep 1; wait_calls "$on" "$dim"
+sleep 2; wait_calls "$on" "$dim" "$off" sleepnow
 # Plugged in after that (it wakes for a moment): held. A low battery: let go, grace or not, lid open or not.
-: >"$T/calls"; ac; wait_calls "$on"
-battery 10; wait_calls "$on" "$off" sleepnow
+: >"$T/calls"; ac; wait_calls "$on" "$dim"
+battery 10; wait_calls "$on" "$dim" "$off" sleepnow
 : >"$T/calls"; echo No >"$T/lid"; battery 11; wait_calls "$on"
 battery 9; wait_calls "$on" "$off"
 kill $helper; wait $helper
 # Within the linger it's held on after the work; past the grace (none here), it sleeps on battery, work or not.
 echo Yes >"$T/lid"; ac; work; start 60
-wait_calls "$on"
-idle; wait_calls "$on"
-work; battery; wait_calls "$on" "$off" sleepnow
+wait_calls "$on" "$dim"
+idle; wait_calls "$on" "$dim"
+work; battery; wait_calls "$on" "$dim" "$off" sleepnow
 kill $helper; wait $helper
 start 0; wait_calls "$off"
 # A setting that didn't take is tried again.

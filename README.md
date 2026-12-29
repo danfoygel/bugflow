@@ -240,8 +240,9 @@ lid still sleeps it, unless it's running closed on power with an external displa
 
 `bugflow lid on` delays that sleep on a laptop until the Claude sessions going are done, bugflow's and the ones working
 in the Claude desktop app. Close the lid on battery and you have a minute to plug it in: it then stays awake until
-they're done and goes to sleep (unless it has an external display); not plugged in by then, it sleeps. Plugged in later
-than that, it picks up where it was. It asks for your password, to install a small root launchd job, `bugflow.lid` (a
+they're done and goes to sleep (unless it has an external display); not plugged in by then, it sleeps. The screen goes
+off as the lid closes, so the Mac locks as your settings say (System Settings > Lock Screen). Plugged in later than
+that, it picks up where it was. It asks for your password, to install a small root launchd job, `bugflow.lid` (a
 root-owned copy of [`runner/lid.sh`](runner/lid.sh)), which sets `pmset disablesleep` while there's a session, so until
 it's done the Mac doesn't sleep from the Apple menu either, plugged in or not; at 10% battery or less it lets go. A
 desktop session that's open but idle, or waiting for your answer, doesn't count. `disablesleep` isn't in `pmset`'s

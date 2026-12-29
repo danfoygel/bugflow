@@ -23,6 +23,7 @@ held=""   # the disablesleep last set: 1, 0, or empty before the first
 pmset -g 2>/dev/null | grep -qE 'SleepDisabled[[:space:]]+1' && held=1
 until=0   # when the last session seen stops counting, in this shell's SECONDS
 closed="" # when the lid was first seen closed on battery, in SECONDS; empty while it's open or plugged in
+dark=""   # 1 once the screen was turned off for this closing of the lid
 
 # bin/bugflow runs each session under a `caffeinate -i -s` (KEEP_AWAKE). Anchored: a session's own command line may
 # quote it.
@@ -81,6 +82,14 @@ while :; do
             echo "$(date '+%F %T') lid closed: sleeping"
             pmset sleepnow
         fi
+    fi
+    # Held, macOS leaves the screen of a closed Mac on until it idles off: lit under the lid, and not locked.
+    if [ "$held" = 1 ] && lid_closed; then
+        if [ -z "$dark" ] && ! external_display && pmset displaysleepnow; then
+            dark=1
+            echo "$(date '+%F %T') lid closed: screen off"
+        fi
+    else dark=""
     fi
     sleep "$pause"
 done
