@@ -753,6 +753,15 @@ def feedback(cfg, item):
     return from_owner(cfg, item) and not THUMBS_UP.match(body(item))
 
 
+def unanswered(cfg, pr):
+    """Whether the owner has commented on an open fix PR (gh pr view's commits, comments) since its last commit and the
+    fixer's last reply, whichever is later, so the fixer has it to answer: check_pr's cutoff, but for the inline
+    comments and reviews, which the status doesn't read. One it answered without a commit isn't its work any more."""
+    handled = max([when(c["committedDate"]) for c in pr["commits"]]
+                  + [when(c["createdAt"]) for c in pr["comments"] if MARK in body(c)])
+    return any(feedback(cfg, c) and when(c["createdAt"]) > handled for c in pr["comments"])
+
+
 def from_review(owner, item):
     """Posted by a review: the Review workflow (github-actions), or the local review (as the owner, marked). The mark
     alone proves nothing: anyone who can comment can type it, BugFiler's reporters too (by_owner)."""
@@ -2059,7 +2068,7 @@ def stalled_findings(cfg, pr, fix):
     last_commit = max(when(c["committedDate"]) for c in pr["commits"])
     if not summaries or when(summaries[-1]["createdAt"]) < last_commit or verdict_looks_good(summaries[-1]):
         return False
-    if fix and (any(feedback(cfg, c) and when(c["createdAt"]) > last_commit for c in comments)
+    if fix and (unanswered(cfg, pr)
                 or (sum(ADDRESSED in body(c) for c in comments) < 2 and SELF_MARK not in body(summaries[-1]))):
         return False
     return not autofix(pr, summaries[-1]["createdAt"])
@@ -2132,7 +2141,7 @@ def pr_state(cfg, pr, fix_prs):
     last_commit = max(when(c["committedDate"]) for c in pr["commits"])
     if not summaries or when(summaries[-1]["createdAt"]) < last_commit:
         return "review", ""
-    if issue and any(feedback(cfg, c) and when(c["createdAt"]) > last_commit for c in comments):
+    if issue and unanswered(cfg, pr):
         return "fixer", f"{cfg.owner_name}'s comment, for bugs {issue}"
     if verdict_looks_good(summaries[-1]):
         # bugflow's runner merges the fixer's low-risk PRs itself (unless labeled hold): with nothing on screen at
@@ -2263,7 +2272,7 @@ def pr_steps(cfg, pr, issue):
                                                          else "its conflicts with main are resolved"))
     elif not reviewed_head:
         out["review"] = step("auto", "Claude reviews the latest push", going=True)
-    elif fixer and any(feedback(cfg, c) and when(c["createdAt"]) > last_commit for c in comments):
+    elif fixer and unanswered(cfg, pr):
         out["review"] = step("auto", f"The fixer answers {cfg.owner_name}'s comment")
     elif good:
         out["review"] = step("done", "Claude's review: looks good to merge")
@@ -2306,9 +2315,6 @@ def pr_steps(cfg, pr, issue):
         out["risk"] = step("auto", "Claude rates its risk", going=True)
     elif low:
         out["risk"] = step("done", "Low risk")
-    elif not good and out["review"]["state"] == "auto":
-        # The fixer or the PR's Claude session is on the review's findings: its push is reviewed and rated again.
-        out["risk"] = step("todo", f"{rating}: rated again after the review's findings are fixed")
     else:
         # Not merged while it conflicts with main: once main is merged in, that push is reviewed and rated again.
         out["risk"] = step("you", f"{rating}: read why on the PR" + (", then merge it yourself"
@@ -2358,7 +2364,29 @@ def pr_steps(cfg, pr, issue):
         out["merge"] = step("auto", "bugflow merges it at its next check")
     else:
         out["merge"] = step("todo", f"On {cfg.owner_name}'s 👍")
+
+    who = worked_on(out)
+    if who:
+        for key, found in out.items():
+            if found["state"] == "you":
+                out[key] = step("todo", (f"{rating}: " if key == "risk" else "") + f"Waits for {who} to finish with the PR")
     return out
+
+
+def worked_on(steps):
+    """Who still has work to do on an open PR with `steps` (pr_steps'), "the fixer" or "its Claude session", or None:
+    the review's findings or the owner's comment, failing checks, or conflicts with main. Nothing on the PR waits on
+    the owner until they're done, since a push is reviewed and rated again. Not a session that has left findings or
+    failing checks (stalled_findings): it isn't counted on for the rest. Nor missing screenshots: the fixer is asked
+    for those only once, so they may be the owner's already."""
+    # A step `going` is a review or the checks running, not work on the PR; merge is also "auto" when bugflow is about
+    # to merge it, but then nothing waits on the owner.
+    left = [s for s in (steps["review"], steps["checks"], steps["merge"]) if s["state"] == "auto" and not s.get("going")]
+    if any(s.get("by") != "session" for s in left):
+        return "the fixer"
+    if left and "you" not in (steps["review"]["state"], steps["checks"]["state"]):
+        return "its Claude session"
+    return None
 
 
 def issue_steps(cfg, issue, group, pr, closing=None, tried=(), held=None):
