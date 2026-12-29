@@ -84,6 +84,7 @@ struct MenuView: View {
             .buttonStyle(.borderless)
             .disabled(store.refreshing)
             .help("Ask GitHub again, and have the fixer check now (both also each time the menu opens; the menu alone every \(Store.githubEvery / 60) minutes)")
+            if let lid = store.lid { LidButton(lid: lid) }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
     }
@@ -114,6 +115,33 @@ struct MenuView: View {
         }
         .scaledFont(.callout)
         .padding(.horizontal, 14).padding(.vertical, 8)
+    }
+}
+
+/// Work with the laptop's lid closed: whether it's on, and a click to switch it (`bugflow lid`). Green while it holds the
+/// Mac awake, orange when its helper needs the owner.
+struct LidButton: View {
+    @EnvironmentObject var store: Store
+    let lid: LidWork
+
+    var body: some View {
+        Button {
+            Task { await store.toggleLid() }
+        } label: {
+            Label(lid.title, systemImage: "laptopcomputer").foregroundStyle(color)
+        }
+        .controlSize(.small)
+        .disabled(store.changingLid)
+        .help(lid.help)
+    }
+
+    private var color: AnyShapeStyle {
+        switch lid {
+        case .off, .paused: return AnyShapeStyle(.secondary)
+        case .on: return AnyShapeStyle(.primary)
+        case .holding: return AnyShapeStyle(.green)
+        case .outdated, .stopped: return AnyShapeStyle(.orange)
+        }
     }
 }
 

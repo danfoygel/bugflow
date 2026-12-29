@@ -4,7 +4,7 @@ import SwiftUI
 /// `BugflowBar --snapshot <dir>`: draws the menu (and as it shows the fixer, app updates and optimizer paused, and at a
 /// bigger text size, and with memory pressure holding fixes back), the latest run's watch window, the run history, the
 /// app installs and the status item, with real data, to <dir>/menu.png, <dir>/menu-paused.png, <dir>/menu-memory.png,
-/// <dir>/menu-large.png, <dir>/menubar.png, <dir>/watch.png, <dir>/history.png and <dir>/installs.png, then quits. For
+/// <dir>/menu-large.png, <dir>/menubar.png, <dir>/watch.png, <dir>/history.png and <dir>/installs.png, and the lid button in each state to <dir>/lid.png, then quits. For
 /// checking the layout without clicking the menubar.
 @MainActor
 enum Snapshot {
@@ -19,6 +19,7 @@ enum Snapshot {
         await store.refreshApps()
         await store.refreshStats()
         store.pollRuns()
+        await store.pollLid()
         for dark in [false, true] {
             // At the size it asks for, as the menubar window shows it.
             await save(MenuView().environmentObject(store).fontScaled(), size: nil,
@@ -39,6 +40,10 @@ enum Snapshot {
         store.memory?.pressure = 2
         await save(MenuView().environmentObject(store).fontScaled(), size: nil, to: dir + "/menu-memory.png")
         (store.memoryHolds, store.memory) = (holds, memory)
+        // The lid button as each state draws it, whatever this Mac's is.
+        await save(VStack(alignment: .trailing, spacing: 8) {
+            ForEach([LidWork.off, .on, .holding, .outdated, .stopped], id: \.title) { LidButton(lid: $0) }
+        }.padding().environmentObject(store).fontScaled(), size: nil, to: dir + "/lid.png")
         // Bigger text (⌘+ three times), whatever size is kept.
         await save(MenuView().environmentObject(store).scaledFont(.body).environment(\.fontScale, 1.35), size: nil,
                    to: dir + "/menu-large.png")

@@ -11,6 +11,8 @@
 #
 #   lid.sh <Claude Code's sessions folder> [<seconds between looks>] [<seconds to stay awake after the last session>]
 #          [<seconds to stay awake closed on battery>] [<seconds to cool down>] [<macOS's power logs folder>]
+# BUGFLOW_LID_PAUSED: a file that's there while it's paused (`bugflow lid pause`), when it never holds the Mac awake.
+# Only looked for, never read: it's the owner's, not root's.
 set -u
 sessions=$1
 pause=${2:-2}
@@ -19,6 +21,7 @@ linger=${3:-30}
 grace=${4:-60}
 cooldown=${5:-600}
 powerlogs=${6:-/var/log/powermanagement}
+paused=${BUGFLOW_LID_PAUSED:-}
 low=10    # on battery with this % left or less, never held: whether disablesleep stops low-battery sleep too isn't known
 held=""   # the disablesleep last set: 1, 0, or empty before the first
 # Still set from a helper that was killed, and that launchd started this one after: this one's to let go of.
@@ -90,6 +93,7 @@ while :; do
             [ "${percent%\%}" -gt "$low" ] || want=0 ;;
         *) want=$held ;;   # an answer that names no source changes nothing
     esac
+    if [ -n "$paused" ] && [ -e "$paused" ]; then want=0; fi
     # Too hot closed: let go, whatever is going, until it has had time to cool.
     if [ "$want" = 1 ] && lid_closed; then
         if too_hot; then

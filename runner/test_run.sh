@@ -2443,8 +2443,20 @@ SH
 cat >"$T/bin/sudo" <<SH
 #!/bin/bash
 echo "sudo \$*" >>"$T/calls"
-if [ "\$1 \$2 \$3 \$4 \$5" = "install -o root -g wheel" ]; then shift 5; exec install "\$@"; fi
 exec "\$@"
+SH
+cat >"$T/bin/install" <<SH
+#!/bin/bash
+echo "install \$*" >>"$T/calls"
+[ "\$1 \$2 \$3 \$4" = "-o root -g wheel" ] && shift 4
+exec /usr/bin/install "\$@"
+SH
+# macOS's password dialog, off a terminal: the script it's given, run; or cancelled.
+cat >"$T/bin/osascript" <<SH
+#!/bin/bash
+echo "osascript" >>"$T/calls"
+[ -e "$T/cancel" ] && { echo "execution error: User canceled. (-128)" >&2; exit 1; }
+exec sh -c "\$3"
 SH
 cat >"$T/bin/launchctl" <<SH
 #!/bin/bash
@@ -2461,7 +2473,7 @@ echo "\$2 \$(cat "$T/heat" 2>/dev/null || echo 0)"
 SH
 mkdir -p "$T/powerlogs"
 emergency() { printf "\\0Entering Sleep state due to 'Dark Wake Thermal Emergency'\\0" >>"$T/powerlogs/$(date +%Y.%m.%d).asl"; }
-chmod +x "$T/bin"/{pmset,ioreg,pgrep,sudo,launchctl,notifyutil}
+chmod +x "$T/bin"/{pmset,ioreg,pgrep,sudo,launchctl,notifyutil,install,osascript}
 ac() { echo "Now drawing from 'AC Power'" >"$T/power"; }
 battery() { printf "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t%s%%; discharging\n" "${1:-80}" >"$T/power"; }
 # wait_calls <calls>: the helper's pmset calls come to exactly these (up to 5s), and no more follow.
@@ -2475,7 +2487,7 @@ on="-a disablesleep 1"; off="-a disablesleep 0"; dim=displaysleepnow
 work() { echo "caffeinate -i -s claude -p Fix it" >"$T/ps"; }
 idle() { echo "claude -p Run caffeinate -i -s make" >"$T/ps"; }   # a session's words aren't work of their own
 # start <linger> [<grace>]
-start() { : >"$T/calls"; PATH="$T/bin:$PATH" "$ROOT/runner/lid.sh" "$T/sessions" 0.05 "$1" "${2:-0}" 2 "$T/powerlogs" >>"$T/log" 2>&1 & helper=$!; }
+start() { : >"$T/calls"; BUGFLOW_LID_PAUSED="$T/home/lid.paused" PATH="$T/bin:$PATH" "$ROOT/runner/lid.sh" "$T/sessions" 0.05 "$1" "${2:-0}" 2 "$T/powerlogs" >>"$T/log" 2>&1 & helper=$!; }
 trap 'kill $helper 2>/dev/null' EXIT
 # Plugged in, closed, no work: left to sleep. A session starts: held awake, the screen off, each once and not at each look.
 echo Yes >"$T/lid"; ac; idle; start 0
@@ -2494,6 +2506,11 @@ echo Yes >"$T/lid"; wait_calls "$on" "$dim"
 echo No >"$T/lid"; wait_calls "$on" "$dim"
 echo Yes >"$T/lid"; wait_calls "$on" "$dim" "$dim"
 echo No >"$T/lid"; idle; wait_calls "$on" "$dim" "$dim" "$off"
+kill $helper; wait $helper
+# Paused: let go, and put to sleep if it's closed, work or not; on again, held.
+echo Yes >"$T/lid"; ac; work; start 0; wait_calls "$on" "$dim"
+touch "$T/home/lid.paused"; wait_calls "$on" "$dim" "$off" sleepnow
+rm "$T/home/lid.paused"; wait_calls "$on" "$dim" "$off" sleepnow "$on" "$dim"
 kill $helper; wait $helper
 # Too hot with the lid closed (macOS's pressure at trapping, or a thermal emergency logged since it was held): let go and
 # put to sleep, work or not, and held again only once it's had time to cool. Heavy, a long build's, isn't too hot; nor
@@ -2567,21 +2584,40 @@ helper_file="$T/root/Library/PrivilegedHelperTools/bugflow.lid"; plist="$T/root/
 lid | grep -q '^Off: ' || fail "lid isn't off to start with"
 lid off | grep -q '^Off already' || fail "lid off with nothing installed"
 [ -s "$T/calls" ] && fail "asked for root with nothing to do: $(cat "$T/calls")"
+touch "$T/cancel"; out=$(lid on); code=$?
+{ [ $code = 130 ] && [ ! -e "$helper_file" ] && [[ "$out" == *cancelled* ]]; } || fail "lid on, cancelled ($code): $out"
+rm "$T/cancel"; : >"$T/calls"
 out=$(lid on) || fail "lid on: $out"
+[ "$(grep -c '^osascript' "$T/calls")" = 1 ] || fail "lid on off a terminal didn't ask once: $(cat "$T/calls")"
 cmp -s "$ROOT/runner/lid.sh" "$helper_file" || fail "lid on didn't install the helper"
 if [ ! -x "$helper_file" ] || [ ! -e "$T/loaded" ]; then fail "lid on didn't start the helper"; fi
 grep -qF "<string>$helper_file</string>" "$plist" || fail "the plist doesn't run root's copy: $(cat "$plist")"
 grep -qF "<string>${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions</string>" "$plist" || fail "the plist doesn't name the sessions: $(cat "$plist")"
 grep -qF "$ROOT" "$plist" && fail "root's plist names the checkout: $(cat "$plist")"
-grep -qF 'sudo install -o root -g wheel -m 755' "$T/calls" || fail "the helper isn't root's: $(cat "$T/calls")"
+grep -q '^install -o root -g wheel -m 755' "$T/calls" || fail "the helper isn't root's: $(cat "$T/calls")"
 if command -v plutil >/dev/null; then plutil -lint -s "$plist" || fail "the plist isn't valid"; fi
 lid | grep -q 'letting this Mac sleep' || fail "lid on battery says: $(lid)"
 echo 1 >"$T/disabled"; lid | grep -q 'holding this Mac awake' || fail "lid plugged in says: $(lid)"
+# Paused and on again: no password.
+: >"$T/calls"
+out=$(lid pause) || fail "lid pause: $out"
+[ -e "$T/home/lid.paused" ] || fail "lid pause didn't pause it"
+grep -qF "<string>$T/home/lid.paused</string>" "$plist" || fail "the helper doesn't know the pause: $(cat "$plist")"
+lid | grep -q '^Paused: ' || fail "lid paused says: $(lid)"
 out=$(lid on) || fail "lid on again: $out"
+[ -e "$T/home/lid.paused" ] && fail "lid on left it paused"
+grep -q '^osascript\|^sudo' "$T/calls" && fail "asked for root to pause: $(cat "$T/calls")"
 # An update that brings a new helper says so.
 echo "# old" >>"$helper_file"
 HOME="$T/me" "$ROOT/bin/bugflow" install --refresh 2>&1 | grep -q 'bugflow lid on brings it up to date' \
     || fail "an old helper isn't mentioned"
+out=$(lid pause) && fail "paused a helper that may not know how: $out"
+# From a terminal, with sudo.
+: >"$T/calls"
+python3 -c 'import pty, subprocess, sys; sys.exit(subprocess.call(sys.argv[1:], stdin=pty.openpty()[1]))' \
+    "$ROOT/bin/bugflow" lid on >"$T/pty.out" 2>&1 || fail "lid on in a terminal: $(cat "$T/pty.out")"
+{ grep -q '^sudo sh -c' "$T/calls" && ! grep -q '^osascript' "$T/calls"; } || fail "a terminal's lid on: $(cat "$T/calls")"
+cmp -s "$ROOT/runner/lid.sh" "$helper_file" || fail "lid on didn't bring the helper up to date"
 out=$(lid off) || fail "lid off: $out"
 if [ -e "$helper_file" ] || [ -e "$plist" ] || [ -e "$T/loaded" ]; then fail "lid off left the helper"; fi
 [ "$(cat "$T/disabled")" = 0 ] || fail "lid off left sleep disabled"

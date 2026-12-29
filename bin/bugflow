@@ -42,10 +42,11 @@
 #   bugflow install | uninstall            the launchd jobs: the fixer's, and the app updates' (BUGFLOW_KEYCHAIN_ITEM
 #                                          at install names Claude's token); and the notifier (notifier/), whose
 #                                          notifications open what they're about when clicked
-#   bugflow lid [on | off]                 with the lid closed, delay this Mac's sleep until the Claude sessions going
+#   bugflow lid [on | pause | off]         with the lid closed, delay this Mac's sleep until the Claude sessions going
 #                                          are done, bugflow's and the desktop app's, if it's plugged in within a
 #                                          minute and doesn't get too hot: a root launchd job (runner/lid.sh; asks
-#                                          for your password). Alone, says whether it's on
+#                                          for your password). pause stops it until the next on, with no password;
+#                                          off removes it. Alone, says whether it's on
 #   bugflow logs [<checkout>]              where the logs are, and the last runs
 #   bugflow verify [<dir>]                 run the repo's `verify` commands in <dir> (default: here), a fix's worktree,
 #                                          in one go: a line per command and the end of each failing one's log, exit 0
@@ -176,6 +177,7 @@ APPS_PLIST="$HOME/Library/LaunchAgents/$APPS_LABEL.plist"
 LID_LABEL=bugflow.lid
 LID_HELPER="${BUGFLOW_LID_ROOT:-}/Library/PrivilegedHelperTools/$LID_LABEL"
 LID_PLIST="${BUGFLOW_LID_ROOT:-}/Library/LaunchDaemons/$LID_LABEL.plist"
+LID_PAUSED="$HOME_DIR/lid.paused"
 # launchd starts both jobs every minute; each goes ahead only once its next wake is due: a minute after a run that did
 # something, two (the fixer's) or five (the updates', runner/apps.py's) after one that didn't. The fixer's goes ahead
 # sooner too, for the repos whose issues or PRs changed (watch), or for all of them when asked (`bugflow wake`).
@@ -2705,6 +2707,8 @@ lid_plist() {
     <dict>
         <key>PATH</key>
         <string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>BUGFLOW_LID_PAUSED</key>
+        <string>$LID_PAUSED</string>
     </dict>
     <key>RunAtLoad</key>
     <true/>
@@ -2721,49 +2725,81 @@ EOF
 
 lid_installed() { [ -e "$LID_HELPER" ] || [ -e "$LID_PLIST" ]; }
 lid_loaded() { launchctl print "system/$LID_LABEL" >/dev/null 2>&1; }
-# lid_unload: stops the helper, and waits until launchd has let go of it (up to 10s: it looks for a stop between its
-# sleeps), since loading it again before then fails.
-lid_unload() {
-    local _
-    lid_loaded || return 0
-    sudo launchctl bootout "system/$LID_LABEL"
-    for _ in 1 2 3 4 5 6 7 8 9 10; do lid_loaded || return 0; sleep 1; done
+# Whether the helper going is this version's, as `lid on` would set it up.
+lid_current() {
+    cmp -s "$ROOT/runner/lid.sh" "$LID_HELPER" && lid_plist | cmp -s - "$LID_PLIST" && lid_loaded
+}
+# macOS's own password dialog, for the script it's given.
+LID_DIALOG='on run argv
+    do shell script (item 1 of argv) with prompt "bugflow wants to change its helper that keeps this Mac working with the lid closed." with administrator privileges
+end run'
+# lid_root <script>: runs it as root: with sudo in a terminal, else (the menubar app's button) with that dialog. One
+# script, so it asks once. 130 when the owner cancelled the dialog.
+lid_root() {
+    local err
+    if [ -t 0 ]; then sudo sh -c "$1"; return; fi
+    err=$(osascript -e "$LID_DIALOG" "$1" 2>&1 >/dev/null) && return 0
+    case $err in *"(-128)"*) echo "bugflow: cancelled, nothing changed" >&2; return 130 ;; esac
+    echo "$err" >&2
     return 1
 }
 
-# lid [on|off]: see runner/lid.sh. Each step that needs root is its own sudo, so nothing else here runs as root.
+# lid [on|pause|off]: see runner/lid.sh. Only the scripts given to lid_root run as root, and they run nothing of the
+# checkout's. A pause is a file the helper looks for (LID_PAUSED), so it and the `on` after it need no password.
 cmd_lid() {
-    local tmp
-    [ $# -le 1 ] || die "usage: bugflow lid [on | off]"
+    local tmp code helper plist unload
+    [ $# -le 1 ] || die "usage: bugflow lid [on | pause | off]"
     command -v pmset >/dev/null || die "lid is only for a Mac"
+    helper=$(printf %q "$LID_HELPER") plist=$(printf %q "$LID_PLIST")
+    # Stops the helper, and waits until launchd has let go of it (up to 10s: it looks for a stop between its sleeps),
+    # since loading it again before then fails.
+    unload="n=0; launchctl bootout system/$LID_LABEL 2>/dev/null || :
+while launchctl print system/$LID_LABEL >/dev/null 2>&1; do n=\$((n + 1)); [ \$n -le 10 ] || exit 1; sleep 1; done"
     case "${1:-}" in
         on)
-            tmp=$(mktemp) || return 1
-            lid_plist >"$tmp"
-            if ! { sudo mkdir -p "$(dirname "$LID_HELPER")" "$(dirname "$LID_PLIST")" && lid_unload \
-                && sudo install -o root -g wheel -m 755 "$ROOT/runner/lid.sh" "$LID_HELPER" \
-                && sudo install -o root -g wheel -m 644 "$tmp" "$LID_PLIST" \
-                && sudo launchctl bootstrap system "$LID_PLIST"; }; then
+            if ! lid_current; then
+                tmp=$(mktemp) || return 1
+                lid_plist >"$tmp"
+                lid_root "set -e
+mkdir -p $(printf %q "$(dirname "$LID_HELPER")") $(printf %q "$(dirname "$LID_PLIST")")
+$unload
+install -o root -g wheel -m 755 $(printf %q "$ROOT/runner/lid.sh") $helper
+install -o root -g wheel -m 644 $(printf %q "$tmp") $plist
+launchctl bootstrap system $plist"
+                code=$?
                 rm -f "$tmp"
-                die "couldn't start the lid helper (above): bugflow lid on tries again, bugflow lid off removes it"
+                [ $code -ne 130 ] || return 130
+                [ $code -eq 0 ] || die "couldn't start the lid helper (above): bugflow lid on tries again, bugflow lid off removes it"
             fi
-            rm -f "$tmp"
+            rm -f "$LID_PAUSED"
             echo "On: with its lid closed, this Mac sleeps once the Claude sessions going (bugflow's and the desktop" \
-                "app's) are done, or after a minute if it isn't plugged in. bugflow lid off undoes it." ;;
+                "app's) are done, or after a minute if it isn't plugged in. bugflow lid pause stops that, bugflow lid" \
+                "off removes it." ;;
+        pause)
+            lid_installed || { echo "Off already."; return 0; }
+            lid_current || die "the lid helper is another version's, or isn't running: bugflow lid on, then pause it"
+            stamp >"$LID_PAUSED"
+            echo "Paused: this Mac sleeps with its lid closed. bugflow lid on turns it on again, with no password." ;;
         off)
             lid_installed || lid_loaded || { echo "Off already."; return 0; }
-            lid_unload || die "couldn't stop the lid helper: bugflow lid off tries again"
-            # The helper does this as it stops, but one that was killed didn't.
-            sudo pmset -a disablesleep 0 || die "couldn't turn sleep back on: sudo pmset -a disablesleep 0"
-            sudo rm -f "$LID_PLIST" "$LID_HELPER" || die "couldn't remove $LID_PLIST and $LID_HELPER"
+            # The helper turns sleep back on as it stops, but one that was killed didn't.
+            lid_root "set -e
+$unload
+pmset -a disablesleep 0
+rm -f $plist $helper"
+            code=$?
+            [ $code -ne 130 ] || return 130
+            [ $code -eq 0 ] || die "couldn't remove the lid helper (above): bugflow lid off tries again"
+            rm -f "$LID_PAUSED"
             echo "Off: this Mac sleeps with its lid closed again." ;;
         "")
             if ! lid_installed; then echo "Off: this Mac sleeps with its lid closed (bugflow lid on)."
             elif ! lid_loaded; then echo "Installed, but launchd isn't running it: bugflow lid on"; return 1
+            elif [ -e "$LID_PAUSED" ]; then echo "Paused: this Mac sleeps with its lid closed (bugflow lid on)."
             elif pmset -g | grep -qE 'SleepDisabled[[:space:]]+1'; then echo "On, and holding this Mac awake for the Claude sessions going."
-            else echo "On, and letting this Mac sleep: no Claude session is working, or the battery is low."
+            else echo "On, and letting this Mac sleep: no Claude session is working, the battery is low, or it got too hot."
             fi ;;
-        *) die "usage: bugflow lid [on | off]" ;;
+        *) die "usage: bugflow lid [on | pause | off]" ;;
     esac
 }
 

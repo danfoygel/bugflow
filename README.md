@@ -217,7 +217,7 @@ bin/bugflow unregister <checkout> # take a checkout out of the runs
 bin/bugflow config <checkout>     # check a repo's config and print what it says
 bin/bugflow verify [<dir>]        # run the repo's verify commands in a worktree, as the fixer does
 bin/bugflow install | uninstall   # the launchd job, bugflow.runner
-bin/bugflow lid [on | off]        # lid closed: sleep only once the sessions are done
+bin/bugflow lid [on | pause | off]  # lid closed: sleep only once the sessions are done
 bin/bugflow open <checkout> <session>  # a run's session in the Claude desktop app, to read or continue
 bin/bugflow wake                       # have launchd's fixer check now (the menubar's refresh)
 bin/bugflow pause | resume [fixer]     # stop or restart launchd's runs (the menubar's Pause fixer)
@@ -250,7 +250,11 @@ it sleeps, even partway through a session, and isn't held awake again for ten mi
 desktop session that's open but idle, or waiting for your answer, doesn't count. `disablesleep` isn't in `pmset`'s
 manual, nor the file Claude Code keeps a session's status in (`~/.claude/sessions`) in its docs, so an update of either
 could change them. `bugflow lid` says whether it's on and holding, `/var/log/bugflow.lid.log` has each switch, and
-`bugflow lid off` (or `bugflow uninstall`) removes it. An update that changes the helper says to run `bugflow lid on`
+`bugflow lid pause` stops it until the next `bugflow lid on`, neither asking for a password, and
+`bugflow lid off` (or `bugflow uninstall`) removes it. The laptop button at the top right of the
+[menubar app](#the-menubar-app) says where it stands and switches it: off, on, on and holding the Mac awake (green), or
+its helper needing an update or not running (orange). It pauses rather than removes it, so only the first click, and one
+after an update that changes the helper, asks for your password. An update that changes the helper says to run `bugflow lid on`
 again.
 
 **With the lid closed, the fixer runs one session at a time**, across all repos, as a closed Mac cools badly (with an
