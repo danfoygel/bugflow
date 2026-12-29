@@ -98,7 +98,8 @@
 # `run --wake` goes ahead, in epoch seconds; apps.next is the updates'), runner.asked (`bugflow wake`'s, for the next
 # `run --wake` to take), watch (each watched repo's ETag: runner/
 # bugflow.py watch), fixer.paused, apps.paused and
-# optimizer.paused (`bugflow pause`: when it was paused), and per repo <owner>--<name>/
+# optimizer.paused (`bugflow pause`: when it was paused), login.failed (since when Claude can't log in, for the menubar:
+# login_down), token.missing (token_check), and per repo <owner>--<name>/
 # with registered (when `bugflow register` added it, for the menubar), optimize.last, optimize.since and optimize.checked (when the optimizer last started, where its count starts
 # before its first go, and when it last counted the merged fixes; its digests are in OPTIMIZE_DIR), runs.log (a start and an end line per session, each with how long the Mac had slept: asleep), runs/<time>-<session>.jsonl (each run's stream) and
 # .prompt.txt (what it was asked; a fixer session's instructions also on their own in .instructions.txt), check.log (warnings and stopped fixes, for the owner), jobs.last (the last run's
@@ -122,6 +123,8 @@ REVIEW_PY="$ROOT/runner/review.py"
 SKILL="$ROOT/plugin/skills/fix-approved-bugs/SKILL.md"
 HOME_DIR=${BUGFLOW_HOME:-$HOME/.claude/bugflow}
 REPOS="$HOME_DIR/repos"
+LOGIN_FAILED="$HOME_DIR/login.failed"
+TOKEN_MISSING="$HOME_DIR/token.missing"
 # The local review's working directories (runner/review.py): outside ~/.claude, where Claude Code guards writes, so the
 # restricted sessions can write their answers.
 if [ "$(uname)" = Darwin ]; then CACHE_DIR=$HOME/Library/Caches/bugflow
@@ -238,6 +241,44 @@ job_outcome() {
 }
 # Whether a session that ended with exit code $1 and summary $2 (its stream in $3) couldn't log in.
 login_failed() { [ "$1" -ne 0 ] && grep -qiE 'authenticat|oauth|log ?in' <<<"$2$(tail -c 2000 "$3")"; }
+# Whether Claude answered in the session whose stream is $1: its last assistant message is a model's, not one the CLI
+# made up to report an error ("<synthetic>", as when it can't log in).
+answered() {
+    local last
+    last=$(grep -E '"type": ?"assistant"' "$1" 2>/dev/null | tail -1)
+    [ -n "$last" ] && ! grep -qE '"model": ?"<synthetic>"' <<<"$last"
+}
+# A session couldn't log in (its stream in $1): says so in a notification and in $LOGIN_FAILED, for the menubar's
+# warning: when the first one failed, in epoch seconds; its mtime is the latest's. Not in the file when Claude answered
+# (login_failed goes by words, which a fix to an app's own login can end on too).
+login_down() {
+    if ! answered "$1"; then
+        [ -s "$LOGIN_FAILED" ] || date +%s >"$LOGIN_FAILED"
+        touch "$LOGIN_FAILED"
+    fi
+    notify "Claude couldn't log in: run claude setup-token (see bugflow's README)" \
+        "https://github.com/danfoygel/bugflow#the-fixer-on-the-mac"
+}
+# Takes $LOGIN_FAILED away once Claude has answered in a session since, one still going included (a fix can take an
+# hour). Asked at each of launchd's starts, every minute.
+login_back() {
+    [ -e "$LOGIN_FAILED" ] || return 0
+    local log
+    while IFS= read -r log; do
+        if answered "$log"; then rm -f "$LOGIN_FAILED"; return 0; fi
+    done < <(find "$HOME_DIR"/*/runs -name '*.jsonl' -newer "$LOGIN_FAILED" 2>/dev/null)
+}
+# Whether the fixer's token is in the keychain: $TOKEN_MISSING, with the item's name, while it isn't, for the menubar's
+# warning. Sessions then use the CLI's own login (session_env), which ends on a set date and stops them all. Only when
+# the keychain says there's no such item (44): locked, say, it can't tell, and the file stays as it was. Asked at each of
+# launchd's starts, whose item is the one `bugflow install` was given; it doesn't read the token.
+token_check() {
+    security find-generic-password -a "$USER" -s "$KEYCHAIN_ITEM" >/dev/null 2>&1
+    case $? in
+        0) rm -f "$TOKEN_MISSING" ;;
+        44) [ "$(cat "$TOKEN_MISSING" 2>/dev/null)" = "$KEYCHAIN_ITEM" ] || echo "$KEYCHAIN_ITEM" >"$TOKEN_MISSING" ;;
+    esac
+}
 # notify <message> [<target>]: a macOS notification. Through bugflow's notifier ($HOME_DIR/Notifier.app, built by
 # `bugflow install`) when it's there, so a click opens <target> (a file or URL); osascript's otherwise, or when the
 # notifier fails (a click on that opens Script Editor). Quiet when the owner turned the notifier's notifications off.
@@ -918,8 +959,7 @@ asked to end."
         stopped_for_update "${saved[@]}" "$r_spent" && return 0
         if login_failed $code "$summary" "$r_log"; then
             RESUME_STOPPED=$r_stopped save_resume "${saved[@]}" "$r_spent"
-            notify "Claude couldn't log in: run claude setup-token (see bugflow's README)" \
-                "https://github.com/danfoygel/bugflow#the-fixer-on-the-mac"
+            login_down "$r_log"
             return 1
         fi
         title=$(py result title "$r_log")
@@ -1044,8 +1084,7 @@ characters, by issue number only (no names, no report text), e.g. \`Title: Close
     fi
 
     if login_failed $code "$summary" "$log"; then
-        notify "Claude couldn't log in: run claude setup-token (see bugflow's README)" \
-            "https://github.com/danfoygel/bugflow#the-fixer-on-the-mac"
+        login_down "$log"
         return 1
     fi
     title=$(py result title "$log")
@@ -1122,8 +1161,7 @@ local_review() {
         [ -n "$own" ] || echo "$(stamp) end   $review (exit $rcode$(asleep)): $rsum" >>"$state/runs.log"
         echo "$(stamp) end   $risk (exit $kcode$(asleep)): $ksum" >>"$state/runs.log"
         if { [ -z "$own" ] && login_failed $rcode "$rsum" "$rlog"; } || login_failed $kcode "$ksum" "$klog"; then
-            notify "Claude couldn't log in: run claude setup-token (see bugflow's README)" \
-                "https://github.com/danfoygel/bugflow#the-fixer-on-the-mac"
+            if login_failed $kcode "$ksum" "$klog"; then login_down "$klog"; else login_down "$rlog"; fi
             return 1
         fi
         outcome=$(rpy post "$checkout" "$dir" 2> >(sed "s/^/$(stamp) /" >>"$state/reviews.log"))
@@ -1173,8 +1211,7 @@ end with the Finish line."
     stopped_for_update "$last_session" "$last_log" "$last_tier" "$last_model" "$last_effort" "$last_budget" review \
         "$issue" "$reasons" "" && return 3
     if login_failed $code "$summary" "$last_log"; then
-        notify "Claude couldn't log in: run claude setup-token (see bugflow's README)" \
-            "https://github.com/danfoygel/bugflow#the-fixer-on-the-mac"
+        login_down "$last_log"
         return 1
     fi
     return 0
@@ -1341,8 +1378,7 @@ instructions call for (or none), and end with the summary and the Title line the
     # to an hour on).
     if [ -e "$lock/stopped" ]; then rm -f "$lock/stopped"; return 0; fi
     if login_failed $code "$summary" "$log"; then
-        notify "Claude couldn't log in: run claude setup-token (see bugflow's README)" \
-            "https://github.com/danfoygel/bugflow#the-fixer-on-the-mac"
+        login_down "$log"
         return 1
     fi
     echo "$at" >"$state/optimize.last"
@@ -2143,9 +2179,11 @@ cmd_run() {
     # next wake stays as it was. Asked at every start, due or not, so a change a check has seen is never news later.
     # `bugflow wake` before it's due: every repo, in the same way.
     sims_idle
+    login_back
     local checkout list=() changed=""
     if [ $wake = 1 ]; then
         BY_LAUNCHD=1
+        token_check
         [ -e "$FIXER_PAUSED" ] && return 0
         if [ -e "$ASKED_FILE" ]; then rm -f "$ASKED_FILE"; ASKED=1; fi
         while IFS= read -r checkout; do [ -n "$checkout" ] && list+=("$checkout"); done < <(checkouts "$@")

@@ -10,6 +10,11 @@ struct MenuView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
+            if let failure = store.loginFailure {
+                LoginWarning(failure)
+            } else if let token = store.missingToken {
+                LoginWarning(token)
+            }
             if !store.memoryHolds.isEmpty {
                 MemoryWarning(holds: store.memoryHolds, memory: store.memory)
             }
@@ -114,6 +119,36 @@ struct MenuView: View {
         }
         .scaledFont(.callout)
         .padding(.horizontal, 14).padding(.vertical, 8)
+    }
+}
+
+/// At the top of the menu, about the fixer's login, with a button to the README's steps: red while Claude can't log in
+/// (the icon's red dot; heavier than the memory warning, which passes on its own: nothing runs until the owner acts),
+/// orange while the fixer only lacks a token of its own, and still runs.
+struct LoginWarning: View {
+    let title: String
+    let detail: String
+    let color: Color
+
+    init(_ failure: LoginFailure) { (title, detail, color) = (failure.title(), LoginFailure.detail, .red) }
+    init(_ token: MissingToken) { (title, detail, color) = (MissingToken.title, token.detail, .orange) }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(color)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).scaledFont(.callout).fontWeight(.semibold).foregroundStyle(color)
+                Text(detail).scaledFont(.caption).foregroundStyle(.secondary)
+                Button("How to fix") { open(LoginFailure.help) }
+                    .scaledFont(.caption)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 6).fill(color.opacity(0.15)))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(color.opacity(0.5)))
+        .padding(.horizontal, 14).padding(.bottom, 10)
     }
 }
 

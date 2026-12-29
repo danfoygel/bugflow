@@ -141,23 +141,28 @@ struct MenuLabel: View {
         if store.fixerPaused != nil { parts.append("the fixer is paused") }
         if store.installsPaused != nil { parts.append("the app updates are paused") }
         if store.optimizerPaused != nil { parts.append("the optimizer is paused") }
+        if store.loginFailure != nil { parts.append("Claude can't log in, so the fixer is stopped") }
         if !store.memoryHolds.isEmpty { parts.append("fixes are waiting for memory pressure to ease") }
         if store.devicesBehind { parts.append("a device needs an update") }
         return parts.joined(separator: " · ")
     }
 }
 
-/// The menubar icon: the ladybug, with a dot at its top right: red while memory pressure holds fixer sessions back,
-/// orange when a device needs an update. The menubar draws a template image in its own colour, which would turn the dot
+/// The menubar icon: the ladybug, with a dot at its top right: red while Claude can't log in or memory pressure
+/// holds fixer sessions back, orange when a device needs an update. The menubar draws a template image in its own colour, which would turn the dot
 /// grey too, so with the dot the image isn't a template: it draws the ladybug in the menubar's colour itself, each time
 /// the menubar draws it.
 enum MenuIcon {
     enum Dot {
-        case memory, devices
+        case login, memory, devices
 
-        var color: NSColor { self == .memory ? .systemRed : .systemOrange }
+        var color: NSColor { self == .devices ? .systemOrange : .systemRed }
         var description: String {
-            self == .memory ? "bugflow: fixes are waiting for memory pressure to ease" : "bugflow: a device needs an update"
+            switch self {
+            case .login: "bugflow: Claude can't log in, so the fixer is stopped"
+            case .memory: "bugflow: fixes are waiting for memory pressure to ease"
+            case .devices: "bugflow: a device needs an update"
+            }
         }
     }
 
