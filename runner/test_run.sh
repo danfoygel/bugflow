@@ -8,6 +8,7 @@
 set -uo pipefail
 # Run from a fixer session (its own checks), not that session's log: each fixer session here gets its own.
 unset BUGFLOW_SESSION_LOG
+export BUGFLOW_LID_ROOT=/nonexistent   # not the Mac's own lid helper
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
@@ -2320,6 +2321,143 @@ grep -qx 'simctl shutdown bugflow-Idle' "$T/xcrun-calls" || fail "idle simulator
 rm -rf "$T/pressure" "$T/home/me--idle"
 echo "lanes: ok, ${SECONDS}s"
 ) >"$T/lanes.out" 2>&1 & part lanes
+
+# --- lid: the root helper (runner/lid.sh) with stand-ins for pmset and ioreg, then `bugflow lid` with ones for sudo and
+# launchctl: nothing here touches the Mac's own sleep, launchd or /Library.
+(
+T="$T/lid"; mkdir -p "$T/bin" "$T/home"
+export BUGFLOW_LID_ROOT="$T/root" BUGFLOW_HOME="$T/home" BUGFLOW_PATH="$T/bin"
+fast_tools "$T/bin"
+cat >"$T/bin/pmset" <<SH
+#!/bin/bash
+case "\$*" in
+  "-g batt") cat "$T/power" ;;
+  "-g") echo " SleepDisabled		\$(cat "$T/disabled" 2>/dev/null || echo 0)" ;;
+  "-a disablesleep "*) echo "\$*" >>"$T/calls"; [ -e "$T/refuse" ] && exit 1; echo "\$3" >"$T/disabled" ;;
+  *) echo "\$*" >>"$T/calls" ;;
+esac
+SH
+cat >"$T/bin/ioreg" <<SH
+#!/bin/bash
+case "\$*" in
+  *AppleClamshellState*) echo "  \"AppleClamshellState\" = \$(cat "$T/lid")" ;;
+  *DCPAVServiceProxy*) echo '  "Location" = "Embedded"'; [ ! -e "$T/display" ] || echo '  "Location" = "External"' ;;
+esac
+SH
+# The Mac's processes, for the helper's pattern to find work in.
+cat >"$T/bin/pgrep" <<SH
+#!/bin/bash
+[ "\$1" = -f ] && grep -E -- "\$2" "$T/ps"
+SH
+# The real install can't make a file root's: without the owner.
+cat >"$T/bin/sudo" <<SH
+#!/bin/bash
+echo "sudo \$*" >>"$T/calls"
+if [ "\$1 \$2 \$3 \$4 \$5" = "install -o root -g wheel" ]; then shift 5; exec install "\$@"; fi
+exec "\$@"
+SH
+cat >"$T/bin/launchctl" <<SH
+#!/bin/bash
+case "\$1" in
+  print) [ -e "$T/loaded" ] ;;
+  bootstrap) [ ! -e "$T/no-load" ] && touch "$T/loaded" ;;
+  bootout) rm -f "$T/loaded" ;;
+esac
+SH
+chmod +x "$T/bin"/{pmset,ioreg,pgrep,sudo,launchctl}
+ac() { echo "Now drawing from 'AC Power'" >"$T/power"; }
+battery() { echo "Now drawing from 'Battery Power'" >"$T/power"; }
+# wait_calls <calls>: the helper's pmset calls come to exactly these (up to 5s), and no more follow.
+wait_calls() {
+    local want _; want=$(printf '%s\n' "$@")
+    for _ in $(seq 100); do [ "$(cat "$T/calls")" = "$want" ] && break; sleep 0.05; done
+    sleep 0.2
+    [ "$(cat "$T/calls")" = "$want" ] || fail "lid.sh called pmset: $(cat "$T/calls"), not: $want"
+}
+on="-a disablesleep 1"; off="-a disablesleep 0"
+work() { echo "caffeinate -i -s claude -p Fix it" >"$T/ps"; }
+idle() { echo "claude -p Run caffeinate -i -s make" >"$T/ps"; }   # a session's words aren't work of their own
+start() { : >"$T/calls"; PATH="$T/bin:$PATH" "$ROOT/runner/lid.sh" "$T/sessions" 0.05 "$1" >>"$T/log" 2>&1 & helper=$!; }
+trap 'kill $helper 2>/dev/null' EXIT
+# Plugged in, closed, no work: left to sleep. A session starts: held awake, set once and not at each look.
+echo Yes >"$T/lid"; ac; idle; start 0
+wait_calls "$off"
+work; wait_calls "$off" "$on"
+# No answer about the power: nothing changes.
+echo "?" >"$T/power"; wait_calls "$off" "$on"
+# The work done: normal sleep back, then asleep.
+: >"$T/calls"; ac; idle; wait_calls "$off" sleepnow
+# Not with an external display, nor with the lid open: someone may be using it.
+: >"$T/calls"; touch "$T/display"; work; wait_calls "$on"
+idle; wait_calls "$on" "$off"; rm "$T/display"
+: >"$T/calls"; echo No >"$T/lid"; work; wait_calls "$on"
+idle; wait_calls "$on" "$off"
+kill $helper; wait $helper
+# A desktop session in a turn is work; an idle one, one waiting for an answer, a terminal's, and one whose process is
+# gone (or whose pid is another program's now) aren't.
+mkdir -p "$T/sessions"; idle; start 0; wait_calls "$off"
+bash -c 'exec -a claude sleep 60' & claude=$!
+trap 'kill $helper $claude 2>/dev/null' EXIT
+session() { echo "{\"pid\":$1,\"entrypoint\":\"$2\",\"status\":\"$3\"}" >"$T/sessions/new" && mv "$T/sessions/new" "$T/sessions/$1.json"; }
+session $claude claude-desktop idle; wait_calls "$off"
+session $claude claude-desktop waiting; wait_calls "$off"
+session $claude cli busy; wait_calls "$off"
+session $helper claude-desktop busy; wait_calls "$off"
+session 99999999 claude-desktop busy; wait_calls "$off"
+session $claude claude-desktop busy; wait_calls "$off" "$on"
+session $claude claude-desktop idle; wait_calls "$off" "$on" "$off"
+session $claude claude-desktop busy; wait_calls "$off" "$on" "$off" "$on"
+kill $claude; wait $claude 2>/dev/null; wait_calls "$off" "$on" "$off" "$on" "$off"
+kill $helper; wait $helper; rm -rf "$T/sessions"
+trap 'kill $helper 2>/dev/null' EXIT
+# Within the linger it's held on after the work; unplugged, it sleeps at once all the same, work or not.
+echo Yes >"$T/lid"; work; start 60
+wait_calls "$on"
+idle; wait_calls "$on"
+work; battery; wait_calls "$on" "$off" sleepnow
+kill $helper; wait $helper
+start 0; wait_calls "$off"
+# A setting that didn't take is tried again.
+touch "$T/refuse"; : >"$T/calls"; ac
+for _ in $(seq 100); do [ "$(grep -c -- "$on" "$T/calls")" -ge 2 ] && break; sleep 0.05; done
+[ "$(grep -c -- "$on" "$T/calls")" -ge 2 ] || fail "lid.sh didn't try a refused disablesleep again"
+rm "$T/refuse"
+for _ in $(seq 100); do [ "$(cat "$T/disabled")" = 1 ] && break; sleep 0.05; done
+[ "$(cat "$T/disabled")" = 1 ] || fail "lid.sh didn't hold once disablesleep took"
+# Stopped while plugged in: sleep goes back on.
+kill $helper; wait $helper || fail "lid.sh stopped with $?"
+[ "$(cat "$T/disabled")" = 0 ] || fail "lid.sh stopped and left sleep disabled"
+
+lid() { "$ROOT/bin/bugflow" lid "$@" 2>&1; }
+helper_file="$T/root/Library/PrivilegedHelperTools/bugflow.lid"; plist="$T/root/Library/LaunchDaemons/bugflow.lid.plist"
+: >"$T/calls"
+lid | grep -q '^Off: ' || fail "lid isn't off to start with"
+lid off | grep -q '^Off already' || fail "lid off with nothing installed"
+[ -s "$T/calls" ] && fail "asked for root with nothing to do: $(cat "$T/calls")"
+out=$(lid on) || fail "lid on: $out"
+cmp -s "$ROOT/runner/lid.sh" "$helper_file" || fail "lid on didn't install the helper"
+[ -x "$helper_file" ] && [ -e "$T/loaded" ] || fail "lid on didn't start the helper"
+grep -qF "<string>$helper_file</string>" "$plist" || fail "the plist doesn't run root's copy: $(cat "$plist")"
+grep -qF "<string>${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions</string>" "$plist" || fail "the plist doesn't name the sessions: $(cat "$plist")"
+grep -qF "$ROOT" "$plist" && fail "root's plist names the checkout: $(cat "$plist")"
+grep -qF 'sudo install -o root -g wheel -m 755' "$T/calls" || fail "the helper isn't root's: $(cat "$T/calls")"
+if command -v plutil >/dev/null; then plutil -lint -s "$plist" || fail "the plist isn't valid"; fi
+lid | grep -q 'letting this Mac sleep' || fail "lid on battery says: $(lid)"
+echo 1 >"$T/disabled"; lid | grep -q 'holding this Mac awake' || fail "lid plugged in says: $(lid)"
+out=$(lid on) || fail "lid on again: $out"
+# An update that brings a new helper says so.
+echo "# old" >>"$helper_file"
+HOME="$T/me" "$ROOT/bin/bugflow" install --refresh 2>&1 | grep -q 'bugflow lid on brings it up to date' \
+    || fail "an old helper isn't mentioned"
+out=$(lid off) || fail "lid off: $out"
+if [ -e "$helper_file" ] || [ -e "$plist" ] || [ -e "$T/loaded" ]; then fail "lid off left the helper"; fi
+[ "$(cat "$T/disabled")" = 0 ] || fail "lid off left sleep disabled"
+touch "$T/no-load"; out=$(lid on) && fail "lid on when launchd refuses it: $out"
+out=$(lid) && fail "lid is fine with an unloaded helper: $out"
+grep -q "launchd isn't running it" <<<"$out" || fail "an unloaded helper says: $out"
+lid nonsense >/dev/null && fail "took lid nonsense"
+echo "lid: ok, ${SECONDS}s"
+) >"$T/lid.out" 2>&1 & part lid
 
 # Each part's output once it's done, and whether all passed.
 failed=""
