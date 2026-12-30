@@ -74,17 +74,19 @@
 #                                          install going finishes, and nothing new starts. `run` and `apps install`
 #                                          by hand still go; the optimizer paused starts in no run, by hand or not
 #
-# Development builds of the owner's iOS apps on the family's devices (runner/apps.py; see the README):
+# Development builds of the owner's iOS and Android apps on the family's devices (runner/apps.py; see the README):
 #   bugflow devices [add <name> <udid> [groups] | remove <name>]
 #                                          the devices (private, in $BUGFLOW_HOME/devices), and which are on the network
 #   bugflow apps [status] [--json]         each app's devices: current, update, held, or - (no developer build of
 #                                          it there, so left alone), and why; the last events (--json: as data,
 #                                          with every install of each app, for the menubar app)
-#   bugflow apps add <checkout> [--to <devices>] [--dir <folder>] [--scheme <s>] [--mac <scheme>] [--test <command>]
+#   bugflow apps add <checkout> [--to <devices>] [--dir <folder>] [--scheme <s>] [--mac <scheme>]
+#                [--android <folder>] [--test <command>]
 #                                          register an app; with --to, its main goes to those devices by itself, the
 #                                          way the App Store updates an app (launchd's bugflow.apps: a minute after a
 #                                          pass that built or installed, else five); with --mac, the repo's Mac app
-#                                          goes on this Mac too, as the device `mac`; --dir: the folder its Xcode
+#                                          goes on this Mac too, as the device `mac`; with --android, its Gradle
+#                                          project there goes on the Android ones of those devices; --dir: the folder its Xcode
 #                                          project is in, when that isn't the top of the repo
 #   bugflow apps remove <checkout>
 #   bugflow apps install [<devices>…] [--launch] [--wait <min>] [--no-build]
