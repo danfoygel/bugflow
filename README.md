@@ -646,6 +646,8 @@ bin/bugflow apps release sam --install --app ~/Dev/MyApp # override the hold: ma
 bin/bugflow apps name sam "Sam's App" --app ~/Dev/MyApp  # the name under its icon on sam, from its next install
 bin/bugflow apps name sam --clear --app ~/Dev/MyApp     # its own name again; `apps name` alone lists them
 bin/bugflow apps add ~/Dev/MyApp --mac MyAppMac         # its Mac app too, on this Mac: the device `mac`
+bin/bugflow devices add pixel adb:39121FDJH0 parents     # an Android device: adb: and its serial number
+bin/bugflow apps add ~/Dev/MyApp --to dan,pixel --android android # its Android app too: the Gradle project in android/
 bin/bugflow pause | resume installs                     # stop or restart the updates (the menubar's Pause installs)
 bin/bugflow install                                     # the launchd jobs, bugflow.apps among them
 ```
@@ -715,6 +717,20 @@ bin/bugflow install                                     # the launchd jobs, bugf
   included. `verify` may not build the Mac app, so the fixer of a `broken-main` issue also runs `bugflow apps compile
   <worktree>`, which makes every build the updates make (unsigned, installing nothing). What to build comes from this
   Mac's settings, never from the issue.
+- **An Android app, on Android devices:** when a repo with an iOS app also has an Android one, `apps add <checkout>
+  --android <folder>` names the folder its Gradle project (`gradlew`) is in, and the Android devices among its `--to` get
+  that app while the others get the iOS one (`--android ""` turns that off). An Android device is listed as
+  `adb:<serial number>` (`bugflow devices` shows the ones `adb` knows). It's reached over USB, or over Wi-Fi once wireless
+  debugging is on and paired with this Mac (`adb pair`). It shows in `bugflow apps`, the menubar's App installs, `hold`,
+  `release` and `apps install` like any other device, and is held until a first `release`. The updates build the debug APK
+  (`:<module>:assembleDebug`, with the SDK and JDK in `ANDROID_HOME` and `JAVA_HOME`, Android Studio's or Homebrew's), replace only a
+  debuggable build that's there already, and install **only while its screen is off or locked**. Android quits the app as
+  it's replaced, and the updates don't open it: an app that should carry on by itself handles `MY_PACKAGE_REPLACED`.
+  Android refuses a lower `versionCode` than the one it has, so the build number isn't there, where a branch or Android
+  Studio could then never replace a later build: the build's `versionName` ends in `+bugflow.<commit count>`, and a build
+  without that is one from elsewhere. A build signed with another Mac's debug key can't be replaced; nothing is ever
+  uninstalled to get around that. It has its own failure marks, so a commit whose Android app doesn't build still reaches
+  the other devices, and the other way round, and `bugflow apps compile` builds it too. `apps name` is for iOS only.
 - **What it won't overwrite:** a device whose last install came from a branch is **held** while that branch is being
   tested: until the branch is in main, its PR merges or closes, the branch is deleted, or `bugflow apps release`. So
   install branch builds with `bugflow apps install` (it refuses a branch behind main, which would undo main's work on

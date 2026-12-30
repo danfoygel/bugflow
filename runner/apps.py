@@ -1,20 +1,25 @@
 """bugflow's app installs: development builds of the owner's iOS apps on the family's devices (and of their Mac apps on
-this Mac), installed by hand from a worktree, and from main by themselves, the way the App Store updates an app.
+this Mac, and their Android apps on Android devices), installed by hand from a worktree, and from main by themselves, the
+way the App Store updates an app.
 bin/bugflow calls it.
 
   apps.py devices [list]                      the devices, and which are on the network now; paired ones not listed
-  apps.py devices add <name> <udid> [groups]  groups: comma-separated (kids,family)
+  apps.py devices add <name> <udid> [groups]  groups: comma-separated (kids,family). An Android device's udid is
+                                              adb:<its serial number>
   apps.py devices remove <name>
   apps.py apps [status] [--json [--contains <commit>…]]
                                               each app and where each of its devices stands (fetches; installs nothing);
                                               --json: as data, with each app's installs, from the last fetch; with
                                               --contains, each device also says which of those commits its build has
-  apps.py apps add <checkout> [--to <devices>] [--dir <folder>] [--scheme <s>] [--mac <scheme>] [--test <command>]
+  apps.py apps add <checkout> [--to <devices>] [--dir <folder>] [--scheme <s>] [--mac <scheme>]
+                [--android <folder>] [--test <command>]
                                               register an app; with --to its main goes to those devices by itself
                                               (names, groups or `all`; `--to ""` turns that off). With --mac, the
                                               repo's Mac app (that scheme) goes on this Mac too, as the device `mac`
-                                              (`--mac ""` turns that off). --dir: the folder its Xcode project is in,
-                                              when that isn't the top of the repo. Again to change it
+                                              (`--mac ""` turns that off). With --android, the repo's Android app
+                                              (the Gradle project in that folder) goes on those of the devices that
+                                              are Android ones (`--android ""` turns that off). --dir: the folder
+                                              its Xcode project is in, when that isn't the top of the repo. Again to change it
   apps.py apps remove <checkout>
   apps.py apps install [<devices>…] [--launch] [--wait <min>] [--no-build]
                                               from an app's checkout or worktree: this branch's build, on the app's
@@ -57,6 +62,12 @@ This Mac, for an app with --mac, is the device `mac` (never one of `all`): the c
 locked, and opened again if it was running. It has its own build (build/mac in the checkout) and its own failure
 marks, so a commit whose Mac app doesn't build still reaches the devices, and the other way round.
 
+An Android device (adb:<serial>), for an app with --android, is one of its devices like any other, reached with adb over
+USB or wireless debugging. Only a debuggable build is replaced, and only while the screen is off or locked. The build
+number (versionCode for an iOS app's CFBundleVersion) can't be the commit count: Android refuses an older versionCode, so
+a branch, or Android Studio, could never replace a later build. The build's versionName ends in +bugflow.<count> instead.
+It has its own build and failure marks, as the Mac app does.
+
 State in $BUGFLOW_HOME (default ~/.claude/bugflow): devices (private: never in a repo), installs.log (every install
 from here: time, app, device, branch, commit, build number, and `update` or `hand`), apps.log (the updates' events),
 apps.paused (`bugflow pause installs`, or the menubar app's Pause installs: when it was paused), and per app
@@ -65,7 +76,8 @@ display-name-<device> (`apps name`: private, like the devices), installed-name-<
 from here shows), built, build.log, main-builds (each build of main: build number and commit) and tried-<device> (the
 installs devicectl gave up on since the device's last install, as their installs.log lines would have been, until the
 device shows a build none of them is).
-Python 3.9, no packages; macOS's xcrun devicectl, xcodebuild and xcodegen, and `gh` for a branch's PR.
+Python 3.9, no packages; macOS's xcrun devicectl, xcodebuild and xcodegen, `gh` for a branch's PR, and for Android
+adb, an Android SDK and a JDK.
 """
 import argparse
 import hashlib
@@ -98,6 +110,8 @@ DROPPED = "connection dropped"
 MAC = "mac"            # this Mac, as a device: in `apps` commands, installs.log and the state files
 MAC_UDID = "this-mac"
 MAC_KNOWN = {MAC_UDID: ("This Mac", True)}   # paired()'s answer for it
+ANDROID = "android"    # an Android app's `platform`, and its marks' and logs' prefix
+ADB = "adb:"           # an Android device's udid: this, then its serial number
 ASK_PAUSES = (5, 15)   # a device that didn't answer (NOT_ANSWERING, DROPPED) is asked again after these: install_due()
 
 
@@ -111,11 +125,11 @@ class NoProject(Failure):
 
 # ------------------------------------------------------------------------------------------------------------ shell
 
-def run(cmd, cwd=None, timeout=600):
-    """(exit status, stdout and stderr)."""
+def run(cmd, cwd=None, timeout=600, env=None):
+    """(exit status, stdout and stderr). env: the whole environment, when not this one's."""
     try:
         done = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                              timeout=timeout, stdin=subprocess.DEVNULL)
+                              timeout=timeout, stdin=subprocess.DEVNULL, env=env)
     except FileNotFoundError:
         return 127, f"{cmd[0]}: not found"
     except subprocess.TimeoutExpired:
@@ -316,12 +330,17 @@ def paired(connecting=False, timeout=60):
     found = tunnels(timeout)
     if found is None:
         return None
-    return {udid: (name, state in ("connected", "disconnected") or connecting and state == "connecting")
-            for udid, (name, state) in found.items()}
+    known = {udid: (name, state in ("connected", "disconnected") or connecting and state == "connecting")
+             for udid, (name, state) in found.items()}
+    if any(is_adb(udid) for _, udid, _ in devices()):
+        known.update(adb_paired())
+    return known
 
 
 def coming_up(udid):
     """Whether devicectl says a device's tunnel is still coming up (it's on the network, not answering yet)."""
+    if is_adb(udid):
+        return False
     return ((tunnels(timeout=30) or {}).get(udid) or ("", None))[1] == "connecting"
 
 
@@ -351,6 +370,8 @@ def installed_version(udid, bundle_id):
     """(version, devicectl's output): the CFBundleVersion of the app's developer build on a device, "none" when there
     isn't one (not installed, or only from the App Store), None when the device doesn't answer (the output says why:
     reason())."""
+    if is_adb(udid):
+        return android_version(udid, bundle_id)
     code, out, data = devicectl_json(["device", "info", "apps", "--device", udid, "--bundle-id", bundle_id,
                                       "--timeout", "60"], 120)
     if code != 0 or not data:
@@ -360,7 +381,17 @@ def installed_version(udid, bundle_id):
 
 def device_apps(udid):
     """Every developer build on a device, {bundle ID: CFBundleVersion} with their names (Apps), in one call; None when
-    it doesn't answer."""
+    it doesn't answer. On an Android device, only the registered apps' are looked for."""
+    if is_adb(udid):
+        found = Apps()
+        for app in all_apps():
+            if app.get("android"):
+                version, _ = android_version(udid, app["android"]["bundle_id"])
+                if version is None:
+                    return None
+                if version != "none":
+                    found[app["android"]["bundle_id"]] = version
+        return found
     code, _, data = devicectl_json(["device", "info", "apps", "--device", udid, "--timeout", "60"], 120)
     if code != 0 or not data:
         return None
@@ -372,6 +403,8 @@ def device_apps(udid):
 def locked(udid):
     """Whether a device is locked now (its passcode is needed to use it), so an install can't interrupt whoever's using
     it: True, False, or None when it doesn't answer. A device with no passcode never says it's locked."""
+    if is_adb(udid):
+        return android_free(udid)
     code, _, data = devicectl_json(["device", "info", "lockState", "--device", udid, "--timeout", "60"], 120)
     if code != 0 or not data:
         return None
@@ -425,7 +458,17 @@ def inventory(targets, here, dry, max_age=3600):
 
 
 def reason(out):
-    """Why a devicectl run failed, in a few words."""
+    """Why a devicectl (or adb) run failed, in a few words."""
+    if re.search(r"\bINSTALL_(PARSE_)?FAILED_UPDATE_INCOMPATIBLE", out):
+        return ("signed with another key (built on another Mac?): Android won't replace it, and removing it loses its "
+                "data")
+    found = re.search(r"\bINSTALL_(PARSE_)?FAILED_\w+", out)
+    if found:
+        return found.group(0)
+    if re.search(r"device (still )?(unauthorized|authorizing)", out):
+        return "it hasn't allowed this Mac's USB debugging: allow it on its screen"
+    if re.search(r"device offline|no devices/emulators found|device '.*' not found", out):
+        return NOT_ANSWERING
     if (re.search(r"12040|developer disk image could not be mounted", out, re.I)
             and re.search(r"locked|10003", out, re.I)):
         # Mounted from Xcode's copy on the device's first use after a restart, and only while it's unlocked; it stays
@@ -478,13 +521,124 @@ def attempt(args, deadline, give_up=None):
         pause = min(pause * 2, 30)
 
 
+# ----------------------------------------------------------------------------------------------------- Android devices
+
+def is_adb(udid):
+    return udid.startswith(ADB)
+
+
+def sdk_folder():
+    """The Android SDK: $ANDROID_HOME, Android Studio's, or Homebrew's android-commandlinetools. None without one."""
+    places = [os.environ.get("ANDROID_HOME"), os.path.expanduser("~/Library/Android/sdk"),
+              "/opt/homebrew/share/android-commandlinetools", "/usr/local/share/android-commandlinetools"]
+    return next((p for p in places if p and os.path.isdir(os.path.join(p, "platforms"))), None)
+
+
+def java_folder():
+    """A JDK for Gradle: $JAVA_HOME, Homebrew's openjdk@17 or 21 (which /usr/libexec/java_home doesn't list), or
+    Android Studio's own. None without one."""
+    places = [os.environ.get("JAVA_HOME")] + [f"{brew}/opt/openjdk@{version}" for version in (17, 21)
+                                              for brew in ("/opt/homebrew", "/usr/local")] \
+        + ["/Applications/Android Studio.app/Contents/jbr/Contents/Home"]
+    return next((p for p in places if p and os.access(os.path.join(p, "bin", "java"), os.X_OK)), None)
+
+
+def adb(*args, timeout=60):
+    """(exit status, output) of adb: the one on the PATH, else the SDK's."""
+    found = shutil.which("adb") or os.path.join(sdk_folder() or "", "platform-tools", "adb")
+    return run([found, *args], timeout=timeout)
+
+
+def adb_devices():
+    """{serial number: (the name adb reaches it by, its state, its model)}: a USB device's name is its serial number, one
+    on wireless debugging's is adb-<serial>-<random>._adb-tls-connect._tcp. With both, the one that's ready, USB first."""
+    code, out = adb("devices", "-l", timeout=20)
+    found = {}
+    for line in out.splitlines() if code == 0 else []:
+        match = re.match(r"(\S+)\s+(device|offline|unauthorized|authorizing|connecting)\b(.*)$", line)
+        if not match:
+            continue
+        name, state, rest = match.groups()
+        wireless = re.match(r"adb-(.+)-[^-]+\._adb-tls-connect\._tcp", name)
+        serial = wireless.group(1) if wireless else name
+        model = re.search(r"\bmodel:(\S+)", rest)
+        rank = (state == "device", not wireless)
+        if serial not in found or rank > found[serial][0]:
+            shown = " ".join(model.group(1).replace("_", " ").split()) if model else "Android device"
+            found[serial] = (rank, name, state, shown)
+    return {serial: found[serial][1:] for serial in found}
+
+
+def adb_paired():
+    """paired()'s answer for the Android devices adb knows."""
+    return {ADB + serial: (model, state == "device") for serial, (_, state, model) in adb_devices().items()}
+
+
+def on_android(udid, *args, timeout=60):
+    """(exit status, output) of an adb command on one device."""
+    serial = udid[len(ADB):]
+    return adb("-s", adb_devices().get(serial, (serial,))[0], *args, timeout=timeout)
+
+
+VERSION_MARK = "+bugflow."   # in a build's versionName, before its build number: android_build()
+
+
+def android_version(udid, bundle_id):
+    """installed_version() for an Android device: the build number in its versionName, "code-<versionCode>" for a
+    debuggable build from elsewhere (Android Studio's, `gradlew installDebug`'s), "none" with no debuggable one."""
+    code, out = on_android(udid, "shell", "dumpsys", "package", bundle_id)
+    if code != 0:
+        return None, out
+    # Its own section: the output also names it under activities, permissions and, after a Play update, "Hidden system
+    # packages".
+    section = re.search(r"^Packages:\n  Package \[" + re.escape(bundle_id) + r"\].*?(?=^\S|^  Package \[|\Z)",
+                        out.replace("\r", ""), re.M | re.S)
+    if not section:
+        return ("none" if f"Unable to find package: {bundle_id}" in out else None), out
+    text = section.group(0)
+    # Uninstalled for this user but kept, or built for release: not one the updates replace.
+    if re.search(r"^\s+User 0:.*\binstalled=false", text, re.M) or not re.search(r"^\s+(pkgF|f)lags=\[.*\bDEBUGGABLE\b",
+                                                                                text, re.M):
+        return "none", out
+    name = re.search(r"^\s+versionName=(.*)$", text, re.M)
+    mark_ = re.search(re.escape(VERSION_MARK) + r"(\d+)$", name.group(1).strip()) if name else None
+    number = re.search(r"\bversionCode=(\d+)", text)
+    return mark_.group(1) if mark_ else f"code-{number.group(1) if number else '?'}", out
+
+
+def android_free(udid):
+    """locked() for an Android device: whether its screen is off, or its lock screen is showing."""
+    code, out = on_android(udid, "shell", "dumpsys power; dumpsys window policy")
+    awake = re.search(r"^\s*mWakefulness=(\w+)", out, re.M)
+    if code != 0 or not awake:
+        return None
+    if awake.group(1) in ("Asleep", "Dozing"):
+        return True
+    showing = re.search(r"^\s*showing=(true|false)", out, re.M)
+    return showing.group(1) == "true" if showing else None
+
+
+def adb_attempt(udid, args, deadline):
+    """attempt() for an Android device: adb until it works or the deadline passes, or at once when Android refuses what
+    it was sent (INSTALL_FAILED_…)."""
+    pause = 5
+    while True:
+        code, out = on_android(udid, *args, timeout=240)
+        if code == 0:
+            return True, out
+        if now() >= deadline or "INSTALL_" in out:
+            return False, out
+        sleep(pause)
+        pause = min(pause * 2, 30)
+
+
 def cmd_devices(args):
     if args.action == "add":
         if not NAME.match(args.name):
             raise Failure("a device's name: lowercase letters, digits and dashes, starting with a letter")
         if args.name == MAC:
             raise Failure(f'"{MAC}" is this Mac (bugflow apps add <checkout> --mac <scheme>): name the device otherwise')
-        if not re.match(r"^[0-9A-Fa-f-]{20,}$", args.udid):
+        if not re.match(r"^([0-9A-Fa-f-]{20,}|adb:[\w.:-]+)$", args.udid):
             raise Failure(f"{args.udid} doesn't look like a UDID (bugflow devices lists the paired ones)")
         lines = [line for line in read_lines(os.path.join(HOME, "devices")) if line.split()[:1] != [args.name]]
         write_lines(os.path.join(HOME, "devices"), lines + [f"{args.name} {args.udid} {args.groups or ''}".rstrip()])
@@ -492,7 +646,7 @@ def cmd_devices(args):
         # The apps whose updates now reach it hold it until a first release, like any device with no install from here.
         for app in all_apps():
             try:
-                reaches = args.name in [n for n, _ in expand(app.get("to") or [])]
+                reaches = any(args.name in [n for n, _ in targets_of(one)] for one in variants(app))
             except Failure:   # names a device or group that's gone: `bugflow apps` says so
                 continue
             if reaches and not last_install(app["repo"], args.name):
@@ -509,6 +663,8 @@ def cmd_devices(args):
         print(f"removed {args.name}")
         return 0
     known = paired()
+    if known is not None:
+        known.update(adb_paired())   # also with no Android device listed yet
     listed = devices()
     if not listed:
         print("No devices yet: bugflow devices add <name> <udid> [groups]")
@@ -552,7 +708,14 @@ def mac_app(app):
     """The app's Mac app as an app of its own (`apps add --mac`): the same repo, checkout and test, its own scheme,
     product and bundle ID, going to `mac`. None without one."""
     found = app.get("mac")
-    return dict(app, platform=MAC, to=[MAC], name=found["scheme"], ios_product=app["product"], **found) \
+    return dict(app, platform=MAC, to=[MAC], name=found["scheme"], ios=app, **found) if found else None
+
+
+def android_app(app):
+    """The app's Android app as an app of its own (`apps add --android`), as mac_app() is: the same repo, checkout, test
+    and devices (`to`: its Android ones, targets_of()), its own folder, product and application ID. None without one."""
+    found = app.get("android")
+    return dict(app, platform=ANDROID, name=f"{app['name']} (Android)", ios=app, xcodegen=False, **found) \
         if found else None
 
 
@@ -560,10 +723,40 @@ def is_mac(app):
     return app.get("platform") == MAC
 
 
+def is_android(app):
+    return app.get("platform") == ANDROID
+
+
+def targets_of(app):
+    """The devices the updates put the app on, [(name, udid)]: of those its `to` names, the Android ones for an Android
+    app, the others for any other."""
+    return [(name, udid) for name, udid in expand(app.get("to") or []) if is_adb(udid) == is_android(app)]
+
+
+def variants(app):
+    """The builds the updates make of an app: its iOS one when it goes to some device, its Mac app, its Android app."""
+    ios = bool(app.get("to"))
+    if ios and app.get("android"):
+        try:
+            ios = bool(targets_of(app))
+        except Failure:
+            pass   # names a device or group that's gone: update() says so
+    return ([app] if ios else []) + [one for one in (mac_app(app), android_app(app) if app.get("to") else None) if one]
+
+
+def built_for(app):
+    return "the Mac" if is_mac(app) else "Android devices" if is_android(app) else "devices"
+
+
 def split(app, targets):
-    """Targets by the app that goes on them: [(the app, the devices), (its Mac app, this Mac)], the empty ones left
-    out."""
-    found = [(app, [t for t in targets if t[0] != MAC])]
+    """Targets by the app that goes on them: [(the app, the devices), (its Mac app, this Mac), (its Android app, the
+    Android devices)], the empty ones left out. Android devices among others are left out when it has no Android app."""
+    androids = [t for t in targets if is_adb(t[1])]
+    found = [(app, [t for t in targets if t[0] != MAC and t not in androids])]
+    if androids and app.get("android"):
+        found.append((android_app(app), androids))
+    elif androids and len(androids) == len(targets):
+        raise Failure(f"{app['name']} has no Android app here: bugflow apps add {app['checkout']} --android <folder>")
     if any(name == MAC for name, _ in targets):
         if not mac_app(app):
             raise Failure(f"{app['name']} has no Mac app here: bugflow apps add {app['checkout']} --mac <scheme>")
@@ -572,20 +765,22 @@ def split(app, targets):
 
 
 def mark(app, short):
-    """The name a commit's failure goes by (failed-<mark>, broken-<mark>.log): the Mac app's is its own."""
-    return f"mac-{short}" if is_mac(app) else short
+    """The name a commit's failure goes by (failed-<mark>, broken-<mark>.log): the Mac and Android apps' are their own."""
+    return f"{app['platform']}-{short}" if app.get("platform") else short
 
 
 def log_path(app):
-    return os.path.join(state_dir(app["repo"]), "build-mac.log" if is_mac(app) else "build.log")
+    return os.path.join(state_dir(app["repo"]), f"build-{app['platform']}.log" if app.get("platform") else "build.log")
 
 
 def filed_path(app):
-    return os.path.join(state_dir(app["repo"]), "broken-filed-mac" if is_mac(app) else "broken-filed")
+    return os.path.join(state_dir(app["repo"]), f"broken-filed-{app['platform']}" if app.get("platform")
+                        else "broken-filed")
 
 
 def nobody_gets_it(app):
-    return "this Mac doesn't get it" if is_mac(app) else "no device gets it"
+    return ("this Mac doesn't get it" if is_mac(app) else "no Android device gets it" if is_android(app)
+            else "no device gets it")
 
 
 def info_plist(product):
@@ -857,6 +1052,27 @@ def detect(src, scheme=None, platform="iOS"):
     return found
 
 
+def detect_android(top, folder):
+    """An Android app's {dir, module, product, bundle_id}, from the Gradle project in `folder` of top, a checkout: its one
+    module with an applicationId. What it says is checked against what's built (android_build())."""
+    src = os.path.join(top, folder)
+    if not os.path.isfile(os.path.join(src, "gradlew")):
+        raise Failure(f"no Gradle project (gradlew) in {folder or 'the top'} of the repo")
+    found = []
+    for module in sorted(os.listdir(src)):
+        for name in ("build.gradle.kts", "build.gradle"):
+            text = read_file(os.path.join(src, module, name)) if os.path.isdir(os.path.join(src, module)) else None
+            match = re.search(r"""^\s*applicationId\s*=?\s*["']([\w.]+)["']""", text or "", re.M)
+            if match:
+                found.append({"dir": folder, "module": module, "product": f"{module}-debug.apk",
+                              "bundle_id": match.group(1)})
+                break
+    if len(found) != 1:
+        raise Failure(f"{'no module' if not found else 'more than one module'} with an applicationId in {src}"
+                      + (f": {', '.join(one['module'] for one in found)}" if found else ""))
+    return found[0]
+
+
 def ensure_checkout(app):
     """The updates' own checkout of the app, detached at origin's default branch."""
     path = os.path.join(state_dir(app["repo"]), "checkout")
@@ -910,10 +1126,28 @@ def cmd_apps_add(args):
                       if key in ("scheme", "product", "bundle_id")}
     else:
         app.pop("mac", None)
+    folder = args.android if args.android is not None else (app.get("android") or {}).get("dir")
+    if args.android == "" or folder is None:
+        app.pop("android", None)
+    else:
+        folder = project_folder(checkout, folder)
+        spelled = as_git_spells(top, folder) if folder else ""
+        if spelled is None:
+            raise Failure(f"no folder {folder} on {default_branch(checkout)} of {repo}")
+        app["android"] = detect_android(top, spelled)
+    if not app.get("android"):
+        alone = [name for name, udid in expand(app["to"]) if is_adb(udid) and name in app["to"]]
+        if alone:
+            raise Failure(f"{', '.join(alone)}: an Android device, which gets the repo's Android app: --android <folder>")
     save_app(app)
     to = ", ".join(app["to"]) or "nothing by itself (--to <devices> to turn on the updates)"
     print(f"{app['name']} ({repo}): {app['bundle_id']} from scheme {app['scheme']}; main goes to {to}")
     print(f"before each build: {app.get('test') or 'nothing (--test <command> runs one, e.g. the unit tests)'}")
+    android = android_app(app)
+    if android:
+        on = ", ".join(name for name, _ in targets_of(android)) or "nothing by itself (no Android device in --to)"
+        print(f"{android['name']}: {android['bundle_id']} from {os.path.join(android['dir'], android['module'])}; main goes "
+              f"to {on}")
     mac = mac_app(app)
     if mac:
         where = mac_path(mac)
@@ -945,11 +1179,15 @@ def cmd_apps_remove(args):
 def build_folder(app, src):
     """Where src's build of the app goes (its derived data), beside its project: the Mac app's is beside the devices', in the same ignored
     folder, so neither replaces the other."""
+    if is_android(app):
+        return os.path.join(project_dir(app, src), app["module"], "build")   # Gradle's own
     build = os.path.join(project_dir(app, src), "build")
     return os.path.join(build, MAC) if is_mac(app) else build
 
 
 def product_path(app, src):
+    if is_android(app):
+        return os.path.join(build_folder(app, src), "outputs", "apk", "debug", app["product"])
     if is_mac(app):
         return os.path.join(build_folder(app, src), "Build", "Products", "Debug", app["product"])
     return os.path.join(build_folder(app, src), "Build", "Products", "Debug-iphoneos", app["product"])
@@ -962,7 +1200,7 @@ def built(app, src):
             found = json.load(f)
     except (OSError, ValueError):
         return None
-    return found if os.path.isdir(product_path(app, src)) else None
+    return found if os.path.exists(product_path(app, src)) else None
 
 
 SIGNING = re.compile(r"No Accounts|[Pp]rovisioning profile .* doesn't (include|support)|No profiles for '|"
@@ -1004,7 +1242,9 @@ def prepare(app, src, say=print):
     is pinned (bugflow.unpin_packages: a checkout kept from build to build would otherwise stay on the versions of
     its first). When they can't be resolved now (no network,
     GitHub down), the pins it had go back and it builds with those: an update is never why a build fails. The
-    packages whose versions changed, as "BugFiler 1.0.0 → 1.1.0"."""
+    packages whose versions changed, as "BugFiler 1.0.0 → 1.1.0". Nothing to do for an Android app."""
+    if is_android(app):
+        return []
     folder = project_dir(app, src)
     if app.get("xcodegen") and os.path.isfile(os.path.join(folder, "project.yml")):
         code, out = run(["xcodegen", "generate", "--quiet"], cwd=folder, timeout=300)
@@ -1049,6 +1289,61 @@ def destination(app):
     return f"platform=macOS,arch={platform.machine()}" if is_mac(app) else "generic/platform=iOS"
 
 
+# Adds the build number to every debug APK's versionName, whatever the project's build files say.
+GRADLE_INIT = """
+allprojects {
+  plugins.withId('com.android.application') {
+    def components = extensions.getByName('androidComponents')
+    components.onVariants(components.selector().withBuildType('debug')) { variant ->
+      variant.outputs.each { it.versionName.set((it.versionName.getOrNull() ?: '') + '%s') }
+    }
+  }
+}
+"""
+
+
+def gradle(app, src, count):
+    """(exit status, output) of building the Android app's debug APK, numbered `count`. No daemon is left running."""
+    sdk, java = sdk_folder(), java_folder()
+    if not sdk or not java:
+        raise Failure("no Android SDK here (brew install --cask android-commandlinetools)" if not sdk else
+                      "no JDK here (brew install openjdk@17)")
+    with tempfile.TemporaryDirectory(prefix="bugflow-gradle-") as tmp:
+        init = os.path.join(tmp, "bugflow.gradle")
+        with open(init, "w") as f:
+            f.write(GRADLE_INIT % (VERSION_MARK + count))
+        return run(["./gradlew", "--no-daemon", "--console=plain", "-I", init, f":{app['module']}:assembleDebug"],
+                   cwd=project_dir(app, src), timeout=3600, env=dict(os.environ, ANDROID_HOME=sdk, JAVA_HOME=java))
+
+
+def gradle_errors(out):
+    """What went wrong in a failed Gradle build: the compilers' errors, else its own account."""
+    errors = sorted({line.strip() for line in out.splitlines() if re.search(r"^e: |\berror: ", line)})[:20]
+    said = re.search(r"^\* What went wrong:\n(.*?)(?=^\* )", out, re.M | re.S)
+    return "\n".join(errors) or (said.group(1).strip() if said else out.strip())[-1500:]
+
+
+def android_build(app, src, count):
+    """Builds the Android app and says its build number, once what was built is what was asked for: Failure if not."""
+    code, out = gradle(app, src, count)
+    if code != 0:
+        raise Failure("build failed:\n" + gradle_errors(out))
+    listing = os.path.join(os.path.dirname(product_path(app, src)), "output-metadata.json")
+    try:
+        with open(listing) as f:
+            made = json.load(f)
+        apks = [(e["outputFile"], e.get("versionName", "")) for e in made["elements"]]
+        bundle_id = made["applicationId"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Failure(f"no {listing} after the build")
+    if bundle_id != app["bundle_id"] or [name for name, _ in apks] != [app["product"]]:
+        raise Failure(f"it built {bundle_id} as {', '.join(name for name, _ in apks)}, not {app['bundle_id']} as "
+                      f"{app['product']}")
+    if not apks[0][1].endswith(VERSION_MARK + count):
+        raise Failure(f"the build's versionName ({apks[0][1]}) has no build number")
+    return count
+
+
 def build(app, src, say=print, prepared=False):
     """Builds src for devices, prepared first (prepare) unless it is already. CFBundleVersion is HEAD's commit count
     (Xcode's own builds keep the project's): the install log records it, so the updates can tell from a device when
@@ -1060,6 +1355,8 @@ def build(app, src, say=print, prepared=False):
     say(f"Building {app['name']} at {head[:7]}{' (with uncommitted changes)' if dirty else ''}…")
     if not prepared:
         prepare(app, src, say)
+    if is_android(app):
+        return built_as(app, src, head, dirty, android_build(app, src, count))
     where, folder = where_of(app), project_dir(app, src)
     code, out = run(["xcodebuild", *where, "-scheme", app["scheme"], "-destination", destination(app),
                      "-derivedDataPath", os.path.relpath(build_folder(app, src), folder), "-allowProvisioningUpdates", f"CURRENT_PROJECT_VERSION={count}",
@@ -1073,6 +1370,11 @@ def build(app, src, say=print, prepared=False):
             version = str(plistlib.load(f).get("CFBundleVersion", "?"))
     except (OSError, plistlib.InvalidFileException, ValueError):
         raise Failure(f"no app at {product} after the build")
+    return built_as(app, src, head, dirty, version)
+
+
+def built_as(app, src, head, dirty, version):
+    """Notes what a build made, for built(): {commit, version}."""
     found = {"commit": head + ("-dirty" if dirty else ""), "version": version}
     with open(os.path.join(build_folder(app, src), ".bugflow-built"), "w") as f:
         json.dump(found, f)
@@ -1131,6 +1433,15 @@ def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK
                                 f"{found['version']} {how}\n")
                 results[name] = "installed" if worked else f"NOT installed: {out}"
                 return
+            if is_adb(udid):
+                worked, out = adb_attempt(udid, ["install", "-r", plain], deadline)
+                shows = None
+            else:
+                worked, out, shows = send(name, udid)
+            finish(name, udid, worked, out, shows)
+
+        def send(name, udid):
+            """Puts the build (or its renamed copy) on an iOS device: (worked, output, what went)."""
             copy = products[name] != plain
             sent = ["device", "install", "app", "--device", udid, products[name]]
             worked, out = attempt(sent, deadline, give_up=refused) if copy else attempt(sent, deadline)
@@ -1143,6 +1454,9 @@ def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK
                 notify(f'{app["name"]} on {title(name)}\'s device: it refused the copy that shows as '
                        f'"{shown.get(name)}" ({why}), so '
                        + ("it got the build as it is" if worked else f"it tried the build as it is: {reason(out)}"))
+            return worked, out, sent[-1]
+
+        def finish(name, udid, worked, out, shows):
             line = (f"{stamp()} {app['repo'].replace('/', '--')} {name} {branch} {found['commit']} "
                     f"{found['version']} {how}")
             tried = os.path.join(state_dir(app["repo"]), f"tried-{name}")
@@ -1158,11 +1472,16 @@ def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK
             with log, open(os.path.join(HOME, "installs.log"), "a") as f:
                 f.write(line + "\n")
             # The name it shows now, for `apps status`: the copy's, or the build's own when that's what went.
-            write_lines(os.path.join(state_dir(app["repo"]), f"installed-name-{name}"), [bundle_name(app, sent[-1])])
+            if shows:
+                write_lines(os.path.join(state_dir(app["repo"]), f"installed-name-{name}"), [bundle_name(app, shows)])
             if os.path.exists(tried):
                 os.remove(tried)
             results[name] = "installed"
-            if launch:
+            if launch and is_adb(udid):
+                worked, out = adb_attempt(udid, ["shell", "monkey", "-p", app["bundle_id"], "-c",
+                                                 "android.intent.category.LAUNCHER", "1"], deadline)
+                results[name] = "installed, launched" if worked else f"installed, not launched: {reason(out)}"
+            elif launch:
                 worked, out = attempt(["device", "process", "launch", "--device", udid, "--terminate-existing",
                                        app["bundle_id"]], deadline)
                 results[name] = "installed, launched" if worked else f"installed, not launched: {reason(out)}"
@@ -1314,9 +1633,11 @@ def cmd_apps_name(args):
         print("\n".join(lines) if lines else
               'No names: each device shows the app\'s own (bugflow apps name <device> "<name>" --app <checkout>)')
         return 0
-    known = [d[0] for d in devices()]
+    known = {name: udid for name, udid, _ in devices()}
     if args.device not in known:
         raise Failure(f"no device {args.device} (devices: {' '.join(known) or 'none'})")
+    if is_adb(known[args.device]):
+        raise Failure(f"{args.device} is an Android device: only an iOS app can have a name of its own on one device")
     try:
         app = app_for(args.app or os.getcwd())
     except Failure:
@@ -1453,14 +1774,18 @@ COMMENT = {"project.yml": re.compile(r"(^|\s)#.*"), "Package.swift": re.compile(
            "project.pbxproj": re.compile(r"/\*.*?\*/")}
 
 
-def named_by_project(checkout, commit, paths):
-    """Whether the app's project files at `commit` (PROJECT_FILES, anywhere in the repo) name any of `paths`, or the
+GRADLE_FILES = ("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
+COMMENT.update({name: COMMENT["Package.swift"] for name in GRADLE_FILES})
+
+
+def named_by_project(checkout, commit, paths, files=PROJECT_FILES):
+    """Whether the app's project files at `commit` (`files`, anywhere in the repo) name any of `paths`, or the
     top folder of one (`.github`, a folder it bundles whole), outside a comment: a project that bundles README.md, or a
     build script that reads .github/, makes them part of the app after all. True when git can't say."""
     names = set(paths) | {path.split("/")[0] for path in paths if "/" in path}
     args = [arg for name in sorted(names) for arg in ("-e", name)]
     code, out = git(checkout, "grep", "--null", "-F", *args, commit, "--",
-                    *(f":(glob)**/{name}" for name in PROJECT_FILES))
+                    *(f":(glob)**/{name}" for name in files))
     if code == 1:
         return False   # no line names any of them
     if code != 0:
@@ -1488,7 +1813,7 @@ def named_from_folder(checkout, commit, folder, paths):
     return git(checkout, "grep", "-q", "-F", *args, commit, "--", f":(top,literal){folder}")[0] != 1
 
 
-def app_unchanged(checkout, old, new, folder=""):
+def app_unchanged(checkout, old, new, folder="", files=PROJECT_FILES):
     """Whether commit `new` builds the same app as `old`: every file that differs between them is outside_app(), and
     the app's project doesn't name any of them (named_by_project()), nor, with `folder` (the app's `dir`), does any file
     in it (named_from_folder()). False when git can't say."""
@@ -1497,7 +1822,7 @@ def app_unchanged(checkout, old, new, folder=""):
         return False
     paths = [path for path in out.split("\0") if path]
     return all(outside_app(path, folder) for path in paths) and not (
-        paths and (named_by_project(checkout, new, paths)
+        paths and (named_by_project(checkout, new, paths, files)
                    or bool(folder) and named_from_folder(checkout, new, folder, paths)))
 
 
@@ -1529,7 +1854,8 @@ def verdict(app, device, target, main):
     if not dirty and git(checkout, "merge-base", "--is-ancestor", target, commit)[0] == 0:
         return "current", f"has {short} ({branch})", 0
     if not dirty and git(checkout, "merge-base", "--is-ancestor", commit, target)[0] == 0 \
-            and app_unchanged(checkout, commit, target, app.get("dir") or ""):
+            and app_unchanged(checkout, commit, target, app.get("dir") or "",
+                              GRADLE_FILES if is_android(app) else PROJECT_FILES):
         # main has moved on only outside the app (a workflow, the README): a build of it would be the same app.
         return "current", f"has {short} ({branch}), and {main} since changes nothing in the app", 0
     if released == " ".join(last[:3]):
@@ -1557,6 +1883,7 @@ def verdict(app, device, target, main):
 def cmd_hold(args, hold):
     targets = expand(args.devices)
     names = [n for n, _ in targets]
+    androids = [n for n, udid in targets if is_adb(udid)]
     now_ = not hold and getattr(args, "install", False)
     if args.app:
         apps = [app_for(args.app)]
@@ -1574,7 +1901,7 @@ def cmd_hold(args, hold):
     for app in apps:
         state = state_dir(app["repo"])
         for name in names:
-            if name == MAC and not app.get("mac"):
+            if name == MAC and not app.get("mac") or name in androids and not app.get("android"):
                 continue
             if hold:
                 write_lines(os.path.join(state, f"hold-{name}"), [stamp()])
@@ -1761,11 +2088,16 @@ def forget_tries(app, name, version):
         os.remove(os.path.join(state_dir(app["repo"]), f"tried-{name}"))
 
 
+def elsewhere(app):
+    return "Android Studio" if is_android(app) else "Xcode"
+
+
 def unlogged_hold(app, name, version, state, why):
     """verdict()'s (state, why) as the report says it: held when the device's build is one the install log doesn't
     know, since install_due would leave it, whatever the log says it should have."""
     if state != "held" and unlogged(app, name, version, why):
-        return "held", f"a build the install log doesn't know (build {version}, from Xcode?) (release {name})"
+        return "held", (f"a build the install log doesn't know (build {version}, from {elsewhere(app)}?) "
+                        f"(release {name})")
     return state, why
 
 
@@ -1848,7 +2180,7 @@ def update(app, known, dry, say=print, apps_on=None):
         return False
     target = git(checkout, "rev-parse", f"origin/{main}")[1]
     short = target[:7]
-    targets = expand(app["to"])
+    targets = [(MAC, MAC_UDID)] if is_mac(app) else targets_of(app)
     here = {name for name, udid in targets if known and known.get(udid, ("", False))[1]}
     last_seen = seen([n for n, _ in targets], here, dry)
     say(f"{app['name']}: {main} at {short}")
@@ -1965,9 +2297,9 @@ def build_main(app, target, main):
         changed = prepare(app, src, say=lines.append)
         if changed:
             event(f"{app['name']}: Swift packages updated: {', '.join(changed)}")
-        # Passed already for this commit, when the devices' build of it is there.
-        phones = built(dict(app, platform=None, product=app["ios_product"]), src) if is_mac(app) else None
-        if app.get("test") and not (phones and phones["commit"] == target):
+        # Passed already for this commit, when another build of it is there.
+        others = [built(one, src) for one in variants(app["ios"])] if app.get("platform") else []
+        if app.get("test") and not any(one and one["commit"] == target for one in others):
             code, out = run(["/bin/bash", "-c", app["test"]], cwd=src, timeout=3600)
             lines.append(out)
             if code != 0:
@@ -2018,8 +2350,8 @@ def excerpt(text, src):
 
 
 def cmd_apps_compile(args):
-    """`apps compile`: every build the updates make of the app (its devices', its Mac app's), made in a checkout or
-    worktree, for the fixer of a broken main: a repo's `verify` often builds only something else (the Simulator's,
+    """`apps compile`: every build the updates make of the app (its devices', its Mac app's, its Android app's), made in a
+    checkout or worktree, for the fixer of a broken main: a repo's `verify` often builds only something else (the Simulator's,
     never the Mac app). Unsigned, and nothing is installed or run. What to build comes from this Mac's app.json, so
     the fixer never needs a command from an issue, which others may write on. 0 when they all build."""
     src = git(args.directory, "rev-parse", "--show-toplevel")[1]
@@ -2029,8 +2361,15 @@ def cmd_apps_compile(args):
         code, out = run(["xcodegen", "generate", "--quiet"], cwd=folder, timeout=300)
         if code != 0:
             raise Failure(f"xcodegen failed: {out.strip()[-500:]}")
-    mac, failed = mac_app(app), 0
-    for one in ([app] if app.get("to") or not mac else []) + ([mac] if mac else []):
+    failed = 0
+    for one in variants(app) or [app]:
+        if is_android(one):
+            code, out = gradle(one, src, git(src, "rev-list", "--count", "HEAD")[1])
+            print(f"{one['name']}: {'builds' if code == 0 else 'does NOT build'}")
+            if code != 0:
+                failed = 1
+                print(gradle_errors(out))
+            continue
         code, out = run(["xcodebuild", *where_of(one), "-scheme", one["scheme"], "-destination", destination(one),
                          "-derivedDataPath", os.path.relpath(build_folder(one, src), folder), "CODE_SIGNING_ALLOWED=NO",
                          "build"], cwd=folder, timeout=3600)
@@ -2092,14 +2431,14 @@ def file_broken_main(app, src, target, main, log):
     else:
         where = (f"The end of the build log (paths are the checkout's; all of it is on the Mac, in `{kept}`):\n\n"
                  f"````\n{excerpt(log, src)}\n````\n")
-    body = (f"<!-- bugflow-broken-main -->\nbugflow's app updates couldn't build {app['name']} for {'the Mac' if is_mac(app) else 'devices'} at {target}, {main}'s newest commit, or "
+    body = (f"<!-- bugflow-broken-main -->\nbugflow's app updates couldn't build {app['name']} for {built_for(app)} at {target}, {main}'s newest commit, or "
             f"its tests didn't pass, so {nobody_gets_it(app)} until {main} builds again.\n\n"
             f"Filed approved, and not triaged. **The plan: make {main} build and pass its tests again**, with the "
             f"smallest change that keeps what each merged PR meant to do (often two PRs that each built alone, and "
             f"don't fit together). Never by reverting a PR wholesale, or by skipping or weakening a test. The fix's "
             f"PR waits for a person to merge it.\n\n"
-            + (f"This is the Mac app's build, which `verify` may not make: `bugflow apps compile` does.\n\n"
-               if is_mac(app) else "") + where)
+            + (f"This is the {'Mac' if is_mac(app) else 'Android'} app's build, which `verify` may not make: `bugflow apps "
+               f"compile` does.\n\n" if app.get("platform") else "") + where)
     labels = [BROKEN, "approved", "size-small"] + ([bug_label] if bug_label else [])
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
         f.write(body)
@@ -2158,7 +2497,7 @@ def install_due(app, src, due, target, main, lock, say):
         if unlogged(app, name, version, why):
             notify_once(f"unlogged {app['repo']} {name} {version}",
                         f"{app['name']} on {device_of(name)} is a build the install log doesn't know "
-                        f"(build {version}, from Xcode?), so the updates leave it: bugflow apps release {name}")
+                        f"(build {version}, from {elsewhere(app)}?), so the updates leave it: bugflow apps release {name}")
             continue
         # Only while it's locked (on this Mac, while no window of the app is open): an install quits the app, under
         # whoever might be using it.
@@ -2251,7 +2590,7 @@ def cmd_apps_run(args, say=print):
                 pass   # update() says so for that app
         here = {name for name, udid in reached.items() if known and known.get(udid, ("", False))[1]}
         apps_on = inventory(sorted(reached.items()), here, args.dry_run)
-        for app in [one for a in apps for one in ([a] if a.get("to") else []) + ([mac_app(a)] if a.get("mac") else [])]:
+        for app in [one for a in apps for one in variants(a)]:
             if wake and paused():
                 break   # paused meanwhile: the app it was on finished, nothing more starts
             on = (MAC_KNOWN, mac_inventory(app)) if is_mac(app) else (known, apps_on)
@@ -2355,7 +2694,7 @@ def report(app, apps_on, last_seen, known=None, contains=()):
     if failure:
         entry.update(failed=target[:7], failed_why=failure, build_log=log_path(app))
     try:
-        targets = expand(app.get("to") or [])
+        targets = [(MAC, MAC_UDID)] if is_mac(app) else targets_of(app)
     except Failure as failure:
         entry["error"] = str(failure)
         return entry
@@ -2388,11 +2727,12 @@ def report(app, apps_on, last_seen, known=None, contains=()):
             device["contains"] = containing(checkout, contains, build_commit(app, name, version),
                                             target if state == "current" else None)
         entry["devices"].append(device)
-    mac = mac_app(app) if not is_mac(app) else None
-    if mac:
-        # This Mac is one more of the app's devices. `failed` stays the devices' own: this Mac's row says when its
-        # build is what failed.
-        found = report(mac, mac_inventory(mac), last_seen, MAC_KNOWN, contains)
+    # This Mac and the Android devices are more of the app's devices. `failed` stays the iOS devices' own: the others'
+    # rows say when their build is what failed.
+    more = [(one, mac_inventory(one), MAC_KNOWN) if is_mac(one) else (one, apps_on, known)
+            for one in (mac_app(app), android_app(app)) if one] if not app.get("platform") else []
+    for one, on, known_ in more:
+        found = report(one, on, last_seen, known_, contains)
         for device in found["devices"]:
             if found.get("failed") and device["state"] == "update":
                 device["why"] = (f"{found['main']} at {found['failed']} "
@@ -2469,6 +2809,7 @@ def parser():
     add.add_argument("--scheme")
     add.add_argument("--dir", metavar="FOLDER")
     add.add_argument("--mac", metavar="SCHEME")
+    add.add_argument("--android", metavar="FOLDER")
     add.add_argument("--test")
     apps.add_parser("remove").add_argument("checkout")
     inst = apps.add_parser("install")

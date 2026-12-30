@@ -2326,5 +2326,226 @@ class MacTests(Base):
         self.assertEqual(ran[0][ran[0].index("-derivedDataPath") + 1], os.path.join("build", "mac"))
 
 
+PACKAGE = """Activity Resolver Table:
+  Non-Data Actions:
+    591b6b8 me.demo.android/.Main
+
+Packages:
+  Package [me.demo.android] (dee9db0):
+    versionCode=1 minSdk=29 targetSdk=35
+    versionName=%s
+    flags=[ %sHAS_CODE ALLOW_CLEAR_USER_DATA ]
+    User 0: ceDataInode=63591 installed=%s hidden=false stopped=false
+"""
+
+
+class AndroidTests(Base):
+    """`apps add --android`: an Android device, over adb."""
+
+    def setUp(self):
+        super().setUp()
+        with open(os.path.join(apps.HOME, "devices"), "a") as f:
+            f.write("moto adb:ZT1 parents\n")
+        self.app.update(to=["dan", "moto"], android={"dir": "android", "module": "app", "product": "app-debug.apk",
+                                                     "bundle_id": "me.demo.android"})
+        apps.save_app(self.app)
+        self.android = apps.android_app(self.app)
+        self.version, self.debuggable, self.there, self.awake, self.showing = "0.1", "DEBUGGABLE ", "true", "Asleep", "true"
+        self.calls, self.install, self.built = [], (0, "Success"), []
+        self.listing = "List of devices attached\nZT1  device usb:1X product:p model:moto_g device:k transport_id:6\n"
+        patch = mock.patch.object(apps, "adb", self.adb)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def adb(self, *args, timeout=60):
+        if args[0] == "devices":
+            return 0, self.listing
+        self.assertEqual(args[:2], ("-s", "ZT1"))
+        if args[2:5] == ("shell", "dumpsys", "package"):
+            return 0, PACKAGE % (self.version, self.debuggable, self.there)
+        if args[2] == "shell" and args[3].startswith("dumpsys power"):
+            return 0, f"  mWakefulness={self.awake}\n      showing={self.showing}\n"
+        self.calls.append(args[2:])
+        if args[2] == "install" and self.install[0] == 0:
+            self.version = "0.1+bugflow.7"
+        return self.install
+
+    def fake_build(self, broken=()):
+        def build(app, src, say=print, prepared=False):
+            self.built.append(app["name"])
+            if app["name"] in broken:
+                raise apps.Failure("build failed:\ne: no")
+            product = apps.product_path(app, src)
+            if apps.is_android(app):
+                os.makedirs(os.path.dirname(product), exist_ok=True)
+                apps.write_lines(product, ["apk"])
+            else:
+                os.makedirs(product, exist_ok=True)
+            return apps.built_as(app, src, apps.git(src, "rev-parse", "HEAD")[1], False, "7")
+        apps.build = build
+
+    def pass_(self):
+        known = apps.adb_paired()
+        found = {"moto": {"at": time.time() - 5, "apps": dict(apps.device_apps("adb:ZT1"))}}
+        return quiet_out(lambda: apps.update(self.android, known, False, print, found))
+
+    def release(self):
+        apps.write_lines(os.path.join(apps.state_dir("me/demo"), "release-moto"), [""])
+
+    def test_each_build_goes_only_to_its_own_kind_of_device(self):
+        self.assertEqual([n for n, _ in apps.targets_of(self.app)], ["dan"])
+        self.assertEqual([n for n, _ in apps.targets_of(self.android)], ["moto"])
+        self.assertEqual([a["name"] for a in apps.variants(self.app)], ["Demo", "Demo (Android)"])
+        self.assertEqual([a["name"] for a in apps.variants(dict(self.app, to=["moto"]))], ["Demo (Android)"])
+        self.assertEqual([[n for n, _ in some] for _, some in apps.split(self.app, apps.expand(["all"]))],
+                         [["dan", "sam", "lee"], ["moto"]])
+        plain = {k: v for k, v in self.app.items() if k != "android"}
+        self.assertEqual([[n for n, _ in some] for _, some in apps.split(plain, apps.expand(["all"]))],
+                         [["dan", "sam", "lee"]])
+        with self.assertRaisesRegex(apps.Failure, "has no Android app"):
+            apps.split(plain, apps.expand(["moto"]))
+
+    def test_adb_devices_by_usb_and_wireless(self):
+        self.listing = ("List of devices attached\n"
+                        "adb-ZT1-aBc123._adb-tls-connect._tcp device product:p model:moto_g device:k\n"
+                        "ZT2 unauthorized usb:1X\nZT3 offline\n")
+        self.assertEqual(apps.adb_devices()["ZT1"][:2], ("adb-ZT1-aBc123._adb-tls-connect._tcp", "device"))
+        self.assertEqual(apps.adb_paired(), {"adb:ZT1": ("moto g", True), "adb:ZT2": ("Android device", False),
+                                             "adb:ZT3": ("Android device", False)})
+        self.listing += "ZT1 device usb:2X model:moto_g\n"
+        self.assertEqual(apps.adb_devices()["ZT1"][0], "ZT1")
+        with mock.patch.object(apps, "tunnels", lambda timeout: {"U1": ("Phone", "connected")}):
+            self.assertEqual(self.saved["paired"]()["adb:ZT1"], ("moto g", True))
+
+    def test_which_build_is_on_it(self):
+        ask = lambda: self.saved["installed_version"]("adb:ZT1", "me.demo.android")[0]   # noqa: E731
+        self.assertEqual(ask(), "code-1")
+        self.version = "0.1+bugflow.42"
+        self.assertEqual(ask(), "42")
+        self.debuggable = ""
+        self.assertEqual(ask(), "none")   # a release build, or Play's: left alone
+        self.debuggable, self.there = "DEBUGGABLE ", "false"
+        self.assertEqual(ask(), "none")   # uninstalled, its data kept
+        with mock.patch.object(apps, "adb", lambda *a, **k: (0, "Unable to find package: me.demo.android\n")):
+            self.assertEqual(ask(), "none")
+        with mock.patch.object(apps, "adb", lambda *a, **k: (0, "")):
+            self.assertIsNone(ask())      # said nothing: not taken for an answer
+        with mock.patch.object(apps, "adb", lambda *a, **k: (1, "adb: device 'ZT1' not found")):
+            self.assertIsNone(ask())
+
+    def test_held_until_released_then_updated_when_the_screen_is_off(self):
+        self.fake_build()
+        apps.locked, apps.installed_version = self.saved["locked"], self.saved["installed_version"]
+        self.assertIn("held", self.pass_())
+        self.assertEqual((self.built, self.calls), ([], []))
+        self.release()
+        self.awake, self.showing = "Awake", "false"
+        self.assertIn("in use (unlocked)", self.pass_())
+        self.assertEqual(self.calls, [])
+        self.showing = "true"
+        self.pass_()
+        self.assertEqual([c[:2] for c in self.calls], [("install", "-r")])
+        self.assertTrue(self.calls[0][2].endswith("/android/app/build/outputs/apk/debug/app-debug.apk"))
+        self.assertEqual(apps.last_install("me/demo", "moto")[1:], ("main", self.target, "7"))
+        self.assertIn("Demo (Android) on Moto's device: main at", self.notes[-1])
+        self.assertIn("current", self.pass_())
+        # Android Studio's build since: left alone.
+        os.makedirs(os.path.join(self.co, "android"))
+        commit(self.co, "android/c")
+        sh(self.co, "git", "push", "-q", "origin", "main")
+        self.target = sh(self.co, "git", "rev-parse", "HEAD")
+        self.version = "0.1"
+        self.pass_()
+        self.assertIn("(build code-1, from Android Studio?), so the updates leave it", self.notes[-1])
+        self.assertEqual(len(self.calls), 1)
+
+    def test_a_refused_install_is_not_retried_and_says_why(self):
+        self.fake_build()
+        apps.locked, apps.installed_version = self.saved["locked"], self.saved["installed_version"]
+        self.release()
+        self.install = (1, "adb: failed to install x.apk: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures]")
+        self.assertIn("signed with another key", self.pass_())
+        self.assertEqual(len(self.calls), 1)
+        self.assertIsNone(apps.last_install("me/demo", "moto"))
+        self.assertEqual(apps.reason("adb: Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]"),
+                         "INSTALL_FAILED_INSUFFICIENT_STORAGE")
+        self.assertEqual(apps.reason("error: device offline"), apps.NOT_ANSWERING)
+        self.assertIn("USB debugging", apps.reason("error: device unauthorized."))
+
+    def test_a_broken_android_build_is_its_own(self):
+        self.fake_build(broken=("Demo (Android)",))
+        self.release()
+        self.pass_()
+        state, short = apps.state_dir("me/demo"), self.target[:7]
+        self.assertEqual(apps.failure_of(state, f"android-{short}"), "build")
+        self.assertIsNone(apps.failure_of(state, short))
+        self.assertIn("no Android device gets it", self.notes[-1])
+        found = {"dan": {"at": time.time(), "apps": {}},
+                 "moto": {"at": time.time(), "apps": {"me.demo.android": "code-1"}}}
+        entry = apps.report(self.app, found, {}, {})
+        self.assertNotIn("failed", entry)
+        self.assertEqual([d["name"] for d in entry["devices"]], ["dan", "moto"])
+        self.assertIn("didn't build", entry["devices"][1]["why"])
+
+    def test_only_what_changes_the_android_app_counts(self):
+        def push(path, text="x"):
+            os.makedirs(os.path.join(self.co, os.path.dirname(path)), exist_ok=True)
+            with open(os.path.join(self.co, path), "w") as f:
+                f.write(text)
+            sh(self.co, "git", "add", path)
+            sh(self.co, "git", "commit", "-qm", path)
+            sh(self.co, "git", "push", "-q", "origin", "main")
+            return sh(self.co, "git", "rev-parse", "HEAD")
+        push("ios/project.yml", "name: Demo  # not android\n")
+        has = push("android/app/build.gradle.kts", "// see ios/\n")
+        self.log("moto", "main", has, "7")
+        self.log("dan", "main", has, "7")
+        self.app["dir"] = "ios"
+        ios, android = push("ios/a.swift"), None
+        self.assertEqual(apps.verdict(apps.android_app(self.app), "moto", ios, "main")[0], "current")
+        self.assertEqual(apps.verdict(self.app, "dan", ios, "main")[0], "update")
+        android = push("android/app/A.kt")
+        self.assertEqual(apps.verdict(apps.android_app(self.app), "moto", android, "main")[0], "update")
+
+    def test_detects_the_module(self):
+        top = os.path.join(self.tmp, "top")
+        for path, text in (("gradlew", ""), ("lib/build.gradle", "android {}"),
+                           ("app/build.gradle.kts", '    applicationId = "me.demo.android"\n')):
+            apps.write_lines(os.path.join(top, "android", path), [text])
+        self.assertEqual(apps.detect_android(top, "android"), self.app["android"])
+        apps.write_lines(os.path.join(top, "android", "wear", "build.gradle"), ["  applicationId 'me.wear'"])
+        with self.assertRaisesRegex(apps.Failure, "more than one module.*app, wear"):
+            apps.detect_android(top, "android")
+        with self.assertRaisesRegex(apps.Failure, "no Gradle project"):
+            apps.detect_android(top, "")
+
+    def test_a_build_has_to_be_what_was_asked_for(self):
+        src = os.path.join(self.tmp, "src")
+        made = {"applicationId": "me.demo.android",
+                "elements": [{"outputFile": "app-debug.apk", "versionName": "0.1+bugflow.7"}]}
+        def says(**changed):
+            out = os.path.join(os.path.dirname(apps.product_path(self.android, src)), "output-metadata.json")
+            apps.write_lines(out, [json.dumps(dict(made, **changed))])
+        with mock.patch.object(apps, "gradle", lambda *a: (0, "")):
+            says()
+            self.assertEqual(apps.android_build(self.android, src, "7"), "7")
+            with self.assertRaisesRegex(apps.Failure, "no build number"):
+                apps.android_build(self.android, src, "8")
+            says(applicationId="me.other")
+            with self.assertRaisesRegex(apps.Failure, "it built me.other"):
+                apps.android_build(self.android, src, "7")
+        failed = "> Task :app:compileDebugKotlin FAILED\ne: file:///A.kt:1:1 Unresolved reference\n"
+        with mock.patch.object(apps, "gradle", lambda *a: (1, failed)):
+            with self.assertRaisesRegex(apps.Failure, "^build failed:\ne: file:///A.kt:1:1 Unresolved reference$"):
+                apps.android_build(self.android, src, "7")
+
+    def test_hold_and_names(self):
+        args = apps.argparse.Namespace(devices=["moto"], app=self.co, install=False)
+        quiet(apps.cmd_hold, args, True)
+        self.assertIn("on hold", apps.verdict(self.android, "moto", self.target, "main")[1])
+        with self.assertRaisesRegex(apps.Failure, "is an Android device"):
+            apps.cmd_apps_name(apps.argparse.Namespace(device="moto", name="X", clear=False, app=self.co))
+
+
 if __name__ == "__main__":
     unittest.main()
