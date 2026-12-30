@@ -34,6 +34,8 @@ struct AppDevice: Codable, Hashable, Identifiable {
     /// The name its next install brings, when that isn't what it shows (a name set or cleared since its install, or a
     /// renamed copy that couldn't be made or was refused); nil otherwise.
     var pendingName: String? = nil
+    /// An Android device; nil from a bugflow from before the report said.
+    var android: Bool? = nil
     var id: String { name }
 
     /// "shows “Sam's 360”" when it shows a name other than the app's own, and "“Sam's 360” at its next install" when

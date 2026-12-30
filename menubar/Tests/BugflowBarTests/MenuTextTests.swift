@@ -282,6 +282,13 @@ final class MenuTextTests: XCTestCase {
                        ["once main builds (it doesn't at abc1234: the fixer is on it)"])
         XCTAssertEqual(Devices.short(["dan", "stella", "simon", "sim2", "Mo"]),
                        ["dan": "Da", "stella": "St", "simon": "Simo", "sim2": "Sim2", "Mo": "Mo"])
+        // The only Android device is "An"; two go by their own names.
+        XCTAssertEqual(Devices.short(["mommo", "moto"], android: ["moto"]), ["mommo": "Mo", "moto": "An"])
+        XCTAssertEqual(Devices.short(["andy", "moto"], android: ["moto"]), ["andy": "Andy", "moto": "Andr"])
+        XCTAssertEqual(Devices.short(["pixel", "moto"], android: ["pixel", "moto"]), ["pixel": "Pi", "moto": "Mo"])
+        var moto = device("moto", "current", installed: true)
+        moto.android = true
+        XCTAssertEqual(Devices.lights(fixed, app([has, moto])).map(\.android), [false, true])
 
         // Every device has it: it leaves the list.
         XCTAssertFalse(Devices.waiting(fixed, app([has])))
