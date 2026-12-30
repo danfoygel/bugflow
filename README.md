@@ -648,6 +648,7 @@ bin/bugflow apps name sam --clear --app ~/Dev/MyApp     # its own name again; `a
 bin/bugflow apps add ~/Dev/MyApp --mac MyAppMac         # its Mac app too, on this Mac: the device `mac`
 bin/bugflow devices add pixel adb:39121FDJH0 parents     # an Android device: adb: and its serial number
 bin/bugflow apps add ~/Dev/MyApp --to dan,pixel --android android # its Android app too: the Gradle project in android/
+bin/bugflow apps add ~/Dev/MyApp --server relay          # its server too: `npm run deploy` in relay/ when main changes it
 bin/bugflow pause | resume installs                     # stop or restart the updates (the menubar's Pause installs)
 bin/bugflow install                                     # the launchd jobs, bugflow.apps among them
 ```
@@ -731,6 +732,19 @@ bin/bugflow install                                     # the launchd jobs, bugf
   without that is one from elsewhere. A build signed with another Mac's debug key can't be replaced; nothing is ever
   uninstalled to get around that. It has its own failure marks, so a commit whose Android app doesn't build still reaches
   the other devices, and the other way round, and `bugflow apps compile` builds it too. `apps name` is for iOS only.
+- **The app's server:** when the repo also holds the server its app talks to, `apps add <checkout> --server <folder>`
+  has the updates deploy it too (`--server ""` turns that off). The folder is an npm package with a `deploy` script (a
+  Cloudflare Worker's `wrangler deploy`, say). When its contents on main aren't what was last deployed from here, a pass
+  runs `npm ci`, its `test` script if it has one, then `npm run deploy`, in the updates' checkout; so the first pass
+  after `--server` deploys it once. It goes before the app's own builds, so the phones don't get an app ahead of its
+  server, but a server that fails doesn't keep the app from them. Phones update later than the server, some by days: a
+  change to it has to keep working with the app they have. Only the folder counts: a file elsewhere in the repo that the
+  server uses doesn't start a deploy. A failure is tried again hourly, with one notification for each version of the
+  folder, and its log is `build-server.log`. The deploy uses this Mac's own login (`wrangler login`) and can't answer a
+  question, so do a first deploy, and any secrets, by hand. bugflow doesn't see deploys made elsewhere: while testing a
+  branch's server, `bugflow apps hold server --app <checkout>`, then `release server`, after which the next pass
+  deploys main again whether it changed or not (so it also has a failed deploy tried again sooner). `bugflow apps` shows
+  where it stands; the menubar doesn't.
 - **What it won't overwrite:** a device whose last install came from a branch is **held** while that branch is being
   tested: until the branch is in main, its PR merges or closes, the branch is deleted, or `bugflow apps release`. So
   install branch builds with `bugflow apps install` (it refuses a branch behind main, which would undo main's work on
@@ -777,7 +791,8 @@ each device when a pass last looked, and the name each shows), and per app `<own
 it), `installed-name-<device>` (the name its last install from here shows), `waiting-<device>` (since when, for
 which commit of main and on which days the updates have waited for it to be locked), `unanswered-<device>` (since when a device due
 main hasn't said which build it has, for which commit of main, and why), `first-<device>` (when a device with no install from
-here was first met, for its reminder), `failed-<commit>`, `build.log`, `main-builds` (each build of main: its build
+here was first met, for its reminder), `failed-<commit>`, `build.log`, `server-deployed` and `server-failed` (which version of the server's
+folder was last deployed, or failed to be, and when), `main-builds` (each build of main: its build
 number and commit) and `tried-<device>` (the installs `devicectl` gave up on since the
 device's last install, as their `installs.log` lines would have been, until the device shows a build none of them is). Errors from the
 launchd job go to `apps-launchd.log`.

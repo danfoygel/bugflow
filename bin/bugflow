@@ -81,12 +81,14 @@
 #                                          it there, so left alone), and why; the last events (--json: as data,
 #                                          with every install of each app, for the menubar app)
 #   bugflow apps add <checkout> [--to <devices>] [--dir <folder>] [--scheme <s>] [--mac <scheme>]
-#                [--android <folder>] [--test <command>]
+#                [--android <folder>] [--server <folder>] [--test <command>]
 #                                          register an app; with --to, its main goes to those devices by itself, the
 #                                          way the App Store updates an app (launchd's bugflow.apps: a minute after a
 #                                          pass that built or installed, else five); with --mac, the repo's Mac app
 #                                          goes on this Mac too, as the device `mac`; with --android, its Gradle
-#                                          project there goes on the Android ones of those devices; --dir: the folder its Xcode
+#                                          project there goes on the Android ones of those devices; with --server, the npm
+#                                          package there is deployed (`npm run deploy`) when main changes it, held and
+#                                          released as `server`; --dir: the folder its Xcode
 #                                          project is in, when that isn't the top of the repo
 #   bugflow apps remove <checkout>
 #   bugflow apps install [<devices>…] [--launch] [--wait <min>] [--no-build]
