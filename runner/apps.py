@@ -2923,7 +2923,7 @@ def cmd_apps_status(args):
     since = paused()
     if since:
         print(f"The updates are paused (since {since}): bugflow resume installs")
-    manual = [a for a in apps if not a.get("to") and not a.get("mac")]
+    manual = [a for a in apps if not a.get("to") and not a.get("mac") and not a.get("server")]
     for app in manual:
         print(f"{app['name']}: installed by hand only (bugflow apps add {app['checkout']} --to <devices>)")
     cmd_apps_run(argparse.Namespace(dry_run=True))

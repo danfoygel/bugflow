@@ -738,7 +738,9 @@ bin/bugflow install                                     # the launchd jobs, bugf
   runs `npm ci`, its `test` script if it has one, then `npm run deploy`, in the updates' checkout; so the first pass
   after `--server` deploys it once. It goes before the app's own builds, so the phones don't get an app ahead of its
   server, but a server that fails doesn't keep the app from them. Phones update later than the server, some by days: a
-  change to it has to keep working with the app they have. Only the folder counts: a file elsewhere in the repo that the
+  change to it has to keep working with the app they have. What reaches main in the folder is live within minutes, so
+  list the whole folder under the sensitive areas in the repo's `.github/bugflow.md`: a fix there then waits for you
+  instead of merging, and deploying, by itself. Only the folder counts: a file elsewhere in the repo that the
   server uses doesn't start a deploy. A failure is tried again hourly, with one notification for each version of the
   folder, and its log is `build-server.log`. The deploy uses this Mac's own login (`wrangler login`) and can't answer a
   question, so do a first deploy, and any secrets, by hand. bugflow doesn't see deploys made elsewhere: while testing a

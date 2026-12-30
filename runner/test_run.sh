@@ -2243,10 +2243,14 @@ export BUGFLOW_PRESSURE_FILE="$T/pressure"
 "$ROOT/bin/bugflow" register "$T/repo" >/dev/null || fail "register (lanes)"
 checkout=$(cd "$T/repo" && pwd -P)
 slots_left() { find "$T/home/slots" -mindepth 1 -maxdepth 1 -name '[0-9]*' 2>/dev/null; }
-# #5's and #6's fixes at once, each in its own slot: its worktree and simulator.
-echo 1 >"$T/slow-fix"
+# #5's and #6's fixes at once, each in its own slot: its worktree and simulator. They go on (hooked) until both have
+# started: on a busy machine (CI) the second can take longer to get ready than any fixed time the first would last.
+echo 1 >"$T/slow-fix"; touch "$T/hooked"
 line=$(from)
-BUGFLOW_FIXERS=2 "$ROOT/bin/bugflow" run "$T/repo" || fail "run with two fixer slots"
+BUGFLOW_FIXERS=2 "$ROOT/bin/bugflow" run "$T/repo" & run=$!
+for _ in $(seq 600); do [ "$(most "$line" 2>/dev/null)" = 2 ] && break; sleep 0.1; done
+rm "$T/hooked"
+wait $run || fail "run with two fixer slots"
 [ "$(most "$line")" = 2 ] || fail "two slots didn't fix two issues at once: $(cat "$state/runs.log")"
 grep -q "W=$checkout/.claude/worktrees/bugflow-fixer\$" "$T/claude-args" || fail "slot 1's worktree"
 grep -q "W=$checkout/.claude/worktrees/bugflow-fixer-2\$" "$T/claude-args" || fail "slot 2's worktree"

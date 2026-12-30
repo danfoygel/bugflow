@@ -2636,6 +2636,13 @@ class ServerTests(Base):
             quiet(apps.cmd_apps_run, apps.argparse.Namespace(dry_run=False))
         self.assertEqual(len(self.npm), 3)
 
+    def test_status_does_not_call_an_app_with_only_a_server_by_hand(self):
+        with mock.patch.object(apps, "paired", lambda: {}):
+            out = quiet_out(apps.cmd_apps_status, apps.argparse.Namespace())
+        self.assertNotIn("by hand", out)
+        self.assertIn("server     update", out)
+        self.assertEqual(self.npm, [])
+
     def test_add_checks_the_folder(self):
         self.assertEqual(apps.detect_server(self.co, "relay/"), {"dir": "relay"})
         for folder in ("ios", ".", "../relay", "/relay"):
