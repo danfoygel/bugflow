@@ -65,7 +65,7 @@ locked, and opened again if it was running. It has its own build (build/mac in t
 marks, so a commit whose Mac app doesn't build still reaches the devices, and the other way round.
 
 An Android device (adb:<serial>), for an app with --android, is one of its devices like any other, reached with adb over
-USB or wireless debugging. Only a debuggable build is replaced, and only while the screen is off or locked. The build
+USB or wireless debugging, through the shared adb server or DeviceSquad's own (adb_servers()). Only a debuggable build is replaced, and only while the screen is off or locked. The build
 number (versionCode for an iOS app's CFBundleVersion) can't be the commit count: Android Studio's installs refuse an
 older versionCode, so they could never replace a build from here (whose own installs allow it: adb install -d). The build's versionName ends in +bugflow.<count> instead.
 It has its own build and failure marks, as the Mac app does.
@@ -95,6 +95,7 @@ import platform
 import plistlib
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -119,6 +120,7 @@ MAC = "mac"            # this Mac, as a device: in `apps` commands, installs.log
 MAC_UDID = "this-mac"
 MAC_KNOWN = {MAC_UDID: ("This Mac", True)}   # paired()'s answer for it
 ANDROID = "android"    # an Android app's `platform`, and its marks' and logs' prefix
+DEVICESQUAD_ADB = 5039   # the port of DeviceSquad's own adb server: adb_servers()
 ADB = "adb:"           # an Android device's udid: this, then its serial number
 SERVER = "server"      # an app's server, in `apps hold` and `release`, and its marks' and log's prefix
 ASK_PAUSES = (5, 15)   # a device that didn't answer (NOT_ANSWERING, DROPPED) is asked again after these: install_due()
@@ -558,35 +560,78 @@ def adb(*args, timeout=60):
     return run([found, *args], timeout=timeout)
 
 
+def adb_server_version(port):
+    """The version of the adb server on a port of this Mac, asked without adb, which could start or replace it. None
+    with no adb server there."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=2) as server:
+            server.sendall(b"000chost:version")
+            answer = b""
+            while len(answer) < 12:
+                more = server.recv(64)
+                if not more:
+                    break
+                answer += more
+    except OSError:
+        return None
+    match = re.fullmatch(rb"OKAY0004([0-9a-fA-F]{4})", answer)
+    return int(match.group(1), 16) if match else None
+
+
+def adb_servers():
+    """What picks each adb server to look for devices on: the shared one, and DeviceSquad's own while that's running.
+    macOS lets a server onto the local network only if the app that started it has permission: the shared one may say
+    "No route to host" for a phone on the Wi-Fi that DeviceSquad's reaches. Only looked for, never started or replaced,
+    since one from here wouldn't have that permission either: adb kills a server of another version, so that one is
+    left alone, and with -H it doesn't start one where there's none (DeviceSquad quit since)."""
+    theirs = adb_server_version(DEVICESQUAD_ADB)
+    if theirs is None:
+        return [()]
+    code, out = adb("version", timeout=20)
+    ours = re.search(r"Android Debug Bridge version \d+\.\d+\.(\d+)", out) if code == 0 else None
+    if not ours or int(ours.group(1)) != theirs:
+        return [()]
+    return [(), ("-H", "127.0.0.1", "-P", str(DEVICESQUAD_ADB))]
+
+
 def adb_devices():
-    """{serial number: (the name adb reaches it by, its state, its model)}: a USB device's name is its serial number, one
-    on wireless debugging's is adb-<serial>-<random>._adb-tls-connect._tcp. With both, the one that's ready, USB first."""
-    code, out = adb("devices", "-l", timeout=20)
-    found = {}
-    for line in out.splitlines() if code == 0 else []:
-        match = re.match(r"(\S+)\s+(device|offline|unauthorized|authorizing|connecting)\b(.*)$", line)
-        if not match:
-            continue
-        name, state, rest = match.groups()
-        wireless = re.match(r"adb-(.+)-[^-]+\._adb-tls-connect\._tcp", name)
-        serial = wireless.group(1) if wireless else name
-        model = re.search(r"\bmodel:(\S+)", rest)
-        rank = (state == "device", not wireless)
-        if serial not in found or rank > found[serial][0]:
-            shown = " ".join(model.group(1).replace("_", " ").split()) if model else "Android device"
-            found[serial] = (rank, name, state, shown)
+    """{serial number: (the name adb reaches it by, its state, its model, what picks its adb server)}: a USB device's
+    name is its serial number, one on wireless debugging's is adb-<serial>-<random>._adb-tls-connect._tcp, or
+    <host>:<port> after an `adb connect` (DeviceSquad's way), when the device is asked for its serial number. With more
+    than one, the one that's ready, USB first, then the shared server's."""
+    found, listed = {}, {udid for _, udid, _ in devices()}
+    for server in adb_servers():
+        code, out = adb(*server, "devices", "-l", timeout=20)
+        for line in out.splitlines() if code == 0 else []:
+            match = re.match(r"(\S+)\s+(device|offline|unauthorized|authorizing|connecting)\b(.*)$", line)
+            if not match:
+                continue
+            name, state, rest = match.groups()
+            wireless = re.match(r"adb-(.+)-[^-]+\._adb-tls-connect\._tcp", name)
+            address = re.search(r":\d+$", name)
+            serial = wireless.group(1) if wireless else name
+            if address and state == "device" and ADB + name not in listed:   # listed by its address: that's its name
+                said, answer = adb(*server, "-s", name, "shell", "getprop", "ro.serialno", timeout=10)
+                if said == 0 and re.fullmatch(r"[\w.-]+", answer.strip()):
+                    serial = answer.strip()
+            model = re.search(r"\bmodel:(\S+)", rest)
+            rank = (state == "device", not (wireless or address), not server)
+            if serial not in found or rank > found[serial][0]:
+                shown = " ".join(model.group(1).replace("_", " ").split()) if model else "Android device"
+                found[serial] = (rank, name, state, shown, server)
     return {serial: found[serial][1:] for serial in found}
 
 
 def adb_paired():
     """paired()'s answer for the Android devices adb knows."""
-    return {ADB + serial: (model, state == "device") for serial, (_, state, model) in adb_devices().items()}
+    return {ADB + serial: (model, state == "device") for serial, (_, state, model, _) in adb_devices().items()}
 
 
 def on_android(udid, *args, timeout=60):
     """(exit status, output) of an adb command on one device."""
     serial = udid[len(ADB):]
-    return adb("-s", adb_devices().get(serial, (serial,))[0], *args, timeout=timeout)
+    name, _, _, server = adb_devices().get(serial, (serial, None, None, ()))
+    return adb(*server, "-s", name, *args, timeout=timeout)
 
 
 VERSION_MARK = "+bugflow."   # in a build's versionName, before its build number: android_build()

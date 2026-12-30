@@ -4,6 +4,8 @@ import atexit
 import json
 import os
 import re
+import socket
+import threading
 import shutil
 import subprocess
 import sys
@@ -2353,14 +2355,30 @@ class AndroidTests(Base):
         self.version, self.debuggable, self.there, self.awake, self.showing = "0.1", "DEBUGGABLE ", "true", "Asleep", "true"
         self.calls, self.install, self.built = [], (0, "Success"), []
         self.listing = "List of devices attached\nZT1  device usb:1X product:p model:moto_g device:k transport_id:6\n"
-        patch = mock.patch.object(apps, "adb", self.adb)
-        patch.start()
-        self.addCleanup(patch.stop)
+        self.squad = None   # what DeviceSquad's own adb server lists; None: it isn't running
+        self.squad_version = 41
+        self.saved_server_version = apps.adb_server_version
+        for patch in (mock.patch.object(apps, "adb", self.adb),
+                      mock.patch.object(apps, "adb_server_version", lambda port: self.squad and self.squad_version)):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def adb(self, *args, timeout=60):
         if args[0] == "devices":
             return 0, self.listing
-        self.assertEqual(args[:2], ("-s", "ZT1"))
+        if args == ("version",):
+            return 0, "Android Debug Bridge version 1.0.41\nVersion 37.0.3-1\n"
+        if args[:4] == ("-H", "127.0.0.1", "-P", "5039"):
+            self.assertEqual(self.squad_version, 41, "adb would kill DeviceSquad's server")
+            args = args[4:]
+            if args[0] == "devices":
+                return 0, self.squad
+            self.assertEqual(args[:2], ("-s", "Android.local:35183"))
+            if args[2:] == ("shell", "getprop", "ro.serialno"):
+                return self.serialno
+            self.through.append(args[2])
+        else:
+            self.assertEqual(args[:2], ("-s", "ZT1"))
         if args[2:5] == ("shell", "dumpsys", "package"):
             return 0, PACKAGE % (self.version, self.debuggable, self.there)
         if args[2] == "shell" and args[3].startswith("dumpsys power"):
@@ -2416,6 +2434,60 @@ class AndroidTests(Base):
         self.assertEqual(apps.adb_devices()["ZT1"][0], "ZT1")
         with mock.patch.object(apps, "tunnels", lambda timeout: {"U1": ("Phone", "connected")}):
             self.assertEqual(self.saved["paired"]()["adb:ZT1"], ("moto g", True))
+
+    def test_a_phone_only_devicesquads_adb_server_reaches(self):
+        self.through, self.serialno = [], (0, "ZT1\r\n")
+        self.listing = "List of devices attached\n"
+        self.assertEqual(apps.adb_paired(), {})
+        self.squad = "List of devices attached\nAndroid.local:35183  device product:p model:moto_g transport_id:1\n"
+        self.assertEqual(apps.adb_paired(), {"adb:ZT1": ("moto g", True)})
+        self.fake_build()
+        apps.locked, apps.installed_version = self.saved["locked"], self.saved["installed_version"]
+        self.release()
+        self.pass_()
+        self.assertEqual(self.version, "0.1+bugflow.7")
+        self.assertIn("install", self.through)
+        # On a cable too: the shared server's.
+        self.listing += "ZT1  device usb:1X model:moto_g\n"
+        self.assertEqual(apps.adb_devices()["ZT1"], ("ZT1", "device", "moto g", ()))
+        # The cable isn't allowed yet: the one that's ready.
+        self.listing = "ZT1  unauthorized usb:1X\n"
+        self.assertEqual(apps.adb_devices()["ZT1"][0], "Android.local:35183")
+        # It doesn't say its serial number, or isn't ready to be asked: not taken for a listed device.
+        self.listing, self.serialno = "", (1, "error: closed")
+        self.assertEqual(apps.adb_paired(), {"adb:Android.local:35183": ("moto g", True)})
+        self.squad, self.serialno = "Android.local:35183  offline\n", None
+        self.assertEqual(apps.adb_paired(), {"adb:Android.local:35183": ("Android device", False)})
+
+    def test_devicesquads_adb_server_of_another_version_is_left_alone(self):
+        self.listing, self.squad = "", "Android.local:35183  device model:moto_g\n"
+        self.squad_version = 40
+        self.assertEqual(apps.adb_paired(), {})   # adb() fails the test if that server is sent anything
+
+    def test_an_adb_servers_version(self):
+        ask = self.saved_server_version
+        def served(answer):
+            with socket.create_server(("127.0.0.1", 0)) as server:
+                def serve():
+                    client = server.accept()[0]
+                    with client:
+                        self.assertEqual(client.recv(16), b"000chost:version")
+                        client.sendall(answer)
+                thread = threading.Thread(target=serve)
+                thread.start()
+                found = ask(server.getsockname()[1])
+                thread.join()
+                return found, server.getsockname()[1]
+        found, port = served(b"OKAY00040029")
+        self.assertEqual(found, 41)
+        self.assertIsNone(served(b"HTTP/1.1 400 Bad Request")[0])
+        self.assertIsNone(ask(port))   # nothing there any more
+
+    def test_a_device_listed_by_its_address_keeps_it(self):
+        with open(os.path.join(apps.HOME, "devices"), "a") as f:
+            f.write("tablet adb:10.0.0.5:5555\n")
+        self.listing = "10.0.0.5:5555  device model:tab\n"   # asking it for its serial number would fail adb()'s check
+        self.assertEqual(apps.adb_paired(), {"adb:10.0.0.5:5555": ("tab", True)})
 
     def test_which_build_is_on_it(self):
         ask = lambda: self.saved["installed_version"]("adb:ZT1", "me.demo.android")[0]   # noqa: E731
