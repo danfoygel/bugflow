@@ -560,21 +560,38 @@ def adb(*args, timeout=60):
     return run([found, *args], timeout=timeout)
 
 
-def listening(port):
-    """Whether something on this Mac answers on a port."""
+def adb_server_version(port):
+    """The version of the adb server on a port of this Mac, asked without adb, which could start or replace it. None
+    with no adb server there."""
     try:
-        with socket.create_connection(("127.0.0.1", port), timeout=2):
-            return True
+        with socket.create_connection(("127.0.0.1", port), timeout=2) as server:
+            server.sendall(b"000chost:version")
+            answer = b""
+            while len(answer) < 12:
+                more = server.recv(64)
+                if not more:
+                    break
+                answer += more
     except OSError:
-        return False
+        return None
+    match = re.fullmatch(rb"OKAY0004([0-9a-fA-F]{4})", answer)
+    return int(match.group(1), 16) if match else None
 
 
 def adb_servers():
     """What picks each adb server to look for devices on: the shared one, and DeviceSquad's own while that's running.
     macOS lets a server onto the local network only if the app that started it has permission: the shared one may say
-    "No route to host" for a phone on the Wi-Fi that DeviceSquad's reaches. Only looked for, never started: any adb
-    command starts the server it doesn't find, and one from here wouldn't have that permission either."""
-    return [()] + ([("-P", str(DEVICESQUAD_ADB))] if listening(DEVICESQUAD_ADB) else [])
+    "No route to host" for a phone on the Wi-Fi that DeviceSquad's reaches. Only looked for, never started or replaced,
+    since one from here wouldn't have that permission either: adb kills a server of another version, so that one is
+    left alone, and with -H it doesn't start one where there's none (DeviceSquad quit since)."""
+    theirs = adb_server_version(DEVICESQUAD_ADB)
+    if theirs is None:
+        return [()]
+    code, out = adb("version", timeout=20)
+    ours = re.search(r"Android Debug Bridge version \d+\.\d+\.(\d+)", out) if code == 0 else None
+    if not ours or int(ours.group(1)) != theirs:
+        return [()]
+    return [(), ("-H", "127.0.0.1", "-P", str(DEVICESQUAD_ADB))]
 
 
 def adb_devices():
