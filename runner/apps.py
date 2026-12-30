@@ -64,8 +64,8 @@ marks, so a commit whose Mac app doesn't build still reaches the devices, and th
 
 An Android device (adb:<serial>), for an app with --android, is one of its devices like any other, reached with adb over
 USB or wireless debugging. Only a debuggable build is replaced, and only while the screen is off or locked. The build
-number (versionCode for an iOS app's CFBundleVersion) can't be the commit count: Android refuses an older versionCode, so
-a branch, or Android Studio, could never replace a later build. The build's versionName ends in +bugflow.<count> instead.
+number (versionCode for an iOS app's CFBundleVersion) can't be the commit count: Android Studio's installs refuse an
+older versionCode, so they could never replace a build from here (whose own installs allow it: adb install -d). The build's versionName ends in +bugflow.<count> instead.
 It has its own build and failure marks, as the Mac app does.
 
 State in $BUGFLOW_HOME (default ~/.claude/bugflow): devices (private: never in a repo), installs.log (every install
@@ -1434,7 +1434,8 @@ def install(app, src, targets, branch, launch=False, wait=3, lock_wait=WAIT_LOCK
                 results[name] = "installed" if worked else f"NOT installed: {out}"
                 return
             if is_adb(udid):
-                worked, out = adb_attempt(udid, ["install", "-r", plain], deadline)
+                # -d: over a higher versionCode too (a branch that bumped it), which Android allows on a debuggable build.
+                worked, out = adb_attempt(udid, ["install", "-r", "-d", plain], deadline)
                 shows = None
             else:
                 worked, out, shows = send(name, udid)

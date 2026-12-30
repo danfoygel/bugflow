@@ -2444,8 +2444,8 @@ class AndroidTests(Base):
         self.assertEqual(self.calls, [])
         self.showing = "true"
         self.pass_()
-        self.assertEqual([c[:2] for c in self.calls], [("install", "-r")])
-        self.assertTrue(self.calls[0][2].endswith("/android/app/build/outputs/apk/debug/app-debug.apk"))
+        self.assertEqual([c[:3] for c in self.calls], [("install", "-r", "-d")])
+        self.assertTrue(self.calls[0][3].endswith("/android/app/build/outputs/apk/debug/app-debug.apk"))
         self.assertEqual(apps.last_install("me/demo", "moto")[1:], ("main", self.target, "7"))
         self.assertIn("Demo (Android) on Moto's device: main at", self.notes[-1])
         self.assertIn("current", self.pass_())

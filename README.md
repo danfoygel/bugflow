@@ -726,8 +726,8 @@ bin/bugflow install                                     # the launchd jobs, bugf
   (`:<module>:assembleDebug`, with the SDK and JDK in `ANDROID_HOME` and `JAVA_HOME`, Android Studio's or Homebrew's), replace only a
   debuggable build that's there already, and install **only while its screen is off or locked**. Android quits the app as
   it's replaced, and the updates don't open it: an app that should carry on by itself handles `MY_PACKAGE_REPLACED`.
-  Android refuses a lower `versionCode` than the one it has, so the build number isn't there, where a branch or Android
-  Studio could then never replace a later build: the build's `versionName` ends in `+bugflow.<commit count>`, and a build
+  Android Studio's installs refuse a lower `versionCode` than the one on the phone, so the build number isn't there,
+  where they could then never replace a build from here (whose own installs allow a lower one): the build's `versionName` ends in `+bugflow.<commit count>`, and a build
   without that is one from elsewhere. A build signed with another Mac's debug key can't be replaced; nothing is ever
   uninstalled to get around that. It has its own failure marks, so a commit whose Android app doesn't build still reaches
   the other devices, and the other way round, and `bugflow apps compile` builds it too. `apps name` is for iOS only.
