@@ -2864,7 +2864,7 @@ def report(app, apps_on, last_seen, known=None, contains=()):
     updates leave it: install_due), or "waiting" when it's due but was unlocked when the updates went to install
     main (`since`: when they first found it so), or "unanswered" when it's due but couldn't say which build it has
     when they went to (`why`: what's in the way, reason()'s; `since`: when that began). `installed` and `version`
-    are known_build()'s. `reachable`: on the
+    are known_build()'s. `android`: an Android device (the menubar's short name for it). `reachable`: on the
     network now (`known`, paired()'s, asked as the report is made: a pass's view is up to 5 minutes old), so an
     install by hand (`apps release <device> --install`) can likely reach it now; only when devicectl can't say
     (`known` None), whether the updates saw it there within RECENT. `seen` is now when it's on the network now. `branch`: its last install's from here (a current one on a
@@ -2901,7 +2901,8 @@ def report(app, apps_on, last_seen, known=None, contains=()):
         # asleep for an install to reach. Only when it can't say does a pass's sighting within RECENT stand in.
         reachable = here if known is not None else bool(seen_at) and now() - seen_at <= RECENT
         on_icon, wanted, pending = names_on(app, name, on, own) if has else (None, None, None)
-        device = {"name": name, "installed": has, "version": version, "checked": on.get("at") if on else None,
+        device = {"name": name, "android": is_android(app), "installed": has, "version": version,
+                  "checked": on.get("at") if on else None,
                   "shown": on_icon, "display_name": wanted, "pending_name": pending,
                   "seen": seen_at, "reachable": reachable, "branch": last[1] if last else None, "contains": []}
         if has is False:

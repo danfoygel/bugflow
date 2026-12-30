@@ -2556,7 +2556,7 @@ class AndroidTests(Base):
                  "moto": {"at": time.time(), "apps": {"me.demo.android": "code-1"}}}
         entry = apps.report(self.app, found, {}, {})
         self.assertNotIn("failed", entry)
-        self.assertEqual([d["name"] for d in entry["devices"]], ["dan", "moto"])
+        self.assertEqual([(d["name"], d["android"]) for d in entry["devices"]], [("dan", False), ("moto", True)])
         self.assertIn("didn't build", entry["devices"][1]["why"])
 
     def test_only_what_changes_the_android_app_counts(self):

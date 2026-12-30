@@ -219,6 +219,7 @@ struct DeviceLight: Hashable, Identifiable {
     /// Being installed on now: its yellow blinks. Yellow and waiting (to be locked, for the next update) is steady.
     var blink = false
     var running = false
+    var android = false
     var help: String? = nil
     var why: String { help ?? "\(name): \(reason)" }
     var id: String { running ? "\n" + name : name }
@@ -240,7 +241,8 @@ enum Devices {
     /// With `running` (bugflow's own repo), the bugflow running here's light last (here).
     static func lights(_ item: StatusItem, _ app: AppStatus?, installing: Set<String> = [],
                        running: RunningBugflow? = nil) -> [DeviceLight] {
-        targets(app).map { device -> DeviceLight in
+        let android = Set(targets(app).filter { $0.android == true }.map(\.name))
+        return targets(app).map { device -> DeviceLight in
             guard let fixed = item.fixed else {
                 return DeviceLight(name: device.name, light: .todo, reason: "gets it once it's merged")
             }
@@ -273,6 +275,10 @@ enum Devices {
                 }
                 return DeviceLight(name: device.name, light: .auto, reason: away ? offNetwork : "next update")
             }
+        }.map { light -> DeviceLight in
+            var light = light
+            light.android = android.contains(light.name)
+            return light
         } + (running.map { [here(item, $0)] } ?? [])
     }
 
@@ -354,16 +360,18 @@ enum Devices {
         return (["Merged"] + parts).joined(separator: " · ")
     }
 
-    /// Each device's short name for its light: its first two letters, more where two would share them.
-    static func short(_ names: [String]) -> [String: String] {
+    /// Each device's short name for its light: its first two letters, more where two would share them. The only Android
+    /// device goes by "Android" ("An"), so a moto and a mommo don't share theirs; two or more go by their own names.
+    static func short(_ names: [String], android: Set<String> = []) -> [String: String] {
+        let called = names.map { android.count == 1 && android.contains($0) ? "android" : $0 }
         var out: [String: String] = [:]
-        for name in names {
+        for (name, call) in zip(names, called) {
             var length = 2
-            while length < name.count,
-                  names.contains(where: { $0 != name && $0.lowercased().hasPrefix(name.lowercased().prefix(length)) }) {
+            while length < call.count,
+                  called.contains(where: { $0 != call && $0.lowercased().hasPrefix(call.lowercased().prefix(length)) }) {
                 length += 1
             }
-            out[name] = name.prefix(1).uppercased() + name.dropFirst().prefix(length - 1)
+            out[name] = call.prefix(1).uppercased() + call.dropFirst().prefix(length - 1)
         }
         return out
     }
@@ -478,7 +486,8 @@ struct StripView: View {
             }
             if columns > 0 {
                 Divider().frame(height: 16 * scale).padding(.horizontal, 3)
-                let short = Devices.short(devices.filter { !$0.running }.map(\.name))
+                let short = Devices.short(devices.filter { !$0.running }.map(\.name),
+                                          android: Set(devices.filter(\.android).map(\.name)))
                 ForEach(devices) { device in
                     LightView(light: device.light, symbol: device.running ? Devices.hereSymbol : "iphone",
                               help: device.why, width: 22, text: device.running ? nil : short[device.name],
