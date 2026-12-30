@@ -2547,5 +2547,112 @@ class AndroidTests(Base):
             apps.cmd_apps_name(apps.argparse.Namespace(device="moto", name="X", clear=False, app=self.co))
 
 
+class ServerTests(Base):
+    """`apps add --server`: an app's server, deployed with npm (replaced here)."""
+
+    def setUp(self):
+        super().setUp()
+        self.push("relay/package.json", '{"scripts": {"deploy": "wrangler deploy"}}')
+        self.app.update(to=[], server={"dir": "relay"})
+        apps.save_app(self.app)
+        self.server = apps.server_app(self.app)
+        self.npm, self.fails = [], None
+        real = apps.run
+
+        def run(cmd, cwd=None, timeout=600, env=None):
+            if cmd[0] != "npm":
+                return real(cmd, cwd=cwd, timeout=timeout, env=env)
+            self.npm.append((" ".join(cmd[1:3]), os.path.basename(cwd), sh(cwd, "git", "rev-parse", "HEAD")))
+            return (1, "no") if cmd[1:3] == self.fails else (0, "ok")
+
+        apps.run = run
+
+    def push(self, path, text):
+        os.makedirs(os.path.dirname(os.path.join(self.co, path)), exist_ok=True)
+        apps.write_lines(os.path.join(self.co, path), [text])
+        sh(self.co, "git", "add", path)
+        sh(self.co, "git", "commit", "-qm", path)
+        sh(self.co, "git", "push", "-q", "origin", "main")
+        return sh(self.co, "git", "rev-parse", "HEAD")
+
+    def pass_(self, dry=False):
+        """(whether it acted, the npm commands it ran)"""
+        self.npm.clear()
+        return apps.update_server(self.server, dry, lambda text: None), [cmd for cmd, _, _ in self.npm]
+
+    ALL = ["ci --no-audit", "run test", "run deploy"]
+
+    def test_deploys_once_and_again_only_when_its_folder_changes(self):
+        self.assertEqual(self.pass_(dry=True), (False, []))
+        self.assertEqual(self.pass_(), (True, self.ALL))
+        self.assertEqual(self.pass_(), (False, []))
+        self.push("ios/a.swift", "app")
+        self.assertEqual(self.pass_(), (False, []))
+        head = self.push("relay/index.ts", "new")
+        self.assertEqual(self.pass_(), (True, self.ALL))
+        self.assertEqual({(where, at) for _, where, at in self.npm}, {("relay", head)})   # main's, not a stale checkout
+        self.assertEqual(len(self.notes), 2)
+
+    def test_failed_tests_deploy_nothing_and_are_tried_again_hourly(self):
+        self.fails = ["run", "test"]
+        self.assertEqual(self.pass_(), (True, self.ALL[:2]))
+        self.assertEqual(self.pass_(), (False, []))
+        failed = apps.server_file(self.server, "failed")
+        os.utime(failed, (time.time() - 3700,) * 2)
+        self.assertEqual(self.pass_(), (True, self.ALL[:2]))
+        self.assertEqual(len(self.notes), 1)   # once for this version, however many tries
+        self.fails = None
+        self.push("relay/index.ts", "fixed")   # a new version doesn't wait for the hour
+        self.assertEqual(self.pass_(), (True, self.ALL))
+        self.assertFalse(os.path.exists(failed))
+
+    def test_hold_and_release(self):
+        self.pass_()
+        args = apps.argparse.Namespace(devices=["server"], app=self.co)
+        quiet(apps.cmd_hold, args, True)
+        self.push("relay/index.ts", "new")
+        self.assertEqual(self.pass_(), (False, []))
+        args.devices = ["server"]
+        quiet(apps.cmd_hold, args, False)
+        self.assertEqual(self.pass_(), (True, self.ALL))
+        # Released, it's deployed even with nothing new on main: a branch's may be what's there.
+        for hold in (True, False):
+            args.devices = ["server"]
+            quiet(apps.cmd_hold, args, hold)
+        self.assertEqual(self.pass_(), (True, self.ALL))
+
+    def test_a_pass_deploys_the_server_before_the_app_and_a_failure_keeps_nothing_from_it(self):
+        self.app["to"] = ["sam"]
+        apps.save_app(self.app)
+        order = []
+        self.fails = ["run", "deploy"]
+        with mock.patch.object(apps, "paired", lambda: {}), \
+                mock.patch.object(apps, "update", lambda app, *rest: order.append((app["name"], len(self.npm)))):
+            quiet(apps.cmd_apps_run, apps.argparse.Namespace(dry_run=False))
+        self.assertEqual(order, [("Demo", 3)])
+
+    def test_an_app_with_only_a_server_still_gets_its_pass(self):
+        with mock.patch.object(apps, "paired", lambda: {}):
+            quiet(apps.cmd_apps_run, apps.argparse.Namespace(dry_run=False))
+        self.assertEqual(len(self.npm), 3)
+
+    def test_status_does_not_call_an_app_with_only_a_server_by_hand(self):
+        with mock.patch.object(apps, "paired", lambda: {}):
+            out = quiet_out(apps.cmd_apps_status, apps.argparse.Namespace())
+        self.assertNotIn("by hand", out)
+        self.assertIn("server     update", out)
+        self.assertEqual(self.npm, [])
+
+    def test_add_checks_the_folder(self):
+        self.assertEqual(apps.detect_server(self.co, "relay/"), {"dir": "relay"})
+        for folder in ("ios", ".", "../relay", "/relay"):
+            with self.assertRaises(apps.Failure):
+                apps.detect_server(self.co, folder)
+
+    def test_a_device_cannot_take_its_name(self):
+        with self.assertRaisesRegex(apps.Failure, "app's server"):
+            apps.cmd_devices(apps.argparse.Namespace(action="add", name="server", udid="adb:ZT1", groups=None))
+
+
 if __name__ == "__main__":
     unittest.main()

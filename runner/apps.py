@@ -12,13 +12,15 @@ bin/bugflow calls it.
                                               --json: as data, with each app's installs, from the last fetch; with
                                               --contains, each device also says which of those commits its build has
   apps.py apps add <checkout> [--to <devices>] [--dir <folder>] [--scheme <s>] [--mac <scheme>]
-                [--android <folder>] [--test <command>]
+                [--android <folder>] [--server <folder>] [--test <command>]
                                               register an app; with --to its main goes to those devices by itself
                                               (names, groups or `all`; `--to ""` turns that off). With --mac, the
                                               repo's Mac app (that scheme) goes on this Mac too, as the device `mac`
                                               (`--mac ""` turns that off). With --android, the repo's Android app
                                               (the Gradle project in that folder) goes on those of the devices that
-                                              are Android ones (`--android ""` turns that off). --dir: the folder
+                                              are Android ones (`--android ""` turns that off). With --server, the
+                                              repo's server (the npm package in that folder) is deployed when main
+                                              changes it (`--server ""` turns that off). --dir: the folder
                                               its Xcode project is in, when that isn't the top of the repo. Again to change it
   apps.py apps remove <checkout>
   apps.py apps install [<devices>…] [--launch] [--wait <min>] [--no-build]
@@ -68,10 +70,16 @@ number (versionCode for an iOS app's CFBundleVersion) can't be the commit count:
 older versionCode, so they could never replace a build from here (whose own installs allow it: adb install -d). The build's versionName ends in +bugflow.<count> instead.
 It has its own build and failure marks, as the Mac app does.
 
+An app's server (--server <folder>: an npm package with a `deploy` script, a Cloudflare Worker say) is deployed by the
+same passes, before the app's own builds, so a phone doesn't get an app ahead of its server: `npm ci`, its tests, then
+`npm run deploy`, in the updates' checkout, when the folder on main isn't what was last deployed from here. One that
+fails is tried again hourly, and doesn't keep the app from the devices. In `hold` and `release` it's `server`.
+
 State in $BUGFLOW_HOME (default ~/.claude/bugflow): devices (private: never in a repo), installs.log (every install
 from here: time, app, device, branch, commit, build number, and `update` or `hand`), apps.log (the updates' events),
 apps.paused (`bugflow pause installs`, or the menubar app's Pause installs: when it was paused), and per app
 <owner>--<name>/ with app.json, checkout/, hold-<device>, release-<device>, waiting-<device>, unanswered-<device>,
+server-deployed and server-failed (update_server()), hold-server,
 display-name-<device> (`apps name`: private, like the devices), installed-name-<device> (the name its last install
 from here shows), built, build.log, main-builds (each build of main: build number and commit) and tried-<device> (the
 installs devicectl gave up on since the device's last install, as their installs.log lines would have been, until the
@@ -112,6 +120,7 @@ MAC_UDID = "this-mac"
 MAC_KNOWN = {MAC_UDID: ("This Mac", True)}   # paired()'s answer for it
 ANDROID = "android"    # an Android app's `platform`, and its marks' and logs' prefix
 ADB = "adb:"           # an Android device's udid: this, then its serial number
+SERVER = "server"      # an app's server, in `apps hold` and `release`, and its marks' and log's prefix
 ASK_PAUSES = (5, 15)   # a device that didn't answer (NOT_ANSWERING, DROPPED) is asked again after these: install_due()
 
 
@@ -638,6 +647,9 @@ def cmd_devices(args):
             raise Failure("a device's name: lowercase letters, digits and dashes, starting with a letter")
         if args.name == MAC:
             raise Failure(f'"{MAC}" is this Mac (bugflow apps add <checkout> --mac <scheme>): name the device otherwise')
+        if args.name == SERVER:
+            raise Failure(f'"{SERVER}" is an app\'s server (bugflow apps add <checkout> --server <folder>): name the '
+                          "device otherwise")
         if not re.match(r"^([0-9A-Fa-f-]{20,}|adb:[\w.:-]+)$", args.udid):
             raise Failure(f"{args.udid} doesn't look like a UDID (bugflow devices lists the paired ones)")
         lines = [line for line in read_lines(os.path.join(HOME, "devices")) if line.split()[:1] != [args.name]]
@@ -717,6 +729,16 @@ def android_app(app):
     found = app.get("android")
     return dict(app, platform=ANDROID, name=f"{app['name']} (Android)", ios=app, xcodegen=False, **found) \
         if found else None
+
+
+def server_app(app):
+    """The app's server (`apps add --server`) as an app of its own, for update_server(); it's no device's, so not one of
+    variants(). None without one."""
+    return dict(app, platform=SERVER, name=f"{app['name']} (server)", **app["server"]) if app.get("server") else None
+
+
+def is_server(app):
+    return app.get("platform") == SERVER
 
 
 def is_mac(app):
@@ -1073,6 +1095,22 @@ def detect_android(top, folder):
     return found[0]
 
 
+def detect_server(checkout, folder):
+    """{dir} of the server in `folder` on origin's default branch: an npm package with a `deploy` script."""
+    path = os.path.normpath(folder)
+    if os.path.isabs(path) or path.split(os.sep)[0] in ("..", "."):
+        raise Failure(f"--server is a folder in {checkout}, given from its top: {folder}")
+    main = default_branch(checkout)
+    code, out = git(checkout, "show", f"origin/{main}:{path}/package.json")
+    try:
+        found = code == 0 and json.loads(out).get("scripts", {}).get("deploy")
+    except (ValueError, AttributeError):
+        found = None
+    if not found:
+        raise Failure(f"no {path}/package.json with a `deploy` script on origin/{main}")
+    return {"dir": path}
+
+
 def ensure_checkout(app):
     """The updates' own checkout of the app, detached at origin's default branch."""
     path = os.path.join(state_dir(app["repo"]), "checkout")
@@ -1139,6 +1177,11 @@ def cmd_apps_add(args):
         alone = [name for name, udid in expand(app["to"]) if is_adb(udid) and name in app["to"]]
         if alone:
             raise Failure(f"{', '.join(alone)}: an Android device, which gets the repo's Android app: --android <folder>")
+    folder = args.server if args.server is not None else (app.get("server") or {}).get("dir")
+    if args.server == "" or folder is None:
+        app.pop("server", None)
+    else:
+        app["server"] = detect_server(checkout, folder)
     save_app(app)
     to = ", ".join(app["to"]) or "nothing by itself (--to <devices> to turn on the updates)"
     print(f"{app['name']} ({repo}): {app['bundle_id']} from scheme {app['scheme']}; main goes to {to}")
@@ -1148,6 +1191,11 @@ def cmd_apps_add(args):
         on = ", ".join(name for name, _ in targets_of(android)) or "nothing by itself (no Android device in --to)"
         print(f"{android['name']}: {android['bundle_id']} from {os.path.join(android['dir'], android['module'])}; main goes "
               f"to {on}")
+    server = server_app(app)
+    if server:
+        print(f"{server['name']}: npm run deploy in {server['dir']}, when main changes it"
+              + ("" if read_lines(server_file(server, "deployed")) else "; the next pass deploys it a first time "
+                 f"(bugflow apps hold {SERVER} --app {checkout} to stop that)"))
     mac = mac_app(app)
     if mac:
         where = mac_path(mac)
@@ -1881,7 +1929,31 @@ def verdict(app, device, target, main):
     return "update", f"{branch} is gone", 0
 
 
+def hold_server(args, hold):
+    """`apps hold|release server`. After a release the next pass deploys main, whatever it
+    last deployed: a branch's server may have been put there meanwhile."""
+    if getattr(args, "install", False):
+        raise Failure(f"--install is for devices: a released {SERVER} is deployed by the next pass")
+    server = server_app(app_for(args.app or os.getcwd()))
+    if not server:
+        raise Failure(f"it has no server here: bugflow apps add {args.app or '<checkout>'} --server <folder>")
+    held = server_file(server, "hold")
+    if hold:
+        write_lines(held, [stamp()])
+        print(f"{server['name']}: held until bugflow apps release {SERVER}")
+        return
+    for path in (held, server_file(server, "failed"), server_file(server, "deployed")):
+        if os.path.exists(path):
+            os.remove(path)
+    print(f"{server['name']}: released; the next pass deploys main")
+
+
 def cmd_hold(args, hold):
+    if SERVER in args.devices:
+        hold_server(args, hold)
+        args.devices = [name for name in args.devices if name != SERVER]
+        if not args.devices:
+            return 0
     targets = expand(args.devices)
     names = [n for n, _ in targets]
     androids = [n for n, udid in targets if is_adb(udid)]
@@ -2267,6 +2339,78 @@ def update(app, known, dry, say=print, apps_on=None):
         lock.release()
 
 
+def server_file(app, what):
+    """A server's state files: `deployed` (the git tree of its folder that was last deployed from here, main's commit
+    then, and when), `failed` (the tree whose last try failed, and when) and `hold`."""
+    return os.path.join(state_dir(app["repo"]), f"hold-{SERVER}" if what == "hold" else f"{SERVER}-{what}")
+
+
+def server_verdict(app, tree):
+    """(state, why) of a server whose folder on main is `tree`: current, held, failed (not tried again yet) or update.
+    By the folder's contents, not by commit: a change undone needs no deploy, and nothing outside the folder counts."""
+    held = read_file(server_file(app, "hold"))
+    deployed = read_lines(server_file(app, "deployed"))
+    if held is not None:
+        return "held", f"on hold since {held} (release {SERVER})"
+    if deployed[:1] == [tree]:
+        return "current", f"deployed from {deployed[1][:7]} on {deployed[2][:16]}"
+    failed = server_file(app, "failed")
+    if read_lines(failed)[:1] == [tree] and now() - os.path.getmtime(failed) < 3600:
+        return "failed", f"didn't pass its tests or deploy: tried again hourly ({log_path(app)})"
+    return "update", (f"{app['dir']} changed since {deployed[1][:7]}" if deployed
+                      else "main not deployed from here yet, or since a release")
+
+
+def update_server(app, dry, say=print):
+    """One pass for an app's server: deploys main's when its folder isn't what was last deployed from here. True when it
+    deployed or tried to. A failure is tried again hourly, whatever it was (npm or the host not reached, a login that
+    ran out), since most aren't the commit's; one notification for each version of the folder. stdin is empty (run()),
+    so a deploy that asks something fails instead of waiting."""
+    checkout = app["checkout"]
+    main = default_branch(checkout)
+    if git(checkout, "fetch", "-q", "origin", main)[0] != 0:
+        say(f"{app['name']}: couldn't fetch origin/{main}: next time")
+        return False
+    target = git(checkout, "rev-parse", f"origin/{main}")[1]
+    short = target[:7]
+    code, tree = git(checkout, "rev-parse", "--verify", "-q", f"{target}:{app['dir']}")
+    if code != 0:
+        raise Failure(f"no folder {app['dir']} on {main} at {short}")
+    state, why = server_verdict(app, tree)
+    say(f"{app['name']}: {main} at {short}")
+    say(f"  {SERVER:<10} {state:<8} {why}")
+    if dry or state != "update":
+        return False
+    src = ensure_checkout(app)
+    for step in (("reset", "-q", "--hard", target), ("clean", "-qfd")):
+        code, out = git(src, *step)
+        if code != 0:   # never deploy what isn't main
+            raise Failure(f"couldn't bring {src} to {short}: {out}")
+    event(f"{app['name']}: deploying {main} at {short}")
+    lines = []
+    for cmd in (["npm", "ci", "--no-audit", "--no-fund"], ["npm", "run", "test", "--if-present"],
+                ["npm", "run", "deploy"]):
+        code, out = run(cmd, cwd=os.path.join(src, app["dir"]), timeout=900)
+        lines += ["$ " + " ".join(cmd), out]
+        if code != 0:
+            break
+    write_lines(log_path(app), lines)
+    failed = server_file(app, "failed")
+    if code != 0:
+        write_lines(failed, [tree, stamp()])
+        event(f"{app['name']}: {' '.join(cmd)} failed for {main} at {short}")
+        notify_once(f"failed {app['repo']} {SERVER} {tree}", f"{app['name']}: {main} at {short} wasn't deployed: "
+                    f"{' '.join(cmd)} failed. It's tried again hourly", log_path(app))
+        say(f"  {' '.join(cmd)} failed ({log_path(app)})")
+        return True
+    write_lines(server_file(app, "deployed"), [tree, target, stamp()])
+    if os.path.exists(failed):
+        os.remove(failed)
+    notify(f"{app['name']}: deployed {main} at {short}", log_path(app))
+    say(f"  deployed {main} at {short}")
+    return True
+
+
 def note_main_build(state, version, target):
     """main-builds, for unlogged(): build number `version` is main's at `target`. Once."""
     path = os.path.join(state, "main-builds")
@@ -2566,7 +2710,7 @@ def cmd_apps_run(args, say=print):
     wake = getattr(args, "wake", False)
     if wake and (paused() or not wake_due()):
         return 0   # resumed, a pass goes ahead at once if its time came meanwhile
-    apps = [a for a in all_apps() if a.get("to") or a.get("mac")]
+    apps = [a for a in all_apps() if a.get("to") or a.get("mac") or a.get("server")]
     if not apps:
         say("No app has devices to update: bugflow apps add <checkout> --to <devices>")
         if wake:
@@ -2591,11 +2735,14 @@ def cmd_apps_run(args, say=print):
                 pass   # update() says so for that app
         here = {name for name, udid in reached.items() if known and known.get(udid, ("", False))[1]}
         apps_on = inventory(sorted(reached.items()), here, args.dry_run)
-        for app in [one for a in apps for one in variants(a)]:
+        for app in [one for a in apps for one in ([server_app(a)] if a.get("server") else []) + variants(a)]:
             if wake and paused():
                 break   # paused meanwhile: the app it was on finished, nothing more starts
             on = (MAC_KNOWN, mac_inventory(app)) if is_mac(app) else (known, apps_on)
             try:
+                if is_server(app):
+                    acted = update_server(app, args.dry_run, say) or acted
+                    continue
                 acted = update(app, on[0], args.dry_run, say, on[1]) or acted
             except Failure as failure:
                 say(f"{app['name']}: {failure}")
@@ -2776,7 +2923,7 @@ def cmd_apps_status(args):
     since = paused()
     if since:
         print(f"The updates are paused (since {since}): bugflow resume installs")
-    manual = [a for a in apps if not a.get("to") and not a.get("mac")]
+    manual = [a for a in apps if not a.get("to") and not a.get("mac") and not a.get("server")]
     for app in manual:
         print(f"{app['name']}: installed by hand only (bugflow apps add {app['checkout']} --to <devices>)")
     cmd_apps_run(argparse.Namespace(dry_run=True))
@@ -2811,6 +2958,7 @@ def parser():
     add.add_argument("--dir", metavar="FOLDER")
     add.add_argument("--mac", metavar="SCHEME")
     add.add_argument("--android", metavar="FOLDER")
+    add.add_argument("--server", metavar="FOLDER")
     add.add_argument("--test")
     apps.add_parser("remove").add_argument("checkout")
     inst = apps.add_parser("install")
