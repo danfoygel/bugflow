@@ -213,4 +213,20 @@ bugflow apps run >/dev/null; [ "$(installs)" = 5 ] || fail "installed on a held 
 [ -z "$(ls "$T/home"/*.lock 2>/dev/null)" ] || fail "lock left behind"
 bugflow apps remove "$T/demo" >/dev/null || fail "apps remove"
 [ -d "$T/home/me--demo/checkout" ] && fail "checkout left after remove"
+
+# A project in a folder of its own: --dir says which, it builds there, and a change outside it installs nothing.
+echo "$SAM" >"$T/here"
+mkdir ios && git mv Demo.xcodeproj ios/ && mkdir relay && echo r >relay/r && git add -A && git commit -qm move && git push -q origin main
+bugflow apps add "$T/demo" --to sam 2>"$T/err" && fail "found a project that isn't at the top"
+grep -q -- "--dir one of: ios" "$T/err" || fail "no folder suggested: $(cat "$T/err")"
+bugflow apps add "$T/demo" --to sam --dir ../x 2>/dev/null && fail "accepted a folder outside the repo"
+bugflow apps add "$T/demo" --to sam --dir ios >/dev/null || fail "apps add --dir"
+bugflow apps release sam --app "$T/demo" >/dev/null || fail "release with --dir"
+bugflow apps run >/dev/null
+[ "$(installs)" = 6 ] || fail "no install from a folder"
+[ "$(tail -1 "$T/builds")" = "$(cd "$T/home/me--demo/checkout/ios" && pwd)" ] || fail "built in $(tail -1 "$T/builds")"
+echo more >>relay/r && git commit -qam relay && git push -q origin main
+bugflow apps run >/dev/null
+[ "$(installs)" = 6 ] || fail "a change outside the project's folder installed again"
+bugflow apps remove "$T/demo" >/dev/null || fail "apps remove with --dir"
 echo "test_apps.sh: ok"
