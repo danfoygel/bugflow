@@ -9,11 +9,12 @@ bin/bugflow calls it.
                                               each app and where each of its devices stands (fetches; installs nothing);
                                               --json: as data, with each app's installs, from the last fetch; with
                                               --contains, each device also says which of those commits its build has
-  apps.py apps add <checkout> [--to <devices>] [--scheme <s>] [--mac <scheme>] [--test <command>]
+  apps.py apps add <checkout> [--to <devices>] [--dir <folder>] [--scheme <s>] [--mac <scheme>] [--test <command>]
                                               register an app; with --to its main goes to those devices by itself
                                               (names, groups or `all`; `--to ""` turns that off). With --mac, the
                                               repo's Mac app (that scheme) goes on this Mac too, as the device `mac`
-                                              (`--mac ""` turns that off). Again to change it
+                                              (`--mac ""` turns that off). --dir: the folder its Xcode project is in,
+                                              when that isn't the top of the repo. Again to change it
   apps.py apps remove <checkout>
   apps.py apps install [<devices>…] [--launch] [--wait <min>] [--no-build]
                                               from an app's checkout or worktree: this branch's build, on the app's
@@ -102,6 +103,10 @@ ASK_PAUSES = (5, 15)   # a device that didn't answer (NOT_ANSWERING, DROPPED) is
 
 class Failure(Exception):
     """Something the owner has to sort out: printed, exit 1."""
+
+
+class NoProject(Failure):
+    """No Xcode project where one was looked for."""
 
 
 # ------------------------------------------------------------------------------------------------------------ shell
@@ -774,6 +779,39 @@ def json_in(out, opener):
     raise ValueError(f"no JSON starting with {opener}")
 
 
+def project_dir(app, src):
+    """The folder of src, a checkout of the app, that its Xcode project is in: src itself, or the app's `dir` in it."""
+    return os.path.join(src, app["dir"]) if app.get("dir") else src
+
+
+def project_folder(checkout, folder):
+    """`apps add --dir`'s folder as app.json keeps it: its path in the repo, or "" for the top."""
+    path = os.path.normpath(folder or ".")
+    if os.path.isabs(path) or path.split(os.sep)[0] == "..":
+        raise Failure(f"--dir is a folder in {checkout}, given from its top: {folder}")
+    return "" if path == "." else path
+
+
+def as_git_spells(src, folder):
+    """`folder`, a path in src, a checkout, as git spells it (macOS's disk finds `ios` as `IOS` too, but every path git
+    gives is compared with it). None when git has no such folder."""
+    folders = [path for path in git(src, "ls-tree", "-rdz", "--name-only", "HEAD")[1].split("\0") if path]
+    if folder in folders:
+        return folder
+    return next((path for path in folders if path.lower() == folder.lower()), None)
+
+
+def project_folders(src):
+    """The folders below the top of src, a checkout, with an Xcode project or an XcodeGen spec git tracks."""
+    out = git(src, "ls-files", "-z")[1]
+    found = set()
+    for path in out.split("\0"):
+        match = re.match(r"(.+)/(?:project\.yml|[^/]+\.(?:xcodeproj|xcworkspace)/.*)$", path)
+        if match and not re.search(r"\.(xcodeproj|xcworkspace)(/|$)", match.group(1)):
+            found.add(match.group(1))
+    return sorted(found)
+
+
 def detect(src, scheme=None, platform="iOS"):
     """Where an app's Xcode project is and what it builds: {xcodegen, project or workspace, scheme, product,
     bundle_id}, for iOS or macOS. In a checkout of it, generating the project first when there's a project.yml."""
@@ -790,7 +828,7 @@ def detect(src, scheme=None, platform="iOS"):
     elif projects:
         found["project"] = projects[0]
     else:
-        raise Failure(f"no Xcode project or workspace in {src}")
+        raise NoProject(f"no Xcode project or workspace in {src}")
     where = ["-workspace", found["workspace"]] if workspaces else ["-project", found["project"]]
     code, out = run(["xcodebuild", "-list", "-json", *where], cwd=src, timeout=120)
     try:
@@ -851,8 +889,20 @@ def cmd_apps_add(args):
     app.setdefault("to", [])
     if args.test is not None:
         app["test"] = args.test
-    src = ensure_checkout(app)
-    app.update(detect(src, args.scheme or app.get("scheme")))
+    if args.dir is not None:
+        app["dir"] = project_folder(checkout, args.dir)
+    top = ensure_checkout(app)
+    if app.get("dir"):
+        found = as_git_spells(top, app["dir"])
+        if not found:
+            raise Failure(f"no folder {app['dir']} on {default_branch(checkout)} of {repo}")
+        app["dir"] = found
+    src = project_dir(app, top)
+    try:
+        app.update(detect(src, args.scheme or app.get("scheme")))
+    except NoProject as failure:
+        folders = project_folders(top)
+        raise Failure(f"{failure}" + (f". Which folder is it in? --dir one of: {', '.join(folders)}" if folders else ""))
     app["name"] = app["scheme"]
     scheme = args.mac if args.mac is not None else (app.get("mac") or {}).get("scheme")
     if scheme:
@@ -893,15 +943,16 @@ def cmd_apps_remove(args):
 # ------------------------------------------------------------------------------------------------- building, installing
 
 def build_folder(app, src):
-    """Where src's build of the app goes (its derived data): the Mac app's is beside the devices', in the same ignored
+    """Where src's build of the app goes (its derived data), beside its project: the Mac app's is beside the devices', in the same ignored
     folder, so neither replaces the other."""
-    return os.path.join(src, "build", MAC) if is_mac(app) else os.path.join(src, "build")
+    build = os.path.join(project_dir(app, src), "build")
+    return os.path.join(build, MAC) if is_mac(app) else build
 
 
 def product_path(app, src):
     if is_mac(app):
         return os.path.join(build_folder(app, src), "Build", "Products", "Debug", app["product"])
-    return os.path.join(src, "build", "Build", "Products", "Debug-iphoneos", app["product"])
+    return os.path.join(build_folder(app, src), "Build", "Products", "Debug-iphoneos", app["product"])
 
 
 def built(app, src):
@@ -954,8 +1005,9 @@ def prepare(app, src, say=print):
     its first). When they can't be resolved now (no network,
     GitHub down), the pins it had go back and it builds with those: an update is never why a build fails. The
     packages whose versions changed, as "BugFiler 1.0.0 → 1.1.0"."""
-    if app.get("xcodegen") and os.path.isfile(os.path.join(src, "project.yml")):
-        code, out = run(["xcodegen", "generate", "--quiet"], cwd=src, timeout=300)
+    folder = project_dir(app, src)
+    if app.get("xcodegen") and os.path.isfile(os.path.join(folder, "project.yml")):
+        code, out = run(["xcodegen", "generate", "--quiet"], cwd=folder, timeout=300)
         if code != 0:
             raise Failure(f"xcodegen failed: {out.strip()[-500:]}")
     keep = tempfile.mkdtemp(prefix="bugflow-pins-")
@@ -966,7 +1018,7 @@ def prepare(app, src, say=print):
         before = bugflow.pinned_versions(os.path.join(keep, str(n)) for n, path in enumerate(moved)
                                          if os.path.basename(path) == "Package.resolved")
         resolves = [(["xcodebuild", "-resolvePackageDependencies", *where_of(app), "-scheme", app["scheme"],
-                      "-derivedDataPath", os.path.relpath(build_folder(app, src), src)], src)]
+                      "-derivedDataPath", os.path.relpath(build_folder(app, src), folder)], folder)]
         # A Swift package of the repo's own (its tests, `swift test`), when its pins or its .build state were moved.
         for path in moved:
             folder = os.path.dirname(path)
@@ -1008,10 +1060,10 @@ def build(app, src, say=print, prepared=False):
     say(f"Building {app['name']} at {head[:7]}{' (with uncommitted changes)' if dirty else ''}…")
     if not prepared:
         prepare(app, src, say)
-    where = where_of(app)
+    where, folder = where_of(app), project_dir(app, src)
     code, out = run(["xcodebuild", *where, "-scheme", app["scheme"], "-destination", destination(app),
-                     "-derivedDataPath", os.path.relpath(build_folder(app, src), src), "-allowProvisioningUpdates", f"CURRENT_PROJECT_VERSION={count}",
-                     "build"], cwd=src, timeout=3600)
+                     "-derivedDataPath", os.path.relpath(build_folder(app, src), folder), "-allowProvisioningUpdates", f"CURRENT_PROJECT_VERSION={count}",
+                     "build"], cwd=folder, timeout=3600)
     if code != 0:
         errors = sorted({line.strip() for line in out.splitlines() if "error:" in line})[:20]
         raise Failure("build failed:\n" + ("\n".join(errors) or out.strip()[-1500:]))
@@ -1385,8 +1437,11 @@ def epoch(when):
 NOT_APP = (".github/", ".claude/")
 
 
-def outside_app(path):
-    """Whether a changed file (its path in the repo) is one NOT_APP says isn't part of the app."""
+def outside_app(path, folder=""):
+    """Whether a changed file (its path in the repo) isn't part of the app: one NOT_APP says, or, when the app's
+    project is in a folder of its own (its `dir`), anything outside that folder: another platform's app, a server."""
+    if folder and not path.startswith(folder + "/"):
+        return True
     return path.startswith(NOT_APP) or "/" not in path and path.lower().endswith(".md")
 
 
@@ -1418,14 +1473,32 @@ def named_by_project(checkout, commit, paths):
     return False
 
 
-def app_unchanged(checkout, old, new):
+def named_from_folder(checkout, commit, folder, paths):
+    """Whether any file in `folder`, the app's `dir`, at `commit` names one of `paths` outside it, or what holds it, by
+    the way there (`../shared`): a workspace, a build script, a config file. Comments count too: at worst the app is
+    installed once more than it had to be. True when git can't say."""
+    names = set()
+    for path in paths:
+        if not path.startswith(folder + "/"):
+            way = os.path.relpath(path, folder).split(os.sep)
+            names.add("../" + way[way.count("..")])   # ../../shared has ../shared in it
+    if not names:
+        return False
+    args = [arg for name in sorted(names) for arg in ("-e", name)]
+    return git(checkout, "grep", "-q", "-F", *args, commit, "--", f":(top,literal){folder}")[0] != 1
+
+
+def app_unchanged(checkout, old, new, folder=""):
     """Whether commit `new` builds the same app as `old`: every file that differs between them is outside_app(), and
-    the app's project doesn't name any of them (named_by_project()). False when git can't say."""
+    the app's project doesn't name any of them (named_by_project()), nor, with `folder` (the app's `dir`), does any file
+    in it (named_from_folder()). False when git can't say."""
     code, out = git(checkout, "diff", "--name-only", "--no-renames", "-z", old, new, "--")
     if code != 0:
         return False
     paths = [path for path in out.split("\0") if path]
-    return all(outside_app(path) for path in paths) and not (paths and named_by_project(checkout, new, paths))
+    return all(outside_app(path, folder) for path in paths) and not (
+        paths and (named_by_project(checkout, new, paths)
+                   or bool(folder) and named_from_folder(checkout, new, folder, paths)))
 
 
 def verdict(app, device, target, main):
@@ -1456,7 +1529,7 @@ def verdict(app, device, target, main):
     if not dirty and git(checkout, "merge-base", "--is-ancestor", target, commit)[0] == 0:
         return "current", f"has {short} ({branch})", 0
     if not dirty and git(checkout, "merge-base", "--is-ancestor", commit, target)[0] == 0 \
-            and app_unchanged(checkout, commit, target):
+            and app_unchanged(checkout, commit, target, app.get("dir") or ""):
         # main has moved on only outside the app (a workflow, the README): a build of it would be the same app.
         return "current", f"has {short} ({branch}), and {main} since changes nothing in the app", 0
     if released == " ".join(last[:3]):
@@ -1951,15 +2024,16 @@ def cmd_apps_compile(args):
     the fixer never needs a command from an issue, which others may write on. 0 when they all build."""
     src = git(args.directory, "rev-parse", "--show-toplevel")[1]
     app = app_for(args.directory)
+    folder = project_dir(app, src)
     if app.get("xcodegen"):
-        code, out = run(["xcodegen", "generate", "--quiet"], cwd=src, timeout=300)
+        code, out = run(["xcodegen", "generate", "--quiet"], cwd=folder, timeout=300)
         if code != 0:
             raise Failure(f"xcodegen failed: {out.strip()[-500:]}")
     mac, failed = mac_app(app), 0
     for one in ([app] if app.get("to") or not mac else []) + ([mac] if mac else []):
         code, out = run(["xcodebuild", *where_of(one), "-scheme", one["scheme"], "-destination", destination(one),
-                         "-derivedDataPath", os.path.relpath(build_folder(one, src), src), "CODE_SIGNING_ALLOWED=NO",
-                         "build"], cwd=src, timeout=3600)
+                         "-derivedDataPath", os.path.relpath(build_folder(one, src), folder), "CODE_SIGNING_ALLOWED=NO",
+                         "build"], cwd=folder, timeout=3600)
         print(f"{one['name']} for {'the Mac' if is_mac(one) else 'devices'}: {'builds' if code == 0 else 'does NOT build'}")
         if code != 0:
             failed = 1
@@ -2393,6 +2467,7 @@ def parser():
     add.add_argument("checkout")
     add.add_argument("--to")
     add.add_argument("--scheme")
+    add.add_argument("--dir", metavar="FOLDER")
     add.add_argument("--mac", metavar="SCHEME")
     add.add_argument("--test")
     apps.add_parser("remove").add_argument("checkout")

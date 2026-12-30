@@ -606,6 +606,79 @@ class VerdictTests(Base):
             self.assertFalse(apps.outside_app(path), path)
         self.assertFalse(apps.app_unchanged(self.co, "0" * 40, self.b))   # git can't say
 
+    def test_a_project_in_a_folder_of_its_own(self):
+        # Another platform's app or a server beside it isn't part of the app, unless its project names it.
+        self.assertTrue(apps.outside_app("relay/src/index.ts", "ios"))
+        self.assertTrue(apps.outside_app("ios.md", "ios"))
+        self.assertTrue(apps.outside_app("iosx/App.swift", "ios"))
+        self.assertFalse(apps.outside_app("ios/App.swift", "ios"))
+        self.assertFalse(apps.outside_app("ios/README.md", "ios"))
+        self.app["dir"] = "ios"
+        build = self.move_main("ios/App.swift", "ios/project.yml", "relay/index.ts")
+        self.log("sam", "main", build, "12")
+        with open(os.path.join(self.co, "relay", "index.ts"), "a") as f:
+            f.write("more")
+        sh(self.co, "git", "commit", "-qam", "relay")
+        sh(self.co, "git", "push", "-q", "origin", "main")
+        self.move_main("android/App.kt")
+        self.assertEqual(self.verdict()[0], "current")
+        del self.app["dir"]
+        self.assertEqual(self.verdict()[0], "update")
+        self.app["dir"] = "ios"
+        with open(os.path.join(self.co, "ios", "project.yml"), "w") as f:
+            f.write("sources:\n  - path: ../shared\n")
+        sh(self.co, "git", "add", "-A")
+        build = self.move_main("shared/A.swift")
+        self.log("sam", "main", build, "13")
+        self.move_main("shared/B.swift")
+        self.assertEqual(self.verdict()[0], "update")
+
+    def test_a_folder_that_names_what_is_outside_it(self):
+        def write(path, text):
+            os.makedirs(os.path.dirname(os.path.join(self.co, path)), exist_ok=True)
+            with open(os.path.join(self.co, path), "w") as f:
+                f.write(text)
+            sh(self.co, "git", "add", path)
+            sh(self.co, "git", "commit", "-qm", path)
+            return sh(self.co, "git", "rev-parse", "HEAD")
+
+        write("apps/ios/App.swift", 'let relay = "shared"\n')
+        plain = write("shared/Core/Foo.swift", "1")
+        after = write("shared/Core/Foo.swift", "2")
+        self.assertTrue(apps.app_unchanged(self.co, plain, after, "apps/ios"))
+        for path, text in (("apps/ios/A.xcworkspace/contents.xcworkspacedata",
+                            '<FileRef location = "group:../../shared/Core.xcodeproj">'),
+                           ("apps/ios/build.sh", 'cp "$SRCROOT/../../shared/x" .')):
+            with self.subTest(path=path):
+                before = write(path, text)
+                after = write("shared/Core/Foo.swift", path)
+                self.assertFalse(apps.app_unchanged(self.co, before, after, "apps/ios"))
+                write(path, "")
+        # A sibling below the same parent, named as the folder sees it.
+        before = write("apps/kit/K.swift", "1")
+        self.assertTrue(apps.app_unchanged(self.co, before, write("apps/kit/K.swift", "2"), "apps/ios"))
+        before = write("apps/ios/build.sh", "cat ../kit/K.swift")
+        self.assertFalse(apps.app_unchanged(self.co, before, write("apps/kit/K.swift", "3"), "apps/ios"))
+
+    def test_a_folder_is_kept_as_git_spells_it(self):
+        self.move_main("apps/iOS/project.yml")
+        self.assertEqual([apps.as_git_spells(self.co, d) for d in ("apps/iOS", "Apps/ios", "ios")],
+                         ["apps/iOS", "apps/iOS", None])
+
+    def test_where_a_project_in_a_folder_builds(self):
+        app = dict(self.app, dir="ios")
+        self.assertEqual(apps.build_folder(app, "/r"), "/r/ios/build")
+        self.assertEqual(apps.product_path(app, "/r"), "/r/ios/build/Build/Products/Debug-iphoneos/Demo.app")
+        self.assertEqual(apps.product_path(self.app, "/r"), "/r/build/Build/Products/Debug-iphoneos/Demo.app")
+        self.assertEqual([apps.project_folder("/r", d) for d in (".", "", "ios/", "./apps/ios")],
+                         ["", "", "ios", "apps/ios"])
+        for bad in ("/tmp", "..", "../x", "ios/../../x"):
+            with self.assertRaisesRegex(apps.Failure, "--dir is a folder in"):
+                apps.project_folder("/r", bad)
+        self.move_main("ios/project.yml", "mac/M.xcodeproj/project.pbxproj",
+                       "mac/M.xcodeproj/project.xcworkspace/contents.xcworkspacedata", "relay/index.ts")
+        self.assertEqual(apps.project_folders(self.co), ["ios", "mac"])
+
     def test_detached_build_is_held(self):
         self.log("sam", "HEAD", self.f)
         self.assertEqual(self.verdict()[0], "held")
