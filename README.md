@@ -722,7 +722,7 @@ bin/bugflow install                                     # the launchd jobs, bugf
   --android <folder>` names the folder its Gradle project (`gradlew`) is in, and the Android devices among its `--to` get
   that app while the others get the iOS one (`--android ""` turns that off). An Android device is listed as
   `adb:<serial number>` (`bugflow devices` shows the ones `adb` knows). It's reached over USB, or over Wi-Fi once wireless
-  debugging is on and paired with this Mac (`adb pair`). It shows in `bugflow apps`, the menubar's App installs, `hold`,
+  debugging is on and paired with this Mac (`adb pair`), or connected in DeviceSquad while that's running. It shows in `bugflow apps`, the menubar's App installs, `hold`,
   `release` and `apps install` like any other device, and is held until a first `release`. The updates build the debug APK
   (`:<module>:assembleDebug`, with the SDK and JDK in `ANDROID_HOME` and `JAVA_HOME`, Android Studio's or Homebrew's), replace only a
   debuggable build that's there already, and install **only while its screen is off or locked**. Android quits the app as
