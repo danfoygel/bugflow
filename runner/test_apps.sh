@@ -220,7 +220,9 @@ mkdir ios && git mv Demo.xcodeproj ios/ && mkdir relay && echo r >relay/r && git
 bugflow apps add "$T/demo" --to sam 2>"$T/err" && fail "found a project that isn't at the top"
 grep -q -- "--dir one of: ios" "$T/err" || fail "no folder suggested: $(cat "$T/err")"
 bugflow apps add "$T/demo" --to sam --dir ../x 2>/dev/null && fail "accepted a folder outside the repo"
-bugflow apps add "$T/demo" --to sam --dir ios >/dev/null || fail "apps add --dir"
+bugflow apps add "$T/demo" --to sam --dir nope 2>/dev/null && fail "accepted a folder that isn't there"
+bugflow apps add "$T/demo" --to sam --dir IOS >/dev/null || fail "apps add --dir"
+grep -q '"dir": "ios"' "$T/home/me--demo/app.json" || fail "the folder isn't as git spells it"
 bugflow apps release sam --app "$T/demo" >/dev/null || fail "release with --dir"
 bugflow apps run >/dev/null
 [ "$(installs)" = 6 ] || fail "no install from a folder"

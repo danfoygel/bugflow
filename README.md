@@ -652,7 +652,8 @@ bin/bugflow install                                     # the launchd jobs, bugf
 
 - **What's built:** `apps add` finds the app's scheme, product and bundle ID with `xcodebuild` (after `xcodegen
   generate` when there's a `project.yml`); `--scheme` picks one when it can't tell, and `--dir ios` says which folder
-  the project is in when it isn't the top of the repo (the build goes in that folder's `build/`, so ignore it in git).
+  the project is in when it isn't the top of the repo (the build goes in that folder's `build/`, so ignore it in git;
+  `--test` still runs at the top).
   The updates build in a checkout of their own (`~/.claude/bugflow/<owner>--<name>/checkout`), following origin's default branch, and a commit is built
   only after `--test` passes (any shell command; a project's `verify` usually builds for the Simulator, which this
   doesn't need). Before the test and the build, your own Swift packages (from the GitHub account the repo is in) are
@@ -678,7 +679,7 @@ bin/bugflow install                                     # the launchd jobs, bugf
 - **When it installs:** `bugflow.apps` makes a pass a minute after one that built or installed, and five minutes
   after one that didn't (a failed install included) (`bugflow install`; launchd starts it every minute, and it's its own job, so a long fix
   session doesn't hold it up). A commit that changes nothing in the app (only `.github/`, `.claude/`, or Markdown
-  at the top of the repo: README, CHANGELOG, CLAUDE.md; or, with `--dir`, only files outside that folder) isn't built
+  at the top of the repo: README, CHANGELOG, CLAUDE.md; or, with `--dir`, only files outside that folder that nothing in it names) isn't built
   or installed: a device whose build is in main's
   history with only such commits since is current, and the menubar counts such a PR as on it already. A file the
   app's `project.yml`, a `Package.swift` or the `.xcodeproj` names outside a comment (a bundled README, a build

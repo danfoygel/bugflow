@@ -792,6 +792,15 @@ def project_folder(checkout, folder):
     return "" if path == "." else path
 
 
+def as_git_spells(src, folder):
+    """`folder`, a path in src, a checkout, as git spells it (macOS's disk finds `ios` as `IOS` too, but every path git
+    gives is compared with it). None when git has no such folder."""
+    folders = [path for path in git(src, "ls-tree", "-rdz", "--name-only", "HEAD")[1].split("\0") if path]
+    if folder in folders:
+        return folder
+    return next((path for path in folders if path.lower() == folder.lower()), None)
+
+
 def project_folders(src):
     """The folders below the top of src, a checkout, with an Xcode project or an XcodeGen spec git tracks."""
     out = git(src, "ls-files", "-z")[1]
@@ -883,9 +892,12 @@ def cmd_apps_add(args):
     if args.dir is not None:
         app["dir"] = project_folder(checkout, args.dir)
     top = ensure_checkout(app)
+    if app.get("dir"):
+        found = as_git_spells(top, app["dir"])
+        if not found:
+            raise Failure(f"no folder {app['dir']} on {default_branch(checkout)} of {repo}")
+        app["dir"] = found
     src = project_dir(app, top)
-    if not os.path.isdir(src):
-        raise Failure(f"no folder {app['dir']} on {default_branch(checkout)} of {repo}")
     try:
         app.update(detect(src, args.scheme or app.get("scheme")))
     except NoProject as failure:
@@ -1461,15 +1473,32 @@ def named_by_project(checkout, commit, paths):
     return False
 
 
+def named_from_folder(checkout, commit, folder, paths):
+    """Whether any file in `folder`, the app's `dir`, at `commit` names one of `paths` outside it, or what holds it, by
+    the way there (`../shared`): a workspace, a build script, a config file. Comments count too: at worst the app is
+    installed once more than it had to be. True when git can't say."""
+    names = set()
+    for path in paths:
+        if not path.startswith(folder + "/"):
+            way = os.path.relpath(path, folder).split(os.sep)
+            names.add("../" + way[way.count("..")])   # ../../shared has ../shared in it
+    if not names:
+        return False
+    args = [arg for name in sorted(names) for arg in ("-e", name)]
+    return git(checkout, "grep", "-q", "-F", *args, commit, "--", f":(top,literal){folder}")[0] != 1
+
+
 def app_unchanged(checkout, old, new, folder=""):
     """Whether commit `new` builds the same app as `old`: every file that differs between them is outside_app(), and
-    the app's project doesn't name any of them (named_by_project()). `folder`: the app's `dir`. False when git can't
-    say."""
+    the app's project doesn't name any of them (named_by_project()), nor, with `folder` (the app's `dir`), does any file
+    in it (named_from_folder()). False when git can't say."""
     code, out = git(checkout, "diff", "--name-only", "--no-renames", "-z", old, new, "--")
     if code != 0:
         return False
     paths = [path for path in out.split("\0") if path]
-    return all(outside_app(path, folder) for path in paths) and not (paths and named_by_project(checkout, new, paths))
+    return all(outside_app(path, folder) for path in paths) and not (
+        paths and (named_by_project(checkout, new, paths)
+                   or bool(folder) and named_from_folder(checkout, new, folder, paths)))
 
 
 def verdict(app, device, target, main):
