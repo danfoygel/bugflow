@@ -2557,6 +2557,13 @@ idle; battery; sleep 0.5; [ "$(tail -1 "$T/calls")" = sleepnow ] || fail "held t
 echo Yes >"$T/lid"; wait_calls "$on" "$dim"
 idle; emergency; sleep 0.5; [ "$(tail -1 "$T/calls")" = sleepnow ] || fail "held to cool after an emergency"
 kill $helper; wait $helper
+# A session going as it closed, let go past the grace on battery and held again once plugged in: held to cool after it.
+echo No >"$T/lid"; battery; work; start 0 1 3; wait_calls "$on"
+echo Yes >"$T/lid"; wait_calls "$on" "$dim" "$off" sleepnow
+: >"$T/calls"; ac; wait_calls "$on" "$dim"
+idle; sleep 0.8; wait_calls "$on" "$dim"
+sleep 2; wait_calls "$on" "$dim" "$off" sleepnow
+kill $helper; wait $helper
 echo No >"$T/lid"
 # A desktop session in a turn is work; an idle one, one waiting for an answer, a terminal's, and one whose process is
 # gone (or whose pid is another program's now) aren't.
