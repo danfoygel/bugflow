@@ -1,0 +1,5 @@
+# actionlint 1.7.12, the latest, doesn't know concurrency's `queue` yet (rhysd/actionlint#657). Take this out once it does.
+paths:
+  .github/workflows/triage.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
