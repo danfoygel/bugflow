@@ -244,8 +244,9 @@ def evaluate(expression, context):
 
 
 class GateTests(unittest.TestCase):
-    """Which comments the Triage and Review workflows act on: the owner's own, never the fixer's or BugFiler's (an
-    app's in-app reporter, which posts with the owner's token for whoever typed a name in the app)."""
+    """Which comments the Triage and Review workflows act on: the owner's own, never the fixer's. BugFiler's (an app's
+    in-app reporter, which posts with the owner's token for whoever typed a name in the app) are triaged as the
+    reporter's, but approve nothing and ask for no review."""
 
     BUGFILER = '\n\n<sub>From Emma, in Demo</sub>\n\n<!-- bugfiler-from {"name":"Emma"} -->\n'
 
@@ -254,7 +255,7 @@ class GateTests(unittest.TestCase):
         return {"github": {"event_name": "issue_comment", "repository_owner": "danfoygel",
                            "event": {"issue": issue, "comment": {"user": {"login": login}, "body": body}}}}
 
-    def test_triage_takes_the_owners_comments_only(self):
+    def test_triage_takes_the_owners_comments_and_the_apps(self):
         gate = job_if(read("triage.yml"), "triage")
         for body, login, pr, runs in [
             # An approval is the runner's (bugflow.pending_approval): no run starts for it.
@@ -267,9 +268,12 @@ class GateTests(unittest.TestCase):
             ("👍", "someone", False, False),
             ("👍", "danfoygel", True, False),
             ("<!-- claude-desktop -->\n### 🛠 Fix ready (Claude, desktop)", "danfoygel", False, False),
-            ("👍" + self.BUGFILER, "danfoygel", False, False),
-            ("/approve" + self.BUGFILER, "danfoygel", False, False),
-            ("it still crashes" + self.BUGFILER, "danfoygel", False, False),
+            # In the app, a reporter's: always a follow-up to triage, never an approval (test_an_in_app_comment...).
+            ("👍" + self.BUGFILER, "danfoygel", False, True),
+            ("/approve" + self.BUGFILER, "danfoygel", False, True),
+            ("it still crashes" + self.BUGFILER, "danfoygel", False, True),
+            ("it still crashes" + self.BUGFILER, "someone", False, False),
+            ("it still crashes" + self.BUGFILER, "danfoygel", True, False),
             ("<!-- claude-desktop -->\n👍" + self.BUGFILER, "danfoygel", False, False),
         ]:
             with self.subTest(body=body, login=login, pr=pr):
@@ -287,6 +291,38 @@ class GateTests(unittest.TestCase):
                 event = self.comment(body)
                 approves = bugflow.approval(owner, {"author": {"login": "danfoygel"}, "body": body})
                 self.assertEqual(evaluate(gate, event), not approves)
+
+    def test_an_in_app_comment_is_triaged_and_approves_nothing(self):
+        # The gate's step, run on the event: the `if:` alone doesn't decide.
+        owner = type("Cfg", (), {"owner": "danfoygel"})()
+        with tempfile.TemporaryDirectory() as work:
+            gh = os.path.join(work, "gh")
+            with open(gh, "w") as f:
+                f.write("#!/bin/sh\ncase \"$2\" in *bugflow.json) echo '{\"bug_label\": \"bug\"}' ;; *) exit 1 ;; esac\n")
+            os.chmod(gh, 0o755)
+            script = step_script(read("triage.yml").replace("- id: gate\n", "- name: gate\n"), "gate")
+            for text, label, triage in [("it still crashes", "bug", "true"), ("👍", "bug", "true"),
+                                        ("/approve", "bug", "true"), ("it still crashes", "idea", "false")]:
+                with self.subTest(text=text, label=label):
+                    body = text + self.BUGFILER
+                    event, output = os.path.join(work, "event.json"), os.path.join(work, "output")
+                    with open(event, "w") as f:
+                        json.dump({"action": "created", "comment": {"body": body},
+                                   "issue": {"number": 5, "labels": [{"name": label}]}}, f)
+                    open(output, "w").close()
+                    env = dict(os.environ, PATH=work + os.pathsep + os.environ["PATH"], GITHUB_REPOSITORY="me/bugs",
+                               GITHUB_REPOSITORY_OWNER="danfoygel", CODE_REPO="me/app", CODE_TOKEN="x",
+                               ISSUES_TOKEN="x", ISSUE="5", GITHUB_EVENT_PATH=event, GITHUB_OUTPUT=output,
+                               GITHUB_EVENT_NAME="issue_comment", GITHUB_ACTOR="danfoygel")
+                    subprocess.run(["bash", "-c", script], env=env, check=True, capture_output=True, text=True)
+                    with open(output) as f:
+                        self.assertRegex(f.read(), rf"(?m)^triage<<(\S+)\n{triage}\n\1$")
+                    self.assertFalse(bugflow.approval(owner, {"author": {"login": "danfoygel"}, "body": body}))
+
+    def test_screenshots_are_fetched_right_before_claude(self):
+        # Any later step in between widens the gap in which a new report's screenshot is linked but not fetched.
+        steps = re.findall(r"(?m)^      - (?:name|id): (.+)$", read("triage.yml"))
+        self.assertEqual(steps[steps.index("Triage with Claude") - 1], "Download attached screenshots")
 
     def test_triage_still_takes_issue_events(self):
         gate = job_if(read("triage.yml"), "triage")
