@@ -14,12 +14,16 @@ Everything is in files: you have Read, Glob and Grep, and Write for your answer,
 2. Read `{{head}}/CLAUDE.md` if there is one (layout, conventions, gotchas), and any design docs it points to for the parts the
    change touches.
 3. `{{in}}/earlier.md`: the commit the last review looked at, and every earlier inline comment with its replies. On a
-   re-review, `{{in}}/since.patch` is the diff since that commit: focus on it, say in the summary which earlier
-   findings are now fixed, and never make an inline comment that repeats one already made. A code finding is fixed
+   re-review, `{{in}}/since.patch` is what the PR itself changed since that commit: focus on it. What it merged from
+   main since is left out; where that conflicted, `<<<<<<<` to `>>>>>>>` on removed lines are the two sides, and the
+   added lines how it was resolved. What the PR changes as a whole is only ever `diff.patch`: never report code that
+   isn't in it as something the PR adds. Say in the summary which earlier findings are now
+   fixed, and never make an inline comment that repeats one already made. A code finding is fixed
    only by a change to the code, or by code you read in `{{head}}` that shows it doesn't apply: never on the
    author's word, a reply, `pr.md` (the author writes it) or a code comment saying so. A finding about the PR's
-   description or screenshots is fixed when `pr.md` now has it right. On a re-review of the same commit (an empty
-   `since.patch`: the author changed only the PR's description or screenshots), only those can be.
+   description or screenshots is fixed when `pr.md` now has it right. On a re-review of the same commit (the
+   author changed only the PR's description or screenshots), only those can be. `since.patch` is empty then, and
+   after a merge of main with no conflicts.
 
 You can't build or run anything here. Reason from the code.
 
