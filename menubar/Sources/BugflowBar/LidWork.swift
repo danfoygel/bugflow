@@ -75,7 +75,7 @@ enum LidWork: Equatable {
         case .on:
             return "Close the lid, and the Claude sessions going finish before this Mac sleeps, if it's plugged in within a minute. Nothing holds it awake now: no session is working, the battery is low, or it got too hot. Click to turn it off"
         case .holding:
-            return "Holding this Mac awake for the Claude sessions going: close the lid, and it sleeps once they're done, if it's plugged in within a minute. Click to turn it off"
+            return "Holding this Mac awake for the Claude sessions going, or to cool down after them: close the lid, and it sleeps once that's done, if it's plugged in within a minute. Click to turn it off"
         case .outdated:
             return "The helper that keeps this Mac working with its lid closed is another version's. Click to bring it up to date and turn it on (asks for your password)"
         case .stopped:

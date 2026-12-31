@@ -2496,9 +2496,11 @@ wait_calls() {
 on="-a disablesleep 1"; off="-a disablesleep 0"; dim=displaysleepnow
 work() { echo "caffeinate -i -s claude -p Fix it" >"$T/ps"; }
 idle() { echo "claude -p Run caffeinate -i -s make" >"$T/ps"; }   # a session's words aren't work of their own
-# start <linger> [<grace>]
-start() { : >"$T/calls"; BUGFLOW_LID_PAUSED="$T/home/lid.paused" PATH="$T/bin:$PATH" "$ROOT/runner/lid.sh" "$T/sessions" 0.05 "$1" "${2:-0}" 2 "$T/powerlogs" >>"$T/log" 2>&1 & helper=$!; }
+# start <linger> [<grace>] [<linger plugged in>]
+start() { : >"$T/calls"; BUGFLOW_LID_PAUSED="$T/home/lid.paused" PATH="$T/bin:$PATH" "$ROOT/runner/lid.sh" "$T/sessions" 0.05 "$1" "${2:-0}" 2 "$T/powerlogs" "${3:-0}" >>"$T/log" 2>&1 & helper=$!; }
 trap 'kill $helper 2>/dev/null' EXIT
+# macOS takes a moment over a new script's first run, seconds for all of them on a busy Mac: done before the waits count.
+for f in "pmset -g" ioreg notifyutil pgrep; do PATH="$T/bin:$PATH" $f >/dev/null 2>&1 & done; wait
 # Plugged in, closed, no work: left to sleep. A session starts: held awake, the screen off, each once and not at each look.
 echo Yes >"$T/lid"; ac; idle; start 0
 wait_calls "$off"
@@ -2533,6 +2535,29 @@ wait_calls "$on" "$dim" "$off" sleepnow "$on" "$dim"
 wait_calls "$off" sleepnow "$on" "$dim"
 echo No >"$T/lid"; sleep 0.3; echo 4 >"$T/heat"; : >"$T/calls"; sleep 0.3; [ -s "$T/calls" ] && fail "let go for heat, lid open: $(cat "$T/calls")"
 rm "$T/heat"; kill $helper; wait $helper
+# An emergency while it's closed and not held counts too: a session that starts right after it waits for the cooldown.
+echo Yes >"$T/lid"; ac; idle; start 0; wait_calls "$off"
+emergency; sleep 0.5; work; wait_calls "$off"
+wait_calls "$off" "$on" "$dim"
+kill $helper; wait $helper
+# Plugged in, held a while after the work, to cool before it sleeps; but not after a session that started closed.
+echo No >"$T/lid"; ac; work; start 0 0 3; wait_calls "$on"
+echo Yes >"$T/lid"; wait_calls "$on" "$dim"
+idle; sleep 0.8; wait_calls "$on" "$dim"
+sleep 2; wait_calls "$on" "$dim" "$off" sleepnow
+: >"$T/calls"; work; wait_calls "$on" "$dim"
+idle; sleep 0.5; [ "$(tail -1 "$T/calls")" = sleepnow ] || fail "held to cool after a session that started closed"
+sleep 3; : >"$T/calls"; echo No >"$T/lid"; sleep 0.3; echo Yes >"$T/lid"; sleep 0.3; work; wait_calls "$on" "$dim"
+idle; sleep 0.5; [ "$(tail -1 "$T/calls")" = sleepnow ] || fail "held to cool after a session that started once it closed"
+# Unplugged while it cools: asleep right away. Too hot meanwhile: the same.
+: >"$T/calls"; echo No >"$T/lid"; work; wait_calls "$on"
+echo Yes >"$T/lid"; wait_calls "$on" "$dim"
+idle; battery; sleep 0.5; [ "$(tail -1 "$T/calls")" = sleepnow ] || fail "held to cool on battery"
+: >"$T/calls"; ac; echo No >"$T/lid"; work; wait_calls "$on"
+echo Yes >"$T/lid"; wait_calls "$on" "$dim"
+idle; emergency; sleep 0.5; [ "$(tail -1 "$T/calls")" = sleepnow ] || fail "held to cool after an emergency"
+kill $helper; wait $helper
+echo No >"$T/lid"
 # A desktop session in a turn is work; an idle one, one waiting for an answer, a terminal's, and one whose process is
 # gone (or whose pid is another program's now) aren't.
 mkdir -p "$T/sessions"; idle; start 0; wait_calls "$off"

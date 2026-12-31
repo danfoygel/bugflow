@@ -10,7 +10,8 @@
 # interval.
 #
 #   lid.sh <Claude Code's sessions folder> [<seconds between looks>] [<seconds to stay awake after the last session>]
-#          [<seconds to stay awake closed on battery>] [<seconds to cool down>] [<macOS's power logs folder>]
+#          [<seconds to stay awake closed on battery>] [<seconds not to hold it once too hot>]
+#          [<macOS's power logs folder>] [<seconds to stay awake after the last session, plugged in>]
 # BUGFLOW_LID_PAUSED: a file that's there while it's paused (`bugflow lid pause`), when it never holds the Mac awake.
 # Only looked for, never read: it's the owner's, not root's.
 set -u
@@ -21,15 +22,19 @@ linger=${3:-30}
 grace=${4:-60}
 cooldown=${5:-600}
 powerlogs=${6:-/var/log/powermanagement}
+# Awake with nothing to do, its fans cool it. Put to sleep hot, it's woken by the network moments later, and macOS, which
+# allows a sleeping Mac less heat in those wakes, logs a thermal emergency.
+airing=${7:-300}
 paused=${BUGFLOW_LID_PAUSED:-}
 low=10    # on battery with this % left or less, never held: whether disablesleep stops low-battery sleep too isn't known
 held=""   # the disablesleep last set: 1, 0, or empty before the first
 # Still set from a helper that was killed, and that launchd started this one after: this one's to let go of.
 pmset -g 2>/dev/null | grep -qE 'SleepDisabled[[:space:]]+1' && held=1
-until=0   # when the last session seen stops counting, in this shell's SECONDS
+last=""   # when a session was last seen, in this shell's SECONDS (which go on through sleep); empty before the first
+opened="" # 1 while the lid is open, and on once it's closed for as long as the Mac was held as it closed, and still is
 closed="" # when the lid was first seen closed on battery, in SECONDS; empty while it's open or plugged in
 cool=0    # until when, in SECONDS, a Mac that got too hot closed isn't held
-heats=""  # the thermal emergencies in today's power log at the last look, while held closed; empty before the first
+heats=""  # the thermal emergencies in today's power log at the last look, while closed; empty before the first
 dark=""   # 1 once the screen was turned off for this closing of the lid
 
 # bin/bugflow runs each session under a `caffeinate -i -s` (KEEP_AWAKE). Anchored: a session's own command line may
@@ -73,17 +78,23 @@ too_hot() {
 trap 'pmset -a disablesleep 0; exit 0' TERM INT HUP
 
 while :; do
-    if working; then until=$((SECONDS + linger)); want=1
-    elif [ "$SECONDS" -lt "$until" ]; then want=1
+    if lid_closed; then shut=1; [ "$held" = 1 ] || opened=""
+    else shut="" opened=1
+    fi
+    if working; then last=$SECONDS; want=1
+    elif [ -n "$last" ] && [ $((SECONDS - last)) -lt "$linger" ]; then want=1
     else want=0
     fi
     power=$(pmset -g batt 2>/dev/null)
     case "$power" in
-        *"drawing from 'AC Power'"*) closed="" ;;
+        *"drawing from 'AC Power'"*)
+            closed=""
+            # Not after a session that started closed, in one of the brief wakes macOS makes: staying up only heats it.
+            if [ -n "$opened" ] && [ -n "$last" ] && [ $((SECONDS - last)) -lt "$airing" ]; then want=1; fi ;;
         *"drawing from '"*)
             # Only for a Mac held as the lid closed (or was unplugged): once it's let go, a session that starts in one of
             # the brief wakes macOS makes doesn't keep it up, maybe in a bag.
-            if lid_closed; then
+            if [ -n "$shut" ]; then
                 closed=${closed:-$SECONDS}
                 if [ "$held" != 1 ] || [ $((SECONDS - closed)) -ge "$grace" ]; then want=0; fi
             else closed=""
@@ -94,8 +105,9 @@ while :; do
         *) want=$held ;;   # an answer that names no source changes nothing
     esac
     if [ -n "$paused" ] && [ -e "$paused" ]; then want=0; fi
-    # Too hot closed: let go, whatever is going, until it has had time to cool.
-    if [ "$want" = 1 ] && lid_closed; then
+    # Too hot closed: let go, whatever is going, until it has had time to cool. Looked for when it isn't held too: a
+    # session going in the next brief wake would hold it, still hot.
+    if [ -n "$shut" ]; then
         if too_hot; then
             [ "$SECONDS" -lt "$cool" ] || echo "$(date '+%F %T') too hot: not held for ${cooldown}s"
             cool=$((SECONDS + cooldown))
