@@ -170,6 +170,9 @@ review do for an event is that short: deciding there's nothing to do. So they ke
 - **Triage is one job** an event: its first step says what the event asks for, and the rest do it. Events that ask for
   nothing start no job at all where the workflow's `if:` can tell: the fixer's comments, bugflow's own labels, and
   approvals. Each comment BugFiler posts for an app's reporter is a triage, with what Claude costs for it.
+- **An issue's triages take turns.** One runs at a time and the others wait, none cancelled, so a few comments in a row
+  are a run each. This is in bugflow's `triage.yml`: a copy of `templates/triage.yml` that still has a `concurrency:`
+  block of its own should lose it, as there any event on the issue, a 👍 included, can cancel a waiting triage.
 - **Approvals are the Mac's.** A 👍 or `/approve` starts no run: the runner finds it at its next check (an issue you
   commented on in the last 30 days, not yet approved), labels the issue `approved` and `recommend-fix`, and says so
   on it ("👍 Approved"), and reads the jobs again, so the fixer starts on it in that same run. Only the fixer acts on an

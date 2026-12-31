@@ -91,6 +91,19 @@ jobs:
          !startsWith(github.event.comment.body, '👍') &&
          !startsWith(github.event.comment.body, ':+1:') &&
          !startsWith(github.event.comment.body, ':thumbsup:'))))
+    # One run per issue at a time, the rest waiting their turn: an issue's `opened` and `labeled` runs rely on it
+    # (triaged() below). On the job, not in the callers' workflows: there it applies before the `if:`, and by default a
+    # group keeps one waiting run, which the next one cancels, so even an event that's skipped here (a 👍, the fixer's
+    # comment, a label) cancelled a waiting triage. `queue: max` keeps every waiting run (up to 100), as one that gets
+    # past the `if:` can still ask for nothing (the gate's step turns it down) or for something else (a reopen's reset),
+    # and must not take the place of a triage, nor a triage that of a reset.
+    # Not named `triage-<issue>`, the group callers set on the workflow before this: a run would wait here for the
+    # group it holds itself, and GitHub cancels it. A caller that still has that block works as it did, one run at a
+    # time, but its waiting runs can still be cancelled until it's taken out.
+    concurrency:
+      group: bugflow-triage-${{ github.event.issue.number || inputs.issue }}
+      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -410,7 +423,9 @@ jobs:
               (${{ steps.gate.outputs.owner_name }}, or the fixer after posting device data, removed its
               `recommend-*` label) or a manual run: write a triage.
             - On a comment from ${{ steps.gate.outputs.owner_name }}: read the whole thread, answer, and write
-              only what changed in the plan. If it only asked a question, just answer it.
+              only what changed in the plan. If it only asked a question, just answer it. If a triage or reply of
+              yours on the issue already answers that comment (each comment gets a run, and an earlier one may have
+              read it too), write no files at all: a second answer would only withdraw an approval of the first.
             - On a comment written in the app (a `<!-- bugfiler-from … -->` line: Rules), a reply from the reporter or
               another report added to this issue: read the whole thread and its screenshots, and take it as more of
               the report. Write only what it changes in the plan, or what it answers of your questions. When it

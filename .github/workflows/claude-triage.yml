@@ -21,10 +21,6 @@ on:
         required: true
         type: number
 
-concurrency:
-  group: triage-${{ github.event.issue.number || inputs.issue }}
-  cancel-in-progress: false
-
 jobs:
   bugflow:
     uses: danfoygel/bugflow/.github/workflows/triage.yml@v1

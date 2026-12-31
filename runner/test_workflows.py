@@ -393,6 +393,29 @@ class GateTests(unittest.TestCase):
         self.assertFalse(evaluate(review, self.comment("/review", login="someone", pr=True) | {"needs": needs}))
 
 
+class TriageQueueTests(unittest.TestCase):
+    """An issue's triages run one at a time, and none waiting is cancelled."""
+
+    CALLERS = (os.path.join(ROOT, "templates", "triage.yml"), os.path.join(WORKFLOWS, "claude-triage.yml"))
+
+    def test_on_the_job_and_every_run_waits(self):
+        text = read("triage.yml")
+        self.assertEqual(re.findall(r"(?m)^ *concurrency:$", text), ["    concurrency:"])
+        self.assertGreater(text.index("\n    concurrency:\n"), text.index("\n  triage:\n"))
+        block = re.search(r"(?m)^    concurrency:\n((?:      .+\n)+)", text).group(1)
+        self.assertEqual(dict(line.strip().split(": ", 1) for line in block.splitlines()), {
+            # Not `triage-…`: the group older copies of the template hold for the whole run, which would deadlock.
+            "group": "bugflow-triage-${{ github.event.issue.number || inputs.issue }}",
+            "cancel-in-progress": "false",
+            "queue": "max"})
+
+    def test_the_callers_set_none(self):
+        # Theirs would apply before the job's `if:`, so an event that needs no triage could cancel a waiting one.
+        for path in self.CALLERS:
+            with self.subTest(path=path), open(path) as f:
+                self.assertNotRegex(f.read(), r"(?m)^\s*concurrency:")
+
+
 class ToolScopeTests(unittest.TestCase):
     """What Claude may reach in the Triage, Review and Audit workflows. A bug report or a PR can be written by anyone
     (through BugFiler, say), and the code an audit reads by whoever wrote it, and try to talk Claude into reading the
