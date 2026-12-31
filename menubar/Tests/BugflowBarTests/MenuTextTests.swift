@@ -98,6 +98,9 @@ final class MenuTextTests: XCTestCase {
         }
         // The session going fixes #5 with #7 and #9: one box where #9 is, #7 and #5 under it.
         XCTAssertEqual(boxes(items, ["#5: approved, with #7, #9"]), [[9, 7, 5], [8], [6], [4]])
+        // Still one box once that session is resumed.
+        XCTAssertEqual(boxes(items, ["#5: approved, with #7, #9 (resumed after bugflow's update)"]),
+                       [[9, 7, 5], [8], [6], [4]])
         // A close-out names each merged fix: none of them goes with another.
         XCTAssertEqual(boxes(items, ["#6: PR #60 is merged", "#8: PR #80 is merged"]),
                        [[9], [8], [7], [6], [5], [4]])

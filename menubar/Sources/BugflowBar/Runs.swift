@@ -522,14 +522,18 @@ enum Runs {
         for reason in reasons {
             guard let lead = ref(of: reason) else { continue }
             var found = [lead]
-            if let with = reason.range(of: ": approved, with ") {
-                found += reason[with.upperBound...].split(separator: ",").compactMap {
-                    ref(of: $0.trimmingCharacters(in: .whitespaces) + ":")
-                }
-            }
+            found += companions(in: reason).compactMap { ref(of: $0 + ":") }
             for ref in found where !out.contains(ref) { out.append(ref) }
         }
         return out
+    }
+
+    /// What a grouped fix's reason names after `approved, with`: its others, without the note a resumed session's last
+    /// one has after it (`#N: approved, with #M (resumed after bugflow's update)`). None for any other reason.
+    private static func companions(in reason: String) -> [String] {
+        guard let with = reason.range(of: ": approved, with ") else { return [] }
+        return reason[with.upperBound...].prefix { $0 != "(" }.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
     }
 
     /// The code repo's PRs reasons name (`PR #N`), in the order they name them, each once.
@@ -577,13 +581,7 @@ enum Runs {
         Array(Set(reasons.flatMap { reason -> [Int] in
             guard reason.hasPrefix("#") else { return [] }
             let lead = Int(reason.dropFirst().prefix { $0.isNumber })
-            var others: [Int] = []
-            if let with = reason.range(of: ": approved, with ") {
-                others = reason[with.upperBound...].split(separator: ",").compactMap { ref -> Int? in
-                    let ref = ref.trimmingCharacters(in: .whitespaces)
-                    return ref.hasPrefix("#") ? Int(ref.dropFirst()) : nil
-                }
-            }
+            let others = companions(in: reason).compactMap { $0.hasPrefix("#") ? Int($0.dropFirst()) : nil }
             return (lead.map { [$0] } ?? []) + others
         })).sorted()
     }
