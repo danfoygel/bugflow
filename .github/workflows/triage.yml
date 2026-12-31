@@ -9,7 +9,8 @@
 # retitles an issue whose title no longer says what it is (vague, wrong, or the scope changed), but not one that's
 # close enough or that its owner renamed. The fixer's comments carry <!-- claude-desktop --> so they don't wake Claude here.
 # BugFiler's comments (an app's in-app replies and reports added to an issue) post as the owner too, but end with
-# <!-- bugfiler-from {"name": …} -->: the reporter's words, which never approve or wake Claude here.
+# <!-- bugfiler-from {"name": …} -->: the reporter's words, which wake Claude here as a follow-up to the report, but
+# never approve.
 # Claude writes its comment and the workflow posts it, with what the run cost and how long it took at its end as
 # hidden markers, which the menubar adds to the report's cost and time.
 # An approval is for one plan: a triage that posts a new or changed plan takes `approved` off (with a comment saying
@@ -66,11 +67,10 @@ jobs:
   # approves, which leaves approved and recommend-fix on; the fixer's taking recommend-investigate off an approved
   # issue with its device data does triage again), and the owner's own comments on an issue (not the fixer's, not
   # on a PR, and not an approval: a comment that starts with a 👍, :+1: or :thumbsup:, or contains /approve, which the
-  # runner on the owner's Mac takes, labeling it approved, as only the fixer there acts on it). Nor BugFiler's (an
-  # app's in-app bug reporter): it posts with the owner's token, but its comments end with
-  # `<!-- bugfiler-from {"name": …} -->` and are the words of whoever typed that name in the app, so they never
-  # approve and don't wake triage on their own, the same as anyone else's. Triage reads them as the reporter's next
-  # time it runs.
+  # runner on the owner's Mac takes, labeling it approved, as only the fixer there acts on it). And BugFiler's (an
+  # app's in-app bug reporter), each a follow-up to the report: it posts with the owner's token, but its comments end
+  # with `<!-- bugfiler-from {"name": …} -->` and are the words of whoever typed that name in the app, so they never
+  # approve, and one with a 👍 or /approve in it is triaged like the rest.
   triage:
     if: >-
       github.event_name == 'workflow_dispatch' ||
@@ -86,11 +86,11 @@ jobs:
        !github.event.issue.pull_request &&
        github.event.comment.user.login == github.repository_owner &&
        !contains(github.event.comment.body, '<!-- claude-desktop -->') &&
-       !contains(github.event.comment.body, '<!-- bugfiler-from ') &&
-       !contains(github.event.comment.body, '/approve') &&
-       !startsWith(github.event.comment.body, '👍') &&
-       !startsWith(github.event.comment.body, ':+1:') &&
-       !startsWith(github.event.comment.body, ':thumbsup:'))
+       (contains(github.event.comment.body, '<!-- bugfiler-from ') ||
+        (!contains(github.event.comment.body, '/approve') &&
+         !startsWith(github.event.comment.body, '👍') &&
+         !startsWith(github.event.comment.body, ':+1:') &&
+         !startsWith(github.event.comment.body, ':thumbsup:'))))
     # One run per issue at a time, the rest waiting their turn: an issue's `opened` and `labeled` runs rely on it
     # (triaged() below). On the job, not in the callers' workflows: there it applies before the `if:`, and by default a
     # group keeps one waiting run, which the next one cancels, so even an event that's skipped here (a 👍, the fixer's
@@ -210,8 +210,9 @@ jobs:
               # The owner's comments on it are still answered, and a 👍 approves it again after a stopped fix.
               print("main doesn't build (broken-main): the fixer's, not triaged.")
           elif kind == "issue_comment" and "<!-- bugfiler-from " in body:
-              # The job's `if` keeps these out; this is in case it changes.
-              print("A comment from BugFiler, the reporter's words: not the owner's, so no approval or triage.")
+              # Before the approvals below: a 👍 or /approve in one approves nothing.
+              print("A comment from BugFiler, the reporter's words: triaged as a follow-up, never an approval.")
+              triage = True
           elif kind == "issue_comment":
               thumbs = re.match(r"\s*(\U0001F44D|:\+1:|:thumbsup:)", body)
               approve = "/approve" in body or bool(thumbs)
@@ -279,9 +280,26 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Check out the code
+        if: steps.gate.outputs.triage == 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ env.CODE_REPO }}
+          token: ${{ secrets.CODE_REPO_TOKEN || github.token }}
+          path: code
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Only what Claude writes on this run gets posted and applied (Post the triage, Label recommendation, Retitle).
+      - name: Clear Claude's files
+        if: steps.gate.outputs.triage == 'true'
+        run: rm -f triage-comment.md triage-recommendation triage-size triage-title
+
       # Newer reports attach screenshots with GitHub's user-attachments upload. In a private repo those links
       # need a signed URL, which only the API's HTML view gives (valid for 5 minutes), so fetch them before Claude
-      # starts, named by the asset id in the github.com/user-attachments/assets/<id> link.
+      # starts, named by the asset id in the github.com/user-attachments/assets/<id> link. Right before, after the
+      # checkouts: reports come in bursts, and Claude reads the comments as they are once it runs, so a screenshot added
+      # after this step is one it sees a link to but has no file for.
       - name: Download attached screenshots
         if: steps.gate.outputs.triage == 'true'
         continue-on-error: true
@@ -308,21 +326,6 @@ jobs:
                   f.write(r.read())
               print("screenshots/" + name)
           EOF
-
-      - name: Check out the code
-        if: steps.gate.outputs.triage == 'true'
-        uses: actions/checkout@v6
-        with:
-          repository: ${{ env.CODE_REPO }}
-          token: ${{ secrets.CODE_REPO_TOKEN || github.token }}
-          path: code
-          fetch-depth: 0
-          persist-credentials: false
-
-      # Only what Claude writes on this run gets posted and applied (Post the triage, Label recommendation, Retitle).
-      - name: Clear Claude's files
-        if: steps.gate.outputs.triage == 'true'
-        run: rm -f triage-comment.md triage-recommendation triage-size triage-title
 
       - name: Triage with Claude
         if: steps.gate.outputs.triage == 'true'
@@ -363,7 +366,9 @@ jobs:
             - `./screenshots/<asset id>.jpg` are the images attached to the issue and its comments, downloaded
               for you: a `https://github.com/user-attachments/assets/<asset id>` link is that file. You can't
               fetch URLs, so read them there. Older issues may link to `reports/<id>/N.jpg` in `./` (this repo).
-              If an image the issue links to is in neither place, say so in the triage.
+              Match a file to its link by the exact id: one with another id is another report's screenshot, never a
+              stand-in. If an image the issue or a comment links to is in neither place (one added as this run
+              started, say), say in the triage which report or comment it's from and that you haven't seen it.
             - `./code` is ${{ env.CODE_REPO }} at the latest main. Read `code/CLAUDE.md` first if there is one
               (layout, gotchas). Use `git -C code log/show` for history, Grep to search.
             - You can't build or run anything here. Reason from the code and the report.
@@ -421,6 +426,12 @@ jobs:
               only what changed in the plan. If it only asked a question, just answer it. If a triage or reply of
               yours on the issue already answers that comment (each comment gets a run, and an earlier one may have
               read it too), write no files at all: a second answer would only withdraw an approval of the first.
+            - On a comment written in the app (a `<!-- bugfiler-from … -->` line: Rules), a reply from the reporter or
+              another report added to this issue: read the whole thread and its screenshots, and take it as more of
+              the report. Write only what it changes in the plan, or what it answers of your questions. When it
+              changes nothing (a thanks, more of the same, or a triage posted after it already covers it), write no
+              files at all: a comment would only make ${{ steps.gate.outputs.owner_name }} approve the same plan
+              again.
             - Every question you ask ${{ steps.gate.outputs.owner_name }}, in a triage or a reply, that's a choice
               comes with a default answer (**Default:** <answer>): the one you'd pick, so a reply of 👍 or "yes"
               settles it. A question about a fact only ${{ steps.gate.outputs.owner_name }} knows (what they saw,

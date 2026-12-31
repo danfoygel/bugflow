@@ -168,8 +168,8 @@ up, against the account's included minutes, so a job that runs five seconds cost
 review do for an event is that short: deciding there's nothing to do. So they keep it to as few jobs as they can:
 
 - **Triage is one job** an event: its first step says what the event asks for, and the rest do it. Events that ask for
-  nothing start no job at all where the workflow's `if:` can tell: the fixer's comments, BugFiler's, bugflow's own
-  labels, and approvals.
+  nothing start no job at all where the workflow's `if:` can tell: the fixer's comments, bugflow's own labels, and
+  approvals. Each comment BugFiler posts for an app's reporter is a triage, with what Claude costs for it.
 - **An issue's triages take turns.** One runs at a time and the others wait, none cancelled, so a few comments in a row
   are a run each. This is in bugflow's `triage.yml`: a copy of `templates/triage.yml` that still has a `concurrency:`
   block of its own should lose it, as there any event on the issue, a 👍 included, can cancel a waiting triage.
@@ -371,9 +371,9 @@ never reach main. `gh` must be logged in as the owner: the fixer's comments post
 -->` so triage ignores them and the checks can tell them apart. BugFiler's comments (an app's in-app replies, and
 reports added to an existing issue) post as the owner too, with the app's token, but end with `<!-- bugfiler-from
 {"name": …} -->`: they're the words of whoever typed that name in the app, so bugflow takes them as the reporter's,
-never the owner's or the fixer's. A 👍 or `/approve` in one approves nothing, a `/review` asks for nothing, it doesn't
-start a triage on its own (the next triage reads it as the reporter's), and it doesn't steer the fixer or hold up a
-merge. You approve on GitHub as before.
+never the owner's or the fixer's. Each one starts a triage, which reads it as more of the report and, when it changes
+the plan, posts the new one (taking `approved` off, as for any changed plan). But a 👍 or `/approve` in one approves
+nothing, a `/review` asks for nothing, and it doesn't steer the fixer or hold up a merge. You approve on GitHub as before.
 
 ### Screenshots and your 👍
 
