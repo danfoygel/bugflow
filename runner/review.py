@@ -101,6 +101,16 @@ def has_commit(checkout, sha):
                           capture_output=True).returncode == 0
 
 
+def since_diff(checkout, last, base, sha):
+    """The PR's own changes since `last`, the commit the last review looked at. What it took from main since (`base` is
+    its merge base with main now) is left out: a plain diff from `last` shows main's work as the PR's. So the diff is
+    from `last` with `base` merged in by git, and where that conflicts, it shows how the conflict was resolved."""
+    # Exit 1 is a merge with conflicts, its tree written with their markers. No tree (unrelated histories): `last`.
+    merged = git(checkout, "merge-tree", "--write-tree", last, base, check=False).split("\n", 1)[0]
+    start = merged if re.fullmatch(r"[0-9a-f]{40,64}", merged) else last
+    return git(checkout, "diff", "--no-color", "--no-ext-diff", "--no-textconv", start, sha)
+
+
 def gh_text(*args, input=None):
     out = subprocess.run(["gh", *args], capture_output=True, text=True, input=input, timeout=120)
     if out.returncode != 0:
@@ -433,7 +443,7 @@ def prepare(cfg, issue, root, log=None):
     write(os.path.join(d, "in", "diff.patch"), git(checkout, *diff, base, sha))
     write(os.path.join(d, "in", "earlier.md"), earlier_text)
     if last:
-        write(os.path.join(d, "in", "since.patch"), git(checkout, *diff, last, sha))
+        write(os.path.join(d, "in", "since.patch"), since_diff(checkout, last, base, sha))
 
     which = f"a re-review: the last review looked at {last[:7]}" if last else (
         "a re-review (the commit the last review looked at is unknown)"
@@ -585,7 +595,7 @@ def self_review(cfg, worktree, root, since=None):
     write(os.path.join(d, "in", "diff.patch"), git(worktree, *diff, base, sha))
     write(os.path.join(d, "in", "earlier.md"), earlier_text)
     if last:
-        write(os.path.join(d, "in", "since.patch"), git(worktree, *diff, last, sha))
+        write(os.path.join(d, "in", "since.patch"), since_diff(worktree, last, base, sha))
     which = ("a re-review of the same commit: since the last review the fixer changed no code, only the PR's "
              "description or screenshots" if last == sha
              else f"a re-review: the last review looked at {last[:7]}" if last

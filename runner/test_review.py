@@ -1024,6 +1024,46 @@ class SelfReviewTests(unittest.TestCase):
         self.assertIn("x is wrong", review.read(os.path.join(d, "in", "earlier.md")))
         self.assertIn("+x = 2", review.read(os.path.join(d, "in", "since.patch")))
 
+    def merged_main(self, ours, theirs, resolved):
+        """since.patch after a review of `ours` in app.py, then a merge of a main with `theirs` and a file of its own."""
+        def commit(text, *more):
+            for name, body in [("app.py", text), *more]:
+                review.write(os.path.join(self.work, name), body)
+            self.run("add", "-A")
+            self.run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x")
+
+        middle = "".join(f"line {n}\n" for n in range(9))
+        self.run("switch", "-q", "main")
+        commit("top\n" + middle + "end\n")
+        self.run("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.run("switch", "-qC", "claude/bug-5-x")
+        commit(ours.format(middle))
+        last = self.sha()
+        self.run("switch", "-q", "main")
+        commit(theirs.format(middle), ("episodes.py", "main's feature\n"))
+        self.run("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.run("switch", "-q", "claude/bug-5-x")
+        review.git(self.work, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-commit", "main",
+                   check=False)
+        commit(resolved.format(middle))
+        cfg = bugflow.load(self.work)
+        os.makedirs(os.path.join(self.root, f"self-{last}", "review"))
+        review.write(os.path.join(self.root, f"self-{last}", "review", "summary.md"),
+                     f"{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Findings:** None.\n")
+        review.self_review(cfg, self.work, self.root, last)
+        d = os.path.join(self.root, f"self-{self.sha()}", "in")
+        self.assertNotIn("episodes.py", review.read(os.path.join(d, "diff.patch")))
+        return review.read(os.path.join(d, "since.patch"))
+
+    def test_what_a_merge_brought_from_main_isnt_the_prs(self):
+        self.assertEqual(self.merged_main("ours\n{}end\n", "top\n{}theirs\n", "ours\n{}theirs\n"), "")
+
+    def test_a_merge_of_main_shows_how_its_conflict_was_resolved(self):
+        since = self.merged_main("ours\n{}end\n", "theirs\n{}end\n", "both\n{}end\n")
+        self.assertNotIn("episodes.py", since)
+        for line in ("-<<<<<<< ", "-ours\n", "-theirs\n", "+both\n"):
+            self.assertIn(line, since)
+
     def test_a_second_round_finds_the_first_summary_in_the_sessions_stream(self):
         """The first round's reviewer returned its summary as its report: self-review takes it from the session's log
         (BUGFLOW_SESSION_LOG), as prepare would, and the second round sees its findings."""
