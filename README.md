@@ -244,23 +244,24 @@ lid still sleeps it, unless it's running closed on power with an external displa
 
 `bugflow lid on` delays that sleep on a laptop until the Claude sessions going are done, bugflow's and the ones working
 in the Claude desktop app. Close the lid on battery and you have a minute to plug it in: it then stays awake until
-they're done and goes to sleep (unless it has an external display); not plugged in by then, it sleeps. The screen goes
-off as the lid closes, so the Mac locks as your settings say (System Settings > Lock Screen). Plugged in later than
-that, it picks up where it was. It asks for your password, to install a small root launchd job, `bugflow.lid` (a
-root-owned copy of [`runner/lid.sh`](runner/lid.sh)), which sets `pmset disablesleep` while there's a session, so until
-it's done the Mac doesn't sleep from the Apple menu either, plugged in or not; at 10% battery or less it lets go. So it
-does when the closed Mac gets too hot (macOS rates its thermal pressure as trapping heat, or logs a thermal emergency):
-it sleeps, even partway through a session (with an external display it's let go, but not put to sleep), and isn't held
-awake again for ten minutes. A
-desktop session that's open but idle, or waiting for your answer, doesn't count. `disablesleep` isn't in `pmset`'s
-manual, nor the file Claude Code keeps a session's status in (`~/.claude/sessions`) in its docs, so an update of either
-could change them. `bugflow lid` says whether it's on and holding, `/var/log/bugflow.lid.log` has each switch, and
-`bugflow lid pause` stops it until the next `bugflow lid on`, neither asking for a password, and
-`bugflow lid off` (or `bugflow uninstall`) removes it. The laptop button at the top right of the
-[menubar app](#the-menubar-app) says where it stands and switches it: off, on, on and holding the Mac awake (green), or
-its helper needing an update or not running (orange). It pauses rather than removes it, so only the first click, and one
-after an update that changes the helper, asks for your password. An update that changes the helper says to run `bugflow lid on`
-again.
+they're done, and five minutes more for its fans to cool it (macOS wakes a Mac now and then as it sleeps, and one that
+went to sleep hot can overheat then), and goes to sleep (unless it has an external display). Not plugged in by then, it
+sleeps; unplugged later, it sleeps within a minute. The screen goes off as the lid closes, so the Mac locks as your
+settings say (System Settings > Lock Screen). Plugged in later than that, it picks up where it was. It asks for your
+password, to install a small root launchd job, `bugflow.lid` (a root-owned copy of [`runner/lid.sh`](runner/lid.sh)),
+which sets `pmset disablesleep` while there's a session, and for that long after it, so until then the Mac doesn't sleep
+from the Apple menu either, plugged in or not; at 10% battery or less it lets go. So it does when the closed Mac gets
+too hot (macOS rates its thermal pressure as trapping heat, or logs a thermal emergency): it sleeps, even partway
+through a session (with an external display it's let go, but not put to sleep), and isn't held awake again for ten
+minutes; nor is it after an emergency in one of those brief wakes. A desktop session that's open but idle, or waiting
+for your answer, doesn't count. `disablesleep` isn't in `pmset`'s manual, nor the file Claude Code keeps a session's
+status in (`~/.claude/sessions`) in its docs, so an update of either could change them. `bugflow lid` says whether it's
+on and holding, `/var/log/bugflow.lid.log` has each switch, and `bugflow lid pause` stops it until the next `bugflow lid
+on`, neither asking for a password, and `bugflow lid off` (or `bugflow uninstall`) removes it. The laptop button at the
+top right of the [menubar app](#the-menubar-app) says where it stands and switches it: off, on, on and holding the Mac
+awake (green), or its helper needing an update or not running (orange). It pauses rather than removes it, so only the
+first click, and one after an update that changes the helper, asks for your password. An update that changes the helper
+says to run `bugflow lid on` again.
 
 **With the lid closed, the fixer runs one session at a time**, across all repos, as a closed Mac cools badly (with an
 external display too, and with `bugflow lid` on or off). Closing it with several going stops all but one, each at the

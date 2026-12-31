@@ -2842,7 +2842,7 @@ rm -f $plist $helper"
             if ! lid_installed; then echo "Off: this Mac sleeps with its lid closed (bugflow lid on)."
             elif ! lid_loaded; then echo "Installed, but launchd isn't running it: bugflow lid on"; return 1
             elif [ -e "$LID_PAUSED" ]; then echo "Paused: this Mac sleeps with its lid closed (bugflow lid on)."
-            elif pmset -g | grep -qE 'SleepDisabled[[:space:]]+1'; then echo "On, and holding this Mac awake for the Claude sessions going."
+            elif pmset -g | grep -qE 'SleepDisabled[[:space:]]+1'; then echo "On, and holding this Mac awake for the Claude sessions going, or to cool down after them."
             else echo "On, and letting this Mac sleep: no Claude session is working, the battery is low, or it got too hot."
             fi ;;
         *) die "usage: bugflow lid [on | pause | off]" ;;
