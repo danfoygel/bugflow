@@ -2496,8 +2496,8 @@ wait_calls() {
 on="-a disablesleep 1"; off="-a disablesleep 0"; dim=displaysleepnow
 work() { echo "caffeinate -i -s claude -p Fix it" >"$T/ps"; }
 idle() { echo "claude -p Run caffeinate -i -s make" >"$T/ps"; }   # a session's words aren't work of their own
-# start <linger> [<grace>] [<linger plugged in>]
-start() { : >"$T/calls"; BUGFLOW_LID_PAUSED="$T/home/lid.paused" PATH="$T/bin:$PATH" "$ROOT/runner/lid.sh" "$T/sessions" 0.05 "$1" "${2:-0}" 2 "$T/powerlogs" "${3:-0}" >>"$T/log" 2>&1 & helper=$!; }
+# start <linger> [<grace>] [<linger plugged in>] [<seconds between looks>]
+start() { : >"$T/calls"; BUGFLOW_LID_PAUSED="$T/home/lid.paused" PATH="$T/bin:$PATH" "$ROOT/runner/lid.sh" "$T/sessions" "${4:-0.05}" "$1" "${2:-0}" 2 "$T/powerlogs" "${3:-0}" >>"$T/log" 2>&1 & helper=$!; }
 trap 'kill $helper 2>/dev/null' EXIT
 # macOS takes a moment over a new script's first run, seconds for all of them on a busy Mac: done before the waits count.
 for f in "pmset -g" ioreg notifyutil pgrep; do PATH="$T/bin:$PATH" $f >/dev/null 2>&1 & done; wait
@@ -2556,6 +2556,12 @@ idle; battery; sleep 0.5; [ "$(tail -1 "$T/calls")" = sleepnow ] || fail "held t
 : >"$T/calls"; ac; echo No >"$T/lid"; work; wait_calls "$on"
 echo Yes >"$T/lid"; wait_calls "$on" "$dim"
 idle; emergency; sleep 0.5; [ "$(tail -1 "$T/calls")" = sleepnow ] || fail "held to cool after an emergency"
+kill $helper; wait $helper
+# The lid closed before the look after the one that first saw the session: held to cool after it all the same.
+echo No >"$T/lid"; ac; idle; start 0 0 6 1; wait_calls "$off"
+work; for _ in $(seq 100); do grep -qx -- "$on" "$T/calls" && break; sleep 0.05; done; echo Yes >"$T/lid"
+wait_calls "$off" "$on" "$dim"
+idle; sleep 2; wait_calls "$off" "$on" "$dim"
 kill $helper; wait $helper
 # A session going as it closed, let go past the grace on battery and held again once plugged in: held to cool after it.
 echo No >"$T/lid"; battery; work; start 0 1 3; wait_calls "$on"

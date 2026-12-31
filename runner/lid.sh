@@ -31,7 +31,7 @@ held=""   # the disablesleep last set: 1, 0, or empty before the first
 # Still set from a helper that was killed, and that launchd started this one after: this one's to let go of.
 pmset -g 2>/dev/null | grep -qE 'SleepDisabled[[:space:]]+1' && held=1
 last=""   # when a session was last seen, in this shell's SECONDS (which go on through sleep); empty before the first
-opened="" # 1 if the Mac was held with the lid open, and has been held or had a session going at each look since it closed
+opened="" # 1 if the Mac was held or had a session going at the last look with the lid open, and at each since it closed
 closed="" # when the lid was first seen closed on battery, in SECONDS; empty while it's open or plugged in
 cool=0    # until when, in SECONDS, a Mac that got too hot closed isn't held
 heats=""  # the thermal emergencies in today's power log at the last look, while closed; empty before the first
@@ -85,7 +85,8 @@ while :; do
         [ "$held" = 1 ] || [ -n "$busy" ] || opened=""
     else
         shut="" opened=""
-        [ "$held" != 1 ] || opened=1
+        # A session that just started isn't held yet, and the lid may close before the next look.
+        if [ "$held" = 1 ] || [ -n "$busy" ]; then opened=1; fi
     fi
     if [ -n "$busy" ]; then last=$SECONDS; want=1
     elif [ -n "$last" ] && [ $((SECONDS - last)) -lt "$linger" ]; then want=1
