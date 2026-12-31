@@ -405,8 +405,11 @@ jobs:
             3. On a push (`synchronize`) or a `/review` comment, this is a re-review. Read
                `${{ runner.temp }}/earlier-review.md`: the commit the last summary reviewed, and every earlier inline
                comment with its replies (`gh pr view --comments` doesn't show those). Focus on the request, if
-               any, and on the commits since that one (`git log <sha>..HEAD`, `git diff-tree -p <sha> HEAD`; if it's
-               unknown, the whole diff). Say in the summary which earlier findings are now fixed, and never post
+               any, and on the PR's own commits since that one (`git log <sha>..HEAD --not origin/main`, then
+               `git show --remerge-diff <commit>` for each, which shows a merge of main as only how its conflicts were
+               resolved; if it's unknown, the whole diff). `git diff-tree -p <sha> HEAD` also shows what a merge
+               brought in from main, which isn't the PR's: what the PR changes as a whole is only ever step 1's
+               diff, so never report code that isn't in it as something the PR adds. Say in the summary which earlier findings are now fixed, and never post
                an inline comment that repeats one already made.
 
             You can't build or run anything here. Reason from the code.
