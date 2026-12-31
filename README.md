@@ -684,8 +684,8 @@ bin/bugflow install                                     # the launchd jobs, bugf
   profile, and the next try installs it.
 - **When it installs:** `bugflow.apps` makes a pass a minute after one that built or installed, and five minutes
   after one that didn't (a failed install included) (`bugflow install`; launchd starts it every minute, and it's its own job, so a long fix
-  session doesn't hold it up). A commit that changes nothing in the app (only `.github/`, `.claude/`, or Markdown
-  at the top of the repo: README, CHANGELOG, CLAUDE.md; or, with `--dir`, only files outside that folder that nothing in it names) isn't built
+  session doesn't hold it up). A commit that changes nothing in the app (only `.github/`, `.claude/`, git hooks in a
+  `githooks/` or `.githooks/` folder, or Markdown at the top of the repo: README, CHANGELOG, CLAUDE.md; or, with `--dir`, only files outside that folder that nothing in it names) isn't built
   or installed: a device whose build is in main's
   history with only such commits since is current, and the menubar counts such a PR as on it already. A file the
   app's `project.yml`, a `Package.swift` or the `.xcodeproj` names outside a comment (a bundled README, a build
