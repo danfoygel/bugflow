@@ -608,6 +608,35 @@ class VerdictTests(Base):
             self.assertFalse(apps.outside_app(path), path)
         self.assertFalse(apps.app_unchanged(self.co, "0" * 40, self.b))   # git can't say
 
+    def test_git_hooks_are_outside_the_app(self):
+        for path in ("Tools/githooks/pre-push", ".githooks/pre-commit", "githooks/lib/names.sh"):
+            self.assertTrue(apps.outside_app(path), path)
+        for path in ("Tools/icons.py", "Tools/githooks", "Tools/githooks.py", "Tools/mygithooks/x"):
+            self.assertFalse(apps.outside_app(path), path)
+        # A build script beside the hooks doesn't make them part of the app.
+        with open(os.path.join(self.co, "project.yml"), "w") as f:
+            f.write('script: python3 "$SRCROOT/Tools/OwnApps/own_apps.py"   # not Tools/githooks\n')
+        sh(self.co, "git", "add", "project.yml")
+        build = self.move_main("Tools/OwnApps/own_apps.py")
+        self.log("sam", "main", build, "12")
+        self.move_main("Tools/githooks/pre-push", "CLAUDE.md")
+        self.assertEqual(self.verdict()[0], "current")
+        self.move_main("Tools/OwnApps/more.py")
+        self.assertEqual(self.verdict()[0], "update")
+
+    def test_a_project_that_names_the_git_hooks(self):
+        for text, named in (("path: Tools", True), ("path: ../Tools/", True), ("cp -R Tools/. out", True),
+                            ("cp Tools/* out", True), ("cp Tools/git* out", True), ("cp Tools/$X out", True),
+                            ("sh Tools/githooks/pre-push", True), ("path = Tools;", True),
+                            ("sh Tools/icons.sh", False), ('sh "Tools/a/b.sh"', False), ("sh Tools/.x/y", False),
+                            ("CreatedOnToolsVersion = 15.0;", False), ("path: Tools-old", False)):
+            with self.subTest(text=text):
+                with open(os.path.join(self.co, "project.yml"), "w") as f:
+                    f.write(text + "\n")
+                sh(self.co, "git", "add", "project.yml")
+                sh(self.co, "git", "commit", "-qm", "project")
+                self.assertEqual(apps.named_by_project(self.co, "HEAD", ["Tools/githooks/pre-push"]), named)
+
     def test_a_project_in_a_folder_of_its_own(self):
         # Another platform's app or a server beside it isn't part of the app, unless its project names it.
         self.assertTrue(apps.outside_app("relay/src/index.ts", "ios"))

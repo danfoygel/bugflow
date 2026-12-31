@@ -1847,9 +1847,18 @@ def epoch(when):
         return 0
 
 
-# What a commit can change without changing the app that's built: GitHub's settings and workflows, Claude Code's, and
-# the Markdown at the top of the repo (README, CHANGELOG, CLAUDE.md). Markdown anywhere else may be bundled in the app.
+# What a commit can change without changing the app that's built: GitHub's settings and workflows, Claude Code's, git's
+# hooks (a githooks folder, wherever it is), and the Markdown at the top of the repo (README, CHANGELOG, CLAUDE.md).
+# Markdown anywhere else may be bundled in the app.
 NOT_APP = (".github/", ".claude/")
+HOOKS = ("githooks", ".githooks")
+
+
+def above_hooks(path):
+    """The folders a git hook's githooks folder is in (["Tools"] for Tools/githooks/pre-push); None for a path that
+    isn't in one."""
+    folders = path.split("/")[:-1]
+    return next((folders[:i] for i, folder in enumerate(folders) if folder in HOOKS), None)
 
 
 def outside_app(path, folder=""):
@@ -1857,7 +1866,8 @@ def outside_app(path, folder=""):
     project is in a folder of its own (its `dir`), anything outside that folder: another platform's app, a server."""
     if folder and not path.startswith(folder + "/"):
         return True
-    return path.startswith(NOT_APP) or "/" not in path and path.lower().endswith(".md")
+    return (path.startswith(NOT_APP) or above_hooks(path) is not None
+            or "/" not in path and path.lower().endswith(".md"))
 
 
 # The files that say what goes into an app: XcodeGen's spec, a Swift package's manifest, Xcode's project.
@@ -1872,12 +1882,28 @@ GRADLE_FILES = ("build.gradle", "build.gradle.kts", "settings.gradle", "settings
 COMMENT.update({name: COMMENT["Package.swift"] for name in GRADLE_FILES})
 
 
+def names_whole(text, folder):
+    """Whether `text` names `folder` itself (`path: Tools`, `Tools/*`), not only something else in it
+    (`Tools/icons.py`) or a longer word (`CreatedOnToolsVersion`)."""
+    inside = r"/\.?\w[\w.-]*(?![\w.*?$\[{-])"   # a plain name after it: no wildcard or variable, which could be anything
+    return re.search(rf"(?<![\w-]){re.escape(folder)}(?![\w-]|{inside})", text) is not None
+
+
 def named_by_project(checkout, commit, paths, files=PROJECT_FILES):
     """Whether the app's project files at `commit` (`files`, anywhere in the repo) name any of `paths`, or the
     top folder of one (`.github`, a folder it bundles whole), outside a comment: a project that bundles README.md, or a
-    build script that reads .github/, makes them part of the app after all. True when git can't say."""
-    names = set(paths) | {path.split("/")[0] for path in paths if "/" in path}
-    args = [arg for name in sorted(names) for arg in ("-e", name)]
+    build script that reads .github/, makes them part of the app after all. For a git hook, that's its githooks folder, or a
+    folder that one is in named whole: a build script in Tools/ says nothing about Tools/githooks. True when git can't
+    say."""
+    names, wholes = set(), set()
+    for path in paths:
+        above = None if path.startswith(NOT_APP) else above_hooks(path)
+        if above is None:
+            names |= {path, path.split("/")[0]}
+        else:
+            names.add("githooks")   # .githooks has it too
+            wholes |= set(above)    # each by its own name: a project in one of them names the next without it
+    args = [arg for name in sorted(names | wholes) for arg in ("-e", name)]
     code, out = git(checkout, "grep", "--null", "-F", *args, commit, "--",
                     *(f":(glob)**/{name}" for name in files))
     if code == 1:
@@ -1887,7 +1913,8 @@ def named_by_project(checkout, commit, paths, files=PROJECT_FILES):
     for line in out.splitlines():
         where, _, text = line.partition("\0")   # where: "<commit>:<path>"
         comment = COMMENT.get(where[len(commit) + 1:].rsplit("/", 1)[-1])
-        if any(name in (comment.sub("", text) if comment else text) for name in names):
+        text = comment.sub("", text) if comment else text
+        if any(name in text for name in names) or any(names_whole(text, folder) for folder in wholes):
             return True
     return False
 
