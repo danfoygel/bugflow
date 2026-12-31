@@ -553,6 +553,12 @@ final class RunsTests: XCTestCase {
                        ["#2", "app#9"])
         XCTAssertEqual(Runs.refs(in: ["#12: approved, with #14, #15"]), ["#12", "#14", "#15"])
         XCTAssertEqual(Runs.refs(in: ["app#12: approved, with app#14"]), ["app#12", "app#14"])
+        // Resumed: the note after the last one isn't part of it.
+        for note in ["(resumed after bugflow's update)", "(resumed: its turn ended with work, still going)"] {
+            XCTAssertEqual(Runs.refList(in: ["#12: approved, with #14, #15 \(note)"]), ["#12", "#14", "#15"])
+            XCTAssertEqual(Runs.refList(in: ["app#12: approved, with app#14 \(note)"]), ["app#12", "app#14"])
+            XCTAssertEqual(Runs.issues(in: ["#12: approved, with #14, #15 \(note)"]), [12, 14, 15])
+        }
     }
 
     /// An approved issue the run going now has lined up, or has started on, is listed once, as that; one it didn't
