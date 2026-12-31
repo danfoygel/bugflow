@@ -27,6 +27,8 @@
 #   bugflow check [<checkout>…]            only say what a check finds
 #   bugflow status [--json] [<checkout>…]  the open bug reports and PRs, and what each is waiting for (--json: as
 #                                          data, for the menubar app in menubar/)
+#                                          With --json, --timed first leaves unread the repos nothing
+#                                          changed in lately (the menubar's 3-minute refresh)
 #   bugflow stats [<checkout>…]            each repo's last 30 days on GitHub, as data for the menubar app: the issues
 #                                          and PRs opened, and the Claude runs there (kept, and asked for anew at
 #                                          most every 10 minutes)
@@ -2336,9 +2338,10 @@ cmd_status() {
     local checkout first=1
     if [ "${1:-}" = "--json" ]; then
         shift
-        local list=()
+        local list=() timed=""
+        if [ "${1:-}" = "--timed" ]; then timed=$1; shift; fi
         while IFS= read -r checkout; do [ -n "$checkout" ] && list+=("$checkout"); done < <(checkouts "$@")
-        if [ ${#list[@]} -eq 0 ]; then echo "[]"; else BUGFLOW_HOME="$HOME_DIR" py status-json "${list[@]}"; fi
+        if [ ${#list[@]} -eq 0 ]; then echo "[]"; else BUGFLOW_HOME="$HOME_DIR" py status-json ${timed:+"$timed"} "${list[@]}"; fi
         return
     fi
     if [ -e "$FIXER_PAUSED" ]; then

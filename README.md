@@ -901,7 +901,8 @@ menubar/build.sh --install   # builds Bugflow.app into ~/Applications and opens 
 
 It asks GitHub through `bin/bugflow status --json` each time the menu opens (which wakes the fixer too), every 3 minutes, and when a run ends
 (about a second: every repo's lists at once over one connection, the closed issues kept in each repo's `status.cache`
-between hourly whole reads), and the app updates through `bin/bugflow apps status --json` (local: the last fetch of
+between hourly whole reads; the 3-minute refresh, `--timed`, reads a repo with no open PR only when its issues or PRs
+changed, or every 15 minutes, to spare the GraphQL limit), and the app updates through `bin/bugflow apps status --json` (local: the last fetch of
 main, and what the updates last saw on each
 device), and reads the runs from
 `~/.claude/bugflow` every few seconds. It runs the `bin/bugflow` of the checkout it was built from, so build it from

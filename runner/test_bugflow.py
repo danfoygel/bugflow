@@ -2717,6 +2717,93 @@ class WatchTests(unittest.TestCase):
         self.assertIsNone(bugflow.probe("me/demo", 'W/"x"'))
 
 
+class TimedStatusTests(unittest.TestCase):
+    """status_json's `timed`: a repo nothing changed in isn't read again for a while."""
+
+    def setUp(self):
+        self.home = own_home(self)
+        for name in ("probe", "gh", "running_checkout"):
+            self.addCleanup(setattr, bugflow, name, getattr(bugflow, name))
+        self.etags = {"me/demo": '"a1"', "me/demo-bugs": '"b1"'}
+
+        def probe(repo, etag):
+            now = self.etags[repo]
+            return None if now is None else (304, now) if etag == now else (200, now)
+        bugflow.probe = probe
+        bugflow.running_checkout = lambda: self.home   # no origin: not bugflow's own repo
+        self.checkout, self.asked = checkout(), []
+        self.answer()
+
+    def answer(self, title="Crash", prs=()):
+        issue = {"number": 5, "title": title, "url": "u5", "labels": [], "comments": [],
+                 "createdAt": "2026-01-01T00:00:00Z"}
+        bugflow.gh = fake_graphql(open_issues={"me/demo-bugs": [issue]}, prs=prs, asked=self.asked)
+
+    def status(self, timed=True, path=None):
+        """The status's entry, and whether GitHub was asked for it."""
+        self.asked.clear()
+        [entry] = bugflow.status_json([path or self.checkout], self.home, timed=timed)
+        self.assertNotIn("error", entry)
+        return entry, bool(self.asked)
+
+    def settle(self):
+        first, asked = self.status()
+        self.assertTrue(asked)
+        self.assertTrue(self.status()[1])   # GitHub's search may have lagged behind the first
+        return first
+
+    def test_a_quiet_repo_gives_its_last_answer(self):
+        first = self.settle()
+        self.assertEqual(self.status(), (first, False))
+        self.assertEqual([i["title"] for i in first["issues"]], ["Crash"])
+        # The owner's own refresh always reads.
+        self.answer("Renamed")
+        self.assertEqual(self.status(timed=False)[0]["issues"][0]["title"], "Renamed")
+
+    def test_a_change_in_either_repo_is_read_until_it_settles(self):
+        self.settle()
+        for repo in self.etags:
+            self.etags[repo] += "x"
+            self.answer(repo)
+            entry, asked = self.status()
+            self.assertEqual((entry["issues"][0]["title"], asked), (repo, True))
+            self.assertTrue(self.status()[1])
+            self.assertFalse(self.status()[1])
+
+    def test_no_etag_an_old_answer_or_another_config_is_read(self):
+        self.settle()
+        self.etags["me/demo"] = None
+        self.assertTrue(self.status()[1])
+        self.etags["me/demo"] = '"a1"'
+        self.settle()
+        self.assertTrue(self.status(path=checkout(dict(VALUES, owner_name="Someone")))[1])
+        self.settle()
+        path = os.path.join(self.home, "me--demo", "status.quiet")
+        saved = bugflow.read_cache(path)
+        old = datetime.now(timezone.utc) - bugflow.QUIET_FOR
+        bugflow.write_cache(path, dict(saved, read=old.strftime(bugflow.ISO)))
+        self.assertTrue(self.status()[1])
+        self.assertFalse(self.status()[1])   # the same ETags as before: settled already
+
+    def test_an_open_pr_is_always_read(self):
+        # Its checks, conflicts and 👍 reactions change without a new ETag.
+        self.answer(prs=[{"number": 7, "title": "Fix", "url": "p7", "isDraft": False, "mergeable": "MERGEABLE",
+                          "createdAt": "2026-01-02T00:00:00Z", "headRefOid": "a" * 40, "headRefName": "x", "body": "",
+                          "commits": [{"committedDate": "2026-01-02T00:00:00Z"}]}])
+        self.settle()
+        entry, asked = self.status()
+        self.assertEqual(([pr["number"] for pr in entry["prs"]], asked), ([7], True))
+
+    def test_a_failed_read_isnt_kept(self):
+        def fails(*args):
+            raise RuntimeError("HTTP 502")
+        bugflow.gh = fails
+        for _ in range(3):
+            [entry] = bugflow.status_json([self.checkout], self.home, timed=True)
+            self.assertIn("HTTP 502", entry["error"])
+        self.assertFalse(os.path.exists(os.path.join(self.home, "me--demo", "status.quiet")))
+
+
 class GhRetryTests(unittest.TestCase):
     """gh() asks again when the network or GitHub blips, and not when the request itself is wrong."""
 
@@ -2889,14 +2976,28 @@ class RateLimitTests(unittest.TestCase):
         self.assertIn("GitHub's REST rate limit", str(caught.exception))
         self.assertFalse(os.path.exists(bugflow.rate_file("graphql")))
 
-    def test_a_limit_with_plenty_left_is_a_plain_failure(self):
-        # It reset between the failure and the look at the limits: nothing to wait for.
-        self.limits["graphql"] = (4999, 2000000000)
-        self.answers = [self.GRAPHQL_SPENT]
-        with self.assertRaises(RuntimeError) as caught:
-            bugflow.gh("issue", "list")
-        self.assertNotIsInstance(caught.exception, bugflow.RateLimited)
-        self.assertFalse(os.path.exists(bugflow.rate_file("graphql")))
+    def test_a_refusal_is_believed_over_a_limit_with_plenty_left(self):
+        # GitHub's rate_limit can count less than the API that refused. It may have just reset too, so it's asked
+        # again in a while, not in an hour; or at the reset, when that's sooner.
+        for ahead, wait in ((3600, bugflow.RATE_WAIT), (60, 60)):
+            before = int(time.time())
+            self.limits["graphql"] = (2948, before + ahead)
+            self.answers = [self.GRAPHQL_SPENT]
+            with self.assertRaises(bugflow.RateLimited) as caught:
+                bugflow.gh("issue", "list")
+            self.assertTrue(before + wait <= caught.exception.until <= time.time() + wait)
+            self.assertEqual(bugflow.rate_wait("graphql"), caught.exception.until)
+            os.remove(bugflow.rate_file("graphql"))
+
+    def test_a_spent_limit_stops_the_statuss_curl_too(self):
+        asked, real = [], bugflow.gql_curl
+        self.addCleanup(setattr, bugflow, "gql_curl", real)
+        bugflow.gql_curl = lambda queries: asked.append(queries) or [None] * len(queries)
+        with open(bugflow.rate_file("graphql"), "w") as f:
+            f.write(f"{int(time.time()) + 600}\n")
+        answers = bugflow.gql_many(["a", "b"])
+        self.assertEqual([type(answer) for answer in answers], [bugflow.RateLimited] * 2)
+        self.assertEqual((asked, self.calls), ([], []))
 
     def test_limits_github_wont_tell_are_waited_a_while(self):
         self.limits = None
