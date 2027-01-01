@@ -26,6 +26,10 @@ struct AppDevice: Codable, Hashable, Identifiable {
     var branch: String? = nil
     /// Which of the fix commits the menu asked about (`apps status --json --contains`) its build has.
     var contains: [String]? = nil
+    /// Only on a device held by a build the install log doesn't know (from Xcode, say): which of those fix commits its
+    /// last install from here had. The rest are what the hold keeps from it. nil on any other device (and from a
+    /// bugflow from before the report said).
+    var had: [String]? = nil
     /// The name the app shows under its icon there, as last known (devicectl's last look, or the last install from
     /// here, whichever is newer); nil when neither has said.
     var shown: String? = nil
