@@ -63,6 +63,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bugflow  # noqa: E402
@@ -504,7 +505,10 @@ def self_review(cfg, worktree, root, since=None):
     base = git(worktree, "merge-base", "origin/main", sha).strip()
     if base == sha:
         raise Skip(f"{branch} has nothing that main doesn't")
-    open_prs = gh("pr", "list", "--repo", cfg.code_repo, "--head", branch, "--state", "open", "--json", "number")
+    # The PR from REST, as its comments are: the sessions spend GraphQL's limit, which gh pr goes through, and the
+    # review goes on though it's used up.
+    head = urllib.parse.quote(f"{cfg.code_repo.split('/')[0]}:{branch}", safe=":/")
+    open_prs = gh("api", f"repos/{cfg.code_repo}/pulls?state=open&head={head}")
     number = str(open_prs[0]["number"]) if open_prs else None
 
     os.makedirs(root, exist_ok=True)
@@ -566,7 +570,7 @@ def self_review(cfg, worktree, root, since=None):
     git(worktree, "-c", "core.symlinks=false", "worktree", "add", "--quiet", "--detach", os.path.join(d, "head"), sha)
     diff = ("diff", "--no-color", "--no-ext-diff", "--no-textconv")
     if number:
-        pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json", "number,title,body,comments")
+        pr = dict(open_prs[0], comments=bugflow.issue_comments(cfg.code_repo, number, gh))
         inline = [c for page in gh("api", f"repos/{cfg.code_repo}/pulls/{number}/comments", "--paginate", "--slurp")
                   for c in page]
         last, earlier_text = earlier(cfg, pr, inline, worktree)

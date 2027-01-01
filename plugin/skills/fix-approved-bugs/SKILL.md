@@ -262,9 +262,10 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    says, commit them to the PR's
    screenshots branch as step 5 says (its worktree, `S={{checkout}}/.claude/worktrees/{{issue_prefix}}-N-screenshots`; if that's
    gone, `git -C {{checkout}} worktree add "$S" <fix branch>-screenshots`, or step 5's `--orphan -b` if the PR has
-   none), and replace the PR body's **Screenshots** section to match (`gh pr edit <url> --body-file`, the rest of the
-   body kept); if the PR had none before, also `--add-label screenshots` (creating the label first as step 5 says),
-   and `--remove-label needs-screenshots` if it had that. If you still can't take them, keep (or add) the block as
+   none), and replace the PR body's **Screenshots** section to match (`gh api -X PATCH repos/{{code_repo}}/pulls/<number> -F body=@<file>`, the rest
+   of the body kept); if the PR had none before, also add the label
+   (`gh api repos/{{code_repo}}/issues/<number>/labels -f 'labels[]=screenshots'`, creating it first as step 5 says),
+   and `gh api -X DELETE repos/{{code_repo}}/issues/<number>/labels/needs-screenshots` if it had that one. If you still can't take them, keep (or add) the block as
    step 4's **Screenshots** says, with a new "⛔ Blocked: needs before/after screenshots" comment answering {{owner_name}}'s.
    Check the PR is still open (`gh pr view <url> --json state`), then commit, check no added line holds
    `BUGFLOW-SHOT` and the tree is clean on the fix branch (as step 5 says), {{#review.local}}review it (step 4b),
@@ -538,6 +539,7 @@ subagent's Write of a report file, so there's no `review/summary.md`: the runner
 log). Read both, the report and the file, before you push.
 If either step fails (`self-review` refuses, or the reviewer's report has no "🤖 Review (Claude)" summary), never write
 the answer yourself (no `summary.md` either): push anyway, and the runner reviews the push in a session of its own.
+For a rate limit, don't sleep and retry: push, and the runner reviews it.
 One review at a time: when you commit again while one is going (a verify failure fixed, say), let it end, then review
 the new commit, naming the one it looked at, as below. That's not a round of fixes; only fixing its findings is.
 Judge each finding as step 1b's item 5 says, and fix the real ones in a commit of their own. One about an open PR's
