@@ -920,6 +920,21 @@ class PostFailureTests(unittest.TestCase):
         self.assertIn("state=error", " ".join(self.calls))
 
 
+def rest_pr(pr):
+    """A review.gh answering REST's reads of `pr`, an open PR, as it is when asked: nothing else."""
+    def gh(*args):
+        path = args[1] if args[:1] == ("api",) else ""
+        if path.startswith("repos/me/demo/pulls?state=open&head=me:claude/"):
+            return [{key: pr[key] for key in ("number", "title", "body")}]
+        if path.startswith(f"repos/me/demo/issues/{pr['number']}/comments"):
+            return [[{"user": {"login": c["author"]["login"]}, "body": c["body"], "created_at": c["createdAt"]}
+                     for c in pr["comments"]]]
+        if path == f"repos/me/demo/pulls/{pr['number']}/comments":
+            return [[]]
+        raise AssertionError(f"unexpected gh {args}")
+    return gh
+
+
 class SelfReviewTests(unittest.TestCase):
     """The fixer's own review: its inputs, from a real branch."""
 
@@ -1179,8 +1194,7 @@ class SelfReviewTests(unittest.TestCase):
         comments, which others add, isn't one."""
         cfg = bugflow.load(self.work)
         pr = {"number": 9, "title": "Fix x", "body": "Old description", "comments": []}
-        review.gh = lambda *args: ([{"number": 9}] if args[:2] == ("pr", "list") else pr if args[:2] == ("pr", "view")
-                                   else [[]])
+        review.gh = rest_pr(pr)
 
         def commit(text):
             with open(os.path.join(self.work, "app.py"), "w") as f:
@@ -1271,8 +1285,7 @@ class SelfReviewTests(unittest.TestCase):
     def test_screenshots_are_asked_about_only_on_the_same_commit_of_an_open_pr(self):
         cfg = bugflow.load(self.work)
         pr = {"number": 9, "title": "Fix x", "body": "Body", "comments": []}
-        review.gh = lambda *args: ([{"number": 9}] if args[:2] == ("pr", "list") else pr if args[:2] == ("pr", "view")
-                                   else [[]])
+        review.gh = rest_pr(pr)
         sha = self.sha()
         prompt = os.path.join(self.root, f"self-{sha}", "review.prompt")
         review.self_review(cfg, self.work, self.root)  # code to push
@@ -1283,6 +1296,34 @@ class SelfReviewTests(unittest.TestCase):
         self.assertIn("**On screen:** yes, with before and after screenshots / yes, without them / no;",
                       review.read(prompt))
         self.assertIn("description must show the change", review.read(prompt))
+
+    def test_a_spent_graphql_limit_doesnt_stop_it(self):
+        """Its reads of the open PR are REST's, through the real gh, which refuses GraphQL's while the limit's held."""
+        import subprocess
+        import tempfile
+        import time
+        from unittest import mock
+        home = tempfile.mkdtemp()
+        comments = [[{"user": {"login": "me"}, "body": "Use a sheet", "created_at": "2027-01-01T00:00:00Z"}]]
+        answers = {"pulls?state=open": [{"number": 9, "title": "Fix x", "body": None}],
+                   "issues/9/comments": comments, "pulls/9/comments": [[]]}
+        real = subprocess.run
+
+        def run(command, **kwargs):
+            if command[0] != "gh":
+                return real(command, **kwargs)
+            found = next(answer for part, answer in answers.items() if part in command[2])
+            return subprocess.CompletedProcess(command, 0, json.dumps(found), "")
+
+        review.gh = bugflow.gh
+        with mock.patch.dict(os.environ, BUGFLOW_HOME=home), mock.patch.object(subprocess, "run", run):
+            with open(bugflow.rate_file("graphql"), "w") as f:
+                f.write(str(int(time.time()) + 300))
+            self.assertTrue(bugflow.rate_wait("graphql"))
+            review.self_review(bugflow.load(self.work), self.work, self.root)
+        pr = review.read(os.path.join(self.root, f"self-{self.sha()}", "in", "pr.md"))
+        self.assertIn("# Fix x", pr)
+        self.assertIn("Use a sheet", pr)
 
     def test_uncommitted_work_is_refused(self):
         with open(os.path.join(self.work, "app.py"), "w") as f:
