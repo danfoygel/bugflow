@@ -2007,13 +2007,25 @@ class ReportTests(Base):
         with open(os.path.join(apps.HOME, "devices.apps"), "w") as f:
             json.dump({name: {"at": apps.epoch("2026-11-25 10:00:00"), "apps": {"me.demo": "1"}}
                        for name in ("sam", "lee")}, f)
-        sam, lee = apps.status_json()[0]["devices"]
+        sam, lee = apps.status_json([self.a, self.target])[0]["devices"]
         self.assertEqual((sam["state"], sam["version"]), ("held", "1"))
+        # Which fixes that build has, no one knows; `had` says which its last install from here did.
+        self.assertEqual((sam["contains"], sam["had"]), ([], [self.a]))
+        self.assertEqual((lee["contains"], lee["had"]), ([], [self.a, self.target]))
         self.assertIn("doesn't know (build 1, from Xcode?) (release sam)", sam["why"])
         self.assertEqual(lee["state"], "held")
         quiet(apps.cmd_hold, apps.argparse.Namespace(devices=["sam"], app=self.co), False)
         sam, _ = apps.status_json()[0]["devices"]
         self.assertEqual((sam["state"], sam["why"]), ("update", "released from main"))
+        self.assertNotIn("had", sam)
+
+    def test_a_branch_being_tested_has_no_had(self):
+        # Held on purpose: the menubar doesn't keep what merged since listed for it.
+        self.log("sam", "feature", self.f, "31", when="2026-11-20 10:00:00")
+        self.prs["feature"] = ("OPEN", 7)
+        sam = apps.status_json([self.a, self.target])[0]["devices"][0]
+        self.assertEqual(sam["state"], "held")
+        self.assertNotIn("had", sam)
 
     def test_main_that_failed_to_build(self):
         self.log("sam", "main", self.a, "30")

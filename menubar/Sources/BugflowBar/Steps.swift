@@ -236,7 +236,8 @@ enum Devices {
     /// Each target device's light for an item: green once its build has the fix's merge commit; red where only the
     /// owner can get it there (on the network, not answering); yellow where the updates will (behind, waiting to be
     /// locked, or off the network now, whatever it last said: they go on once it's back); grayed out (skip) where
-    /// it's held, since it's testing something else on purpose; not reached yet (todo) for anything not merged.
+    /// it's held, since it's testing something else on purpose, but red for what merged since its last install from
+    /// here when a build bugflow didn't install holds it: no branch's merge ends that hold; not reached yet (todo) for anything not merged.
     /// `installing`: the devices being installed on now (Store.key), whose yellow blinks.
     /// With `running` (bugflow's own repo), the bugflow running here's light last (here).
     static func lights(_ item: StatusItem, _ app: AppStatus?, installing: Set<String> = [],
@@ -260,6 +261,11 @@ enum Devices {
             // Only a plain no: nil is a bugflow from before the report said.
             let away = device.reachable == false
             switch device.state {
+            case "held" where device.had.map { !$0.contains(fixed.commit) } ?? false:
+                // The caption's reason; the tooltip says what to do about it.
+                let reason = "held by " + (device.version.map { "build \($0)" } ?? "a build") + ", not installed by bugflow"
+                return DeviceLight(name: device.name, light: .you, reason: reason,
+                                   help: "\(device.name): \(reason). Install now, in Installs, replaces it with main")
             case "held":
                 return DeviceLight(name: device.name, light: .skip, reason: "held")
             case "unanswered" where away, "waiting" where away:
@@ -305,7 +311,7 @@ enum Devices {
     }
 
     /// Whether a fixed item is still listed: some device that should have it doesn't yet. A held device doesn't keep
-    /// it listed. With no devices to go to, a fix leaves the list when it closes.
+    /// it listed, unless a build bugflow didn't install holds it (lights). With no devices to go to, a fix leaves the list when it closes.
     /// Listed too while it isn't known: a fix the devices' last answer wasn't asked about (one closed since, the
     /// next answer a second away), its lights gray and its caption saying so, rather than gone until that answer.
     static func waiting(_ item: StatusItem, _ app: AppStatus?, running: RunningBugflow? = nil) -> Bool {

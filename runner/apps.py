@@ -2898,7 +2898,9 @@ def report(app, apps_on, last_seen, known=None, contains=()):
     branch ahead of main is being tested), or None. `failed`: main's commit (short) when it didn't build or pass its
     tests, so no device gets it, with `failed_why` (failure_of()'s "build" or "signing") and `build_log`. `contains`:
     those of the given commits (a fix's merge commit, say) the device's build has (build_commit()'s), so the
-    menubar can tell which devices have a fix."""
+    menubar can tell which devices have a fix. `had`: only on a device held by a build the install log doesn't know,
+    those its last install from here had, so the menubar can tell what main has brought since, which that build keeps
+    from it, from all it had before."""
     checkout = app["checkout"]
     main = default_branch(checkout)
     own = own_name(app)
@@ -2936,7 +2938,11 @@ def report(app, apps_on, last_seen, known=None, contains=()):
             device.update(state="absent", why="no developer build of it", since=None)
         else:
             state, why, since = verdict(app, name, target, main)
+            logged_state = state
             state, why = unlogged_hold(app, name, version, state, why)
+            if state != logged_state:
+                device["had"] = containing(checkout, contains, last[2].split("-")[0],
+                                           target if logged_state == "current" else None)
             stuck = unanswered(app, name, target, seen_at) if state == "update" else None
             since_wait = waiting(app, name, target, seen_at) if state == "update" and not stuck else None
             if stuck:

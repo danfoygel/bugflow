@@ -313,6 +313,21 @@ final class MenuTextTests: XCTestCase {
         XCTAssertEqual(Devices.caption(Devices.lights(mine, app([has]))), "Merged · next update: dan")
     }
 
+    func testABuildBugflowDidntInstallKeepsWhatMergedSinceListed() throws {
+        // From Xcode, say: no merge ends that hold, so what merged since the last install from here stays, in red.
+        let json = #"{"name":"dan","state":"held","why":"","installed":true,"version":"1","contains":[],"had":["m0"]}"#
+        let dan = try JSONDecoder().decode(AppDevice.self, from: Data(json.utf8))
+        let before = item(4, kind: "pr", [.done, .done, .done, .skip, .done], fixed: "m0")
+        let since = item(5, kind: "pr", [.done, .done, .done, .skip, .done], fixed: "m1")
+        XCTAssertEqual(repo([since, before]).visible(apps: [app([dan])]).map(\.number), [5])
+        let lights = Devices.lights(since, app([dan]))
+        XCTAssertEqual(lights.map(\.light), [.you])
+        XCTAssertEqual(Devices.caption(lights), "Merged · held by build 1, not installed by bugflow: dan")
+        XCTAssertEqual(Devices.lights(before, app([dan])).map(\.light), [.skip])
+        // Install now: it's on its way.
+        XCTAssertEqual(Devices.lights(since, app([dan]), installing: ["me/app\ndan"]).map(\.reason), ["installing now"])
+    }
+
     func testAFixTheDevicesWerentAskedAboutIsListedAsChecking() {
         // A fix closed since the devices last answered (merged before it): their answer says nothing of m1.
         var current = device("dan", "current", installed: true)
