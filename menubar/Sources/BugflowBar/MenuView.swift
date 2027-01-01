@@ -18,6 +18,9 @@ struct MenuView: View {
             if !store.memoryHolds.isEmpty {
                 MemoryWarning(holds: store.memoryHolds, memory: store.memory)
             }
+            if let until = store.limitedUntil {
+                LimitWarning(until: until)
+            }
             pauses
             if let problem = store.problem {
                 Text(problem)
@@ -82,13 +85,13 @@ struct MenuView: View {
                 Text("Updated \(Format.ago(store.refreshed))").scaledFont(.caption).foregroundStyle(.secondary)
             }
             Button {
-                store.refreshAndWake()
+                store.refreshAndWake(full: true)
             } label: {
                 Image(systemName: "arrow.clockwise")
             }
             .buttonStyle(.borderless)
             .disabled(store.refreshing)
-            .help("Ask GitHub again, and have the fixer check now (both also each time the menu opens; the menu alone every \(Store.githubEvery / 60) minutes)")
+            .help("Ask GitHub about every repo again, and have the fixer check now (the menu opening does both too, and the menu alone every \(Store.githubEvery / 60) minutes, but for the repos nothing changed in)")
             if let lid = store.lid { LidButton(lid: lid) }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
@@ -199,6 +202,35 @@ struct MemoryWarning: View {
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 6).fill(Color.red.opacity(0.1)))
+        .padding(.horizontal, 14).padding(.bottom, 10)
+    }
+}
+
+/// At the top of the menu while GitHub's GraphQL limit is used up: until when, and what that holds up.
+struct LimitWarning: View {
+    let until: Date
+
+    static func title(_ until: Date, timeZone: TimeZone = .current) -> String {
+        let clock = DateFormatter()
+        clock.locale = Locale(identifier: "en_US_POSIX")
+        clock.timeZone = timeZone
+        clock.dateFormat = "h:mm a"
+        return "GitHub's rate limit is used up until \(clock.string(from: until))"
+    }
+    static let detail = "Until then the menu shows what it last read, and the fixer starts nothing new."
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "hourglass").foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Self.title(until)).scaledFont(.callout).foregroundStyle(.orange)
+                Text(Self.detail).scaledFont(.caption).foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.1)))
         .padding(.horizontal, 14).padding(.bottom, 10)
     }
 }
@@ -350,7 +382,10 @@ struct RepoSection: View {
                     links
                 }
             }
-            if let error = repo.error {
+            if repo.error != nil && repo.limitedUntil != nil {
+                // Why is at the top of the menu (LimitWarning).
+                Text("Not read yet").scaledFont(.caption).foregroundStyle(.secondary)
+            } else if let error = repo.error {
                 Text(error).scaledFont(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             } else if repo.items == nil {
                 Text("This bugflow's status has no steps: update the checkout the menubar app runs (bugflow update).")

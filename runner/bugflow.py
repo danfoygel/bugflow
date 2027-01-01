@@ -39,8 +39,8 @@
   bugflow.py status <checkout>           every open bug report and PR, and what each is waiting for
   bugflow.py status-json [--timed] <checkout>…
                                          the same as JSON, for each checkout (bugflow's menubar app reads it); a repo
-                                         that can't be read has an `error`. --timed (the menubar's refresh every few
-                                         minutes): a repo nothing changed in isn't read again (quiet_status)
+                                         that can't be read has an `error`. --timed (the menubar's refreshes, but for its
+                                         button's): a repo nothing changed in isn't read again (quiet_status)
   bugflow.py stats <checkout>…           each checkout's last 30 days on GitHub, as JSON (stats_json): the issues and PRs
                                          opened and the Claude runs in GitHub Actions; one that can't be read is left out
   bugflow.py sweep-branches <checkout> [branch…]
@@ -63,8 +63,8 @@
 
 Every command but `config` alone reads the config from the checkout's origin/main (the working tree's when main has
 none); `config` alone prefers the working tree. Read-only but for `verify`, which runs the repo's own commands, `optimize-due`'s marks, `optimize-inputs`'s files,
-`optimize-post`, which files the optimizer's issues, `unpin-packages`, `sweep-branches` given branches, `watch`'s ETags, `status-json`'s cache of closed issues (status.cache in each
-repo's state directory) and, with --timed, its last answers (status.quiet beside it), `stats`'s cache (stats.cache beside it), and when a GitHub rate limit that ran out resets (BUGFLOW_HOME's ratelimit.*: see gh): it
+`optimize-post`, which files the optimizer's issues, `unpin-packages`, `sweep-branches` given branches, `watch`'s ETags, `status-json`'s cache of issues (status.cache in each
+repo's state directory) and its last answers (status.quiet beside it), `stats`'s cache (stats.cache beside it), and when a GitHub rate limit that ran out resets (BUGFLOW_HOME's ratelimit.*: see gh): it
 only asks GitHub (through `gh`, logged in as the owner; status's lists with curl and gh's token, over one
 connection) and reads files. Python 3.9, no packages.
 """
@@ -569,6 +569,7 @@ class GraphQLErrors(RuntimeError):
 RATE_LIMITED = re.compile(r"API rate limit (already )?exceeded", re.I)
 RATE_LOW = 100   # what's left of a limit when it counts as used up: GraphQL charges a big query several points
 RATE_WAIT = 300  # seconds to wait when GitHub won't say when the limit resets
+RATE_HOUR = 3600   # how long a limit lasts from one reset to the next
 RATE_NAMES = {"graphql": "GraphQL", "core": "REST", "search": "search"}
 
 
@@ -608,18 +609,29 @@ def rate_wait(resource):
     return until if until > time.time() else None
 
 
+RATE_LOCK = threading.Lock()   # one rate_spent at a time: a status's queries are refused all at once
+
+
 def rate_spent(resource):
     """GitHub refused a read for `resource`'s rate limit: when to ask again, kept in rate_file for every read till
-    then to skip. That's when it resets, as GitHub's rate_limit says (which counts against no limit); RATE_WAIT from
-    now when that can't be read. Only its reset is believed when it says there's plenty left: GitHub counts in more
-    than one place, and rate_limit has said 2,948 were left while every query was refused. But the limit may also
-    have just reset, its next reset an hour off, so then it's RATE_WAIT at most."""
-    until = int(time.time()) + RATE_WAIT
+    then to skip (rate_keep), by the first of the reads refused at once."""
+    with RATE_LOCK:
+        return rate_wait(resource) or rate_keep(resource)
+
+
+def rate_keep(resource):
+    """rate_spent's: when the limit resets, as GitHub's rate_limit says (which counts against no limit); RATE_WAIT from
+    now when that can't be read. Not what it says is left: GitHub keeps more than one count, and a query goes by either
+    (one had 3,126 left while the other, used up, refused most of a status), but they reset together. Only a reset
+    about an hour off (RATE_HOUR) with plenty left may mean the limit has just reset: then it's RATE_WAIT."""
+    now = int(time.time())
+    until = now + RATE_WAIT
     try:
         out = subprocess.run(["gh", "api", "rate_limit"], capture_output=True, text=True, timeout=30)
         found = json.loads(out.stdout)["resources"][resource]
-        reset = max(int(found["reset"]), int(time.time()) + 1)
-        until = reset if int(found["remaining"]) < RATE_LOW else min(reset, until)
+        reset = max(int(found["reset"]), now + 1)
+        if int(found["remaining"]) < RATE_LOW or reset - now < RATE_HOUR - RATE_WAIT:
+            until = reset
     except (subprocess.TimeoutExpired, OSError, ValueError, KeyError, TypeError):
         pass
     try:
@@ -2944,7 +2956,7 @@ PR_PARTS = (f"number title url isDraft createdAt headRefOid headRefName {LABELS}
             "... on StatusContext {context state createdAt}}}}}}}")
 # The closed issues, for the fixes the devices may not have yet (fetch_status): the CLOSED_MOST newest of a source,
 # kept in a cache with their "✅ Fixed" comments, and read whole every CLOSED_FULL_EVERY; in between, only the issues
-# updated since the last read (and CLOSED_OVERLAP before it, for a clock that's off).
+# updated since the last read (and CLOSED_OVERLAP before it, for a clock that's off). Its open ones are kept there too.
 CLOSED_FIELDS = "number title url createdAt updatedAt closedAt stateReason"
 CLOSED_MOST = 100
 CLOSED_FULL_EVERY = timedelta(hours=1)
@@ -3189,7 +3201,7 @@ def recent(prior, now):
 def closed_read(repo, label, since, prior, now):
     """What fetch_status asks for a source's closed issues (gql_list's arguments): with `prior` (its cache entry) less
     than CLOSED_FULL_EVERY old, only the repo's issues updated since the last read (and CLOSED_OVERLAP before it),
-    open or closed, with their labels and comments; else a search for those closed since `since`, the CLOSED_MOST
+    open or closed, with their labels and comments (which keep its open issues up to date too: open_issues); else a search for those closed since `since`, the CLOSED_MOST
     newest, without comments (closed_issues reads those of the ones that changed)."""
     if recent(prior, now):
         after = (when(prior["read"]) - CLOSED_OVERLAP).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -3228,6 +3240,25 @@ def closed_issues(cfg, repo, label, since, prior, found, now):
     return {"full": full, "read": stamp, "issues": issues}
 
 
+def open_kept(prior, now):
+    """Whether a source's open issues can come from its cache entry (`prior`) and what was updated since
+    (closed_read's list), rather than a list of their own."""
+    return recent(prior, now) and isinstance(prior.get("open"), dict)
+
+
+def open_issues(repo, label, prior, updated):
+    """A source's open issues (number → status_gh's), from `prior`'s and the `updated` ones (closed_read's list). One
+    deleted or moved to another repo isn't among those, so it stays till they're next listed (status_plan)."""
+    issues = dict(prior["open"])
+    for node in updated:
+        names = {name["name"] for name in node["labels"]["nodes"]}
+        if node["state"] == "OPEN" and (not label or label in names):
+            issues[str(node["number"])] = status_gh(node, repo)
+        else:
+            issues.pop(str(node["number"]), None)
+    return issues
+
+
 def by_number(repo, field, numbers, fields):
     """`field` (issue, pullRequest) number N of `repo` for each of `numbers`, in one query: number → the node, or
     None where there's no such one (gql's missing_ok: any other error raises, so nothing is cached from it)."""
@@ -3248,15 +3279,19 @@ def fetch_status(cfg, now=None, cache=None):
     `reactions` too: a 👍 on it counts (approved), as the runner's merge counts it.
     The menubar's refresh waits on this, so it's GraphQL, shaped as gh's --json (status_gh), with every list's first
     page asked at once (gql_many); and with `cache`, a file, the closed issues are kept there, and read whole only
-    every CLOSED_FULL_EVERY (closed_read), and the merged PRs they name too, which don't change. status_json asks
+    every CLOSED_FULL_EVERY (closed_read), the open ones kept up to date from the same read and listed only as often
+    (open_issues), and the merged PRs the closed name too, which don't change. status_json asks
     for every repo's at once: status_plan, then status_finish."""
     plan = status_plan(cfg, now, cache)
     return status_finish(cfg, plan, gql_many([list_fields(*part[:3]) for part in plan["lists"]]))
 
 
-def status_plan(cfg, now=None, cache=None):
+OPEN_MOST = 200   # how many of a source's open issues are listed, the newest
+
+
+def status_plan(cfg, now=None, cache=None, fresh=False):
     """What fetch_status asks for: its lists (gql_list's arguments), and what status_finish needs to make sense of
-    them."""
+    them. `fresh`: the open issues are listed even when the cache could give them."""
     now = now or datetime.now(timezone.utc)
     since = (now - timedelta(days=FIXED_DAYS)).strftime("%Y-%m-%d")
     saved = read_cache(cache) if cache else {}
@@ -3266,11 +3301,13 @@ def status_plan(cfg, now=None, cache=None):
         label = code_issues_label(cfg) if source == "code" else cfg.values.get("bug_label")
         key = f"{repo} {label or ''}"   # what a source's closed issues are: another key is read whole
         prior = (saved.get("closed") or {}).get(key) if cache else None
-        sources.append((source, repo, label, key, prior))
-        only = f", labels: [{json.dumps(label)}]" if label else ""
-        lists += [(repo, f"issues(states: OPEN, first: {ISSUE_PAGE}{only}, orderBy: {NEWEST}{{after}})",
-                   ISSUE_FIELDS, 200),
-                  closed_read(repo, label, since, prior, now)]
+        listed = fresh or not open_kept(prior, now)
+        sources.append((source, repo, label, key, prior, listed))
+        lists.append(closed_read(repo, label, since, prior, now))
+        if listed:
+            only = f", labels: [{json.dumps(label)}]" if label else ""
+            lists.append((repo, f"issues(states: OPEN, first: {ISSUE_PAGE}{only}, orderBy: {NEWEST}{{after}})",
+                          ISSUE_FIELDS, OPEN_MOST))
     lists += [(cfg.code_repo, f"pullRequests(states: OPEN, first: {PR_PAGE}, orderBy: {NEWEST}{{after}})", part, 200)
               for part in PR_PARTS]
     return {"now": now, "since": since, "cache": cache, "saved": saved, "sources": sources, "lists": lists}
@@ -3282,9 +3319,14 @@ def status_finish(cfg, plan, firsts):
     found = [gql_list(*part, first=first) for part, first in zip(plan["lists"], firsts)]
 
     issues, fixed, closed = [], [], {}
-    for i, (source, repo, label, key, prior) in enumerate(plan["sources"]):
-        issues += [dict(status_gh(node, repo), source=source) for node in found[2 * i]]
-        closed[key] = closed_issues(cfg, repo, label, since, prior, found[2 * i + 1], now)
+    pages = iter(found)
+    for source, repo, label, key, prior, listed in plan["sources"]:
+        updated = next(pages)   # what closed_read asked for
+        opened = ({str(node["number"]): status_gh(node, repo) for node in next(pages)} if listed
+                  else open_issues(repo, label, prior, updated))
+        issues += [dict(issue, source=source) for issue in
+                   sorted(opened.values(), key=lambda issue: issue["createdAt"] or "", reverse=True)[:OPEN_MOST]]
+        closed[key] = dict(closed_issues(cfg, repo, label, since, prior, updated, now), open=opened)
         newest = sorted(closed[key]["issues"].values(), key=lambda issue: issue["createdAt"] or "", reverse=True)
         fixed += [dict({k: v for k, v in issue.items() if k != "updatedAt"}, source=source)
                   for issue in newest[:CLOSED_MOST]]
@@ -3294,7 +3336,7 @@ def status_finish(cfg, plan, firsts):
            for n in sorted(set.intersection(*(set(part) for part in parts)))]
 
     merges = dict(saved.get("merged") or {}) if cache else {}
-    if not all(recent(prior, now) for *_, prior in plan["sources"]):
+    if not all(recent(prior, now) for *_, prior, _ in plan["sources"]):
         # With the closed issues read whole, a PR that wasn't merged or wasn't there is asked about again too: once an
         # hour, in case GitHub's answer was wrong for a while.
         merges = {n: merge for n, merge in merges.items() if merge}
@@ -3438,26 +3480,27 @@ def updates_on(state_dir):
         return False
 
 
-# The menubar's refresh every few minutes (status_json's `timed`) skips a repo nothing changed in: most of them, most of
-# the time, and reading each costs several points of GraphQL's limit, which the fixer and every Claude session share.
+# The menubar's refreshes, but for its button's (status_json's `timed`), skip a repo nothing changed in: most of them,
+# most of the time, and reading each costs several points of GraphQL's limit, which the fixer and every Claude session
+# share. Each repo's last answer is also what the menu shows while that limit is used up.
 QUIET_FOR = timedelta(minutes=15)   # how long a quiet repo goes without being read
 
 
 def quiet_key(cfg, wanted):
     """What a status.quiet answer depends on besides GitHub: another config, or another version's fields, is read
     afresh. `wanted`: whether its merged PRs are asked for."""
-    return repr((cfg.values, wanted, ISSUE_FIELDS, CLOSED_FIELDS, MERGED_FIELDS))
+    return repr((cfg.values, wanted, ISSUE_FIELDS, CLOSED_FIELDS, MERGED_FIELDS, PR_PARTS))
 
 
 def quiet_file(home, cfg):
-    """A repo's last answer to a timed status: beside its status.cache."""
+    """A repo's last answer: beside its status.cache."""
     return os.path.join(home, cfg.code_repo.replace("/", "--"), "status.quiet")
 
 
 def quiet_status(saved, key, etags, now):
     """Whether a timed status can use a repo's last answer (`saved`, its status.quiet) instead of reading it: read less
     than QUIET_FOR ago, with no PR open (its checks, conflicts and 👍 reactions change without GitHub calling it
-    updated), and with `etags` (its repos', probe's) the same now, at that read and at the timed read before it
+    updated), and with `etags` (its repos', probe's) the same now, at that read and at the read before it
     (`settled`: GitHub's search can lag behind a change, so the first read after one isn't relied on)."""
     try:
         age = now - when(saved["read"])
@@ -3492,7 +3535,9 @@ def status_json(checkouts, home, timed=False):
     (`registered`, registered_at), which keep a quiet repo in the menubar for a while. Every repo's lists are asked
     for at once (one gql_many), then each repo's is finished on its own thread (what
     more it asks for: a next page, a new fix's PR). `timed`: a repo nothing changed in gives its last answer from
-    GitHub (quiet_status), with what's read on this Mac as it is now."""
+    GitHub (quiet_status), with what's read on this Mac as it is now; without it, every repo is read, its open issues
+    listed afresh (status_plan). A repo GraphQL's used-up limit keeps from being read gives its last answer too,
+    however old, or an `error` with none; either way `limited_until` says when the limit resets (epoch seconds)."""
     def config(checkout):
         try:
             return load(checkout, source="bugs")   # every source's issues, whichever pass a caller is in
@@ -3505,16 +3550,14 @@ def status_json(checkouts, home, timed=False):
     own, sessions, configs = found[1], found[2], found[3:]
     entries, plans = [], []
     now = datetime.now(timezone.utc)
-    quiet, etags = {}, {}   # timed: code repo → its status.quiet; repo → its ETag, asked before anything is read
-    if timed:
-        known = {}
-        for cfg in configs:
-            if not isinstance(cfg, ConfigError):
-                saved = quiet[cfg.code_repo] = read_cache(quiet_file(home, cfg))
-                last = saved.get("etags") if isinstance(saved.get("etags"), dict) else {}
-                for repo in (cfg.code_repo, cfg.bugs_repo):
-                    known[repo] = known.get(repo) or last.get(repo)
-        etags = current_etags(known)
+    quiet, known = {}, {}   # code repo → its status.quiet; repo → its ETag there
+    for cfg in configs:
+        if not isinstance(cfg, ConfigError):
+            saved = quiet[cfg.code_repo] = read_cache(quiet_file(home, cfg))
+            last = saved.get("etags") if isinstance(saved.get("etags"), dict) else {}
+            for repo in (cfg.code_repo, cfg.bugs_repo):
+                known[repo] = known.get(repo) or last.get(repo)
+    etags = current_etags(known)   # asked before anything is read
     for checkout, cfg in zip(checkouts, configs):
         entry = {"checkout": os.path.abspath(checkout)}
         entries.append(entry)
@@ -3523,19 +3566,19 @@ def status_json(checkouts, home, timed=False):
             continue
         entry.update(app=cfg.app, code_repo=cfg.code_repo, optimizes=cfg.optimize() is not None,
                      state_dir=os.path.join(home, cfg.code_repo.replace("/", "--")))
-        plan = status_plan(cfg, cache=os.path.join(entry["state_dir"], "status.cache"))
+        plan = status_plan(cfg, cache=os.path.join(entry["state_dir"], "status.cache"), fresh=not timed)
         is_own = own is not None and cfg.code_repo.lower() == own
         wanted = is_own or updates_on(entry["state_dir"])
-        if timed:
-            saved = quiet[cfg.code_repo]
-            mine = {repo: etags[repo] for repo in (cfg.code_repo, cfg.bugs_repo)}
-            key = quiet_key(cfg, wanted)
-            if quiet_status(saved, key, mine, now):
-                plan.update(lists=[], quiet=saved)
-                plans.append((entry, cfg, plan, is_own, []))
-                continue
-            plan["keep"] = {"key": key, "etags": mine, "read": now.strftime(ISO),
-                            "settled": all(mine.values()) and saved.get("etags") == mine and saved.get("key") == key}
+        saved = quiet[cfg.code_repo]
+        mine = {repo: etags[repo] for repo in (cfg.code_repo, cfg.bugs_repo)}
+        key = quiet_key(cfg, wanted)
+        if timed and quiet_status(saved, key, mine, now):
+            plan.update(lists=[], quiet=saved)
+            plans.append((entry, cfg, plan, is_own, []))
+            continue
+        plan["last"] = saved if saved.get("key") == key else None
+        plan["keep"] = {"key": key, "etags": mine, "read": now.strftime(ISO),
+                        "settled": all(mine.values()) and saved.get("etags") == mine and saved.get("key") == key}
         plans.append((entry, cfg, plan, is_own, plan["lists"] + [latest_merge_read(cfg, plan["now"])]
                       + ([merged_read(cfg, plan["now"])] if wanted else [])))
     firsts = iter(gql_many([list_fields(*part[:3]) for _, _, _, _, lists in plans for part in lists]))
@@ -3554,18 +3597,25 @@ def status_json(checkouts, home, timed=False):
         issues, prs, fixed = status_finish(cfg, plan, pages[:mine])
         if keep:
             write_cache(quiet_file(home, cfg), dict(
-                keep, open_prs=len(prs), last_merged=entry["last_merged"], issues=issues, fixed=fixed, merged=merged,
+                keep, open_prs=len(prs), prs=prs, last_merged=entry["last_merged"], issues=issues, fixed=fixed, merged=merged,
                 cloud=plan.get("cloud")))
         return issues, prs, fixed, merged
 
     def finish(entry, cfg, plan, is_own, lists, pages):
         try:
             saved = plan.get("quiet")
+            if not saved:
+                try:
+                    issues, prs, fixed, merged = read(entry, cfg, plan, lists, pages)
+                except RateLimited as error:
+                    if error.resource == "graphql":
+                        entry["limited_until"] = error.until
+                        saved = plan["last"]
+                    if not saved:
+                        raise
             if saved:
                 entry["last_merged"], plan["cloud"] = saved["last_merged"], saved["cloud"]
-                issues, prs, fixed, merged = saved["issues"], [], saved["fixed"], saved["merged"]
-            else:
-                issues, prs, fixed, merged = read(entry, cfg, plan, lists, pages)
+                issues, prs, fixed, merged = saved["issues"], saved["prs"], saved["fixed"], saved["merged"]
             entry.update(status_data(cfg, issues, with_autofix(cfg, prs, sessions), fixed, merged=merged,
                                      cloud=plan.get("cloud")))
             if is_own:

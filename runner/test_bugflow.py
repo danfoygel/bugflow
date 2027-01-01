@@ -129,7 +129,7 @@ def graphql_node(item):
 def fake_graphql(open_issues=None, prs=(), closed=None, updated=None, merged=None, merged_prs=(), asked=None,
                  by_number_error="NOT_FOUND"):
     """A stand-in for gh that answers the status's GraphQL queries: `open_issues` and `closed` (search) by repo,
-    `updated` (the closed issues' delta read) by repo, `prs` the code repo's, `merged` PR number → node, `merged_prs`
+    `updated` (the issues' delta read) by repo, `prs` the code repo's, `merged` PR number → node, `merged_prs`
     the merged PRs' search (merged_read); each a gh --json item. Every query goes in `asked`. An issue or PR asked
     for by number that isn't there is null with an error of type `by_number_error`, as GitHub answers."""
     import re
@@ -2355,8 +2355,8 @@ class StatusTests(unittest.TestCase):
             text = "\n".join(bugflow.status(cfg))
         finally:
             bugflow.gh = real_gh
-        self.assertIn('issues(states: OPEN, first: 50, labels: ["bug"]', asked[0])
-        self.assertIn('label:\\"bug\\"', asked[1])   # the closed ones' search
+        self.assertTrue(any('issues(states: OPEN, first: 50, labels: ["bug"]' in q for q in asked), asked)
+        self.assertTrue(any('label:\\"bug\\"' in q for q in asked), asked)   # the closed ones' search
         self.assertIn("**Bug reports: 0 open** (me/demo, label bug)", text)
 
     def test_cloud_cost(self):
@@ -2735,9 +2735,10 @@ class TimedStatusTests(unittest.TestCase):
         self.answer()
 
     def answer(self, title="Crash", prs=()):
-        issue = {"number": 5, "title": title, "url": "u5", "labels": [], "comments": [],
+        issue = {"number": 5, "title": title, "url": "u5", "labels": [], "comments": [], "state": "OPEN",
                  "createdAt": "2026-01-01T00:00:00Z"}
-        bugflow.gh = fake_graphql(open_issues={"me/demo-bugs": [issue]}, prs=prs, asked=self.asked)
+        bugflow.gh = fake_graphql(open_issues={"me/demo-bugs": [issue]}, updated={"me/demo-bugs": [issue]}, prs=prs,
+                                  asked=self.asked)
 
     def status(self, timed=True, path=None):
         """The status's entry, and whether GitHub was asked for it."""
@@ -2793,6 +2794,46 @@ class TimedStatusTests(unittest.TestCase):
         self.settle()
         entry, asked = self.status()
         self.assertEqual(([pr["number"] for pr in entry["prs"]], asked), ([7], True))
+
+    def test_the_owners_own_refresh_is_the_last_answer_too(self):
+        # It lists the open issues afresh (one deleted is gone), and the refreshes after it don't bring back the old.
+        self.settle()
+        bugflow.gh = fake_graphql(asked=self.asked)
+        entry, asked = self.status(timed=False)
+        self.assertEqual((entry["issues"], asked), ([], True))
+        self.assertTrue(any("issues(states: OPEN" in q for q in self.asked))
+        self.assertEqual(self.status(), (entry, False))
+
+    def test_a_used_up_limit_gives_the_last_answer(self):
+        until = int(time.time()) + 600
+
+        def spend():
+            with open(bugflow.rate_file("graphql"), "w") as f:
+                f.write(f"{until}\n")
+
+        def limited(*args):
+            raise bugflow.RateLimited("graphql", until)
+        pr = {"number": 7, "title": "Fix", "url": "p7", "isDraft": False, "mergeable": "MERGEABLE",
+              "createdAt": "2026-01-02T00:00:00Z", "headRefOid": "a" * 40, "headRefName": "x", "body": "",
+              "commits": [{"committedDate": "2026-01-02T00:00:00Z"}]}
+        # Nothing read yet: an error, and until when.
+        real, bugflow.gh = bugflow.gh, limited
+        [entry] = bugflow.status_json([self.checkout], self.home, timed=True)
+        self.assertIn("rate limit is used up", entry["error"])
+        self.assertEqual(entry["limited_until"], until)
+        bugflow.gh = real
+        self.answer(prs=[pr])
+        first, _ = self.status()
+        self.assertNotIn("limited_until", first)
+        # However old, and its open PRs too; the button's refresh as well.
+        path = os.path.join(self.home, "me--demo", "status.quiet")
+        bugflow.write_cache(path, dict(bugflow.read_cache(path), read="2026-01-01T00:00:00Z"))
+        bugflow.gh = limited
+        spend()
+        for timed in (True, False):
+            [entry] = bugflow.status_json([self.checkout], self.home, timed=timed)
+            self.assertEqual(entry, dict(first, limited_until=until))
+        self.assertEqual([p["number"] for p in entry["prs"]], [7])
 
     def test_a_failed_read_isnt_kept(self):
         def fails(*args):
@@ -2977,9 +3018,9 @@ class RateLimitTests(unittest.TestCase):
         self.assertFalse(os.path.exists(bugflow.rate_file("graphql")))
 
     def test_a_refusal_is_believed_over_a_limit_with_plenty_left(self):
-        # GitHub's rate_limit can count less than the API that refused. It may have just reset too, so it's asked
-        # again in a while, not in an hour; or at the reset, when that's sooner.
-        for ahead, wait in ((3600, bugflow.RATE_WAIT), (60, 60)):
+        # GitHub's rate_limit can count less than the API that refused, but its reset is the same one. Only when that's
+        # an hour off may it have just reset: then it's asked again in a while.
+        for ahead, wait in ((3600, bugflow.RATE_WAIT), (1500, 1500), (60, 60)):
             before = int(time.time())
             self.limits["graphql"] = (2948, before + ahead)
             self.answers = [self.GRAPHQL_SPENT]
@@ -2998,6 +3039,13 @@ class RateLimitTests(unittest.TestCase):
         answers = bugflow.gql_many(["a", "b"])
         self.assertEqual([type(answer) for answer in answers], [bugflow.RateLimited] * 2)
         self.assertEqual((asked, self.calls), ([], []))
+
+    def test_queries_refused_at_once_ask_when_it_resets_once(self):
+        self.answers = [self.GRAPHQL_SPENT]
+        with self.assertRaises(bugflow.RateLimited):
+            bugflow.gh("issue", "list")
+        self.calls.clear()
+        self.assertEqual((bugflow.rate_spent("graphql"), self.calls), (2000000000, []))
 
     def test_limits_github_wont_tell_are_waited_a_while(self):
         self.limits = None
@@ -3304,6 +3352,49 @@ class GraphQLStatusTests(unittest.TestCase):
         self.assertIn("pullRequest(number: 6)", by_number[0])
         self.assertNotIn("pullRequest(number: 7)", by_number[0])
 
+    def test_open_issues_then_only_what_changed(self):
+        def issue(number, **more):
+            return dict({"number": number, "title": f"bug {number}", "url": f"u{number}", "state": "OPEN", "labels": [],
+                         "createdAt": f"2026-02-{number:02d}T00:00:00Z", "updatedAt": "2026-02-27T00:00:00Z",
+                         "comments": []}, **more)
+        asked = []
+        issues, _, _ = self.fetch(asked=asked, open_issues={"me/demo-bugs": [issue(3), issue(2), issue(1)]})
+        self.assertEqual([i["number"] for i in issues], [3, 2, 1])
+        # A minute on, the open ones aren't listed: 1 changed, 2 closed and 4 is new, as the updated ones say.
+        asked.clear()
+        self.NOW += timedelta(minutes=1)
+        closed = dict(self.fixed(2, 9), stateReason="COMPLETED")
+        said = comment("me", "more", "2026-03-01T12:00:30Z")
+        issues, _, fixed = self.fetch(asked=asked, updated={"me/demo-bugs": [
+            issue(4), closed, issue(1, title="renamed", labels=[{"name": "approved"}], comments=[said])]})
+        self.assertFalse(any("states: OPEN, first: 50" in q and "issues(" in q for q in asked))
+        self.assertEqual([(i["number"], i["title"]) for i in issues], [(4, "bug 4"), (3, "bug 3"), (1, "renamed")])
+        self.assertEqual((issues[2]["labels"], issues[2]["comments"], issues[2]["source"]),
+                         ([{"name": "approved"}], [said], "bugs"))
+        self.assertEqual([i["number"] for i in fixed], [2])
+        # Listed again with `fresh`, a cache from before it kept them, and the hourly whole read.
+        def listed(**more):
+            plan = bugflow.status_plan(self.cfg, now=self.NOW, cache=self.cache, **more)
+            return any("issues(states: OPEN" in part[1] for part in plan["lists"])
+        self.assertFalse(listed())
+        self.assertTrue(listed(fresh=True))
+        saved = bugflow.read_cache(self.cache)
+        bugflow.write_cache(self.cache, {"closed": {key: {k: v for k, v in entry.items() if k != "open"}
+                                                    for key, entry in saved["closed"].items()}})
+        self.assertTrue(listed())
+        bugflow.write_cache(self.cache, saved)
+        self.NOW += bugflow.CLOSED_FULL_EVERY
+        self.assertTrue(listed())
+
+    def test_an_open_issue_that_lost_its_label_is_gone(self):
+        self.cfg = bugflow.load(checkout(dict(VALUES, bug_label="from-app")))
+        issue = {"number": 1, "title": "t", "url": "u", "state": "OPEN", "labels": [{"name": "from-app"}],
+                 "createdAt": "2026-02-01T00:00:00Z", "updatedAt": "2026-02-27T00:00:00Z", "comments": []}
+        self.assertEqual(len(self.fetch(open_issues={"me/demo-bugs": [issue]})[0]), 1)
+        other = dict(issue, number=2, labels=[])   # another app's
+        self.assertEqual(len(self.fetch(updated={"me/demo-bugs": [other]})[0]), 1)
+        self.assertEqual(self.fetch(updated={"me/demo-bugs": [dict(issue, labels=[]), other]})[0], [])
+
     def test_an_error_beside_the_data_is_not_cached(self):
         # GitHub answers part of a query with nulls and an error that isn't NOT_FOUND (an outage, a timeout): that
         # refresh fails, and nothing it didn't get is kept as known.
@@ -3373,6 +3464,7 @@ class GraphQLTests(unittest.TestCase):
             bugflow.gql_list("me/gone", "issues(first: 3{after})", "number", 7)
 
     def test_what_curl_doesnt_get_gh_does(self):
+        own_home(self)   # this Mac's limit may be used up
         bugflow.gql_curl = lambda queries: [{"curl": q} if q == "a" else None for q in queries]
         bugflow.gh = lambda *args: ({"data": {"gh": args[-1]}} if "b" in args[-1]
                                     else {"errors": [{"message": "nope"}]})
