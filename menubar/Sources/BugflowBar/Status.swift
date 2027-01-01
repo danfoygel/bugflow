@@ -64,6 +64,9 @@ struct RepoStatus: Codable, Identifiable {
     /// or from a bugflow from before it said.
     var lastMerged: String? = nil
     var registered: String? = nil
+    /// When GitHub's GraphQL limit resets (epoch seconds), while it's used up and kept this repo from being read: the
+    /// rest is what was last read of it, or an `error` when nothing was.
+    var limitedUntil: Int? = nil
 
     var id: String { checkout }
     var name: String { app ?? (checkout as NSString).lastPathComponent }

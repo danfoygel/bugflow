@@ -76,6 +76,11 @@ final class Store: ObservableObject {
     private var started = false
 
     var waitingOnOwner: Int { repos.reduce(0) { $0 + $1.forOwner(fixing: fixing(in: $1.checkout)).count } }
+    /// When GitHub's GraphQL limit resets, while it keeps repos from being read: one message at the top of the menu,
+    /// over what was last read of each.
+    var limitedUntil: Date? {
+        repos.compactMap(\.limitedUntil).max().map { Date(timeIntervalSince1970: TimeInterval($0)) }
+    }
     var running: [FixerRun] { repos.flatMap { runs[$0.checkout]?.running ?? [] } }
     /// The repos the menu has a section for (RepoStatus.shown): not those with nothing open and no recent fixer run.
     var shownRepos: [RepoStatus] {
@@ -94,7 +99,7 @@ final class Store: ObservableObject {
         started = true
         Task {
             while true {
-                await refresh(timed: true)
+                await refresh()
                 try? await Task.sleep(nanoseconds: Self.githubEvery * 1_000_000_000)
             }
         }
@@ -108,17 +113,17 @@ final class Store: ObservableObject {
     }
 
     /// The menu opened: asks GitHub again, so it doesn't show a PR as it was minutes ago (a push since, its checks
-    /// running again). Not in --snapshot, which never start()s: its drawings keep the data they were given.
+    /// running again): a repo with an open PR is always read. Not in --snapshot, which never start()s: its drawings keep the data they were given.
     func menuOpened() {
         guard started else { return }
         refreshAndWake()
     }
 
-    /// A refresh the owner made (the menu opened, or its button): asks GitHub again, and has the fixer check now too
+    /// A refresh the owner made (the menu opened, or its button, which reads every repo in `full`): asks GitHub again, and has the fixer check now too
     /// rather than when it's next due, so a 👍 just given isn't left waiting. Not the refreshes on a timer or after a
     /// run, which would only add checks.
-    func refreshAndWake() {
-        Task { await refresh() }
+    func refreshAndWake(full: Bool = false) {
+        Task { await refresh(full: full) }
         Task { await wakeFixer() }
     }
 
@@ -131,9 +136,9 @@ final class Store: ObservableObject {
     /// Asks GitHub (`bugflow status --json`) and, unless `apps` is false, the app updates (in the background). Asked
     /// while a refresh is running, it leaves it to that one; with `again` (a run just ended), that one reads again when
     /// it's done, since what it's reading may be from before the run's last changes.
-    /// `timed`: the refresh every few minutes, which leaves out the repos nothing changed in (`status --json --timed`),
-    /// so it spends little of GitHub's rate limit.
-    func refresh(apps: Bool = true, again: Bool = false, timed: Bool = false) async {
+    /// It leaves out the repos nothing changed in (`status --json --timed`), so it spends little of GitHub's rate limit;
+    /// with `full` (the menu's button) it reads them all.
+    func refresh(apps: Bool = true, again: Bool = false, full: Bool = false) async {
         guard !refreshing else {
             if again { refreshAgain = true }
             return
@@ -146,11 +151,9 @@ final class Store: ObservableObject {
         defer { refreshing = false }
         // On its own: the first time, it reads a month of GitHub, which the status needn't wait for.
         Task { await refreshStats() }
-        var timed = timed
         repeat {
             refreshAgain = false
-            await readStatus(bin, apps: apps, timed: timed)
-            timed = false
+            await readStatus(bin, apps: apps, full: full)
         } while refreshAgain
     }
 
@@ -189,7 +192,7 @@ final class Store: ObservableObject {
         }
     }
 
-    private func readStatus(_ bin: String, apps: Bool, timed: Bool) async {
+    private func readStatus(_ bin: String, apps: Bool, full: Bool) async {
         // Alongside the status, since the devices are local and don't need GitHub (so a failed status doesn't stop them
         // either); and again after it, when it lists other fixes than the ones they were asked about, so they say which
         // devices have each fix that's merged. Not alongside the first: no fix is listed yet, so its answer would cover
@@ -202,7 +205,7 @@ final class Store: ObservableObject {
         // "Updated" counts from when it began asking: a status of several repos takes a while, and the first repo's
         // answer is as old as the asking, not the last one's.
         let began = Date()
-        let (status, out, err) = await Shell.run("/bin/bash", [bin, "status", "--json"] + (timed ? ["--timed"] : []),
+        let (status, out, err) = await Shell.run("/bin/bash", [bin, "status", "--json"] + (full ? [] : ["--timed"]),
                                                   env: ["BUGFLOW_HOME": Setup.home])
         guard status == 0 else {
             problem = "bugflow status failed: " + (err.split(separator: "\n").last.map(String.init) ?? "exit \(status)")

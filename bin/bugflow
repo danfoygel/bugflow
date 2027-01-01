@@ -28,7 +28,7 @@
 #   bugflow status [--json] [<checkout>…]  the open bug reports and PRs, and what each is waiting for (--json: as
 #                                          data, for the menubar app in menubar/)
 #                                          With --json, --timed first leaves unread the repos nothing
-#                                          changed in lately (the menubar's 3-minute refresh)
+#                                          changed in lately (the menubar's refreshes, but for its button)
 #   bugflow stats [<checkout>…]            each repo's last 30 days on GitHub, as data for the menubar app: the issues
 #                                          and PRs opened, and the Claude runs there (kept, and asked for anew at
 #                                          most every 10 minutes)

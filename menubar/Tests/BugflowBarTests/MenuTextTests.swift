@@ -608,4 +608,15 @@ final class MenuTextTests: XCTestCase {
         try "99999999".write(toFile: lock + "/pid", atomically: true, encoding: .utf8)
         XCTAssertEqual(Store.installingNow(home: home), [])
     }
+
+    /// GitHub's limit used up: status --json says until when, and the menu says it once.
+    func testLimitedUntil() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let repos = try decoder.decode([RepoStatus].self, from: Data(
+            #"[{"checkout": "/a", "items": [], "limited_until": 1798823246}, {"checkout": "/b", "items": []}]"#.utf8))
+        XCTAssertEqual(repos.map(\.limitedUntil), [1798823246, nil])
+        XCTAssertEqual(LimitWarning.title(Date(timeIntervalSince1970: 1798823246), timeZone: TimeZone(identifier: "America/Los_Angeles")!),
+                       "GitHub's rate limit is used up until 9:07 AM")
+    }
 }
