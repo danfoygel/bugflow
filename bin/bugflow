@@ -242,7 +242,7 @@ asleep() {
 py() { "${PYTHON[@]}" "$PY" "$@"; }
 rpy() { "${PYTHON[@]}" "$REVIEW_PY" "$@"; }
 new_session() { uuidgen | tr '[:upper:]' '[:lower:]'; }
-# job_outcome <failed> <reason> <review.py command and args>: a no-Claude job (merge, ask), logged in $state's
+# job_outcome <failed> <reason> <review.py command and args>: a no-Claude job (finish, merge, ask), logged in $state's
 # reviews.log as "<stamp> <reason>: <its output>". Its warnings (stderr) go on stamped lines of their own before
 # it, so they never split the outcome's line; when it fails, they're the outcome, after "<failed>:".
 job_outcome() {
@@ -1509,7 +1509,7 @@ run_source() {
     fi
     while IFS=$'\t' read -r kind issue tier reason; do
         case $kind in
-            unreachable|merge|ask) quick_job "$kind" "$issue" "$reason" ;;
+            unreachable|finish|merge|ask) quick_job "$kind" "$issue" "$reason" ;;
             close) [ -n "$closeout_claim" ] && housekeeping+="$reason"$'\n' ;;
             notify) housekeeping+="$reason"$'\n' ;;
             # For run_lanes, after every source's housekeeping: "<slot>\t<source>\t<kind>\t<issue>\t<tier>\t<reason>",
@@ -1584,6 +1584,7 @@ approve_jobs() {
 # job or a fix going has (the review of a new push, say) is left for a later check.
 #   unreachable: device data no device was reachable for all day (runner/bugflow.py's unreachable), given up as the
 #     fixer's step 7 does when it can't reach one, labeled device-unreachable and said so;
+#   finish: the rest of a local review (its status, its risk rating) that GitHub couldn't be reached for, posted now;
 #   merge: a low-risk fix that looks good, whose checks were still running at its review, merged now they've passed;
 #   ask: a low-risk fix ready but for the owner's 👍, labeled awaiting-approval and said so on it (or the label off one
 #     no longer so), or a fix blocked on its before/after screenshots, labeled needs-screenshots and said so.
@@ -1595,6 +1596,7 @@ quick_job() {
         unreachable)
             outcome=$(py unreachable "$checkout" "$issue" 2>&1 </dev/null) || outcome="couldn't give up: $outcome"
             echo "$(stamp) $outcome" >>"$state/check.log" ;;
+        finish) job_outcome "couldn't finish posting" "$reason" finish "$checkout" "$issue" ;;
         merge) job_outcome "couldn't merge" "$reason" merge "$checkout" "$issue" ;;
         ask) job_outcome "couldn't label" "$reason" ask "$checkout" "$issue" ;;
     esac
@@ -1916,7 +1918,7 @@ recheck() {
             case $kind in
                 notify) drain=1 ;;
                 close) grep -qxF "$source-$issue" <<<"$tried" && drain=1 ;;
-                unreachable|merge|ask) quick_job "$kind" "$issue" "$reason" ;;
+                unreachable|finish|merge|ask) quick_job "$kind" "$issue" "$reason" ;;
                 review|fix)
                     claim_held "$state/claims/$source-$issue" && continue
                     grep -qxF "$kind $source-$issue" <<<"$started" && continue

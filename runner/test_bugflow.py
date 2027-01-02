@@ -1167,6 +1167,18 @@ class WorkTests(unittest.TestCase):
         self.pr(head="fff0000")
         self.assertEqual(self.reasons(), ["#5: approved", "#6: approved"])
 
+    def test_the_rest_of_a_local_review_github_couldnt_be_reached_for(self):
+        reviews = self.local()
+        good = f"{bugflow.REVIEW_MARK}\n{bugflow.SUMMARY}\n**Verdict:** looks good to merge\n**Reviewed:** `abc1234def`"
+        for tries, kinds in ((0, ["finish", "fix", "fix"]), (bugflow.FINISH_TRIES, ["fix", "fix"])):
+            with open(os.path.join(reviews, "unfinished-abc1234def"), "w") as f:
+                json.dump({"tries": tries}, f)
+            self.pr(comments=[comment("me", good, "2026-01-03T00:00:00Z")])
+            self.assertEqual([j["kind"] for j in bugflow.find_work(self.cfg)[0]], kinds)
+        # Its summary never got there: reviewed again.
+        self.pr()
+        self.assertEqual(bugflow.find_work(self.cfg)[0][0]["kind"], "localreview")
+
     def test_local_review_failed_twice_is_the_owners(self):
         reviews = self.local()
         with open(os.path.join(reviews, "failed-abc1234def"), "w") as f:
@@ -2138,6 +2150,16 @@ class StatusTests(unittest.TestCase):
                          ("dddddad-", "Claude rates its risk"))
         self.assertTrue(next(i for i in bugflow.status_data(cfg, issues, [dict(liked, comments=[summary])], closed)
                              ["items"] if i["number"] == 6)["steps"][5].get("going"))
+        # Rated, but GitHub couldn't be reached to post it: the next check does, or it's the owner's.
+        unfinished = bugflow.unfinished
+        for tries, said in ((0, ("dddddad-", "bugflow posts its risk rating at its next check")),
+                            (bugflow.FINISH_TRIES,
+                             ("dddddyd-", "Couldn't post its risk rating: comment /review on the PR"))):
+            bugflow.unfinished = lambda cfg, sha: {"tries": tries}
+            try:
+                self.assertEqual(states_of(dict(liked, comments=[summary])), said)
+            finally:
+                bugflow.unfinished = unfinished
         # One from before the latest review is the last push's.
         early = dict(rating, createdAt="2026-01-02T12:00:00Z")
         self.assertEqual(states_of(dict(liked, comments=[early, summary]))[0], "dddddad-")

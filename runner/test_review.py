@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import unittest
+from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bugflow  # noqa: E402
@@ -899,6 +900,88 @@ class PostFailureTests(unittest.TestCase):
         self.assertTrue(review.post(self.cfg, self.dir).startswith("left couldn't finish after posting the review"))
         self.assertEqual(self.failures(), 0)
         self.assertNotIn("state=error", " ".join(self.calls))
+
+    RESET = "gh pr comment 9: Post: read: connection reset by peer"
+
+    def dropping(self, what, times, arrives=False):
+        """GitHub drops the connection the first `times` calls that have `what` in them, after taking the call if it
+        `arrives`; every comment it takes is on the PR from then on."""
+        self.comments, left, waits = [], [times], []
+        pr = dict(review.gh("pr", "view"), author={"login": "me"}, isCrossRepository=False)
+        ready = comment("me", f"{bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/9", "2026-01-01T00:00:00Z")
+
+        def gh(*args):
+            if args[0] == "api":
+                return [self.files] if args[1].endswith("/files") else [[]]
+            if args[0] == "issue":
+                return {"comments": self.comments if args[2] == "9" else self.approved + [ready]}
+            return dict(pr, comments=self.comments)
+
+        def gh_text(*args, input=None):
+            said = " ".join(args) + (input or "")
+            dropped = what in said and left[0] > 0
+            left[0] -= dropped
+            if args[:2] == ("pr", "comment") and (arrives or not dropped):
+                now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                self.comments.append(comment("me", input, now))
+            self.calls.append(said)
+            if dropped:
+                raise RuntimeError(self.RESET)
+            return ""
+
+        review.gh, review.gh_text = via_rest(gh), gh_text
+        sleep = review.time.sleep
+        review.time.sleep = waits.append
+        self.addCleanup(lambda: setattr(review.time, "sleep", sleep))
+        return waits
+
+    def rated(self):
+        return [c for c in self.comments if bugflow.RISK in c["body"]]
+
+    def test_a_dropped_connection_is_tried_again(self):
+        waits = self.dropping("### 🛡 Risk", 1)
+        self.assertEqual(review.post(self.cfg, self.dir), "merged")
+        self.assertEqual((len(self.rated()), waits), (1, [bugflow.GH_WAITS[0]]))
+        self.assertIsNone(bugflow.unfinished(self.cfg, "abc1234"))
+
+    def test_a_comment_that_got_there_isnt_posted_twice(self):
+        for what in ("### 🛡 Risk", bugflow.SUMMARY):
+            self.dropping(what, 1, arrives=True)
+            self.assertEqual(review.post(self.cfg, self.dir), "merged")
+            self.assertEqual(len([c for c in self.comments if what in c["body"]]), 1, what)
+
+    def test_what_couldnt_be_posted_is_finished_at_a_later_check(self):
+        for what in ("### 🛡 Risk", "statuses/", "--add-label risk-"):
+            self.dropping(what, 3)
+            self.calls.clear()
+            self.assertTrue(review.post(self.cfg, self.dir).startswith("left couldn't finish after posting"), what)
+            self.assertEqual((self.failures(), self.rated()), (0, []))
+            self.assertEqual(bugflow.unfinished(self.cfg, "abc1234")["tries"], 0)
+            self.assertEqual(review.finish_later(self.cfg, 5), "#5: posted PR #9's risk rating (low)")
+            self.assertEqual(len(self.rated()), 1)
+            self.assertIn("state=success", " ".join(self.calls))
+            self.assertIsNone(bugflow.unfinished(self.cfg, "abc1234"))
+            self.assertEqual(review.finish_later(self.cfg, 5), "#5: nothing left to post")
+
+    def test_a_later_review_has_the_last_word(self):
+        self.dropping("### 🛡 Risk", 3)
+        review.post(self.cfg, self.dir)
+        self.comments.append(dict(LOOKS_GOOD, createdAt="2099-01-01T00:00:00Z"))
+        self.calls.clear()
+        self.assertEqual(review.finish_later(self.cfg, 5), "#5: PR #9 has a later review")
+        self.assertEqual((self.calls, bugflow.unfinished(self.cfg, "abc1234")), ([], None))
+
+    def test_only_a_refusal_counts_against_finishing(self):
+        self.dropping("### 🛡 Risk", 6)
+        review.post(self.cfg, self.dir)
+        with self.assertRaises(RuntimeError):
+            review.finish_later(self.cfg, 5)
+        self.assertEqual(bugflow.unfinished(self.cfg, "abc1234")["tries"], 0)
+        review.gh_text = self.gh_text
+        self.refuse = "Risk (Claude)"
+        with self.assertRaises(RuntimeError):
+            review.finish_later(self.cfg, 5)
+        self.assertEqual(bugflow.unfinished(self.cfg, "abc1234")["tries"], 1)
 
     def test_the_fixers_own_review_is_posted_as_its_own(self):
         import json
