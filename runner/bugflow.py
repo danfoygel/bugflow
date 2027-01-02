@@ -2500,7 +2500,12 @@ def pr_steps(cfg, pr, issue):
     elif wait is None or (wait == "findings" and not (good and low)):
         out["screenshots"] = step("skip", "Nothing on screen")
     elif wait == "screenshots":
-        out["screenshots"] = step("auto", "The fixer adds before/after screenshots")
+        # The fixer's in its go at them, or with the findings it's addressing; not with findings left to the owner, nor
+        # while Claude reviews a push (`going`).
+        addressing = out["review"]["state"] == "auto" and not out["review"].get("going")
+        out["screenshots"] = (step("auto", "The fixer adds before/after screenshots")
+                              if shots_wait(cfg, pr, True) == "fixer" or addressing
+                              else step("todo", "Once its review looks good"))
     elif good and checks == "" and low and "hold" not in labels and pr.get("mergeable") != "CONFLICTING":
         out["screenshots"] = step("you", "👍 to merge: check its screenshots" if wait == "screen"
                                   else "👍 to merge: its review followed a change to its description" if wait == "again"
@@ -2544,14 +2549,14 @@ def pr_steps(cfg, pr, issue):
 
 def worked_on(steps):
     """Who still has work to do on an open PR with `steps` (pr_steps'), "the fixer" or "its Claude session", or None:
-    the review's findings or the owner's comment, failing checks, or conflicts with main. Nothing on the PR waits on
-    the owner until they're done, since a push is reviewed and rated again. Not a session that has left findings or
-    failing checks (stalled_findings): it isn't counted on for the rest. Nor missing screenshots: the fixer is asked
-    for those only once, so they may be the owner's already."""
+    the review's findings or the owner's comment, failing checks, conflicts with main, or (the fixer) missing
+    screenshots. Nothing on the PR waits on the owner until they're done, since a push is reviewed and rated again. Not
+    a session that has left findings or failing checks (stalled_findings): it isn't counted on for the rest."""
     # A step `going` is a review or the checks running, not work on the PR; merge is also "auto" when bugflow is about
     # to merge it, but then nothing waits on the owner.
     left = [s for s in (steps["review"], steps["checks"], steps["merge"]) if s["state"] == "auto" and not s.get("going")]
-    if any(s.get("by") != "session" for s in left):
+    shots = steps["screenshots"]
+    if any(s.get("by") != "session" for s in left) or (shots["state"] == "auto" and shots.get("by") != "session"):
         return "the fixer"
     if left and "you" not in (steps["review"]["state"], steps["checks"]["state"]):
         return "its Claude session"
