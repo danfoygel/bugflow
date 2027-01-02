@@ -857,8 +857,10 @@ fix merged since its last install from here), and grayed out on any other held o
 does every other PR merged in the last 30 days (yours, a bot's): it's on its way to the devices just the same.
 bugflow's own repo gets one more column, marked with a laptop: the bugflow running on this Mac (the checkout launchd's
 jobs run, which the menubar app is built from too). Each change merged in the last 30 days, a fix or any other PR (yours, a bot's),
-stays listed until that checkout's HEAD has its merge commit: red until then ("not running here yet: bugflow
-update", since only [`bugflow update`](#versions) brings it there), then green and off the list.
+stays listed until that checkout's HEAD has its merge commit, then goes green and off the list. Until then it's yellow while bugflow is
+due to [update itself](#versions) ("updates itself once main's tests pass"), blinking while it does, and red when that
+takes you: main's tests or the update failed, the fixer is paused, or the checkout doesn't update itself (on another
+branch, say), where `bugflow update` does it.
 The issues the fixer fixes together, in one session and one PR (small fixes that go together: [the fixer](#the-fixer-on-the-mac)), share a box,
 the others pulled up under the newest, from when the fixer lines them up until the PR merges.
 Beside each repo's name are its last 30 days: a sparkline of its activity (issues opened, PRs opened and agent runs, a

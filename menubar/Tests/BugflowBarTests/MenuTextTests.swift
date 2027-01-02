@@ -383,6 +383,25 @@ final class MenuTextTests: XCTestCase {
         XCTAssertEqual(red[0].why, "bugflow on this Mac (/Users/x/bugflow, at c7280e5) doesn't have it yet: "
                        + "bugflow update brings it here")
         XCTAssertEqual(Devices.lights(open, nil, running: running).map(\.light), [.todo])
+        // Due to update itself: yellow. Red only where that takes the owner.
+        let states: [(update: String, light: Light, caption: String)] = [
+            ("waiting", .auto, "Merged · updates itself once main's tests pass"),
+            ("passed", .auto, "Merged · updates itself in a minute or so"),
+            ("updating", .auto, "Merged · updating now"),
+            ("tests", .you, "Merged · not running here yet: main's tests failed"),
+            ("failed", .you, "Merged · update failed: bugflow update"),
+            ("paused", .you, "Merged · not running here yet: the fixer is paused"),
+            ("off", .you, "Merged · not running here yet: bugflow update"),
+        ]
+        for state in states {
+            var at = running
+            at.update = state.update
+            let lights = Devices.lights(behind, nil, running: at)
+            XCTAssertEqual(lights.map(\.light), [state.light], state.update)
+            XCTAssertEqual(lights.map(\.blink), [state.update == "updating"], state.update)
+            XCTAssertEqual(Devices.caption(lights), state.caption)
+            XCTAssertEqual(Devices.lights(here, nil, running: at).map(\.light), [.done], state.update)
+        }
         // Merged and running here: off the list.
         status.items = [here, behind, open]
         XCTAssertEqual(status.visible(apps: []).map(\.number), [21, 22])
@@ -398,6 +417,8 @@ final class MenuTextTests: XCTestCase {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let decoded = try decoder.decode([RepoStatus].self, from: Data(json.utf8))
         XCTAssertEqual(decoded.first?.running, RunningBugflow(checkout: "/b", commit: "c7280e5abc", contains: ["m1"]))
+        let due = json.replacingOccurrences(of: #""contains":["m1"]"#, with: #""contains":["m1"],"update":"waiting""#)
+        XCTAssertEqual(try decoder.decode([RepoStatus].self, from: Data(due.utf8)).first?.running?.update, "waiting")
     }
 
     func testItemsDecodeFromTheRunnersJSON() throws {

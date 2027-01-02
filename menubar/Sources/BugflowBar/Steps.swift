@@ -294,20 +294,44 @@ enum Devices {
     /// The symbol of the bugflow running here's column, on its lights.
     static let hereSymbol = "laptopcomputer"
 
-    /// The bugflow running here's light for an item: green once its checkout's HEAD has the merge commit; red until
-    /// then, since only the owner brings it up to date (`bugflow update`); not reached yet for anything not merged.
+    /// The bugflow running here's light for an item: green once its checkout's HEAD has the merge commit; until
+    /// then yellow while bugflow is due to update itself, blinking while it does, and red when that takes the owner
+    /// (main's tests or the update failed, the fixer's paused, or only `bugflow update` does it); not reached yet for
+    /// anything not merged.
     static func here(_ item: StatusItem, _ running: RunningBugflow) -> DeviceLight {
         let at = "bugflow on this Mac (\(running.checkout), at \(running.short))"
         guard let fixed = item.fixed else {
             return DeviceLight(name: "bugflow", light: .todo, reason: "runs it once it's merged", running: true,
-                               help: "\(at): runs it once it's merged and bugflow update brings it here")
+                               help: "\(at): runs it once it's merged and bugflow has updated itself")
         }
         if running.contains.contains(fixed.commit) {
             return DeviceLight(name: "bugflow", light: .done, reason: "running here", running: true,
                                help: "\(at) runs it")
         }
-        return DeviceLight(name: "bugflow", light: .you, reason: "not running here yet: bugflow update",
-                           running: true, help: "\(at) doesn't have it yet: bugflow update brings it here")
+        func light(_ light: Light, _ reason: String, _ help: String, blink: Bool = false) -> DeviceLight {
+            DeviceLight(name: "bugflow", light: light, reason: reason, blink: blink, running: true,
+                        help: "\(at) doesn't have it yet: \(help)")
+        }
+        switch running.update {
+        case "waiting":
+            return light(.auto, "updates itself once main's tests pass", "it updates itself once main's tests pass")
+        case "passed":
+            return light(.auto, "updates itself in a minute or so",
+                         "main's tests passed, so it updates itself in a minute or so")
+        case "updating":
+            return light(.auto, "updating now", "it's updating now", blink: true)
+        case "tests":
+            return light(.you, "not running here yet: main's tests failed",
+                         "main's tests failed, and it updates itself only once they pass")
+        case "failed":
+            return light(.you, "update failed: bugflow update",
+                         "its update failed (launchd.log says why): bugflow update tries again")
+        case "paused":
+            return light(.you, "not running here yet: the fixer is paused",
+                         "it doesn't update itself while the fixer is paused")
+        default:
+            return light(.you, "not running here yet: bugflow update", "bugflow update brings it here")
+        }
     }
 
     /// Whether a fixed item is still listed: some device that should have it doesn't yet. A held device doesn't keep

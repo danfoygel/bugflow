@@ -2318,20 +2318,22 @@ class StatusTests(unittest.TestCase):
         unfetched = dict(mine, number=22, url="p22", createdAt="2026-01-01T00:00:00Z", mergeCommit={"oid": "f" * 40})
         fix = dict(mine, number=23, labels=[{"name": "fixer"}], mergeCommit={"oid": old})
         asked = []
-        real_gh, real_running = bugflow.gh, bugflow.running_checkout
+        real_gh, real_running, real_plist = bugflow.gh, bugflow.running_checkout, bugflow.RUNNER_PLIST
+        bugflow.RUNNER_PLIST = os.path.join(here, "none.plist")
         bugflow.gh = fake_graphql(merged_prs=[mine, later, unfetched, fix], asked=asked)
         bugflow.running_checkout = lambda: here
         try:
             own, other = checkout(), checkout(dict(VALUES, code_repo="me/other"))
             data = bugflow.status_json([own, other], "/home")
         finally:
-            bugflow.gh, bugflow.running_checkout = real_gh, real_running
+            bugflow.gh, bugflow.running_checkout, bugflow.RUNNER_PLIST = real_gh, real_running, real_plist
         # Its other merged PRs are listed (the fixer's is its issue's), each by its merge commit, newest first.
         self.assertEqual([(i["kind"], i["number"], i["caption"], i["fixed"]["commit"]) for i in data[0]["items"]],
                          [("pr", 21, "Merged", ahead), ("pr", 20, "Merged", running), ("pr", 22, "Merged", "f" * 40)])
         self.assertEqual([s["state"] for s in data[0]["items"][0]["steps"]], ["done", "done", "done", "skip", "done"])
         # The running checkout has its HEAD's and older; not one ahead of it, nor one it never fetched.
-        self.assertEqual(data[0]["running"], {"checkout": here, "commit": running, "contains": [running]})
+        self.assertEqual(data[0]["running"], {"checkout": here, "commit": running, "contains": [running],
+                                              "update": "off"})   # not launchd's checkout
         # Another repo: no column, and no merged PRs asked for.
         self.assertNotIn("running", data[1])
         self.assertEqual(data[1]["items"], [])
@@ -2366,6 +2368,73 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(sum("is:pr is:merged" in q and "sort:created-desc" in q for q in asked), 1)   # merged_read
         self.assertEqual(sum("sort:updated-desc" in q for q in asked), 2)   # latest_merge_read: each
         self.assertFalse(bugflow.updates_on(os.path.join(home, "none")))
+
+    def test_bugflow_itself_says_where_its_update_stands(self):
+        import subprocess
+        here, home = tempfile.mkdtemp(), tempfile.mkdtemp()
+
+        def git(*args):
+            return subprocess.run(["git", "-C", here, *args], check=True, capture_output=True, text=True).stdout.strip()
+
+        def put(name, text=""):
+            with open(os.path.join(home, name), "w") as f:
+                f.write(text)
+
+        git("init", "-q")
+        git("symbolic-ref", "HEAD", "refs/heads/main")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "1")
+        head, new = git("rev-parse", "HEAD"), "f" * 40
+        run = {"head_sha": new, "status": "in_progress", "conclusion": None}
+        answer = {"workflow_runs": [run]}
+
+        def gh(*args):
+            self.assertIn("repos/me/demo/actions/workflows/test.yml/runs?", args[1])
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        def state():
+            return bugflow.update_state(here, "me/demo", home)
+
+        real_gh, real_plist = bugflow.gh, bugflow.RUNNER_PLIST
+        bugflow.gh, bugflow.RUNNER_PLIST = gh, os.path.join(home, "runner.plist")
+        try:
+            self.assertEqual(state(), "off")   # launchd's job isn't installed
+            put("runner.plist", "<string>/elsewhere/bin/bugflow</string>")
+            self.assertEqual(state(), "off")   # it runs another checkout
+            put("runner.plist", f"<string>{here}/bin/bugflow</string>")
+            self.assertEqual(state(), "waiting")
+            run.update(status="completed", conclusion="success")
+            self.assertEqual(state(), "passed")
+            for conclusion in ("failure", "cancelled", "timed_out"):
+                run["conclusion"] = conclusion
+                self.assertEqual(state(), "tests")
+            # The newest run is of a commit that's here: the newer commit's run isn't made yet.
+            run["head_sha"] = head
+            self.assertEqual(state(), "waiting")
+            run.update(head_sha=new, conclusion="success")
+            put("updated", new + "\n")
+            self.assertEqual(state(), "failed")
+            put("updated", head + "\n")
+            self.assertEqual(state(), "passed")
+            for answer in ({"workflow_runs": []}, RuntimeError("HTTP 502")):
+                self.assertEqual(state(), "waiting")
+            put("fixer.paused")
+            self.assertEqual(state(), "paused")
+            # An update going has paused the fixer itself; a killed one's lock says nothing.
+            lock = os.path.join(home, "update.lock")
+            os.symlink(f"{os.getpid()}@Sat Jan 2 09:00:00 2027", lock)
+            self.assertEqual(state(), "updating")
+            os.remove(lock)
+            ended = subprocess.Popen(["true"])
+            ended.wait()
+            os.symlink(f"{ended.pid}@Sat Jan 2 09:00:00 2027", lock)
+            self.assertEqual(state(), "paused")
+            os.remove(os.path.join(home, "fixer.paused"))
+            git("switch", "-q", "-c", "elsewhere")
+            self.assertEqual(state(), "off")
+        finally:
+            bugflow.gh, bugflow.RUNNER_PLIST = real_gh, real_plist
 
     def test_the_running_checkout_is_launchds(self):
         folder = tempfile.mkdtemp()
