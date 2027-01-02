@@ -1150,6 +1150,8 @@ echo "\$*" >>"$T/gh-calls"
 fix='{"author": {"login": "me"}, "body": "### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/7", "createdAt": "2026-01-01T00:00:00Z"}'
 good='{"author": {"login": "github-actions"}, "body": "### 🤖 Review (Claude)\\n**Verdict:** looks good to merge\\n**Findings:** None.\\n**On screen:** no\\n**Reviewed:** \`abc1234\`", "createdAt": "2026-01-03T00:00:00Z"}'
 low='{"author": {"login": "github-actions"}, "body": "### 🛡 Risk (Claude): low\\n**Checked:** \`abc1234\`", "createdAt": "2026-01-03T00:00:01Z"}'
+# The local review's summary, not the Review workflow's.
+[ -e "$T/own" ] && good=\$(sed 's/github-actions/me/; s/### 🤖/<!-- bugflow-review --> &/' <<<"\$good")
 fixrest='{"user": {"login": "me"}, "body": "### 🛠 Fix ready (Claude, desktop)\\n**PR:** https://github.com/me/demo/pull/7", "created_at": "2026-01-01T00:00:00Z"}'
 case "\$*" in
   *"/issues?state=open&labels=pr-open&"*) echo '[{"number": 3, "labels": [], "comments": 1}]' ;;
@@ -1189,6 +1191,18 @@ grep -q '^pr merge ' "$T/gh-calls" && fail "merged without a 👍"
 grep -q "#3: PR #7 is ready but for Sam's 👍: #3: PR #7 labeled awaiting-approval" "$state/reviews.log" \
     || fail "reviews.log ask"
 [ -s "$T/claude-args" ] && fail "started Claude to ask"
+# What a dropped connection left of a local review is posted, with no session.
+: >"$T/gh-calls"; touch "$T/own"; rm -f "$state"/jobs*.last; mkdir -p "$state/reviews"
+printf '%s\n' '{"pr": "7", "sha": "abc1234def", "fixer": true, "since": 1767400000, "answer": "sensitive\n- the runner", "tries": 0,
+  "state": "success", "said": "looks good to merge"}' >"$state/reviews/unfinished-abc1234def"
+"$ROOT/bin/bugflow" run "$T/repo" || fail "finish run"
+grep -q '^pr edit 7 --repo me/demo --add-label sensitive-area ' "$T/gh-calls" || fail "finish: labeled"
+grep -q '^pr comment 7 ' "$T/gh-calls" || fail "finish: rating posted"
+grep -q "#3: the risk rating of PR #7 is still to post (abc1234): #3: posted PR #7's risk rating (sensitive)" \
+    "$state/reviews.log" || fail "reviews.log finish"
+[ -e "$state/reviews/unfinished-abc1234def" ] && fail "finish: kept what it posted"
+[ -s "$T/claude-args" ] && fail "started Claude to finish a review"
+rm "$T/own"
 rm "$T/more-labels" "$T/pr-body"
 # With code_issues, the code repo's own issues are bug reports too: a pass of their own after the bug repository's,
 # its sessions told so (BUGFLOW_SOURCE=code), on issue-N branches, and named demo#N in the logs and session names.

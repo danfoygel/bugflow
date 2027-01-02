@@ -6,7 +6,7 @@
   bugflow.py check <checkout>            is there work for the fixer? One reason per line; exit 0 work, 1 none, 2
                                          GitHub unreadable. Warnings (things only the owner can sort out) go to stderr
   bugflow.py jobs <checkout>             the same check as the runner's jobs, one per line, tab-separated: kind
-                                         (approve, merge, ask, unreachable, close, notify, review, localreview,
+                                         (approve, finish, merge, ask, unreachable, close, notify, review, localreview,
                                          device or fix),
                                          issue number, tier and reason
   bugflow.py watch <checkout>…           which of them had an issue or PR change on GitHub since the last watch, a
@@ -906,6 +906,23 @@ def locally_reviewed(cfg, sha):
     return os.path.exists(os.path.join(state_dir(cfg), "reviews", f"done-{sha}"))
 
 
+FINISH_TRIES = 5   # how many times GitHub may refuse the rest of a review before it's the owner's
+
+
+def unfinished_file(cfg, sha):
+    return os.path.join(state_dir(cfg), "reviews", f"unfinished-{sha}")
+
+
+def unfinished(cfg, sha):
+    """What's left to post of the local review of commit `sha` (its status, its risk rating), when GitHub couldn't be
+    reached right after its summary went up (runner/review.py's keep_unfinished); else None."""
+    try:
+        with open(unfinished_file(cfg, sha)) as f:
+            return json.load(f)
+    except (FileNotFoundError, ValueError):
+        return None
+
+
 def fix_pr(cfg, issue):
     """The PR number in an issue's latest "Fix ready" comment, or None: the fixer's, so posted as the owner (anyone
     else's could point bugflow at another PR)."""
@@ -1551,7 +1568,8 @@ def open_pr_work(cfg, issue, number):
     says it needs), merge (a fix merge_state finds ready: the runner merges it, no Claude), ask (one ready but for
     the owner's 👍 to label `awaiting-approval`, one no longer so to unlabel, one whose 👍 didn't count to say so on, or
     one blocked on its screenshots to label `needs-screenshots`: the runner does it, no Claude),
-    localreview (a push the local review hasn't looked at), notify (only telling the owner it's theirs now) or warning (only telling the owner, in check.log)."""
+    localreview (a push the local review hasn't looked at), finish (the rest of a local review GitHub couldn't be
+    reached for: the runner posts it, no Claude), notify (only telling the owner it's theirs now) or warning (only telling the owner, in check.log)."""
     pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json",
             "headRefOid,state,body,mergeable,labels,commits,comments,reviews,statusCheckRollup,author,isCrossRepository")
     inline = gh("api", f"repos/{cfg.code_repo}/pulls/{number}/comments", "--paginate", "--slurp")
@@ -1584,6 +1602,10 @@ def open_pr_work(cfg, issue, number):
             return "warning", (f"{cfg.ref(issue)}: the local review of PR #{number} failed twice at {sha[:7]}; "
                                "comment /review on it for the Review workflow's")
         return "localreview", f"{cfg.ref(issue)}: PR #{number} has a push to review ({sha[:7]})"
+    # Its summary went up, then GitHub couldn't be reached: the rest is posted now, before anything goes by it.
+    left = unfinished(cfg, sha)
+    if left and left["tries"] < FINISH_TRIES:
+        return "finish", f"{cfg.ref(issue)}: the risk rating of PR #{number} is still to post ({sha[:7]})"
 
     # A low-risk fix that looks good, left unmerged while its checks ran, or one the owner gave a 👍: merged now.
     state, liked = merge_state(cfg, pr, inline, ()), ()
@@ -1700,7 +1722,8 @@ def find_work(cfg):
                 warnings.append(why[1])
             elif why:
                 kind, reason = why
-                tier = {"review": size(labels_of(issue)), "localreview": "review", "merge": "none", "ask": "none"}.get(
+                tier = {"review": size(labels_of(issue)), "localreview": "review", "merge": "none", "ask": "none",
+                        "finish": "none"}.get(
                     kind, "housekeeping")
                 job(kind, n, tier, reason)
     if unread:
@@ -1789,7 +1812,7 @@ def find_work(cfg):
         warnings.append(f"{cfg.ref(issue['number'])} is labeled fixing (fine while a run is going; stuck otherwise)")
     if spent[0]:
         return [], warnings + [f"{RateLimited('graphql', spent[0])}: nothing starts till then"]
-    order = ("approve", "merge", "ask", "unreachable", "close", "notify", "review", "localreview", "device", "fix")
+    order = ("approve", "finish", "merge", "ask", "unreachable", "close", "notify", "review", "localreview", "device", "fix")
     return sorted(jobs, key=lambda j: order.index(j["kind"])), warnings
 
 
@@ -2425,7 +2448,12 @@ def pr_steps(cfg, pr, issue):
     if pr.get("isDraft") or not reviewed_head:
         out["risk"] = step("todo", "Rated after its review")
     elif not rated:
-        out["risk"] = step("auto", "Claude rates its risk", going=True)
+        # Rated, but GitHub couldn't be reached to post it.
+        left = unfinished(cfg, pr.get("headRefOid") or "")
+        out["risk"] = (step("auto", "Claude rates its risk", going=True) if not left
+                       else step("auto", "bugflow posts its risk rating at its next check")
+                       if left["tries"] < FINISH_TRIES
+                       else step("you", "Couldn't post its risk rating: comment /review on the PR"))
     elif low:
         out["risk"] = step("done", "Low risk")
     else:
@@ -2480,7 +2508,7 @@ def pr_steps(cfg, pr, issue):
         out["merge"] = step("you", "Ready: merge it")
     elif "hold" in labels:
         out["merge"] = step("you", "On hold (hold): merge it yourself")
-    elif out["risk"]["state"] == "you":
+    elif rated and out["risk"]["state"] == "you":
         out["merge"] = step("you", f"{rating}: merge it yourself")
     elif not low:
         out["merge"] = step("todo", "Once it's rated low risk")
@@ -2493,7 +2521,7 @@ def pr_steps(cfg, pr, issue):
     if who:
         for key, found in out.items():
             if found["state"] == "you":
-                out[key] = step("todo", (f"{rating}: " if key == "risk" else "") + f"Waits for {who} to finish with the PR")
+                out[key] = step("todo", (f"{rating}: " if key == "risk" and rated else "") + f"Waits for {who} to finish with the PR")
     return out
 
 

@@ -392,6 +392,8 @@ is no reason either: the fixer and `shipit` add to it.
   one merges then).
 - **Your own PRs** are held to the same: without them the "Claude review" status fails with that same line, whatever the
   review's verdict, with the label and a comment. Add them to the description and comment `/review`.
+- **GitHub not answering:** a dropped connection while a local review is being posted is retried. If that doesn't
+  help, the runner keeps the rest (the review's status, the risk rating) and posts it at a later check, with no Claude.
 - **Waiting for you:** once a PR on screen has its screenshots, its review looks good and its checks have passed, the
   runner labels it `awaiting-approval` and comments "👀 Waiting for your 👍" (`bugflow status` and the menubar show
   it as waiting on you). React 👍 to the PR, or comment just 👍, and the runner merges it within minutes; anything

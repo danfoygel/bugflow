@@ -50,6 +50,10 @@ This is everything around the Claude sessions, with no Claude:
         on it when it's ready but for the owner's 👍 (bugflow.merge_state), or takes the label off one no longer so;
         and says on it when the owner's 👍 didn't count, given while a session that may have made it was going
         (bugflow.uncounted)
+  review.py finish <checkout> <issue>
+        the runner's finish job: posts what a dropped connection left of a review whose summary is up (its status, the
+        risk rating's label and comment, kept in the state directory's unfinished-<sha>), with no Claude. Exit 2 when
+        GitHub still can't be reached: the next check tries again
 
 The runner's sessions get only Read, Glob, Grep and Write, confined to head/, in/ and their own answer directory (the
 fixer's reviewer subagent, Read, Glob, Grep and Write, in its own checkout of the commit, self-<sha>/head), and Claude posts nothing itself: this posts, as the owner through `gh`, with bugflow.REVIEW_MARK on each comment so the checks
@@ -117,6 +121,39 @@ def gh_text(*args, input=None):
     if out.returncode != 0:
         raise RuntimeError(f"gh {' '.join(args[:3])}: {out.stderr.strip()[:200]}")
     return out.stdout
+
+
+def blip(error):
+    """Whether a gh_text failure is the network's or GitHub's for now (bugflow.FLAKY), not an answer to the call."""
+    return isinstance(error, subprocess.TimeoutExpired) or bool(bugflow.FLAKY.search(str(error)))
+
+
+def insist(*args, landed=None, input=None):
+    """gh_text, asked again after a blip (bugflow.GH_WAITS). For a call that's safe to make twice; one that isn't (a
+    comment) gives `landed`, asked before each retry: a connection that dropped may have dropped after GitHub took it."""
+    for wait in (*bugflow.GH_WAITS, None):
+        try:
+            return gh_text(*args, input=input)
+        except (RuntimeError, subprocess.TimeoutExpired) as error:
+            if not blip(error):
+                raise
+            if wait is not None:
+                time.sleep(wait)
+            try:
+                there = landed and landed()
+            except (RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError):
+                raise error   # can't tell whether it's there: posting it again might make two
+            if there:
+                return ""
+            if wait is None:
+                raise
+
+
+def posted_since(cfg, number, since, matches):
+    """Whether PR `number` has a review's comment that `matches`, from `since` (epoch seconds) on, give or take a
+    minute between this Mac's clock and GitHub's."""
+    return any(bugflow.from_review(cfg.owner, c) and bugflow.when(c["createdAt"]).timestamp() >= since - 60
+               and matches(c) for c in bugflow.issue_comments(cfg.code_repo, number, gh))
 
 
 def read(path):
@@ -616,7 +653,7 @@ def self_review(cfg, worktree, root, since=None):
 # -------------------------------------------------------------------------------------------------------------- post
 
 def set_status(cfg, sha, state, description):
-    gh_text("api", f"repos/{cfg.code_repo}/statuses/{sha}", "-f", f"state={state}", "-f", f"context={STATUS}",
+    insist("api", f"repos/{cfg.code_repo}/statuses/{sha}", "-f", f"state={state}", "-f", f"context={STATUS}",
             "-f", f"description={description[:100]}")
 
 
@@ -834,13 +871,90 @@ def block_on_shots(cfg, number, labels, fixer):
                      "cover the case isn't a reason to leave them out: add to it.\n"))
 
 
+def keep_unfinished(cfg, left):
+    """Keeps what's left to post of a review after its summary, for bugflow.unfinished."""
+    marks(cfg)   # makes the directory
+    path = bugflow.unfinished_file(cfg, left["sha"])
+    write(path + ".new", json.dumps(left))
+    os.replace(path + ".new", path)
+
+
+def drop_unfinished(cfg, sha):
+    try:
+        os.remove(bugflow.unfinished_file(cfg, sha))
+    except FileNotFoundError:
+        pass
+
+
+def finish_review(cfg, left):
+    """Posts the rest of a review whose summary is up (`left`, keep_unfinished's): its status, then the risk rating's
+    label and comment, the comment last, so once it's there the rest is. Returns the rating."""
+    repo, number, sha, fixer = cfg.code_repo, left["pr"], left["sha"], left["fixer"]
+    set_status(cfg, sha, left["state"], left["said"])
+    # Every PR reviewed here is rated, as in the Review workflow; only the fixer's merge on it.
+    rating, reasons = rate(left["answer"])
+    label = RISK_LABELS[rating]
+    others = ",".join(name for name in RISK_LABELS.values() if name != label)
+    try:
+        # A repo labeled before there was this label has none, and gh refuses to add or remove a label the repo hasn't
+        # got. Fails when it's there already.
+        gh_text("label", "create", bugflow.SENSITIVE, "--repo", repo, "--color", "fbca04", "--description",
+                f"Risk check: no real problem found, but in a sensitive area; waits for {cfg.owner_name}")
+    except (RuntimeError, subprocess.TimeoutExpired):
+        pass
+    try:
+        insist("pr", "edit", number, "--repo", repo, "--add-label", label, "--remove-label", others)
+    except (RuntimeError, subprocess.TimeoutExpired) as error:
+        # The fixer's PR can't merge without its label; on anyone else's (one missing the `fixer` label, most likely
+        # in a repo without bugflow's labels) the rest still goes on, as in the Review workflow.
+        if fixer:
+            raise
+        print(f"review.py: couldn't label PR #{number} {label}: {error}", file=sys.stderr)
+    insist("pr", "comment", number, "--repo", repo, "--body-file", "-", landed=lambda: rated_since(cfg, left),
+           input=f"{REVIEW_MARK}\n### 🛡 Risk (Claude): {'sensitive area' if rating == 'sensitive' else rating}\n{reasons}"
+           + f"\n\n{after_rating(cfg, fixer, rating)}\n**Checked:** `{sha}`\n")
+    drop_unfinished(cfg, sha)
+    return rating
+
+
+def rated_since(cfg, left):
+    """Whether the PR has a risk rating of the commit since its review: this one, or a later review's."""
+    return posted_since(cfg, left["pr"], left["since"], lambda c: bugflow.RISK in body(c) and any(
+        left["sha"].startswith(found) for found in bugflow.CHECKED.findall(body(c))))
+
+
+def finish_later(cfg, issue):
+    """Posts what a dropped connection left of the review of issue `issue`'s open fix PR (the runner's finish job), and
+    says what it did in a line. A failure that isn't a blip or a rate limit counts: after bugflow.FINISH_TRIES it's the
+    owner's."""
+    number, pr, _, _ = fix_pr_view(cfg, issue)
+    left = bugflow.unfinished(cfg, pr["headRefOid"]) if number else None
+    if not left:
+        return f"{cfg.ref(issue)}: nothing left to post"
+    summaries = [c for c in pr["comments"] if bugflow.is_summary(cfg.owner, c)]
+    if not summaries or not bugflow.by_owner(cfg.owner, summaries[-1]):
+        # The Review workflow has reviewed it since (a `/review`): its status and rating are the ones that count.
+        drop_unfinished(cfg, left["sha"])
+        return f"{cfg.ref(issue)}: PR #{number} has a later review"
+    if rated_since(cfg, left):
+        drop_unfinished(cfg, left["sha"])
+        return f"{cfg.ref(issue)}: PR #{number} already has its risk rating"
+    try:
+        rating = finish_review(cfg, left)
+    except (RuntimeError, subprocess.TimeoutExpired) as error:
+        if not blip(error) and not bugflow.RATE_LIMITED.search(str(error)):
+            keep_unfinished(cfg, dict(left, tries=left["tries"] + 1))
+        raise
+    return f"{cfg.ref(issue)}: posted PR #{number}'s risk rating ({rating})"
+
+
 def post(cfg, d):
     meta = json.loads(read(os.path.join(d, "meta.json")))
     try:
         return post_review(cfg, d, meta)
     except (RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError) as error:
-        # Once the summary and its status are up, the review stands: what's left (the risk rating, the merge) is the
-        # owner's, and the status keeps the verdict.
+        # Once the summary is up, the review stands: what's left of it (its status, the risk rating) is kept, and the
+        # runner's finish job posts it at a later check (bugflow.unfinished).
         if meta.get("posted"):
             return f"left couldn't finish after posting the review: {error}"
         # Counted, so a GitHub that keeps refusing doesn't start a review at every check.
@@ -883,36 +997,21 @@ def post_review(cfg, d, meta):
     on = [c for c in comments if c["line"] in lines.get(c["path"], ())]
     off = [c for c in comments if c not in on] + post_inline(cfg, meta, on)
     posted = summary_text(cfg, summary, off, sha, meta.get("self"), meta.get("again"))
-    gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-", input=posted)
+    # What follows the summary is kept before it's posted: a summary that got there though nothing said so has its rest
+    # posted by the finish job, and one that didn't is reviewed again (open_pr_work looks for the summary first).
+    since = time.time()
+    left = {"pr": number, "sha": sha, "fixer": meta["fixer"], "since": since, "answer": answer, "tries": 0,
+            "state": "success" if looks_good and blocked is None else "failure",
+            "said": said if blocked is None else bugflow.SHOTS_BLOCKED}
+    keep_unfinished(cfg, left)
+    insist("pr", "comment", number, "--repo", repo, "--body-file", "-", input=posted,
+           landed=lambda: posted_since(cfg, number, since, lambda c: bugflow.reviewed(cfg.owner, [c], sha)))
     write(os.path.join(marks(cfg), f"done-{sha}"), said + "\n")
-    set_status(cfg, sha, "success" if looks_good and blocked is None else "failure",
-               said if blocked is None else bugflow.SHOTS_BLOCKED)
     meta["posted"] = True
     write(os.path.join(d, "findings.md"), summary + "\n\nInline comments:\n" + "\n".join(
         f"- `{c['path']}:{c['line']}`: {c['body']}" for c in comments) + ("\n" if comments else "(none)\n"))
 
-    # Every PR reviewed here is rated, as in the Review workflow; only the fixer's merge on it.
-    rating, reasons = rate(answer)
-    label = RISK_LABELS[rating]
-    others = ",".join(name for name in RISK_LABELS.values() if name != label)
-    try:
-        # A repo labeled before there was this label has none, and gh refuses to add or remove a label the repo hasn't
-        # got. Fails when it's there already.
-        gh_text("label", "create", bugflow.SENSITIVE, "--repo", repo, "--color", "fbca04", "--description",
-                f"Risk check: no real problem found, but in a sensitive area; waits for {cfg.owner_name}")
-    except (RuntimeError, subprocess.TimeoutExpired):
-        pass
-    try:
-        gh_text("pr", "edit", number, "--repo", repo, "--add-label", label, "--remove-label", others)
-    except (RuntimeError, subprocess.TimeoutExpired) as error:
-        # The fixer's PR can't merge without its label; on anyone else's (one missing the `fixer` label, most likely
-        # in a repo without bugflow's labels) the rest still goes on, as in the Review workflow.
-        if meta["fixer"]:
-            raise
-        print(f"review.py: couldn't label PR #{number} {label}: {error}", file=sys.stderr)
-    gh_text("pr", "comment", number, "--repo", repo, "--body-file", "-",
-            input=f"{REVIEW_MARK}\n### 🛡 Risk (Claude): {'sensitive area' if rating == 'sensitive' else rating}\n{reasons}"
-            + f"\n\n{after_rating(cfg, meta['fixer'], rating)}\n**Checked:** `{sha}`\n")
+    rating = finish_review(cfg, left)
 
     if not looks_good:
         # The fixer's own: it weighed them before pushing, and the PR is the owner's now (bugflow.open_pr_work).
@@ -1096,7 +1195,7 @@ def tell_uncounted(cfg, issue, number, pr, liked, checked=False):
 # -------------------------------------------------------------------------------------------------------------- main
 
 def main(argv):
-    commands = ("prepare", "post", "merge", "ask", "self")
+    commands = ("prepare", "post", "merge", "ask", "finish", "self")
     if len(argv) < 4 or argv[1] not in commands or (argv[1] == "prepare" and len(argv) < 5):
         print(__doc__, file=sys.stderr)
         return 64
@@ -1107,8 +1206,8 @@ def main(argv):
         if argv[1] != "self" and len(cfg.sources) > 1 and not os.environ.get("BUGFLOW_SOURCE"):
             raise bugflow.ConfigError(f"bugflow.json has {' and '.join(cfg.sources)} sources: set BUGFLOW_SOURCE "
                                       f"to say which one's #{argv[3]} this is")
-        if argv[1] in ("merge", "ask"):
-            print((merge_later if argv[1] == "merge" else ask)(cfg, int(argv[3])))
+        if argv[1] in ("merge", "ask", "finish"):
+            print({"merge": merge_later, "ask": ask, "finish": finish_later}[argv[1]](cfg, int(argv[3])))
             return 0
         if not cfg.local_review:
             print("review.local is off in bugflow.json on main", file=sys.stderr)
