@@ -3430,7 +3430,8 @@ def status(cfg):
 #
 # bugflow's own repo gets a column of its own in the menubar, as an app's devices do: whether the bugflow running on
 # this Mac has each change. That's the checkout launchd's fixer job runs (its bin/bugflow, read afresh each run, and
-# the menubar app's build, both brought up to date by `bugflow update`), at its HEAD. Its merged changes stay listed
+# the menubar app's build, both brought up to date by `bugflow update`, which launchd's runs start by themselves:
+# update_state), at its HEAD. Its merged changes stay listed
 # until it has them: the fixes, as any repo's, and every other merged PR too, the owner's or a bot's (merged_prs), as an
 # app's devices do theirs.
 
@@ -3468,6 +3469,54 @@ def running_state(checkout, commits):
     has = [c for c in sorted(set(commits))
            if c in known or (len(c) < 40 and any(sha.startswith(c) for sha in known))]
     return {"checkout": checkout, "commit": head.stdout.strip(), "contains": has}
+
+
+def update_going(home):
+    """Whether a `bugflow update` holds its lock: a link to "<pid>@<its start time>" (bin/bugflow's update_id). One a
+    killed update left doesn't count, though its pid may be another process's by now: that one started later."""
+    try:
+        holder = os.readlink(os.path.join(home, "update.lock"))
+    except OSError:
+        return False
+    pid, _, start = holder.partition("@")
+    if not pid.isdigit():
+        return False
+    found = subprocess.run(["ps", "-o", "lstart=", "-p", pid], capture_output=True, text=True)
+    return bool(start) and " ".join(found.stdout.split()) == start
+
+
+def update_state(checkout, repo, home):
+    """Where bugflow's own update (bin/bugflow's self_update) stands, for a `checkout` behind `repo`'s main:
+    "updating" (one is going), "off" (not launchd's checkout, or not on main: only `bugflow update` brings it up to
+    date), "paused" (with the fixer), "waiting" (for main's tests), "passed" (the next run starts it), "tests" (they
+    failed) or "failed" (the update to main's commit did, and isn't tried again). One REST call, for the newest of
+    main's test runs; when GitHub doesn't say, "waiting"."""
+    if update_going(home):
+        return "updating"
+    branch = subprocess.run(["git", "-C", checkout, "branch", "--show-current"], capture_output=True, text=True)
+    if not os.path.exists(RUNNER_PLIST) or running_checkout() != checkout or branch.stdout.strip() != "main":
+        return "off"
+    if os.path.exists(os.path.join(home, "fixer.paused")):
+        return "paused"
+    try:
+        runs = gh("api", f"repos/{repo}/actions/workflows/test.yml/runs?branch=main&event=push&per_page=1")
+        run = runs["workflow_runs"][0]
+        commit, ended, conclusion = run["head_sha"], run["status"] == "completed", run["conclusion"]
+    except (*GITHUB_ERRORS, LookupError, TypeError):
+        return "waiting"
+    # A run for a commit that's here already: the newer commit's hasn't been made yet.
+    if running_state(checkout, [commit])["contains"]:
+        return "waiting"
+    try:
+        with open(os.path.join(home, "updated")) as f:
+            tried = f.read().strip()
+    except OSError:
+        tried = None
+    if tried == commit:
+        return "failed"
+    if not ended:
+        return "waiting"
+    return "passed" if conclusion == "success" else "tests"
 
 
 MERGED_FIELDS = f"... on PullRequest {{number title url createdAt mergedAt mergeCommit {{oid}} {LABELS}}}"
@@ -3579,7 +3628,7 @@ def current_etags(known):
 def status_json(checkouts, home, timed=False):
     """Every checkout's status_data, plus its state directory under `home`; a repo that can't be read gets an
     `error` instead, so one bad repo doesn't hide the others. bugflow's own repo (the one the bugflow running here
-    is a checkout of) also gets `running` (running_state). It, and every repo whose app's updates are on
+    is a checkout of) also gets `running` (running_state), with `update` (update_state) while it lacks a change. It, and every repo whose app's updates are on
     (updates_on), gets its other merged PRs among its items, so each stays listed until it's everywhere it goes.
     Each also says when its latest PR merged lately (`last_merged`, latest_merge) and when it was registered
     (`registered`, registered_at), which keep a quiet repo in the menubar for a while. Every repo's lists are asked
@@ -3669,7 +3718,10 @@ def status_json(checkouts, home, timed=False):
             entry.update(status_data(cfg, issues, with_autofix(cfg, prs, sessions), fixed, merged=merged,
                                      cloud=plan.get("cloud")))
             if is_own:
-                entry["running"] = running_state(here, [i["fixed"]["commit"] for i in entry["items"] if i["fixed"]])
+                commits = {i["fixed"]["commit"] for i in entry["items"] if i["fixed"]}
+                entry["running"] = running_state(here, commits)
+                if entry["running"] and commits - set(entry["running"]["contains"]):
+                    entry["running"]["update"] = update_state(here, cfg.code_repo, home)
         except ConfigError as error:
             entry["error"] = str(error)
         except GITHUB_ERRORS as error:

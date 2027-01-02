@@ -118,6 +118,8 @@ struct RunningBugflow: Codable, Hashable {
     let checkout: String
     let commit: String
     let contains: [String]
+    /// Where its own update stands while it lacks a change (runner/bugflow.py update_state); nil from an older runner.
+    var update: String? = nil
 
     var short: String { String(commit.prefix(7)) }
 }
