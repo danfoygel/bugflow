@@ -936,8 +936,9 @@ callers must adapt to) freezes it, however many merges follow: tag `v2`, move th
 `release.yml` at it. The plugin's version is in [`plugin/.claude-plugin/plugin.json`](plugin/.claude-plugin/plugin.json).
 
 The Mac runs the fixer, the app updates and the menubar app from its bugflow checkout, which **updates itself when main
-changes**: launchd's every-minute run asks origin for main's commit, and when it's a new one runs `bugflow update
---interrupt` (below), whose output goes to `launchd.log`. It doesn't wait for main's tests. Not while the fixer is paused
+changes**: launchd's every-minute run asks origin for main's commit, and when it's a new one whose tests passed on main
+([`test.yml`](.github/workflows/test.yml)), runs `bugflow update --interrupt` (below) to that commit, its output in
+`launchd.log`. A main whose tests fail is never brought in by itself. Not while the fixer is paused
 (**Pause fixer** holds the updates too, and the resume lets them go) or the checkout is on another branch. Each commit
 is tried once: an update that fails partway leaves the menubar app off, as by hand, and waits for you to run `bugflow
 update` or for main's next commit.

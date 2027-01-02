@@ -2238,7 +2238,8 @@ grep -q launchctl "$U/calls" && fail "update reloaded a current job: $(cat "$U/c
 echo "update: ok, ${SECONDS}s"
 ) >"$T/update.out" 2>&1 & part update
 
-# launchd's every-minute run updates bugflow when origin's main moved (self_update): only as the installed job.
+# launchd's every-minute run updates bugflow when origin's main moved and its tests passed (self_update): only as the
+# installed job.
 (
 update_repo "$(cd "$T" && pwd -P)/selfupdate"   # its real path, as bugflow names its own checkout
 mkdir -p "$U/me/Library/LaunchAgents"
@@ -2255,6 +2256,14 @@ updated() {
 }
 # None started: run --wake says so itself, before it returns.
 still() { grep -q ': updating$' "$U/wake.log" && fail "$1: $(cat "$U/wake.log")"; return 0; }
+# gh, asked for main's test runs: $U/conclusion, if asked about the seed's commit; with $U/lands, a commit lands just then.
+cat >"$U/bin/gh" <<EOF
+#!/bin/bash
+case "\$*" in *"/workflows/test.yml/runs?branch=main&event=push&head_sha=\$(git -C "$U/seed" rev-parse HEAD) "*) ;; *) exit 1 ;; esac
+cat "$U/conclusion"
+[ ! -e "$U/lands" ] || git -C "$U/seed" push -q "$U/origin.git" later:main
+EOF
+chmod +x "$U/bin/gh"; echo success >"$U/conclusion"
 push self
 wake; still "updated itself without launchd's job"
 self_plist="$U/me/Library/LaunchAgents/bugflow.runner.plist"
@@ -2264,8 +2273,10 @@ echo "2026-01-01 00:00:00" >"$U/home/fixer.paused"; wake; still "updated itself 
 rm "$U/home/fixer.paused"
 git -C "$U/bugflow" switch -q -c elsewhere; wake; still "updated a checkout on another branch"
 git -C "$U/bugflow" switch -q main
+for c in "" null failure cancelled; do echo "$c" >"$U/conclusion"; wake; still "updated itself with main's tests '$c'"; done
+echo success >"$U/conclusion"
 wake; updated "didn't update itself"
-grep -q "origin's main is at .*: updating" "$U/wake.log" || fail "self-update says: $(cat "$U/wake.log")"
+grep -q "origin's main is at .*, its tests passed: updating" "$U/wake.log" || fail "self-update says: $(cat "$U/wake.log")"
 wake; still "updated itself with nothing new"
 # One that fails is tried once, and the next commit again.
 g -C "$U/bugflow" commit -q --allow-empty -m own; push self-fails; wake
@@ -2274,6 +2285,18 @@ grep -q "couldn't fast-forward" "$U/wake.log" || fail "self-update over own comm
 wake; still "tried a failed self-update again"
 g -C "$U/bugflow" reset -q --hard origin/main; push self-again
 wake; updated "didn't update itself after a failed one"
+# A commit that lands once the tests were asked about isn't brought in: only the one that passed.
+push tested; g -C "$U/seed" switch -q -c later; g -C "$U/seed" commit -q --allow-empty -m untested
+git -C "$U/seed" switch -q main; touch "$U/lands"
+wake; updated "didn't update itself to the tested commit alone"
+[ "$(git -C "$U/bugflow" rev-parse origin/main)" = "$(git -C "$U/seed" rev-parse later)" ] || fail "nothing landed meanwhile"
+rm "$U/lands"; git -C "$U/seed" merge -q --ff-only later
+wake; updated "didn't update itself to the later commit"
+# Unpushed commits on top of main: nothing to bring in, and no update every minute.
+g -C "$U/bugflow" commit -q --allow-empty -m mine; rm "$U/home/updated"
+wake; for _ in $(seq 150); do grep -q '^build' "$U/calls" && [ ! -L "$U/home/update.lock" ] && break; sleep 0.2; done
+[ "$(cat "$U/home/updated")" = "$(git -C "$U/seed" rev-parse HEAD)" ] || fail "updated isn't main's commit"
+wake; still "updated itself again over unpushed commits"
 echo "selfupdate: ok, ${SECONDS}s"
 ) >"$T/selfupdate.out" 2>&1 & part selfupdate
 

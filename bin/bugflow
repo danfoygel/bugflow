@@ -70,7 +70,7 @@
 #                                          is stopped at the end of its current step first, and resumed after).
 #                                          launchd's jobs that the new version writes differently are rewritten and
 #                                          reloaded (install --refresh). launchd's runs start `update --interrupt` by
-#                                          themselves when origin's main moves (self_update), unless the fixer's paused
+#                                          themselves once a new main's tests pass (self_update), unless the fixer's paused
 #   bugflow pause | resume [fixer|installs|optimizer]
 #                                          stop or restart launchd's fixer runs, app updates or the optimizer (all
 #                                          three if none is named; the menubar app's Pause buttons): a session or
@@ -2262,9 +2262,10 @@ The fixer's run to pull device data for this issue ended before it finished, so 
     echo "$(stamp) $refp#$issue: the device data run stopped; unlabeled needs-device" >>"$state/check.log"
 }
 
-# bugflow's own update, from launchd's runs: when origin's main has a commit no update has brought in, starts `bugflow
-# update --interrupt` and returns 0 (this run then starts nothing, which the update would only have to stop). Asked at
-# every start, over git, which costs none of GitHub's API quota. Only as the job `bugflow install` wrote, for this
+# bugflow's own update, from launchd's runs: when origin's main has a commit no update has brought in, and main's tests
+# (test.yml's run for its push) passed on it, starts `bugflow update --interrupt` to that commit and returns 0 (this run
+# then starts nothing, which the update would only have to stop). Main's commit is asked for at every start, over git,
+# which costs none of GitHub's API quota; its tests, one REST call, only while it's a new one. Only as the job `bugflow install` wrote, for this
 # checkout and this BUGFLOW_HOME (a worktree's or a test's `run --wake` never updates the checkout it's in), and only
 # with the checkout on main: on another branch, the owner is trying something. A process of its own, which outlives this
 # one and the reload of its job (AbandonProcessGroup); what it says goes to launchd.log. A commit is tried once: the
@@ -2280,7 +2281,9 @@ self_update() {
     [ -n "$new" ] || return 1
     old=$(cat "$UPDATED" 2>/dev/null) || old=$(git -C "$ROOT" rev-parse HEAD)
     [ "$new" != "$old" ] || return 1
-    echo "$(stamp) bugflow: origin's main is at ${new:0:7}: updating"
+    (cd "$ROOT" && gh api "repos/{owner}/{repo}/actions/workflows/test.yml/runs?branch=main&event=push&head_sha=$new" \
+        --jq '.workflow_runs[].conclusion' </dev/null 2>/dev/null) | grep -x success >/dev/null || return 1
+    echo "$(stamp) bugflow: origin's main is at ${new:0:7}, its tests passed: updating"
     BUGFLOW_UPDATE_TO=$new "$ROOT/bin/bugflow" update --interrupt </dev/null &
 }
 
@@ -2915,7 +2918,7 @@ cmd_open() {
 # need no restart: each pass is a new process, with its code read at its start. With --interrupt, the runs going are
 # asked to stop first (interrupt_runs), and once updated, launchd's next run resumes their sessions.
 cmd_update() {
-    local force=0 interrupt=0 before after lock repo busy="" old="" pause holder locks=() runs=0
+    local force=0 interrupt=0 before after target lock repo busy="" old="" pause holder locks=() runs=0
     case "${1:-}" in
         --force) force=1; shift ;;
         --interrupt) interrupt=1; shift ;;
@@ -3001,9 +3004,11 @@ cmd_update() {
         [ $tries -lt 3 ] || die "couldn't fetch origin's main into $ROOT (offline?); the menubar app is left off"
         sleep "${BUGFLOW_FETCH_WAIT:-2}"
     done
-    git -C "$ROOT" merge -q --ff-only origin/main \
+    # self_update's is to the commit whose tests passed, not one that reached main since.
+    target=$(git -C "$ROOT" rev-parse "${BUGFLOW_UPDATE_TO:-origin/main}")
+    git -C "$ROOT" merge -q --ff-only "$target" \
         || die "couldn't fast-forward $ROOT to origin/main (commits of its own?); the menubar app is left off"
-    [ ! -d "$HOME_DIR" ] || git -C "$ROOT" rev-parse HEAD >"$UPDATED"
+    [ ! -d "$HOME_DIR" ] || echo "$target" >"$UPDATED"
     # launchd's jobs as the new version writes them, by the new version (this process is still the old one's code),
     # while both are still paused: reloaded, a job starts at once.
     "$ROOT/bin/bugflow" install --refresh \
