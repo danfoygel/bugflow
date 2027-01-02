@@ -190,7 +190,9 @@ means a sibling fix merged first and touched the same lines. For each `pr-open` 
    latest review summary is your own from before the push (it holds `<!-- bugflow-self-review -->`: you weighed its
    findings then){{/review.local}}, don't act on Claude's review any more ({{owner_name}}'s own comments still count): instead, once (skip if it's already there), comment on the
    issue `### ⚠️ Review still has findings (Claude, desktop)` with the PR link and the open findings in a line each,
-   and leave it to {{owner_name}}. Conflicts have their own count: after 3 "🛠 Merged main (Claude, desktop)"
+   and leave it to {{owner_name}}. End it with this line, as it is: `A 👍 won't merge this one, as its review doesn't
+   say it looks good. Reply on the PR with what to change and the fixer does it, or merge the PR yourself to take it as
+   it is.` Conflicts have their own count: after 3 "🛠 Merged main (Claude, desktop)"
    comments on the PR (for conflicts or for **Main moved**, item 4: they share it), don't merge main again: leave a
    conflict as item 4 says for one you can't resolve, and for **Main moved** go on with the round without the merge,
    saying so in its PR comment (it gives nothing up, so it posts no "⚠️" comment). Failing checks too: after 3
@@ -614,7 +616,7 @@ Then comment on the issue (first line `<!-- claude-desktop -->`):
 **What changed:** 2–4 sentences.
 **Tests:** verify's last line, as it printed it (`verify: passed (…)`), and each command it left to you that you ran.
 **To try it:** what to do, and what you should see. Use only this branch, or a build after it merges.
-_If Claude's review says it looks good with no findings, its risk check rates it low and nothing on screen changes, it merges by itself once its checks pass. One with findings listed waits for your 👍. One that changes the screen (with screenshots) waits for your 👍 on the PR, which merges it; one without its before/after screenshots is blocked until you answer; a high-risk or sensitive-area one, or one that changes `.github/` or deletes or skips a test, waits for you to merge it. Once it's merged, the next run checks it and closes this issue._
+_If Claude's review says it looks good with no findings, its risk check rates it low and nothing on screen changes, it merges by itself once its checks pass. One whose review looks good but lists findings waits for your 👍; one whose review doesn't say it looks good waits for you to say on the PR what to change, or to merge it yourself (a 👍 won't). One that changes the screen (with screenshots) waits for your 👍 on the PR, which merges it; one without its before/after screenshots is blocked until you answer; a high-risk or sensitive-area one, or one that changes `.github/` or deletes or skips a test, waits for you to merge it. Once it's merged, the next run checks it and closes this issue._
 ```
 The `fixer` label is what {{^review.local}}the code repo's Review workflow{{/review.local}}{{#review.local}}bugflow's
 runner{{/review.local}} looks for: after each review it rates the fix's risk (high for a real problem with security,
