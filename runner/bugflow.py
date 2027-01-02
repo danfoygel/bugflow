@@ -722,10 +722,27 @@ def issue_view(repo, n, comments=False, read=None):
     return rest_issue(repo, (read or gh)("api", f"repos/{repo}/issues/{n}"), comments, read)
 
 
-def pr_open_state(repo, number):
-    """PR `number`'s state as gh pr view has it: OPEN, CLOSED or MERGED."""
-    pr = gh("api", f"repos/{repo}/pulls/{number}")
+def rest_pr(repo, number, read=None):
+    """PR `number` from REST, as gh pr view --json number,state,isDraft,isCrossRepository,author,headRefOid,labels,title,
+    body,comments has it."""
+    pr = (read or gh)("api", f"repos/{repo}/pulls/{number}")
+    # A fork that's gone has no repo: still not a branch here.
+    sides = [((pr.get(side) or {}).get("repo") or {}).get("full_name") for side in ("head", "base")]
+    return {"number": pr["number"], "state": rest_pr_state(pr), "isDraft": bool(pr.get("draft")),
+            "isCrossRepository": not sides[0] or sides[0] != sides[1],
+            "author": {"login": (pr.get("user") or {}).get("login") or ""}, "headRefOid": pr["head"]["sha"],
+            "labels": [{"name": label["name"]} for label in pr.get("labels") or []],
+            "title": pr.get("title") or "", "body": pr.get("body") or "", "comments": issue_comments(repo, number, read)}
+
+
+def rest_pr_state(pr):
+    """A PR from REST's state as gh pr view has it: OPEN, CLOSED or MERGED."""
     return "MERGED" if pr.get("merged_at") else (pr.get("state") or "").upper()
+
+
+def pr_open_state(repo, number):
+    """PR `number`'s state (rest_pr_state)."""
+    return rest_pr_state(gh("api", f"repos/{repo}/pulls/{number}"))
 
 
 def when(text):

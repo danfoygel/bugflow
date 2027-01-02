@@ -394,6 +394,10 @@ is no reason either: the fixer and `shipit` add to it.
   review's verdict, with the label and a comment. Add them to the description and comment `/review`.
 - **GitHub not answering:** a dropped connection while a local review is being posted is retried. If that doesn't
   help, the runner keeps the rest (the review's status, the risk rating) and posts it at a later check, with no Claude.
+- **GitHub's GraphQL limit used up:** every session on your account spends it, and `gh issue` and `gh pr` need it. So
+  the fixer comments, labels, closes and opens PRs over REST (`gh api`), and the runner reads a PR to review and posts the
+  review's summary that way, so a finished fix doesn't wait for the limit to reset. What's left of the review then
+  goes up at a later check, as above.
 - **Waiting for you:** once a PR on screen has its screenshots, its review looks good and its checks have passed, the
   runner labels it `awaiting-approval` and comments "👀 Waiting for your 👍" (`bugflow status` and the menubar show
   it as waiting on you). React 👍 to the PR, or comment just 👍, and the runner merges it within minutes; anything
@@ -500,13 +504,13 @@ of the fixer for each round. Now a round is a few minutes inside the session tha
   a subagent's Write of a report file; `comments.json` exactly as a Write after the Agent call that started it, with a
   successful result), started with step 4b's one-line prompt and nothing more, and `reviews.log` says why when it
   isn't; otherwise the runner reviews the
-  push itself. So does a push a later check picks up rather than the run that pushed it (one paused between the push
-  and its review, say): there's no session stream to check then, so the fixer's review isn't taken, at the cost of a
-  second review. That still trusts the fixer not to change the review's inputs before starting the reviewer, or to
+  push itself. A push a later check picks up rather than the run that pushed it (one paused between the push and its
+  review, or when GitHub refused the runner's read) is held to the same: the repo's state folder keeps the log of the
+  last session on each issue (`reviews/session-…`). That still trusts the fixer not to change the review's inputs before starting the reviewer, or to
   add lines of its own to its stream (it has Bash, and it has read the bug report), so the merge doesn't rest on the
   review alone: the risk rating that also decides it comes from a session that never sees the fixer's.
-- **What the runner runs:** the risk check, and, for a push whose own review it doesn't take (yours, one from a
-  session that stopped short, or one a later check picks up), the review too, side by side, each its own `claude -p` session with the Review
+- **What the runner runs:** the risk check, and, for a push whose own review it doesn't take (yours, or one from a
+  session that stopped short), the review too, side by side, each its own `claude -p` session with the Review
   workflow's prompts ([`runner/prompts/`](runner/prompts)), in a detached checkout of the PR's head under
   `~/Library/Caches/bugflow/reviews/` (outside `~/.claude`, where Claude Code guards writes). Each is `--restricted`: Read, Glob and Grep confined to that checkout
   and its inputs (the PR's text, its diff and the earlier review, prepared as files), Write only to its own answer,

@@ -504,7 +504,9 @@ class RenderTests(unittest.TestCase):
                 self.assertEqual("no mention of the bugs repo" in text, public and not same)
                 self.assertEqual("say `Bug #N` in the PR body" in text, same)
                 self.assertEqual("only the ones labeled\n`bug`" in text, same)
-                self.assertIn("--remove-label size-small --add-label size-large", text)
+                self.assertIn("'labels[]=size-large' --silent && for l in size-small fixing; do", text)
+                # Every write is a REST call: gh issue and gh pr spend GraphQL's limit, which a session may find used up.
+                self.assertEqual(re.findall(r"gh (?:issue|pr) (?:comment|close|edit|create) [^`\n]*", text), [])
                 self.assertIn(f"### ⚠️ {bugflow.CONFLICTS_LEFT}", text)
                 self.assertIn(f"### {bugflow.MERGED_MAIN}", text)
                 self.assertIn(f"### ⚠️ {bugflow.CHECKS_LEFT}", text)
@@ -3161,6 +3163,26 @@ class RestReadTests(unittest.TestCase):
                           ({"state": "closed", "merged_at": "2026-01-01T00:00:00Z"}, "MERGED")):
             self.answer([("repos/me/demo/pulls/7", pr)])
             self.assertEqual(bugflow.pr_open_state("me/demo", "7"), state)
+
+    def test_a_pr_as_gh_pr_view_has_it(self):
+        here = {"repo": {"full_name": "me/demo"}}
+        pr = {"number": 7, "state": "open", "merged_at": None, "draft": False, "title": "Fix", "body": None,
+              "user": {"login": "me"}, "head": dict(here, sha="abc1234"), "base": here,
+              "labels": [{"name": "fixer", "color": "x"}]}
+        asked = []
+
+        def read(found):
+            return lambda *args: asked.append(args[1]) or (self.COMMENTS if "/comments" in args[1] else found)
+        found = bugflow.rest_pr("me/demo", "7", read(pr))
+        self.assertEqual([c["body"] for c in found.pop("comments")], ["first", ""])
+        self.assertEqual(found, {"number": 7, "state": "OPEN", "isDraft": False, "isCrossRepository": False,
+                                 "author": {"login": "me"}, "headRefOid": "abc1234", "labels": [{"name": "fixer"}],
+                                 "title": "Fix", "body": ""})
+        self.assertEqual(asked, ["repos/me/demo/pulls/7", "repos/me/demo/issues/7/comments?per_page=100"])
+        # A fork's, one whose fork is gone included.
+        for repo in ({"full_name": "them/demo"}, None):
+            found = bugflow.rest_pr("me/demo", "7", read(dict(pr, head={"sha": "abc1234", "repo": repo})))
+            self.assertIs(found["isCrossRepository"], True)
 
 
 class ClosedAtMergeStatusTests(unittest.TestCase):

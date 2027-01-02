@@ -1432,7 +1432,11 @@ case "\$*" in
   "api repos/me/demo-bugs/issues/5 --jq"*) echo pr-open ;;
   "api repos/me/demo-bugs/issues/5") echo '{"number": 5, "state": "open", "labels": [{"name": "pr-open"}], "comments": 1}' ;;
   "api repos/me/demo-bugs/issues/5/comments"*) echo "[[{\"user\": {\"login\": \"me\"}, \"body\": \"👍\", \"created_at\": \"2025-12-31T00:00:00Z\"}, \$fixrest]]" ;;
-  "api repos/me/demo/pulls/9") echo '{"state": "open", "merged_at": null}' ;;
+  "api repos/me/demo/pulls/9") echo "{\"number\": 9, \"state\": \"open\", \"merged_at\": null, \"draft\": false,
+    \"user\": {\"login\": \"me\"}, \"head\": {\"sha\": \"\$(cat "$L/head")\", \"repo\": {\"full_name\": \"me/demo\"}},
+    \"base\": {\"repo\": {\"full_name\": \"me/demo\"}}, \"labels\": [{\"name\": \"fixer\"}], \"title\": \"Fix\",
+    \"body\": \"Bug #5\"}" ;;
+  "api repos/me/demo/issues/9/comments?per_page=100 --paginate --slurp") echo '[[]]' ;;
   "pr view 9 "*) echo "{\"number\": 9, \"state\": \"OPEN\", \"isDraft\": false, \"isCrossRepository\": false,
     \"author\": {\"login\": \"me\"}, \"headRefOid\": \"\$(cat "$L/head")\", \"headRefName\": \"claude/bug-5-x\",
     \"labels\": [{\"name\": \"fixer\"}],
@@ -1442,7 +1446,7 @@ case "\$*" in
     \"conclusion\": \"SUCCESS\"}]}" ;;
   "api repos/me/demo/pulls/9/comments --paginate --slurp"|"api repos/me/demo/issues/9/reactions --paginate --slurp") echo '[[]]' ;;
   "api repos/me/demo/pulls/9/files --paginate --slurp") echo '[[{"filename": "app.txt", "status": "modified", "patch": "@@ -1 +1 @@\n-one\n+two"}]]' ;;
-  "api repos/me/demo/pulls/9/reviews "*|"pr comment 9 "*) { echo "== \$*"; cat; echo; } >>"$L/posted" ;;
+  "api repos/me/demo/pulls/9/reviews "*|"api repos/me/demo/issues/9/comments -F body=@- "*|"pr comment 9 "*) { echo "== \$*"; cat; echo; } >>"$L/posted" ;;
   "issue list "*) echo '[]' ;;
 esac
 SH
@@ -1546,6 +1550,8 @@ print(json.dumps({"type": "system", "subtype": "task_notification", "task_id": "
                   "status": "completed"}))
 PY
     fi
+    # The owner pausing the fixer as a fix session that reviewed its push ends: the run after it posts that review.
+    [ -e "$L/self-paused" ] && touch "$L/home/fixer.paused"
     # The owner pausing the fixer as a fix session pushes.
     if [ -e "$L/pause-during" ]; then
       w="$L/push"; rm -rf "\$w"
@@ -1674,9 +1680,8 @@ rm "$L/pause-during"
 touch "$L/pr-open"
 "$ROOT/bin/bugflow" check "$L/repo" | grep -qF "#5: PR #9 has a push to review (${third:0:7})" \
     || fail "the next check doesn't find the paused push to review"
-# That push gets the runner's review (a later check picked it up: no session stream shows a reviewer wrote a review of
-# it); then a fix session pushes after reviewing its
-# change itself (step 4b), and its reviewer's answer is the review: the runner posts it as it is, marked as the
+# That push gets the runner's review (the session that pushed it never reviewed it); then a fix session pushes after
+# reviewing its change itself (step 4b), and its reviewer's answer is the review: the runner posts it as it is, marked as the
 # fixer's own, and runs only the risk check.
 # The review of that push is a side job: it goes at once, and #5's fix, which would push to the same PR, waits for the
 # next run rather than go beside it.
@@ -1694,6 +1699,20 @@ grep -qx '<!-- bugflow-self-review -->' "$L/posted" || fail "the fixer's own rev
 grep -q "Reviewed in the bug fixer's session before it pushed" "$L/posted" || fail "the summary doesn't say whose"
 grep -q "#5: risk check of PR #9 at ${fourth:0:7}: merged" "$state/reviews.log" || fail "the fixer-reviewed fix didn't merge"
 [ -e "$L/unclaimed" ] && fail "a session on #5 went without #5's claim: $(head -c 300 "$L/unclaimed")"
+# The same, but the review right after the session didn't go (paused here; GitHub refusing its read does the same): the
+# later check that picks the push up finds the session's log (push_log), so it takes the fixer's own review too.
+touch "$L/self-paused"; echo 0 >"$L/home/runner.next"
+"$ROOT/bin/bugflow" run --wake "$L/repo" || fail "run (paused after the fixer's own review)"
+picked=$(cat "$L/head")
+[ "$picked" != "$fourth" ] || fail "the fix session paused after its own review didn't push"
+grep -q " start .*${picked:0:7}" "$state/runs.log" && fail "a review started after the pause"
+[ -f "$(cat "$state/reviews/session-bugs-5")" ] || fail "the session's log isn't kept for a later check"
+rm "$L/self-paused"
+"$ROOT/bin/bugflow" resume fixer >/dev/null
+"$ROOT/bin/bugflow" run "$L/repo" || fail "run (the fixer's own review, at a later check)"
+logged | grep -q " start .* (risk: claude-opus-5-5, high): #5: risk check of PR #9 at ${picked:0:7}" \
+    || fail "a later check didn't take the fixer's own review: $(tail -3 "$state/reviews.log")"
+grep -q " start .* (review: .*) .*${picked:0:7}" "$state/runs.log" && fail "a later check reviewed a push the fixer had"
 # An answer the session wrote itself, with no reviewer's Write of it in its stream, isn't taken: the runner reviews.
 touch "$L/self-forged"
 "$ROOT/bin/bugflow" run "$L/repo" || fail "run (a forged review)"
