@@ -2137,6 +2137,16 @@ class StatusTests(unittest.TestCase):
         gave_up = comment("me", f"{bugflow.MARK}\n### ⚠️ {bugflow.CONFLICTS_LEFT}", "2026-01-05T00:00:00Z")
         self.assertEqual(states_of(dict(high, mergeable="CONFLICTING", comments=[summary, risky, gave_up])),
                          ("dddddydy", "Conflicts with main · High risk: read why on the PR"))
+        # Nor while the fixer adds missing screenshots, until it's had its go at them.
+        bare = dict(high, body="", reactions=[])
+        self.assertEqual(states_of(bare), ("ddddd-a-", "The fixer adds before/after screenshots"))
+        answer = comment("me", f"{bugflow.MARK}\nCouldn't.", "2026-01-04T00:00:00Z")
+        self.assertEqual(states_of(dict(bare, comments=[summary, risky, answer]))[0], "dddddyy-")
+        # Findings left after the fixer's rounds are the owner's: it isn't adding the screenshots then either.
+        addressed = comment("me", f"{bugflow.MARK}\n### {bugflow.ADDRESSED}", "2026-01-02T12:00:00Z")
+        unsound = dict(summary, body=summary["body"].replace("looks good to merge", "merge after fixes"))
+        self.assertEqual(states_of(dict(bare, comments=[addressed, addressed, unsound, risky]))[0], "dddydy--")
+        self.assertEqual(states_of(dict(bare, comments=[addressed, unsound, risky]))[0], "dddad-a-")
         # The owner's comment is the fixer's until it answers, with a push or without: then the PR is the owner's again.
         asked = dict(high, comments=[summary, risky, comment("me", "Why delete these?", "2026-01-04T00:00:00Z")])
         self.assertEqual(states_of(asked)[0], "dddad-d-")
