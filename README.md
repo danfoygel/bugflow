@@ -935,8 +935,14 @@ a merged change reaches every code repo within minutes. It only moves forward, a
 callers must adapt to) freezes it, however many merges follow: tag `v2`, move the callers by hand, and point
 `release.yml` at it. The plugin's version is in [`plugin/.claude-plugin/plugin.json`](plugin/.claude-plugin/plugin.json).
 
-The Mac runs the fixer, the app updates and the menubar app from its bugflow checkout, which nothing updates by itself.
-`bugflow update` does: it quits the menubar app, switches the checkout to main and fast-forwards it to origin's (merging
+The Mac runs the fixer, the app updates and the menubar app from its bugflow checkout, which **updates itself when main
+changes**: launchd's every-minute run asks origin for main's commit, and when it's a new one runs `bugflow update
+--interrupt` (below), whose output goes to `launchd.log`. It doesn't wait for main's tests. Not while the fixer is paused
+(**Pause fixer** holds the updates too, and the resume lets them go) or the checkout is on another branch. Each commit
+is tried once: an update that fails partway leaves the menubar app off, as by hand, and waits for you to run `bugflow
+update` or for main's next commit.
+
+By hand, `bugflow update` does it now: it quits the menubar app, switches the checkout to main and fast-forwards it to origin's (merging
 nothing: a checkout with commits of its own stops there), says what came in, then rebuilds and reopens the app. A fetch
 that fails is tried twice more (another fetch moving origin/main at the same moment fails it). A pull or build that
 fails leaves the app off, so you notice. Not while a fixer run is going: its bash would go on with the new
