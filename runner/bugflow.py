@@ -3471,17 +3471,28 @@ def running_state(checkout, commits):
     return {"checkout": checkout, "commit": head.stdout.strip(), "contains": has}
 
 
+def update_going(home):
+    """Whether a `bugflow update` holds its lock: a link to "<pid>@<its start time>" (bin/bugflow's update_id). One a
+    killed update left doesn't count, though its pid may be another process's by now: that one started later."""
+    try:
+        holder = os.readlink(os.path.join(home, "update.lock"))
+    except OSError:
+        return False
+    pid, _, start = holder.partition("@")
+    if not pid.isdigit():
+        return False
+    found = subprocess.run(["ps", "-o", "lstart=", "-p", pid], capture_output=True, text=True)
+    return bool(start) and " ".join(found.stdout.split()) == start
+
+
 def update_state(checkout, repo, home):
     """Where bugflow's own update (bin/bugflow's self_update) stands, for a `checkout` behind `repo`'s main:
     "updating" (one is going), "off" (not launchd's checkout, or not on main: only `bugflow update` brings it up to
     date), "paused" (with the fixer), "waiting" (for main's tests), "passed" (the next run starts it), "tests" (they
     failed) or "failed" (the update to main's commit did, and isn't tried again). One REST call, for the newest of
     main's test runs; when GitHub doesn't say, "waiting"."""
-    try:
-        os.kill(int(os.readlink(os.path.join(home, "update.lock")).split("@")[0]), 0)
+    if update_going(home):
         return "updating"
-    except (OSError, ValueError):
-        pass   # none, or a killed update's
     branch = subprocess.run(["git", "-C", checkout, "branch", "--show-current"], capture_output=True, text=True)
     if not os.path.exists(RUNNER_PLIST) or running_checkout() != checkout or branch.stdout.strip() != "main":
         return "off"

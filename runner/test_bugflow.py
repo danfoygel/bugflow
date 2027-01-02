@@ -2423,8 +2423,18 @@ class StatusTests(unittest.TestCase):
             self.assertEqual(state(), "paused")
             # An update going has paused the fixer itself; a killed one's lock says nothing.
             lock = os.path.join(home, "update.lock")
-            os.symlink(f"{os.getpid()}@Sat Jan 2 09:00:00 2027", lock)
+            # Its id as bin/bugflow's update_id writes it.
+            update_id = subprocess.run(
+                ["bash", "-c", "eval \"$(sed -n '/^update_id() {/,/^}/p' \"$1\")\"; update_id \"$2\"", "-",
+                 os.path.join(ROOT, "bin", "bugflow"), str(os.getpid())],
+                check=True, capture_output=True, text=True).stdout.strip()
+            self.assertTrue(update_id.startswith(f"{os.getpid()}@"), update_id)
+            os.symlink(update_id, lock)
             self.assertEqual(state(), "updating")
+            os.remove(lock)
+            # A killed update's pid, now another process's.
+            os.symlink(f"{os.getpid()}@Thu Jan 1 00:00:00 1970", lock)
+            self.assertEqual(state(), "paused")
             os.remove(lock)
             ended = subprocess.Popen(["true"])
             ended.wait()
