@@ -6,6 +6,7 @@ import os
 import sys
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bugflow  # noqa: E402
@@ -921,7 +922,8 @@ class PostFailureTests(unittest.TestCase):
             said = " ".join(args) + (input or "")
             dropped = what in said and left[0] > 0
             left[0] -= dropped
-            if args[:2] == ("pr", "comment") and (arrives or not dropped):
+            posts = args[:2] in (("pr", "comment"), ("api", "repos/me/demo/issues/9/comments"))
+            if posts and (arrives or not dropped):
                 now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 self.comments.append(comment("me", input, now))
             self.calls.append(said)
@@ -962,6 +964,24 @@ class PostFailureTests(unittest.TestCase):
             self.assertIn("state=success", " ".join(self.calls))
             self.assertIsNone(bugflow.unfinished(self.cfg, "abc1234"))
             self.assertEqual(review.finish_later(self.cfg, 5), "#5: nothing left to post")
+
+    def test_graphqls_limit_used_up_leaves_only_the_rest_to_post(self):
+        """The summary goes up over REST, so the review stands; what needs gh pr waits for the finish job, with no
+        second review or risk check."""
+        self.dropping("nothing", 0)
+        rest = review.gh_text
+
+        def limited(*args, input=None):
+            if args[0] == "pr":
+                raise RuntimeError(f"gh {' '.join(args[:3])}: GraphQL: API rate limit already exceeded for user ID 1.")
+            return rest(*args, input=input)
+        review.gh_text = limited
+        self.assertTrue(review.post(self.cfg, self.dir).startswith("left couldn't finish after posting"))
+        self.assertEqual((self.failures(), len(self.comments), self.rated()), (0, 1, []))
+        self.assertTrue(bugflow.locally_reviewed(self.cfg, "abc1234"))
+        review.gh_text = rest
+        self.assertEqual(review.finish_later(self.cfg, 5), "#5: posted PR #9's risk rating (low)")
+        self.assertEqual(len(self.rated()), 1)
 
     def test_a_later_review_has_the_last_word(self):
         self.dropping("### 🛡 Risk", 3)
@@ -1063,6 +1083,54 @@ class SelfReviewTests(unittest.TestCase):
         # Anything else fails at once.
         with self.assertRaises(RuntimeError):
             review.git(self.work, "rev-parse", "--verify", "no-such-ref")
+
+    def test_prepare_while_graphqls_limit_is_used_up(self):
+        """The runner's review of a push reads everything over REST: the session that pushed may have spent GraphQL's
+        limit, which gh issue and gh pr go through."""
+        import tempfile
+        import time
+        home = tempfile.mkdtemp()
+        env = mock.patch.dict(os.environ, BUGFLOW_HOME=home)
+        env.start()
+        self.addCleanup(env.stop)
+        with open(bugflow.rate_file("graphql"), "w") as f:
+            f.write(f"{int(time.time()) + 600}\n")
+        self.assertTrue(bugflow.rate_wait("graphql"))
+        self.run("remote", "add", "origin", self.work)
+        self.run("update-ref", "refs/pull/9/head", "HEAD")
+        here = {"repo": {"full_name": "me/demo"}}
+        pr = {"number": 9, "state": "open", "merged_at": None, "draft": False, "title": "Fix", "body": "Bug #5",
+              "user": {"login": "me"}, "head": dict(here, sha=self.sha()), "base": here, "labels": [{"name": "fixer"}]}
+        ready = f"{bugflow.FIX_READY}\n**PR:** https://github.com/me/demo/pull/9"
+        said = {"user": {"login": "me"}, "body": "Looks odd", "created_at": "2026-01-02T00:00:00Z"}
+
+        def gh(*args):
+            resource = bugflow.api_of(args)
+            if bugflow.rate_wait(resource):
+                raise bugflow.RateLimited(resource, bugflow.rate_wait(resource))
+            return {"repos/me/demo-bugs/issues/5/comments": [[dict(said, body=ready)]], "repos/me/demo/pulls/9": pr,
+                    "repos/me/demo/issues/9/comments": [[said]], "repos/me/demo/pulls/9/comments": [[]],
+                    }[args[1].partition("?")[0]]
+        review.gh = gh
+        calls = []
+        self.addCleanup(setattr, review, "gh_text", review.gh_text)
+        review.gh_text = lambda *args, input=None: calls.append(args) or ""
+        cfg = bugflow.load(self.work)
+        d = review.prepare(cfg, 5, self.root)
+        self.assertEqual(review.read(os.path.join(d, "reason")), f"#5: review of PR #9 at {self.sha()[:7]}")
+        text = review.read(os.path.join(d, "in", "pr.md"))
+        for part in ("# Fix\n", "Bug #5", "### me, 2026-01-02T00:00:00Z\nLooks odd"):
+            self.assertIn(part, text)
+        meta = json.loads(review.read(os.path.join(d, "meta.json")))
+        self.assertEqual((meta["pr"], meta["sha"], meta["fixer"]), ("9", self.sha(), True))
+        self.assertEqual([bugflow.api_of(args) for args in calls], ["core"])   # the pending status
+        # What isn't for review is told from REST's fields too.
+        for change, why in (({"draft": True}, "a draft"), ({"state": "closed"}, "closed"),
+                            ({"state": "closed", "merged_at": "2026-01-03T00:00:00Z"}, "merged"),
+                            ({"user": {"login": "them"}}, "isn't the owner's"),
+                            ({"head": {"sha": self.sha(), "repo": {"full_name": "them/demo"}}}, "isn't the owner's")):
+            with self.subTest(change=change), mock.patch.dict(pr, change), self.assertRaisesRegex(review.Skip, why):
+                review.prepare(cfg, 5, self.root)
 
     def test_before_the_pr(self):
         import time

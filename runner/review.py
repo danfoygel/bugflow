@@ -330,7 +330,7 @@ def not_the_reviewers(log, own, public=True):
     only fed back to the next round's reviewer here, takes it."""
     agents, pending, writes, handbacks, texts, wrote = {}, {}, {}, {}, {}, set()
     if not log:
-        return "no stream of the session that pushed (a later check picked the push up)"
+        return "no stream of a session that may have pushed it"
     try:
         with open(log, errors="replace") as f:
             lines = f.readlines()
@@ -439,8 +439,8 @@ def prepare(cfg, issue, root, log=None):
     number = bugflow.fix_pr(cfg, {"comments": bugflow.issue_comments(cfg.bugs_repo, issue, gh)})
     if not number:
         raise Skip("no Fix ready comment with a PR link")
-    pr = gh("pr", "view", number, "--repo", cfg.code_repo, "--json",
-            "number,state,isDraft,isCrossRepository,author,headRefOid,labels,title,body,comments")
+    # Over REST, as everything here is: the session that pushed may have used up GraphQL's limit, which gh pr spends.
+    pr = bugflow.rest_pr(cfg.code_repo, number, gh)
     if pr["state"] != "OPEN" or pr["isDraft"]:
         raise Skip(f"PR #{number} is {'a draft' if pr['isDraft'] else pr['state'].lower()}")
     # Only the owner's, from a branch here: the fixer's always are.
@@ -1004,7 +1004,9 @@ def post_review(cfg, d, meta):
             "state": "success" if looks_good and blocked is None else "failure",
             "said": said if blocked is None else bugflow.SHOTS_BLOCKED}
     keep_unfinished(cfg, left)
-    insist("pr", "comment", number, "--repo", repo, "--body-file", "-", input=posted,
+    # Over REST, so it's up though GraphQL's limit is used up: the rest then waits for the finish job, where a summary
+    # refused would have the whole review, and its risk check, done again.
+    insist("api", f"repos/{repo}/issues/{number}/comments", "-F", "body=@-", "--silent", input=posted,
            landed=lambda: posted_since(cfg, number, since, lambda c: bugflow.reviewed(cfg.owner, [c], sha)))
     write(os.path.join(marks(cfg), f"done-{sha}"), said + "\n")
     meta["posted"] = True
