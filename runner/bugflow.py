@@ -2483,9 +2483,11 @@ def pr_steps(cfg, pr, issue):
     elif wait is None or (wait == "findings" and not (good and low)):
         out["screenshots"] = step("skip", "Nothing on screen")
     elif wait == "screenshots":
-        # The fixer's in its go at them, or with the findings it's addressing; not with findings left to the owner.
+        # The fixer's in its go at them, or with the findings it's addressing; not with findings left to the owner, nor
+        # while Claude reviews a push (`going`).
+        addressing = out["review"]["state"] == "auto" and not out["review"].get("going")
         out["screenshots"] = (step("auto", "The fixer adds before/after screenshots")
-                              if shots_wait(cfg, pr, True) == "fixer" or out["review"]["state"] == "auto"
+                              if shots_wait(cfg, pr, True) == "fixer" or addressing
                               else step("todo", "Once its review looks good"))
     elif good and checks == "" and low and "hold" not in labels and pr.get("mergeable") != "CONFLICTING":
         out["screenshots"] = step("you", "👍 to merge: check its screenshots" if wait == "screen"

@@ -2147,6 +2147,9 @@ class StatusTests(unittest.TestCase):
         unsound = dict(summary, body=summary["body"].replace("looks good to merge", "merge after fixes"))
         self.assertEqual(states_of(dict(bare, comments=[addressed, addressed, unsound, risky]))[0], "dddydy--")
         self.assertEqual(states_of(dict(bare, comments=[addressed, unsound, risky]))[0], "dddad-a-")
+        # Nor while a push is being reviewed: what's missing is the last review's.
+        self.assertEqual(states_of(dict(bare, commits=[{"committedDate": "2026-01-04T00:00:00Z"}])),
+                         ("dddad---", "Claude reviews the latest push"))
         # The owner's comment is the fixer's until it answers, with a push or without: then the PR is the owner's again.
         asked = dict(high, comments=[summary, risky, comment("me", "Why delete these?", "2026-01-04T00:00:00Z")])
         self.assertEqual(states_of(asked)[0], "dddad-d-")
