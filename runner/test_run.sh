@@ -1918,11 +1918,9 @@ git -C "$kw" symbolic-ref -q HEAD >/dev/null && fail "the dirty worktree's branc
 echo "keep: ok, ${SECONDS}s"
 ) >"$T/keep.out" 2>&1 & part keep
 
-# bugflow update: a copy of bugflow with an origin of its own, a stand-in menubar build and pkill, and a post-merge hook
-# saying whether launchd's fixer runs were paused while it pulled. The app is quit first, main fast-forwards, then the
-# build installs; a pull or build that fails leaves the app off; a fixer run going stops it before anything changes.
-(
-U="$T/update"
+# update_repo <dir>: $U, for the parts about bugflow update: a copy of bugflow with an origin of its own, and stand-ins.
+update_repo() {
+U=$1
 mkdir -p "$U/bin" "$U/seed/bin" "$U/seed/menubar" "$U/home"
 fast_tools "$U/bin"
 g() { git -c user.name=T -c user.email=t@example.com -c commit.gpgsign=false "$@"; }
@@ -1942,6 +1940,13 @@ printf '#!/bin/bash\n[ -e "%s/home/fixer.paused" ] && echo "pulled, fixer paused
     >"$U/bugflow/.git/hooks/post-merge"
 chmod +x "$U/bugflow/.git/hooks/post-merge"
 push() { echo "$1" >"$U/seed/$1" && g -C "$U/seed" add "$1" && g -C "$U/seed" commit -qm "$1" && git -C "$U/seed" push -q "$U/origin.git" main; }
+}
+
+# bugflow update: a copy of bugflow with an origin of its own, a stand-in menubar build and pkill, and a post-merge hook
+# saying whether launchd's fixer runs were paused while it pulled. The app is quit first, main fast-forwards, then the
+# build installs; a pull or build that fails leaves the app off; a fixer run going stops it before anything changes.
+(
+update_repo "$T/update"
 push two
 git -C "$U/bugflow" switch -q -c elsewhere   # left on another branch: update goes back to main
 out=$(up) || fail "update: $out"
@@ -2246,6 +2251,68 @@ out=$(up) || fail "update with a current plist: $out"
 grep -q launchctl "$U/calls" && fail "update reloaded a current job: $(cat "$U/calls")"
 echo "update: ok, ${SECONDS}s"
 ) >"$T/update.out" 2>&1 & part update
+
+# launchd's every-minute run updates bugflow when origin's main moved and its tests passed (self_update): only as the
+# installed job.
+(
+update_repo "$(cd "$T" && pwd -P)/selfupdate"   # its real path, as bugflow names its own checkout
+mkdir -p "$U/me/Library/LaunchAgents"
+: >"$U/calls"
+wake() { : >"$U/calls"; HOME="$U/me" BUGFLOW_HOME="${1:-$U/home}" BUGFLOW_PATH="$U/bin" \
+    "$U/bugflow/bin/bugflow" run --wake >"$U/wake.log" 2>&1 || fail "self-update wake: $(cat "$U/wake.log")"; }
+# The update is a process of its own, done once its lock is gone and it has built.
+updated() {
+    local i
+    for i in $(seq 150); do
+        grep -q '^build' "$U/calls" && [ ! -L "$U/home/update.lock" ] && break; sleep 0.2
+    done
+    [ "$(git -C "$U/bugflow" rev-parse HEAD)" = "$(git -C "$U/seed" rev-parse HEAD)" ] || fail "$1: $(cat "$U/wake.log")"
+}
+# None started: run --wake says so itself, before it returns.
+still() { grep -q ': updating$' "$U/wake.log" && fail "$1: $(cat "$U/wake.log")"; return 0; }
+# gh, asked for main's test runs: $U/conclusion, if asked about the seed's commit; with $U/lands, a commit lands just then.
+cat >"$U/bin/gh" <<EOF
+#!/bin/bash
+case "\$*" in *"/workflows/test.yml/runs?branch=main&event=push&head_sha=\$(git -C "$U/seed" rev-parse HEAD) "*) ;; *) exit 1 ;; esac
+cat "$U/conclusion"
+[ ! -e "$U/lands" ] || git -C "$U/seed" push -q "$U/origin.git" later:main
+EOF
+chmod +x "$U/bin/gh"; echo success >"$U/conclusion"
+push self
+wake; still "updated itself without launchd's job"
+self_plist="$U/me/Library/LaunchAgents/bugflow.runner.plist"
+printf '<string>%s</string>\n<key>BUGFLOW_HOME</key>\n<string>%s</string>\n' "$U/bugflow/bin/bugflow" "$U/home" >"$self_plist"
+mkdir -p "$U/other-home"; wake "$U/other-home"; still "updated itself with another BUGFLOW_HOME than the job's"
+echo "2026-01-01 00:00:00" >"$U/home/fixer.paused"; wake; still "updated itself while paused"
+rm "$U/home/fixer.paused"
+git -C "$U/bugflow" switch -q -c elsewhere; wake; still "updated a checkout on another branch"
+git -C "$U/bugflow" switch -q main
+for c in "" null failure cancelled; do echo "$c" >"$U/conclusion"; wake; still "updated itself with main's tests '$c'"; done
+echo success >"$U/conclusion"
+wake; updated "didn't update itself"
+grep -q "origin's main is at .*, its tests passed: updating" "$U/wake.log" || fail "self-update says: $(cat "$U/wake.log")"
+wake; still "updated itself with nothing new"
+# One that fails is tried once, and the next commit again.
+g -C "$U/bugflow" commit -q --allow-empty -m own; push self-fails; wake
+for _ in $(seq 150); do grep -q "couldn't fast-forward" "$U/wake.log" && [ ! -L "$U/home/update.lock" ] && break; sleep 0.2; done
+grep -q "couldn't fast-forward" "$U/wake.log" || fail "self-update over own commits: $(cat "$U/wake.log")"
+wake; still "tried a failed self-update again"
+g -C "$U/bugflow" reset -q --hard origin/main; push self-again
+wake; updated "didn't update itself after a failed one"
+# A commit that lands once the tests were asked about isn't brought in: only the one that passed.
+push tested; g -C "$U/seed" switch -q -c later; g -C "$U/seed" commit -q --allow-empty -m untested
+git -C "$U/seed" switch -q main; touch "$U/lands"
+wake; updated "didn't update itself to the tested commit alone"
+[ "$(git -C "$U/bugflow" rev-parse origin/main)" = "$(git -C "$U/seed" rev-parse later)" ] || fail "nothing landed meanwhile"
+rm "$U/lands"; git -C "$U/seed" merge -q --ff-only later
+wake; updated "didn't update itself to the later commit"
+# Unpushed commits on top of main: nothing to bring in, and no update every minute.
+g -C "$U/bugflow" commit -q --allow-empty -m mine; rm "$U/home/updated"
+wake; for _ in $(seq 150); do grep -q '^build' "$U/calls" && [ ! -L "$U/home/update.lock" ] && break; sleep 0.2; done
+[ "$(cat "$U/home/updated")" = "$(git -C "$U/seed" rev-parse HEAD)" ] || fail "updated isn't main's commit"
+wake; still "updated itself again over unpushed commits"
+echo "selfupdate: ok, ${SECONDS}s"
+) >"$T/selfupdate.out" 2>&1 & part selfupdate
 
 # Fixes side by side (run_lanes): each in a fixer slot of its own, at most BUGFLOW_FIXERS on the Mac, a slot left to a
 # repo that has nothing going, new work started beside the fixes going, and a session stopped for bugflow's update in
